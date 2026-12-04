@@ -22,9 +22,34 @@ impl App {
         Ok(with(found))
     }
 
-    pub fn bin_mod(&self, id: ModId) -> Result<(), Error> {
-        let folder = self.bin_target(id)?;
-        trash::delete(&folder).map_err(|problem| Error::file(&folder, problem))
+    /// Every folder is found before any is moved, as a rescan ends the ids; each is tried,
+    /// whatever became of the others.
+    pub fn bin_mods(&self, ids: &[ModId]) -> Result<(), Error> {
+        let targets: Vec<Result<PathBuf, Error>> =
+            ids.iter().map(|id| self.bin_target(*id)).collect();
+        let failed: Vec<Error> = targets
+            .into_iter()
+            .filter_map(|target| {
+                target
+                    .and_then(|folder| {
+                        trash::delete(&folder).map_err(|problem| Error::file(&folder, problem))
+                    })
+                    .err()
+            })
+            .collect();
+        match failed.first() {
+            None => Ok(()),
+            Some(only) if ids.len() == 1 => Err(only.clone()),
+            Some(first) => Err(Error::new(
+                first.kind(),
+                said!(
+                    "{} of {} not moved to the bin: {}",
+                    failed.len(),
+                    ids.len(),
+                    first.within()
+                ),
+            )),
+        }
     }
 
     /// The game's own mods and those in the load order being edited are refused, but for a
@@ -167,17 +192,35 @@ mod tests {
     fn the_game_s_own_mods_and_active_ones_are_never_binned() {
         let (tmp, app) = installed();
         let core = by_folder(&app, "Core");
-        assert_eq!(app.bin_mod(core).unwrap_err().kind(), Kind::Refused);
+        assert_eq!(app.bin_mods(&[core]).unwrap_err().kind(), Kind::Refused);
         assert!(tmp.path().join("game/Data/Core").is_dir());
         app.session()
             .record(vec!["ludeon.rimworld".into(), "ann.roads".into()]);
         let roads = by_folder(&app, "roads");
-        assert_eq!(app.bin_mod(roads).unwrap_err().kind(), Kind::Refused);
+        assert_eq!(app.bin_mods(&[roads]).unwrap_err().kind(), Kind::Refused);
         assert!(tmp.path().join("game/Mods/roads").is_dir());
         assert_eq!(
-            app.bin_mod(ModId::new(0, 99)).unwrap_err().kind(),
+            app.bin_mods(&[ModId::new(0, 99)]).unwrap_err().kind(),
             Kind::Refused
         );
+    }
+
+    #[test]
+    fn several_mods_refused_for_the_bin_are_counted_and_none_is_moved() {
+        let (tmp, app) = installed();
+        app.session()
+            .record(vec!["ludeon.rimworld".into(), "ann.roads".into()]);
+        let (core, roads) = (by_folder(&app, "Core"), by_folder(&app, "roads"));
+        let problem = app.bin_mods(&[core, roads, ModId::new(0, 99)]).unwrap_err();
+        assert_eq!(problem.kind(), Kind::Refused);
+        assert!(
+            problem
+                .to_string()
+                .starts_with("3 of 3 not moved to the bin: "),
+            "{problem}"
+        );
+        assert!(tmp.path().join("game/Data/Core").is_dir());
+        assert!(tmp.path().join("game/Mods/roads").is_dir());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::ui::rich::{self, Link};
 use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::{TextSized, elide_middle_in, icon, label, measure};
 use crate::words::put;
-use crate::workspace::load_order::Details;
+use crate::workspace::load_order::{Binning, Details};
 use gpui::AnimationExt;
 use gpui::InteractiveElement as _;
 use gpui::{
@@ -307,7 +307,11 @@ impl DetailsView {
                 .into_any_element(),
         ];
         if let Some(local) = &details.bin_local_copy {
-            let (name, path, id) = (details.name.clone(), local.path.clone(), local.mod_id);
+            let binning = Binning {
+                mod_id: local.mod_id,
+                name: details.name.clone(),
+                path: local.path.clone(),
+            };
             let mods = self.mods.clone();
             body.push(
                 div()
@@ -320,10 +324,9 @@ impl DetailsView {
                                 "The Workshop copy is then the one the game uses."
                             )))
                             .on_click(move |_, window, cx| {
-                                let (name, path) = (name.clone(), path.clone());
-                                let _ = mods.update(cx, |mods, cx| {
-                                    mods.ask_bin(&name, &path, id, window, cx)
-                                });
+                                let binning = binning.clone();
+                                let _ = mods
+                                    .update(cx, |mods, cx| mods.ask_bin(vec![binning], window, cx));
                             }),
                     )
                     .into_any_element(),

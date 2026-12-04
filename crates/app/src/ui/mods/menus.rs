@@ -5,7 +5,7 @@ use crate::ui::prompt::{self, Line, Question};
 use crate::ui::text_field::TextField;
 use crate::ui::theme::{CATEGORY_NAMES, SWATCHES, Theme};
 use crate::words::put;
-use crate::workspace::load_order::{Action, Clicked, Entry, Side};
+use crate::workspace::load_order::{Action, Binning, Clicked, Entry, Side};
 use crate::workspace::upkeep::Line as AskLine;
 use gpui::{AppContext, Context, Pixels, Point, Window};
 use rimstack_core::base::sentence::Sentence;
@@ -188,10 +188,17 @@ impl Mods {
             Action::UpdateFromGit { mod_id } => {
                 crate::ui::navigate::go(crate::ui::navigate::Go::UpdateFromGit(*mod_id), cx)
             }
-            Action::PutInSub { mod_id, tag } => self.group(vec![*mod_id], tag, cx),
-            Action::NewSub { mod_id } => self.ask_name(vec![*mod_id], Naming::NewSub, window, cx),
+            Action::PutInSub { ids, tag } => self.group(ids.clone(), tag, cx),
+            Action::NewSub { ids } => {
+                let naming = if ids.len() > 1 {
+                    Naming::Group
+                } else {
+                    Naming::NewSub
+                };
+                self.ask_name(ids.clone(), naming, window, cx)
+            }
             Action::Trust { ids, yes } => self.trust(ids.clone(), *yes, cx),
-            Action::Bin { name, path, mod_id } => self.ask_bin(name, path, *mod_id, window, cx),
+            Action::Bin { mods } => self.ask_bin(mods.clone(), window, cx),
             Action::ToggleSub { active, row } => self.toggle_sub(Side::of(*active), *row, cx),
             Action::RemoveSub { active, row } => self.remove_sub(Side::of(*active), *row, cx),
         }
@@ -371,38 +378,60 @@ impl Mods {
 
     pub(super) fn ask_bin(
         &mut self,
-        name: &str,
-        folder: &str,
-        id: ModId,
+        mods: Vec<Binning>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let me = cx.entity().downgrade();
+        let workshop = Line::Text(put(&say!(
+            "Steam downloads a Workshop mod again while you stay subscribed to it."
+        )));
+        let (title, lines) = match mods.as_slice() {
+            [one] => (
+                put(&say!("Move to the bin: {}", one.name.clone())),
+                vec![Line::Path(one.path.clone()), workshop],
+            ),
+            many => {
+                let count = say_n!(many.len(), "{} mod", "{} mods");
+                let names = many.iter().map(|m| Line::Text(m.name.clone()));
+                (
+                    put(&say!("Move to the bin: {}", put(&count))),
+                    names.chain([workshop]).collect(),
+                )
+            }
+        };
+        let ids: Vec<ModId> = mods.iter().map(|m| m.mod_id).collect();
         prompt::ask(
             Question {
-                title: put(&say!("Move to the bin: {}", name.to_string())),
-                lines: vec![
-                    Line::Path(folder.to_string()),
-                    Line::Text(put(&say!(
-                        "Steam downloads a Workshop mod again while you stay subscribed to it."
-                    ))),
-                ],
+                title,
+                lines,
                 label: put(&say!("Move to the bin")),
                 danger: true,
                 run: Box::new(move |_, cx| {
-                    let _ = me.update(cx, |mods, cx| {
-                        let app = crate::ui::app(cx);
-                        let binned = app.bin_mod(id);
-                        mods.status.upkeep_problem = crate::words::why_not(&binned);
-                        if binned.is_ok() {
-                            app.rescan_soon();
-                        }
-                        cx.notify();
-                    });
+                    let _ = me.update(cx, |mods, cx| mods.bin(ids, cx));
                 }),
             },
             window,
             cx,
+        );
+    }
+
+    fn bin(&mut self, ids: Vec<ModId>, cx: &mut Context<Self>) {
+        let app = crate::ui::app(cx);
+        crate::jobs::run(
+            "move to the bin",
+            cx,
+            move || {
+                let binned = app.bin_mods(&ids).err();
+                app.rescan();
+                binned
+            },
+            |mods, problem, cx| {
+                mods.status.upkeep_problem = problem
+                    .map(|p| crate::words::said_of(&p))
+                    .unwrap_or_default();
+                cx.notify();
+            },
         );
     }
 
