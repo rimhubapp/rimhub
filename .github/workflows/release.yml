@@ -120,7 +120,8 @@ jobs:
           if-no-files-found: error
 
   macos:
-    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'macos' }}
+    # Off for now, as GitHub has too few macOS runners: built only when asked for alone.
+    if: ${{ inputs.only == 'macos' }}
     runs-on: macos-latest
     env:
       SIGNED: ${{ secrets.MAC_CERT != '' }}
@@ -195,6 +196,8 @@ jobs:
 
   release-flatpak:
     needs: [flatpak, release]
+    # Said in full: otherwise a system left out, or failed, would skip this too.
+    if: ${{ !cancelled() && needs.flatpak.result == 'success' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

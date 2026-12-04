@@ -84,7 +84,7 @@ line_for() {
         echo "- $system: built from $from"
     else
         from=$(grep -oE "^- $system: built from [0-9a-f]+" <<< "$before" | grep -oE '[0-9a-f]+$' || true)
-        local why="its build failed"
+        local why="its build failed or was left out"
         if [ -n "${ONLY:-}" ] && [ "$system" != "$ONLY" ]; then why="only $ONLY was built"; fi
         echo "- $system: ${from:+built from $from, }not rebuilt from $short ($why)"
     fi
