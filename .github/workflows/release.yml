@@ -2,6 +2,8 @@ name: release
 
 on:
   push:
+    # Each push to main moves the beta prerelease to it.
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -182,6 +184,8 @@ jobs:
           pattern: package-*
           path: packages
           merge-multiple: true
+      - name: The version tags, which a fork lacks, for the list of changes
+        run: git fetch https://github.com/TheForgotten69/RimStack 'refs/tags/v*:refs/tags/v*'
       - name: Move the beta to this commit, with its packages
         env:
           GH_TOKEN: ${{ github.token }}
