@@ -1663,5 +1663,16 @@
  "There is no Rentry.co page at that link": "Il n'y a aucune page Rentry.co à ce lien",
  "There is no load order to share": "Il n'y a aucun ordre de chargement à partager",
  "Waiting for Rentry.co…": "En attente de Rentry.co…",
- "Start a load order from the game alone or with its expansions; one Undo brings the old one back": "Commencer un ordre de chargement avec le jeu seul ou avec ses extensions ; une annulation ramène l'ancien"
+ "Start a load order from the game alone or with its expansions; one Undo brings the old one back": "Commencer un ordre de chargement avec le jeu seul ou avec ses extensions ; une annulation ramène l'ancien",
+ "Every inactive mod is left out by Filter. Clear some of its choices.": "Le filtre écarte tous les mods inactifs. Décochez quelques-uns de ses choix.",
+ "Filter {}": "Filtrer {}",
+ "From the Workshop": "Du Workshop",
+ "In the game's Mods folder": "Dans le dossier Mods du jeu",
+ "Not made for {}": "Non conçu pour {}",
+ "Not updated in {} year": "Non mis à jour depuis {} an",
+ "Not updated in {} years": "Non mis à jour depuis {} ans",
+ "Show only": "Afficher seulement",
+ "Show only some of the inactive mods": "Afficher seulement une partie des mods inactifs",
+ "last updated on the Workshop this many years ago or more": "dernière mise à jour sur le Workshop il y a autant d'années ou plus",
+ "not made for the installed game version": "non conçu pour la version installée du jeu"
 }

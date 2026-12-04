@@ -45,6 +45,8 @@ pub struct LoadOrder {
     version_ignored: Vec<bool>,
     checked_order: Vec<Option<ModId>>,
     outdated: [Vec<Option<String>>; 2],
+    /// For `flag::OUTDATED`: as `outdated`, with version warnings off too.
+    unfit: [Vec<bool>; 2],
     checked_inactive: Vec<Option<ModId>>,
     twins: [Vec<bool>; 2],
     slowest: Option<u32>,
@@ -119,6 +121,7 @@ impl LoadOrder {
             version_ignored: Vec::new(),
             checked_order: Vec::new(),
             outdated: [Vec::new(), Vec::new()],
+            unfit: [Vec::new(), Vec::new()],
             checked_inactive: Vec::new(),
             twins: [Vec::new(), Vec::new()],
             slowest: None,
@@ -293,10 +296,13 @@ impl LoadOrder {
                 let mods = self.active.mods();
                 (self.troubles, self.version_ignored) = rules::troubles(app, library, mods, &trust);
                 self.outdated[0] = rules::outdated(library, mods, &trust);
+                self.unfit[0] = rules::unfit(library, mods, &trust, &self.outdated[0]);
                 self.checked_order = active;
             }
             if changed[1] {
-                self.outdated[1] = rules::outdated(library, self.inactive.mods(), &trust);
+                let mods = self.inactive.mods();
+                self.outdated[1] = rules::outdated(library, mods, &trust);
+                self.unfit[1] = rules::unfit(library, mods, &trust, &self.outdated[1]);
                 self.checked_inactive = inactive;
             }
         }
@@ -432,6 +438,11 @@ impl LoadOrder {
         self.inactive.set_filter_on(Side::Inactive, text);
     }
 
+    /// Narrows the inactive list alone; the load order and the filter are as they were.
+    pub fn set_inactive_filter(&mut self, text: &str) {
+        self.inactive.set_narrowed_by(text);
+    }
+
     /// `None` shows the load order itself.
     pub fn set_active_by(&mut self, order: Option<(SortKey, bool)>) {
         self.active.show_by(order);
@@ -468,6 +479,7 @@ impl LoadOrder {
             Side::Active => &self.troubles,
             Side::Inactive => &[],
         };
+        let unfit = &self.unfit[side_index(side)];
         let mods = self.list(side).mods().iter().enumerate();
         mods.map(|(at, m)| {
             let own = troubles.get(at).map(Vec::as_slice).unwrap_or_default();
@@ -505,6 +517,7 @@ impl LoadOrder {
                     m.installed.is_some_and(|i| found.contains(&i)),
                     flag::IN_SEARCH,
                 ),
+                (unfit.get(at).copied().unwrap_or(false), flag::OUTDATED),
             ];
             marks
                 .iter()

@@ -6,6 +6,14 @@ pub(super) fn tagged(tags: &[String], wanted: &str) -> bool {
     tags.iter().any(|t| t.to_lowercase().starts_with(wanted))
 }
 
+const YEAR_SECS: u64 = 365 * 24 * 3600;
+
+fn years_ago(years: u64) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs())
+        .saturating_sub(years.saturating_mul(YEAR_SECS))
+}
+
 /// A term after a `!` leaves out what it would match; `!is:active` asks for the other list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Filter {
@@ -23,6 +31,8 @@ pub(super) struct Filter {
     defines: Vec<String>,
     patches_def: Vec<String>,
     flags: u16,
+    /// `older:N`: the latest `updated` that matches, in seconds since 1970; the oldest of several.
+    older: Option<u64>,
     only: Option<Side>,
     both: bool,
     left_out: Vec<Filter>,
@@ -75,6 +85,11 @@ impl Filter {
             Some(("is", "duplicate")) => self.flags |= flag::DUPLICATE,
             Some(("is", "new")) => self.flags |= flag::NEW,
             Some(("is", "changed")) => self.flags |= flag::CHANGED,
+            Some(("is", "outdated")) => self.flags |= flag::OUTDATED,
+            Some(("older", years)) if years.parse::<u64>().is_ok() => {
+                let cutoff = years_ago(years.parse().unwrap_or_default());
+                self.older = Some(self.older.map_or(cutoff, |had| had.min(cutoff)));
+            }
             Some(("in", "search")) => self.flags |= flag::IN_SEARCH,
             _ => self.words.push(term.to_string()),
         }
@@ -142,6 +157,9 @@ impl Filter {
                 .all(|v| m.latest_game.starts_with(v.as_str()))
             && (!self.local || m.local)
             && (!self.workshop || m.workshop)
+            && self
+                .older
+                .is_none_or(|cutoff| m.updated.is_some_and(|at| at <= cutoff))
             && (!self.git || m.git)
             && (!self.leftover || m.leftover)
             && (!self.code || m.code)
@@ -303,5 +321,113 @@ mod tests {
         );
         list.set_filter("!defines:gold");
         assert_eq!(list.rows(), &[Row::Mod { index: 1 }]);
+    }
+
+    const YEAR: u64 = 365 * 24 * 3600;
+
+    fn aged(years: &[Option<u64>]) -> GroupedList {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut mods = sample().mods().to_vec();
+        mods.truncate(years.len());
+        for (m, age) in mods.iter_mut().zip(years) {
+            m.updated = age.map(|years| now - years * YEAR - 60);
+        }
+        GroupedList::flat(mods)
+    }
+
+    #[test]
+    fn older_keeps_the_mods_updated_that_many_years_ago_or_more() {
+        let mut list = aged(&[Some(0), Some(1), Some(2), Some(3)]);
+        list.set_filter("older:2");
+        assert_eq!(names(&list), ["Royalty", "HugsLib"]);
+        list.set_filter("older:1 older:3");
+        assert_eq!(names(&list), ["HugsLib"]);
+        list.set_filter("!older:2");
+        assert_eq!(names(&list), ["Harmony", "Core"]);
+    }
+
+    #[test]
+    fn a_mod_without_an_update_time_is_never_older() {
+        let mut list = aged(&[None, Some(5)]);
+        list.set_filter("older:1");
+        assert_eq!(names(&list), ["Core"]);
+        list.set_filter("!older:1");
+        assert_eq!(names(&list), ["Harmony"]);
+    }
+
+    #[test]
+    fn older_without_a_number_is_a_word() {
+        let mut list = aged(&[Some(5), Some(5)]);
+        list.set_filter("older:soon");
+        assert!(list.rows().is_empty());
+        list.set_filter("older:");
+        assert!(list.rows().is_empty());
+        list.set_filter("older:-1");
+        assert!(list.rows().is_empty());
+    }
+
+    #[test]
+    fn outdated_reads_its_flag_and_left_out_keeps_the_others() {
+        let mut list = GroupedList::flat(sample().mods().to_vec());
+        list.set_flags(vec![
+            0,
+            flag::OUTDATED,
+            0,
+            flag::OUTDATED | flag::ERROR,
+            0,
+            0,
+        ]);
+        list.set_filter("is:outdated");
+        assert_eq!(names(&list), ["Core", "HugsLib"]);
+        list.set_filter("!is:outdated");
+        assert_eq!(
+            names(&list),
+            ["Harmony", "Royalty", "Dubs Bad Hygiene", "Rimefeller"]
+        );
+    }
+
+    #[test]
+    fn a_narrowing_hides_mods_even_when_dimmed_and_combines_with_the_filter() {
+        let mut list = GroupedList::flat(sample().mods().to_vec());
+        list.set_left_out(LeftOut::Dimmed);
+        list.set_narrowed_by("!author:ludeon");
+        assert_eq!(shown(&list), 4);
+        assert_eq!((list.counted(), list.narrowed()), (6, 4));
+        list.set_filter("dub");
+        assert_eq!(names(&list), ["Dubs Bad Hygiene", "Rimefeller"]);
+        list.set_filter("ludeon");
+        assert_eq!((list.left_out(), shown(&list)), (Some(LeftOut::Dimmed), 4));
+        list.set_filter("hugs");
+        assert_eq!(names(&list), ["HugsLib"]);
+        list.set_narrowed_by("");
+        list.set_filter("ludeon");
+        assert_eq!(names(&list), ["Core", "Royalty"]);
+    }
+
+    #[test]
+    fn a_narrowing_that_reads_flags_follows_them() {
+        let mut list = GroupedList::flat(sample().mods().to_vec());
+        list.set_narrowed_by("is:outdated");
+        assert!(list.rows().is_empty());
+        list.set_flags(vec![0, flag::OUTDATED, 0, 0, flag::OUTDATED, 0]);
+        assert_eq!(names(&list), ["Core", "Dubs Bad Hygiene"]);
+        list.remove(1);
+        assert!(list.rows().is_empty());
+        list.set_flags(vec![0, 0, 0, flag::OUTDATED, 0]);
+        assert_eq!(names(&list), ["Dubs Bad Hygiene"]);
+    }
+
+    #[test]
+    fn a_narrowing_leaves_the_leftovers_hidden() {
+        let mut mods = sample().mods().to_vec();
+        mods[2].leftover = true;
+        let mut list = GroupedList::flat(mods);
+        list.set_narrowed_by("!author:hugs");
+        assert_eq!(shown(&list), 4);
+        list.set_filter("is:leftover");
+        assert_eq!(names(&list), ["Royalty"]);
     }
 }

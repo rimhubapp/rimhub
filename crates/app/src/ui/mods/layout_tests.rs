@@ -298,3 +298,9 @@ fn the_load_order_shown_by_group_fits() {
         &[],
     );
 }
+
+#[test]
+fn the_inactive_header_fits_with_filters_on_and_nothing_left() {
+    let narrowed: Act = |mods, cx| mods.set_inactive_filter("is:outdated !older:2 is:workshop", cx);
+    fits("filters on", 40, Options::default(), nothing, narrowed, &[]);
+}

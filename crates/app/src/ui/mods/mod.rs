@@ -18,6 +18,7 @@ mod left_off;
 mod list;
 mod list_state;
 mod menus;
+mod narrow;
 mod notes;
 mod panes;
 mod problems;
@@ -458,6 +459,7 @@ impl Mods {
             move |mods, mut order, cx| {
                 let text = mods.filter_text(cx);
                 order.set_filter(&text);
+                order.set_inactive_filter(&mods.view.inactive_filter);
                 mods.edit_list(cx, |list, _| {
                     list.rescanning = false;
                     if anew {

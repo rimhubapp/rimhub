@@ -255,6 +255,8 @@ pub struct GroupedList {
     collapsed: HashSet<Category>,
     collapsed_subs: HashSet<(Category, String)>,
     filter: Filter,
+    /// Narrows the list before `filter` is asked: what it leaves out is hidden, never dimmed.
+    narrowed_by: Filter,
     /// Which list this is, as the filter last said; `None` lets `is:active` and `is:inactive` pass.
     side: Option<Side>,
     left_out: LeftOut,
@@ -310,6 +312,7 @@ pub mod flag {
     pub const NEW: u16 = 128;
     pub const CHANGED: u16 = 256;
     pub const IN_SEARCH: u16 = 512;
+    pub const OUTDATED: u16 = 1024;
 }
 
 impl GroupedList {
@@ -322,6 +325,7 @@ impl GroupedList {
             collapsed: HashSet::new(),
             collapsed_subs: HashSet::new(),
             filter: Filter::default(),
+            narrowed_by: Filter::default(),
             side: None,
             left_out: LeftOut::default(),
             unmatched: false,
@@ -364,7 +368,7 @@ impl GroupedList {
     /// Changing the order forgets it.
     pub fn set_flags(&mut self, flags: Vec<u16>) {
         self.flags = flags;
-        if self.filter.reads_flags() {
+        if self.filter.reads_flags() || self.narrowed_by.reads_flags() {
             self.rebuild();
         }
     }
@@ -456,20 +460,22 @@ impl GroupedList {
 
     pub fn set_facts(&mut self, facts: Arc<HashMap<ModId, Arc<Facts>>>) {
         self.facts = facts;
-        if self.filter.needs_facts() {
+        if self.filter.needs_facts() || self.narrowed_by.needs_facts() {
             self.rebuild();
         }
     }
 
     pub fn needs_facts(&self) -> bool {
-        self.filter.needs_facts() && !self.filter.shuts(self.side)
+        self.narrowed_by.needs_facts() || self.filter.needs_facts() && !self.filter.shuts(self.side)
     }
 
     pub fn unread(&self) -> usize {
-        if !self.filter.needs_facts() || self.filter.shuts(self.side) {
+        if !self.needs_facts() {
             return 0;
         }
-        let installed = self.mods.iter().filter_map(|m| m.installed);
+        let each = self.mods.iter().enumerate();
+        let installed = each.filter(|(at, _)| self.listed(*at));
+        let installed = installed.filter_map(|(_, m)| m.installed);
         installed.filter(|id| !self.facts.contains_key(id)).count()
     }
 
@@ -500,6 +506,12 @@ impl GroupedList {
     pub fn set_filter_on(&mut self, side: Side, text: &str) {
         self.filter = Filter::parse(text);
         self.side = Some(side);
+        self.rebuild();
+    }
+
+    /// What it leaves out is hidden whatever `set_filter` and `LeftOut` say.
+    pub fn set_narrowed_by(&mut self, text: &str) {
+        self.narrowed_by = Filter::parse(text);
         self.rebuild();
     }
 
@@ -555,12 +567,29 @@ impl GroupedList {
         Some(m)
     }
 
+    fn narrowed_in(&self, index: usize) -> bool {
+        let m = &self.mods[index];
+        let flags = self.flags.get(index).copied().unwrap_or(0);
+        let facts = m.installed.and_then(|id| self.facts.get(&id));
+        self.narrowed_by.is_empty()
+            || self
+                .narrowed_by
+                .admits(m, &self.haystacks[index], flags, facts.map(|f| &**f))
+    }
+
     fn listed(&self, index: usize) -> bool {
-        !self.mods[index].leftover || self.filter.leftover
+        (!self.mods[index].leftover || self.filter.leftover) && self.narrowed_in(index)
     }
 
     pub fn counted(&self) -> usize {
         self.mods.iter().filter(|m| !m.leftover).count()
+    }
+
+    /// Of `counted`, those `set_narrowed_by` leaves in.
+    pub fn narrowed(&self) -> usize {
+        let each = self.mods.iter().enumerate();
+        each.filter(|(at, m)| !m.leftover && self.narrowed_in(*at))
+            .count()
     }
 
     fn matches(&self, index: usize) -> bool {

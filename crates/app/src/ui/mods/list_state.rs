@@ -47,6 +47,11 @@ impl ListState {
         self.order.list(side).counted()
     }
 
+    /// Of `count`, the mods the inactive list's own filter leaves in.
+    pub fn narrowed(&self, side: Side) -> usize {
+        self.order.list(side).narrowed()
+    }
+
     pub fn matching(&self, side: Side) -> usize {
         self.order.list(side).matching()
     }

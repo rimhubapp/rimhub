@@ -22,6 +22,8 @@ pub struct ModsView {
     pub headings: bool,
     /// As `columns::from_kept` reads it; "" by category.
     pub inactive_order: String,
+    /// The terms that narrow the inactive list alone, as the filter reads them; "" for none.
+    pub inactive_filter: String,
     /// The inactive mods folded into a bar at the left edge.
     pub inactive_hidden: bool,
     /// The panes' widths in pixels as last dragged; 0 until then.
@@ -44,6 +46,7 @@ impl Default for ModsView {
             inactive_column_sizes: String::new(),
             headings: true,
             inactive_order: String::new(),
+            inactive_filter: String::new(),
             inactive_hidden: false,
             inactive: 0.,
             details: 0.,
@@ -69,6 +72,7 @@ impl ModsView {
             inactive_column_sizes: text("inactiveColumnShares", first.inactive_column_sizes),
             headings: prefs.number(Self::GROUP, "headings") != Some(0.),
             inactive_order: text("inactiveOrder", first.inactive_order),
+            inactive_filter: text("inactiveFilter", first.inactive_filter),
             inactive_hidden: prefs.flag(Self::GROUP, "inactiveHidden").unwrap_or(false),
             inactive: number("inactive"),
             details: number("details"),
@@ -103,6 +107,7 @@ impl ModsView {
             ("inactiveColumnShares", self.inactive_column_sizes.clone()),
             ("headings", if self.headings { "1" } else { "0" }.into()),
             ("inactiveOrder", self.inactive_order.clone()),
+            ("inactiveFilter", self.inactive_filter.clone()),
             ("inactiveHidden", flag(self.inactive_hidden).into()),
             ("inactive", self.inactive.round().to_string()),
             ("details", self.details.round().to_string()),
@@ -248,6 +253,7 @@ mod tests {
             inactive_column_sizes: "size=0.2".into(),
             headings: false,
             inactive_order: "name down".into(),
+            inactive_filter: "is:outdated !older:2".into(),
             ..read
         };
         app.keep_mods_view(&view).unwrap();
@@ -256,6 +262,7 @@ mod tests {
         assert_eq!(again.columns_of(Side::Inactive), ("size", "size=0.2"));
         assert!(!again.headings);
         assert_eq!(again.inactive_order, "name down");
+        assert_eq!(again.inactive_filter, "is:outdated !older:2");
         assert_eq!(again.inactive, 480., "a width is kept in whole pixels");
         let left = ModsView {
             last_mod: "ludeon.rimworld".into(),
