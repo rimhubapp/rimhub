@@ -1666,5 +1666,16 @@
  "There is no Rentry.co page at that link": "По этой ссылке нет страницы Rentry.co",
  "There is no load order to share": "Нет порядка загрузки, которым можно поделиться",
  "Waiting for Rentry.co…": "Ожидание Rentry.co…",
- "Start a load order from the game alone or with its expansions; one Undo brings the old one back": "Начать порядок загрузки с одной игры или с её дополнениями; одна отмена вернёт прежний"
+ "Start a load order from the game alone or with its expansions; one Undo brings the old one back": "Начать порядок загрузки с одной игры или с её дополнениями; одна отмена вернёт прежний",
+ "Every inactive mod is left out by Filter. Clear some of its choices.": "Фильтр исключает все неактивные моды. Отключите часть его пунктов.",
+ "Filter {}": "Фильтр {}",
+ "From the Workshop": "Из Мастерской",
+ "In the game's Mods folder": "В папке Mods игры",
+ "Not made for {}": "Создано не для {}",
+ "Not updated in {} year": "Без обновлений {} год",
+ "Not updated in {} years": "Без обновлений {} года|Без обновлений {} лет",
+ "Show only": "Показать только",
+ "Show only some of the inactive mods": "Показать только часть неактивных модов",
+ "last updated on the Workshop this many years ago or more": "последнее обновление в Мастерской столько лет назад или раньше",
+ "not made for the installed game version": "создано не для установленной версии игры"
 }

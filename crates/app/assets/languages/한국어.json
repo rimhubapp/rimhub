@@ -1666,5 +1666,16 @@
  "There is no Rentry.co page at that link": "이 링크에는 Rentry.co 페이지가 없습니다",
  "There is no load order to share": "공유할 로드 순서가 없습니다",
  "Waiting for Rentry.co…": "Rentry.co를 기다리는 중…",
- "Start a load order from the game alone or with its expansions; one Undo brings the old one back": "게임만으로 또는 확장팩과 함께 새 로드 순서를 시작합니다. 실행 취소 한 번으로 이전 순서로 돌아갑니다"
+ "Start a load order from the game alone or with its expansions; one Undo brings the old one back": "게임만으로 또는 확장팩과 함께 새 로드 순서를 시작합니다. 실행 취소 한 번으로 이전 순서로 돌아갑니다",
+ "Every inactive mod is left out by Filter. Clear some of its choices.": "필터가 비활성 모드를 모두 제외했습니다. 일부 선택을 해제하세요.",
+ "Filter {}": "필터 {}",
+ "From the Workshop": "창작마당에서 가져옴",
+ "In the game's Mods folder": "게임의 Mods 폴더에 있음",
+ "Not made for {}": "{}용이 아님",
+ "Not updated in {} year": "{}년 동안 업데이트 없음",
+ "Not updated in {} years": "{}년 동안 업데이트 없음",
+ "Show only": "다음만 표시",
+ "Show only some of the inactive mods": "비활성 모드 중 일부만 표시",
+ "last updated on the Workshop this many years ago or more": "창작마당에서 마지막으로 업데이트된 지 이만큼의 해 이상 지남",
+ "not made for the installed game version": "설치된 게임 버전용이 아님"
 }

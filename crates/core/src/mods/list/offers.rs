@@ -56,6 +56,9 @@ const TERMS: &[(&str, About)] = &[
     ("is:inactive", |_| {
         say!("the inactive list only; the load order is dimmed or hidden")
     }),
+    ("is:outdated", |_| {
+        say!("not made for the installed game version")
+    }),
     ("is:workshop", |_| say!("from the Workshop")),
     ("is:local", |_| say!("in the game's Mods folder")),
     ("is:git", |_| say!("a git checkout")),
@@ -67,6 +70,9 @@ const TERMS: &[(&str, About)] = &[
     ("is:duplicate", |_| say!("installed more than once")),
     ("in:search", |_| {
         say!("has matches in the last search of Find")
+    }),
+    ("older:", |_| {
+        say!("last updated on the Workshop this many years ago or more")
     }),
     ("has:code", |_| say!("ships compiled code")),
     ("has:defs", |_| say!("has XML defs")),

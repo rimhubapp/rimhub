@@ -5,6 +5,44 @@ use rimstack_core::mods::list::SortKey;
 use std::time::{Duration, Instant};
 
 #[test]
+fn the_inactive_filter_is_kept_and_narrows_the_mods_read_again() {
+    let (_tmp, mut cx, mods) = opened_with(|_| {});
+    let inactive = cx.update(|cx| mods.read(cx).list.read(cx).count(Side::Inactive));
+    assert!(inactive > 0, "the made-up install has inactive mods");
+    let narrowed = |cx: &gpui::App| mods.read(cx).list.read(cx).narrowed(Side::Inactive);
+    cx.update(|cx| {
+        mods.update(cx, |mods, cx| {
+            mods.set_inactive_filter("older:1", cx);
+            assert_eq!(crate::ui::app(cx).mods_view().inactive_filter, "older:1");
+            assert_eq!(mods.list.read(cx).narrowed(Side::Inactive), 0);
+            assert_eq!(
+                mods.list.read(cx).narrowed(Side::Active),
+                mods.list.read(cx).count(Side::Active)
+            );
+            mods.load(true, cx);
+            mods.edit_list(cx, |list, _| {
+                list.order = crate::workspace::load_order::LoadOrder::demo(0, 0)
+            });
+        })
+    });
+    let started = Instant::now();
+    while cx.update(|cx| mods.read(cx).list.read(cx).count(Side::Active) == 0) {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the mods were not read again"
+        );
+        crate::ui::made_up::step(&cx);
+    }
+    cx.update(|cx| {
+        assert_eq!(mods.read(cx).list.read(cx).count(Side::Inactive), inactive);
+        assert_eq!(narrowed(cx), 0, "a reread keeps it");
+        mods.update(cx, |mods, cx| mods.set_inactive_filter("", cx));
+        assert_eq!(narrowed(cx), inactive);
+        assert_eq!(crate::ui::app(cx).mods_view().inactive_filter, "");
+    });
+}
+
+#[test]
 fn the_view_chosen_is_kept_and_read_again_with_the_mods() {
     let (_tmp, mut cx, mods) = opened_with(|_| {});
     cx.update(|cx| {

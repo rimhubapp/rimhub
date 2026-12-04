@@ -1,6 +1,6 @@
 use super::Mods;
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{Btn, Chip, btn_width, chip_width, label, measure};
+use crate::ui::widgets::{Btn, Chip, btn_width, chip_width, empty_state, label, measure};
 use crate::words::{count, put};
 use crate::workspace::load_order::Side;
 use gpui::{Context, FontWeight, ParentElement, Styled, Window, div, prelude::FluentBuilder, px};
@@ -16,7 +16,23 @@ impl Mods {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let title = put(&say!("Inactive"));
-        let counted = count(self.list.read(cx).count(Side::Inactive));
+        let (total, left) = {
+            let list = self.list.read(cx);
+            let (total, shown) = (list.count(Side::Inactive), list.narrowed(Side::Inactive));
+            (
+                total,
+                (!self.view.inactive_filter.is_empty()).then_some(shown),
+            )
+        };
+        let counted = match left {
+            Some(left) => put(&say!("{} of {}", count(left), count(total))),
+            None => count(total),
+        };
+        let narrowing = super::narrow::count_on(&self.view.inactive_filter);
+        let filter = match narrowing {
+            0 => put(&say!("Filter")),
+            n => put(&say!("Filter {}", n)),
+        };
         let order = put(&self.orders.inactive_said);
         let hide = match drawer {
             true => put(&say!("Pin")),
@@ -30,6 +46,8 @@ impl Mods {
                 chip_width(window, theme, said, false) + theme::GAP
             });
         let acts = btn_width(window, theme, &order, true, true)
+            + theme::GAP
+            + btn_width(window, theme, &filter, true, true)
             + theme::GAP
             + btn_width(window, theme, &hide, false, false);
         let room = width - theme::GAP_CARD - theme::GAP_LARGE;
@@ -50,6 +68,21 @@ impl Mods {
                     });
                 super::columns::placed(button, self.layout.menu_buttons.order.clone())
             })
+            .child(
+                Btn::new("inactive-filter", filter)
+                    .icon("funnel")
+                    .primary_if(narrowing > 0)
+                    .tip(put(&say!("Show only some of the inactive mods")))
+                    .spoken(put(&say!("Show only some of the inactive mods")))
+                    .opens({
+                        let me = cx.entity().downgrade();
+                        move |below, window, cx| {
+                            let _ = me.update(cx, |mods, cx| {
+                                mods.inactive_filter_menu(below, window, cx)
+                            });
+                        }
+                    }),
+            )
             .child(match drawer {
                 true => Btn::new("pin-inactive", hide)
                     .tip(put(&say!("Beside the load order, always open")))
@@ -157,10 +190,30 @@ impl Mods {
             .children(headings)
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(crate::ui::cached(self.list(Side::Inactive).clone())),
+                    .child(crate::ui::cached(self.list(Side::Inactive).clone()))
+                    .when(left == Some(0) && total > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(empty_state(
+                                    theme,
+                                    (width - theme::GAP_LARGE * 2.).max(px(0.)),
+                                    "search",
+                                    put(&say!("No mods match")),
+                                    put(&say!(
+                                        "Every inactive mod is left out by Filter. Clear some of its choices."
+                                    )),
+                                )),
+                        )
+                    }),
             )
     }
 }

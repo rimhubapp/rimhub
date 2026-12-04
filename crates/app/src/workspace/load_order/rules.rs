@@ -163,6 +163,25 @@ pub fn outdated(library: &Library, mods: &[Mod], trust: &Trust) -> Vec<Option<St
     describe::outdated(library, mods, trust.versions(&trust.trusted))
 }
 
+/// Whether each of `mods` is made for another game version, as `is:outdated` asks, which
+/// holds with version warnings off too; `known` is what `outdated` found, empty then.
+pub fn unfit(
+    library: &Library,
+    mods: &[Mod],
+    trust: &Trust,
+    known: &[Option<String>],
+) -> Vec<bool> {
+    if !trust.off {
+        return known.iter().map(Option::is_some).collect();
+    }
+    let found = describe::outdated(
+        library,
+        mods,
+        describe::Versions::CheckedBut(&trust.trusted),
+    );
+    found.iter().map(Option::is_some).collect()
+}
+
 pub fn troubles(
     app: &App,
     library: &Library,
