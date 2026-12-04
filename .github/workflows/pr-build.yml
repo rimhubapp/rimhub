@@ -1,0 +1,105 @@
+name: pr-build
+
+on:
+  pull_request:
+  # Builds on main fill the cache that pull requests read.
+  push:
+    branches: [main]
+
+concurrency:
+  group: pr-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_STRIP: "true"
+  RIMSTACK_PROFILE: release
+  # The commit pushed, not the merge GitHub makes of it: the comment names what was built.
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    outputs:
+      url: ${{ steps.upload.outputs.artifact-url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: ./.github/actions/linux-setup
+      - name: Package
+        run: packaging/linux/package.sh
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: RimStack-linux-${{ env.COMMIT }}
+          path: target/packages/*.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    runs-on: windows-latest
+    outputs:
+      url: ${{ steps.upload.outputs.artifact-url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Package
+        shell: pwsh
+        run: packaging\windows\package.ps1
+      # The folder, not the zip made of it: GitHub zips what is uploaded.
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: RimStack-windows-${{ env.COMMIT }}
+          path: target/packaging/RimStack
+          if-no-files-found: error
+          retention-days: 14
+
+  comment:
+    needs: [linux, windows]
+    # A pull request from another fork gets a token that cannot comment.
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Post the builds, over the comment of the last push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LINUX: ${{ needs.linux.outputs.url }}
+          WINDOWS: ${{ needs.windows.outputs.url }}
+        run: |
+          row() { # system url how
+              if [ -n "$2" ]; then
+                  echo "| $1 | [Download]($2) | $3 |"
+              else
+                  echo "| $1 | Build failed, see the [log]($RUN) | |"
+              fi
+          }
+          {
+              echo "### Test builds"
+              echo
+              echo "Commit $COMMIT, built $(date -u '+%Y-%m-%d %H:%M') UTC ([log]($RUN))"
+              echo
+              echo "| System | Build | To run it |"
+              echo "| --- | --- | --- |"
+              row Windows "$WINDOWS" 'Unzip, then open `rimstack.exe`'
+              row Linux "$LINUX" 'Unzip, `chmod +x` the AppImage, then open it'
+              echo
+              echo "Downloading needs a GitHub login. Builds are kept for 14 days."
+          } > comment.md
+          gh pr comment "$PR" --edit-last --create-if-none --body-file comment.md
