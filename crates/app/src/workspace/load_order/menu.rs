@@ -5,6 +5,7 @@ use crate::workspace::upkeep::Line;
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::mods::list::Row;
+use rimstack_core::rimworld::paths::Source;
 use rimstack_core::{say, say_n};
 use serde::Serialize;
 
@@ -17,64 +18,31 @@ use serde::Serialize;
 )]
 pub enum Action {
     MoveSelected,
-    MoveAcross {
-        active: bool,
-        index: usize,
-    },
-    OpenFolder {
-        path: String,
-    },
-    OpenUrl {
-        url: String,
-    },
-    CopyText {
-        value: String,
-    },
-    ApplyFix {
-        mod_id: Option<ModId>,
-        fix: FixSaid,
-    },
-    Subscribe {
-        workshop_id: String,
-    },
-    CopyToLocal {
-        ids: Vec<ModId>,
-        ask: Ask,
-    },
-    Redownload {
-        mod_id: ModId,
-        ask: Ask,
-    },
-    Unsubscribe {
-        mod_id: ModId,
-    },
-    UpdateFromGit {
-        mod_id: ModId,
-    },
-    PutInSub {
-        mod_id: ModId,
-        tag: String,
-    },
-    NewSub {
-        mod_id: ModId,
-    },
-    Trust {
-        ids: Vec<ModId>,
-        yes: bool,
-    },
-    Bin {
-        name: String,
-        path: String,
-        mod_id: ModId,
-    },
-    ToggleSub {
-        active: bool,
-        row: usize,
-    },
-    RemoveSub {
-        active: bool,
-        row: usize,
-    },
+    MoveAcross { active: bool, index: usize },
+    OpenFolder { path: String },
+    OpenUrl { url: String },
+    CopyText { value: String },
+    ApplyFix { mod_id: Option<ModId>, fix: FixSaid },
+    Subscribe { workshop_id: String },
+    CopyToLocal { ids: Vec<ModId>, ask: Ask },
+    Redownload { mod_id: ModId, ask: Ask },
+    Unsubscribe { mod_id: ModId },
+    UpdateFromGit { mod_id: ModId },
+    PutInSub { ids: Vec<ModId>, tag: String },
+    NewSub { ids: Vec<ModId> },
+    Trust { ids: Vec<ModId>, yes: bool },
+    Bin { mods: Vec<Binning> },
+    ToggleSub { active: bool, row: usize },
+    RemoveSub { active: bool, row: usize },
+}
+
+/// A mod to move to the bin, with what the question names.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Binning {
+    pub mod_id: ModId,
+    pub name: String,
+    pub path: String,
 }
 
 #[derive(Serialize)]
@@ -275,8 +243,25 @@ impl LoadOrder {
         if !subject.repository.is_empty() {
             groups.push(Self::git(at, &subject));
         }
-        groups.push(Self::filing(at, &subject));
-        groups.push(Self::last(at, &subject, many, &warned));
+        let tagged = if many {
+            self.tagged(at.selected, &subject.sub)
+        } else {
+            Vec::new()
+        };
+        groups.push(Self::filing(at, &subject, many, &tagged));
+        let bin = if many {
+            self.binnable(app, at.selected)
+        } else {
+            match (subject.can_bin, at.id) {
+                (true, Some(mod_id)) => vec![Binning {
+                    mod_id,
+                    name: subject.name.clone(),
+                    path: subject.path.clone(),
+                }],
+                _ => Vec::new(),
+            }
+        };
+        groups.push(Self::last(at, &subject, many, &warned, bin));
         separated(groups)
     }
 
@@ -431,14 +416,48 @@ impl LoadOrder {
         ]
     }
 
-    fn filing(at: &Clicked, subject: &Subject) -> Vec<Entry> {
+    /// The chosen mods listed under the tag `tag`.
+    fn tagged(&self, chosen: &[ModId], tag: &str) -> Vec<ModId> {
+        let listed = |id: &&ModId| {
+            [Side::Active, Side::Inactive].into_iter().any(|side| {
+                let mods = self.list(side).mods();
+                mods.iter()
+                    .any(|m| m.installed == Some(**id) && m.sub == tag)
+            })
+        };
+        chosen.iter().filter(listed).copied().collect()
+    }
+
+    /// The chosen mods that can be moved to the bin: not the game's own, not in the active list.
+    fn binnable(&self, app: &App, chosen: &[ModId]) -> Vec<Binning> {
+        let loaded = self.reading(app);
+        let Ok((library, _)) = &*loaded else {
+            return Vec::new();
+        };
+        chosen
+            .iter()
+            .filter(|id| self.active.position_of(**id).is_none())
+            .filter_map(|id| Some((*id, library.get(*id)?)))
+            .filter(|(_, m)| m.source != Source::Official)
+            .map(|(mod_id, m)| Binning {
+                mod_id,
+                name: m.display_name().to_string(),
+                path: m.path.to_string_lossy().into_owned(),
+            })
+            .collect()
+    }
+
+    /// For several mods, `tagged` are those under the clicked mod's own tag.
+    fn filing(at: &Clicked, subject: &Subject, many: bool, tagged: &[ModId]) -> Vec<Entry> {
         let (Some(id), Some(choices)) = (at.id, &subject.group_choices) else {
             return Vec::new();
         };
+        let ids = if many { at.selected.to_vec() } else { vec![id] };
+        let own = Some(&subject.sub).filter(|sub| many && !sub.is_empty());
         let mut group = vec![Entry::title(say!("Group under a tag"))];
-        for tag in choices {
+        for tag in own.into_iter().chain(choices) {
             let action = Action::PutInSub {
-                mod_id: id,
+                ids: ids.clone(),
                 tag: tag.clone(),
             };
             group.push(Entry::item(say!("Group under {}", tag), "", action));
@@ -446,11 +465,11 @@ impl LoadOrder {
         group.push(Entry::item(
             say!("A new tag…"),
             "plus",
-            Action::NewSub { mod_id: id },
+            Action::NewSub { ids: ids.clone() },
         ));
         if !subject.sub.is_empty() {
             let action = Action::PutInSub {
-                mod_id: id,
+                ids: if many { tagged.to_vec() } else { ids },
                 tag: String::new(),
             };
             group.push(Entry::item(
@@ -462,7 +481,13 @@ impl LoadOrder {
         group
     }
 
-    fn last(at: &Clicked, subject: &Subject, many: bool, warned: &[ModId]) -> Vec<Entry> {
+    fn last(
+        at: &Clicked,
+        subject: &Subject,
+        many: bool,
+        warned: &[ModId],
+        bin: Vec<Binning>,
+    ) -> Vec<Entry> {
         let mut group = Vec::new();
         let trust = |ids: Vec<ModId>, yes| Action::Trust { ids, yes };
         let one = at.id.into_iter().collect::<Vec<_>>();
@@ -493,13 +518,17 @@ impl LoadOrder {
             let text = say!("Ignore the game version mismatch");
             group.push(Entry::item(text, "check", trust(one, true)));
         }
-        if let (true, Some(id)) = (subject.can_bin, at.id) {
-            let action = Action::Bin {
-                name: subject.name.clone(),
-                path: subject.path.clone(),
-                mod_id: id,
+        if !bin.is_empty() {
+            let text = if many {
+                say_n!(
+                    bin.len(),
+                    "Move {} mod to the bin…",
+                    "Move {} mods to the bin…"
+                )
+            } else {
+                say!("Move to the bin…")
             };
-            group.push(Entry::item(say!("Move to the bin…"), "trash-2", action).danger());
+            group.push(Entry::item(text, "trash-2", Action::Bin { mods: bin }).danger());
         }
         group
     }
@@ -656,6 +685,98 @@ mod tests {
             "Activate 2 mods"
         );
         assert!(matches!(entries[0].action, Some(Action::MoveSelected)));
+    }
+
+    fn find<'a>(entries: &'a [Entry], text: &str) -> &'a Entry {
+        let named = |e: &&Entry| e.text.as_ref().is_some_and(|t| t.to_string() == text);
+        entries.iter().find(named).unwrap()
+    }
+
+    #[test]
+    fn several_chosen_mods_are_moved_to_the_bin_together() {
+        let (tmp, app) = installed();
+        mod_at(tmp.path(), "game/Mods/hats", "Ann.Hats");
+        app.rescan();
+        let mut order = LoadOrder::read(&app, true, None);
+        let entries = menu(&mut order, &app, "ann.roads", &["ann.roads", "ann.hats"]);
+        let bin = find(&entries, "Move 2 mods to the bin…");
+        assert!(bin.danger);
+        let Some(Action::Bin { mods }) = &bin.action else {
+            panic!("not a bin action");
+        };
+        let (_, _, roads) = id_of(&order, "ann.roads");
+        let (_, _, hats) = id_of(&order, "ann.hats");
+        let ids: Vec<ModId> = mods.iter().map(|m| m.mod_id).collect();
+        assert_eq!(ids, [roads, hats]);
+        assert_eq!(mods[1].name, "Ann.Hats");
+    }
+
+    #[test]
+    fn the_game_s_own_mods_are_left_out_of_the_bin_action() {
+        let (_tmp, app) = installed();
+        let mut order = LoadOrder::read(&app, true, None);
+        let entries = menu(
+            &mut order,
+            &app,
+            "ludeon.rimworld",
+            &["ludeon.rimworld", "ann.roads"],
+        );
+        let Some(Action::Bin { mods }) = &find(&entries, "Move 1 mod to the bin…").action else {
+            panic!("not a bin action");
+        };
+        let (_, _, roads) = id_of(&order, "ann.roads");
+        assert_eq!(mods.iter().map(|m| m.mod_id).collect::<Vec<_>>(), [roads]);
+    }
+
+    #[test]
+    fn several_chosen_mods_are_grouped_under_a_tag_together() {
+        let (tmp, app) = installed();
+        mod_at(tmp.path(), "game/Mods/hats", "Ann.Hats");
+        app.rescan();
+        let mut order = LoadOrder::read(&app, true, None);
+        let (_, _, roads) = id_of(&order, "ann.roads");
+        let (_, _, hats) = id_of(&order, "ann.hats");
+        app.set_group(&[roads], "Stone");
+        order.sync(&app);
+        let entries = menu(&mut order, &app, "ann.roads", &["ann.roads", "ann.hats"]);
+        let texts = shown(&entries);
+        let at = texts
+            .iter()
+            .position(|t| t == "# Group under a tag")
+            .unwrap();
+        assert_eq!(texts[at + 1], "Group under Stone");
+        let Some(Action::PutInSub { ids, tag }) = &entries[at + 1].action else {
+            panic!("not a group action");
+        };
+        assert_eq!(
+            (ids.as_slice(), tag.as_str()),
+            (&[roads, hats][..], "Stone")
+        );
+        let Some(Action::NewSub { ids }) = &find(&entries, "A new tag…").action else {
+            panic!("not a new tag action");
+        };
+        assert_eq!(ids, &[roads, hats]);
+    }
+
+    #[test]
+    fn the_tag_is_removed_only_from_the_chosen_mods_in_that_group() {
+        let (tmp, app) = installed();
+        mod_at(tmp.path(), "game/Mods/hats", "Ann.Hats");
+        mod_at(tmp.path(), "game/Mods/boots", "Ann.Boots");
+        app.rescan();
+        let mut order = LoadOrder::read(&app, true, None);
+        let (_, _, roads) = id_of(&order, "ann.roads");
+        let (_, _, hats) = id_of(&order, "ann.hats");
+        app.set_group(&[roads], "Stone");
+        app.set_group(&[hats], "Felt");
+        order.sync(&app);
+        let chosen = ["ann.roads", "ann.hats", "ann.boots"];
+        let entries = menu(&mut order, &app, "ann.roads", &chosen);
+        let Some(Action::PutInSub { ids, tag }) = &find(&entries, "Remove the tag Stone").action
+        else {
+            panic!("not a group action");
+        };
+        assert_eq!((ids.as_slice(), tag.as_str()), (&[roads][..], ""));
     }
 
     #[test]
