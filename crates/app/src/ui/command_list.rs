@@ -174,6 +174,19 @@ impl Shell {
             none.clone(),
             Rc::new(|_, _, cx| cx.open_url(ISSUES)),
         );
+        push(
+            true,
+            say!("Review mods one at a time"),
+            &order,
+            none.clone(),
+            Rc::new(|shell, window, cx| {
+                shell.go(crate::ui::section::Section::Mods, cx);
+                shell
+                    .sections
+                    .mods
+                    .update(cx, |mods, cx| mods.start_review(window, cx));
+            }),
+        );
         for (name, address) in super::support::links() {
             push(
                 true,

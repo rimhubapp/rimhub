@@ -25,6 +25,25 @@ impl Render for Mods {
             let focus = self.active_list.read(cx).focus_handle();
             window.focus(&focus, cx);
         }
+        let root = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|mods, _: &Undo, _, cx| mods.undo(cx)))
+            .on_action(cx.listener(|mods, _: &Redo, _, cx| mods.redo(cx)))
+            .on_action(cx.listener(|mods, _: &Save, _, cx| {
+                if mods.list.read(cx).standing.dirty {
+                    mods.save(None, cx);
+                }
+            }));
+        if self.review.is_some() {
+            return root
+                .on_key_down(cx.listener(|mods, event, _, cx| mods.review_key(event, cx)))
+                .child(self.review_screen(&theme, cx))
+                .into_any_element();
+        }
         let handle = || {
             div()
                 .flex()
@@ -47,81 +66,69 @@ impl Render for Mods {
             true => self.hint(&theme, window, cx),
             false => None,
         };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|mods, _: &FocusFilter, window, cx| {
-                let field = match mods.layout.drawer_open && mods.view.inactive_hidden {
-                    true => &mods.mirror,
-                    false => &mods.filter,
-                };
-                window.focus(&field.focus_handle(cx), cx);
-            }))
-            .on_key_down(cx.listener(|mods, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key != "escape" || mods.comparing.is_some() {
-                    return;
-                }
-                if mods.layout.drawer_open {
-                    mods.set_drawer(false, cx);
-                } else if mods.chosen_reads.picking.is_some() {
-                    mods.start_picking(None, cx);
-                } else if !mods.list.read(cx).selection.is_empty() {
-                    mods.select(None, true, cx);
-                } else {
-                    return;
-                }
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|mods, _: &Undo, _, cx| mods.undo(cx)))
-            .on_action(cx.listener(|mods, _: &Redo, _, cx| mods.redo(cx)))
-            .on_action(cx.listener(|mods, _: &Save, _, cx| {
-                if mods.list.read(cx).standing.dirty {
-                    mods.save(None, cx);
-                }
-            }))
-            .when_some(self.comparing.clone(), |d, view| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(div().flex_1().min_w_0().h_full().child(view))
-                        .child(handle())
-                        .child(
-                            div()
-                                .w(details_width)
-                                .flex_none()
-                                .h_full()
-                                .child(crate::ui::cached(self.details_view.clone())),
-                        ),
+        root.on_action(cx.listener(|mods, _: &FocusFilter, window, cx| {
+            let field = match mods.layout.drawer_open && mods.view.inactive_hidden {
+                true => &mods.mirror,
+                false => &mods.filter,
+            };
+            window.focus(&field.focus_handle(cx), cx);
+        }))
+        .on_key_down(cx.listener(|mods, event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.key != "escape" || mods.comparing.is_some() {
+                return;
+            }
+            if mods.layout.drawer_open {
+                mods.set_drawer(false, cx);
+            } else if mods.chosen_reads.picking.is_some() {
+                mods.start_picking(None, cx);
+            } else if !mods.list.read(cx).selection.is_empty() {
+                mods.select(None, true, cx);
+            } else {
+                return;
+            }
+            cx.stop_propagation();
+        }))
+        .when_some(self.comparing.clone(), |d, view| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(div().flex_1().min_w_0().h_full().child(view))
+                    .child(handle())
+                    .child(
+                        div()
+                            .w(details_width)
+                            .flex_none()
+                            .h_full()
+                            .child(crate::ui::cached(self.details_view.clone())),
+                    ),
+            )
+        })
+        .when_some(unread, |d, unread| d.child(unread))
+        .when(self.comparing.is_none() && !is_unread, |d| {
+            d.children(panes)
+        })
+        .when(unsubscribing > 0, |d| {
+            d.child(
+                label(
+                    &theme,
+                    theme.small(),
+                    theme.colours.ink2,
+                    put(&say_n!(
+                        unsubscribing,
+                        "Unsubscribing from {} mod…",
+                        "Unsubscribing from {} mods…"
+                    )),
                 )
-            })
-            .when_some(unread, |d, unread| d.child(unread))
-            .when(self.comparing.is_none() && !is_unread, |d| {
-                d.children(panes)
-            })
-            .when(unsubscribing > 0, |d| {
-                d.child(
-                    label(
-                        &theme,
-                        theme.small(),
-                        theme.colours.ink2,
-                        put(&say_n!(
-                            unsubscribing,
-                            "Unsubscribing from {} mod…",
-                            "Unsubscribing from {} mods…"
-                        )),
-                    )
-                    .px(theme::GAP)
-                    .py(theme::GAP_TINY),
-                )
-            })
-            .child(bulk)
-            .children(hint)
+                .px(theme::GAP)
+                .py(theme::GAP_TINY),
+            )
+        })
+        .child(bulk)
+        .children(hint)
+        .into_any_element()
     }
 }
 

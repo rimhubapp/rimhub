@@ -22,6 +22,7 @@ mod narrow;
 mod notes;
 mod panes;
 mod problems;
+mod review;
 mod rows;
 mod selection;
 mod sideways;
@@ -129,6 +130,7 @@ pub struct Mods {
     why_unread: Option<(bool, Option<rimstack_core::base::sentence::Sentence>)>,
     hunting: bool,
     comparing: Option<Entity<compare::CompareView>>,
+    review: Option<review::Review>,
     compared: Option<Rc<crate::workspace::textures::Comparison>>,
     view: Rc<crate::workspace::ModsView>,
     mirror: Entity<TextField>,
@@ -235,6 +237,7 @@ impl Mods {
             focus_wanted: false,
             keys: Default::default(),
             comparing: None,
+            review: None,
             compared: None,
             view,
             mirror,
@@ -464,11 +467,14 @@ impl Mods {
                 let text = mods.filter_text(cx);
                 order.set_filter(&text);
                 order.set_inactive_filter(&mods.view.inactive_filter);
+                let same = anew.then(|| mods.list.read(cx).order.same_mods_in(&order));
+                if let (Some(review), Some(same)) = (&mut mods.review, &same) {
+                    review.remap(same);
+                }
                 mods.edit_list(cx, |list, _| {
                     list.rescanning = false;
-                    if anew {
-                        let same = list.order.same_mods_in(&order);
-                        let kept = list.order.carried(&same, &list.selection);
+                    if let Some(same) = &same {
+                        let kept = list.order.carried(same, &list.selection);
                         list.selection = kept.ids;
                         list.selected_active = kept.active;
                     }
@@ -476,6 +482,7 @@ impl Mods {
                     list.order = order;
                 });
                 if anew {
+                    mods.refresh_review(cx);
                     super::thumbs::renew(&mods.thumbs, cx);
                 }
                 mods.judge_unread(cx);
