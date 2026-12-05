@@ -75,9 +75,21 @@ pub fn tipped(control: Stateful<gpui::Div>, text: SharedString) -> Stateful<gpui
     if text.is_empty() {
         return control;
     }
+    tipped_with(control, text, |_, _, _| {})
+}
+
+pub(super) fn tipped_with(
+    control: Stateful<gpui::Div>,
+    text: SharedString,
+    hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    if text.is_empty() {
+        return control.on_hover(hover);
+    }
     let pointed = text.clone();
     control
-        .on_hover(move |over, _, cx| {
+        .on_hover(move |over, window, cx| {
+            hover(over, window, cx);
             if *over {
                 point_at(pointed.clone(), cx);
             } else if hint(cx) == pointed {
