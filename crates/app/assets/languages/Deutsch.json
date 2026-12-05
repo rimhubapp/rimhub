@@ -1677,5 +1677,8 @@
  "Show only": "Nur anzeigen",
  "Show only some of the inactive mods": "Nur einen Teil der inaktiven Mods anzeigen",
  "last updated on the Workshop this many years ago or more": "zuletzt vor so vielen Jahren oder mehr im Workshop aktualisiert",
- "not made for the installed game version": "nicht für die installierte Spielversion erstellt"
+ "not made for the installed game version": "nicht für die installierte Spielversion erstellt",
+ "← Skip": "← Überspringen",
+ "Add to active list →": "Zur aktiven Liste hinzufügen →",
+ "No inactive mods to review in the current view": "Keine inaktiven Mods in der aktuellen Ansicht"
 }

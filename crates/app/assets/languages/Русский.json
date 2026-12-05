@@ -1677,5 +1677,8 @@
  "Show only": "Показать только",
  "Show only some of the inactive mods": "Показать только часть неактивных модов",
  "last updated on the Workshop this many years ago or more": "последнее обновление в Мастерской столько лет назад или раньше",
- "not made for the installed game version": "создано не для установленной версии игры"
+ "not made for the installed game version": "создано не для установленной версии игры",
+ "← Skip": "← Пропустить",
+ "Add to active list →": "Добавить в список активных →",
+ "No inactive mods to review in the current view": "В текущем представлении нет неактивных модов"
 }

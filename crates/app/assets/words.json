@@ -66,6 +66,7 @@
  "Active {}": "",
  "Add": "",
  "Add or remove one from the selection": "",
+ "Add to active list →": "",
  "Add with what it requires": "",
  "Added": "",
  "Added by you": "",
@@ -649,6 +650,7 @@
  "No credential store is available to keep the key in": "",
  "No error matches": "",
  "No errors": "",
+ "No inactive mods to review in the current view": "",
  "No key is kept.": "",
  "No line matches": "",
  "No log": "",
@@ -1723,6 +1725,7 @@
  "{}×{} is not a multiple of four, as its compression needs": "",
  "‹ Load order": "",
  "← Deactivate": "",
+ "← Skip": "",
  "← → next texture": "",
  "✓ Kept": ""
 }

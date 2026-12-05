@@ -79,6 +79,8 @@ pub struct Options {
     pub comparing: bool,
     pub drawer: bool,
     pub sorting: bool,
+    /// Mod Swipe opened on the inactive mods, as `--review` asks.
+    pub review: bool,
     pub hints: Option<u8>,
     /// Typed into the Mods filter, which has the keys, as `--typing=` asks.
     pub typing: Option<String>,
@@ -120,6 +122,7 @@ impl Options {
                 "--comparing" => options.comparing = true,
                 "--drawer" => options.drawer = true,
                 "--sorting" => options.sorting = true,
+                "--review" => options.review = true,
                 "--hints" => options.hints = value.parse().ok(),
                 "--typing" => options.typing = Some(value.to_string()),
                 "--filter" => options.filter = Some(value.to_string()),
