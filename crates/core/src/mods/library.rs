@@ -404,6 +404,33 @@ impl Library {
         self.ids().filter(|(_, m)| !m.leftover)
     }
 
+    /// Title matches across distinct package IDs. Local and Workshop copies of one ID
+    /// still use the existing copy detection.
+    pub fn name_duplicate_groups(&self) -> impl Iterator<Item = Vec<ModId>> {
+        let mut names: HashMap<String, Vec<(ModId, String)>> = HashMap::new();
+        for (id, installed) in self
+            .loadable()
+            .filter(|(_, m)| m.source != Source::Official)
+        {
+            let Ok(about) = &installed.about else {
+                continue;
+            };
+            let Some(name) = about.name.as_deref().and_then(duplicate_title) else {
+                continue;
+            };
+            let package = id::split_steam(&about.package_id).0;
+            if !package.is_empty() {
+                names.entry(name).or_default().push((id, package));
+            }
+        }
+        names.into_values().filter_map(|mods| {
+            let first = &mods.first()?.1;
+            mods.iter()
+                .any(|(_, package)| package != first)
+                .then(|| mods.into_iter().map(|(id, _)| id).collect())
+        })
+    }
+
     pub fn workshop_mods(&self) -> HashMap<&str, ModId> {
         self.loadable()
             .filter(|(_, m)| m.source == Source::Workshop)
@@ -570,6 +597,19 @@ pub fn load(paths: &Paths) -> Result<Library, Error> {
     let mut library = build(mods, &active, version);
     library.game_assemblies = game.as_ref().map(|g| g.ships().clone()).unwrap_or_default();
     Ok(library)
+}
+
+fn duplicate_title(title: &str) -> Option<String> {
+    let name = title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let base = [" (continued)", " [continued]", " (fork)", " [fork]"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(&name);
+    (!base.is_empty()).then(|| base.to_owned())
 }
 
 mod copies;

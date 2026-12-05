@@ -81,6 +81,10 @@ impl Mods {
         let mut entries = vec![Entry::Title(put(&say!("Show only")).into())];
         entries.extend(outdated(""));
         entries.extend(years(""));
+        entries.push(item(
+            put(&say!("Possible duplicates by name")),
+            "is:name-duplicate".into(),
+        ));
         entries.push(item(put(&say!("From the Workshop")), WORKSHOP.into()));
         entries.push(item(put(&say!("In the game's Mods folder")), LOCAL.into()));
         entries.push(Entry::Title(put(&say!("Hide")).into()));

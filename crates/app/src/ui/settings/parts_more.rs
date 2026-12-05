@@ -399,9 +399,18 @@ impl Settings {
 
         rows.push(Row::Group(4, put(&say!("About"))));
         let (newer, problem) = match &self.release {
-            Some(ReleaseSaid::Newer { version, page }) => {
-                (Some((version.clone(), page.clone())), None)
-            }
+            Some(ReleaseSaid::Newer {
+                version,
+                page,
+                notes,
+            }) => (
+                Some(rimstack_core::sources::release::Release {
+                    version: version.clone(),
+                    page: page.clone(),
+                    notes: notes.clone(),
+                }),
+                None,
+            ),
             Some(ReleaseSaid::Failed { problem }) => (None, Some(put(problem))),
             Some(ReleaseSaid::Latest {}) => {
                 (None, Some(put(&say!("No newer version is published"))))
@@ -425,11 +434,13 @@ impl Settings {
                     .enabled(!busy)
                     .on_click(cx.listener(|s, _, _, cx| s.check_release(cx))),
                 )
-                .when_held_some(newer, |(version, page)| {
-                    Btn::new("get-newer", put(&say!("Get {}", version)))
+                .when_held_some(newer, |release| {
+                    Btn::new("get-newer", put(&say!("Get {}", release.version)))
                         .primary()
                         .icon("external-link")
-                        .on_click(move |_, _, cx| cx.open_url(&page))
+                        .on_click(move |_, window, cx| {
+                            crate::ui::app_update::offer(release.clone(), window, cx)
+                        })
                         .into_any_element()
                 })
                 .held(div().flex_1().min_w_0().child(label(
@@ -441,22 +452,86 @@ impl Settings {
         ));
         let self_check = report.self_check;
         rows.push(Row::Line(
-            Line::new(4, "self-check", put(&say!("Look for a new version at each start")))
-                .tip(put(&say!("On: at each start RimStack asks GitHub whether a newer version is published. It installs nothing by itself.")))
-                .changed(!self_check, |s, _, cx| s.keep("selfCheck", "on", cx))
-                .held(Toggle::new("self-check-toggle", self_check, put(&say!("Look for a new version at each start"))).on_flip(act(cx, |s, on: bool, _, cx| s.keep("selfCheck", if on { "on" } else { "off" }, cx))))
-                .filled(),
+            Line::new(
+                4,
+                "self-check",
+                put(&say!("Check for RimStack updates automatically")),
+            )
+            .tip(put(&say!(
+                "Checks the fork at startup and at the selected interval while RimStack is open."
+            )))
+            .changed(!self_check, |s, _, cx| s.keep("selfCheck", "on", cx))
+            .held(
+                Toggle::new(
+                    "self-check-toggle",
+                    self_check,
+                    put(&say!("Check for RimStack updates automatically")),
+                )
+                .on_flip(act(cx, |s, on: bool, _, cx| {
+                    s.keep("selfCheck", if on { "on" } else { "off" }, cx)
+                })),
+            )
+            .filled(),
         ));
-        let nightly = report.nightly_updates;
+        let hours = rimstack_core::kept::settings::RELEASE_CHECK_HOURS;
+        let every = hours
+            .iter()
+            .position(|hour| hour.parse() == Ok(report.release_check_hours))
+            .unwrap_or(2);
+        rows.push(Row::Line(
+            Line::new(
+                4,
+                "release-check-hours",
+                put(&say!("Check for RimStack updates every")),
+            )
+            .held(
+                Choice::new(
+                    "release-interval",
+                    said(&[say!("Hour"), say!("6 hours"), say!("Day"), say!("Week")]),
+                    every,
+                )
+                .within(Self::choice_room(theme, window))
+                .title(put(&say!("Check for RimStack updates every")))
+                .on_pick(act(cx, move |s, at: usize, _, cx| {
+                    s.keep("releaseCheckHours", hours[at], cx)
+                })),
+            )
+            .filled(),
+        ));
+        let beta = report.beta_updates;
         rows.push(Row::Line(
             Line::new(4, "versions", put(&say!("Versions to look for")))
-                .tip(put(&say!("Stable: a numbered release. Nightly: the newest build of the main branch, which is made often and may break. Nightly compares against the commit this program was built from.")))
-                .changed(nightly, |s, _, cx| s.keep("updates", "stable", cx))
-                .held(Choice::new("versions-choice", said(&[say!("Stable"), say!("Nightly")]), usize::from(nightly)).within(Self::choice_room(theme, window)).title(put(&say!("Versions to look for"))).on_pick(act(cx, |s, at: usize, _, cx| {
-                    s.keep("updates", ["stable", "nightly"][at], cx);
+                .tip(put(&say!("Stable follows numbered releases. Beta follows builds from the fork's main branch.")))
+                .changed(beta != crate::workspace::beta_build(), |s, _, cx| s.keep("updates", "", cx))
+                .held(Choice::new("versions-choice", said(&[say!("Stable"), say!("Beta")]), usize::from(beta)).within(Self::choice_room(theme, window)).title(put(&say!("Versions to look for"))).on_pick(act(cx, |s, at: usize, _, cx| {
+                    s.release = None;
+                    s.keep("updates", ["stable", "beta"][at], cx);
                     s.check_release(cx);
                 })))
                 .filled(),
+        ));
+        let confirm = !report.skip_unsubscribe_confirmation;
+        rows.push(Row::Line(
+            Line::new(
+                4,
+                "confirm-unsubscribe",
+                put(&say!("Confirm Workshop unsubscriptions")),
+            )
+            .held(
+                Toggle::new(
+                    "confirm-unsubscribe-toggle",
+                    confirm,
+                    put(&say!("Confirm Workshop unsubscriptions")),
+                )
+                .on_flip(act(cx, |s, on: bool, _, cx| {
+                    s.keep(
+                        "skipUnsubscribeConfirmation",
+                        if on { "off" } else { "on" },
+                        cx,
+                    )
+                })),
+            )
+            .filled(),
         ));
         rows.push(Row::Line(
             Line::new(4, "issues", put(&say!("Source and issues")))

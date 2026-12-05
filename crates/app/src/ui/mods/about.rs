@@ -700,6 +700,23 @@ impl DetailsView {
         shown.extend(self.clashes(theme, details, cx));
         shown.extend(self.replaced(theme, details));
         shown.extend(self.copies(theme, details));
+        if !details.possible_duplicates.is_empty() {
+            shown.push(
+                Card::new(
+                    "about-name-duplicates",
+                    put(&say!("Possible duplicates by name")),
+                )
+                .body(
+                    details
+                        .possible_duplicates
+                        .iter()
+                        .map(|duplicate| Self::words(theme, theme.colours.ink2, put(duplicate)))
+                        .collect(),
+                )
+                .render(theme, None)
+                .into_any_element(),
+            );
+        }
         shown.push(self.facts(theme, details, inner, window, cx));
         shown.push(self.notes(theme, details, window, cx));
         shown.extend(self.latest(theme, details, window, cx));

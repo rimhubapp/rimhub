@@ -226,6 +226,9 @@ impl Workshop {
                 .into_any_element(),
         );
         let needs = !shown.requires.is_empty();
+        let watch_id = id.clone();
+        let watching = crate::ui::mod_watch::contains(&id, cx);
+        let updated = shown.updated;
         let (added, with, page, notes) = (id.clone(), id.clone(), id.clone(), id.clone());
         parts.push(
             div()
@@ -256,6 +259,20 @@ impl Workshop {
                     Btn::new("details-page", put(&say!("Workshop page")))
                         .icon("external-link")
                         .on_click(move |_, _, cx| cx.open_url(&crate::ui::workshop_page(&page))),
+                )
+                .child(
+                    Btn::new(
+                        "details-watch",
+                        put(&if watching {
+                            say!("Stop watching updates")
+                        } else {
+                            say!("Watch for updates")
+                        }),
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        crate::ui::mod_watch::toggle(&watch_id, updated, cx);
+                        cx.notify();
+                    })),
                 )
                 .child(
                     Btn::new("details-notes", put(&say!("Change notes")))

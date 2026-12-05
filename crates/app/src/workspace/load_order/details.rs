@@ -128,6 +128,7 @@ pub struct Details {
     pub replaced_by_id: Option<String>,
     pub replaced_by_versions: Option<String>,
     pub copies: Option<Sentence>,
+    pub possible_duplicates: Vec<Sentence>,
     pub bin_local_copy: Option<LocalCopy>,
     pub updated: Option<u64>,
     pub megabytes: Option<f64>,
@@ -290,6 +291,32 @@ impl LoadOrder {
                 said.made_for = details::made_for(&about.supported_versions, &library.game_version);
             }
             Err(reason) => said.unreadable = Some(reason.sentence().clone()),
+        }
+        if let Some(group) = library
+            .name_duplicate_groups()
+            .find(|group| group.contains(&id))
+        {
+            let package = rimstack_core::rimworld::id::split_steam(&said.package_id).0;
+            for other in group {
+                let Some(about) = library.get(other).and_then(|m| m.about.as_ref().ok()) else {
+                    continue;
+                };
+                if rimstack_core::rimworld::id::split_steam(&about.package_id).0 == package {
+                    continue;
+                }
+                let name = about.name.as_deref().unwrap_or_default();
+                let versions = about.supported_versions.join(", ");
+                let author = about.authors.join(", ");
+                let info = [author, about.package_id.clone(), versions]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let duplicate = say!("{} ({})", name, info);
+                if !said.possible_duplicates.contains(&duplicate) {
+                    said.possible_duplicates.push(duplicate);
+                }
+            }
         }
         if let Some(copies) = library.copies(id) {
             let local = m.source == Source::Local;

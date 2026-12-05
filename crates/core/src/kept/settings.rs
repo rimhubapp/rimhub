@@ -60,8 +60,18 @@ impl Settings {
         self.get("launch") == Some("direct")
     }
 
-    pub fn nightly_updates(&self) -> bool {
-        self.get("updates") == Some("nightly")
+    pub fn beta_updates(&self, beta_build: bool) -> bool {
+        match self.get("updates") {
+            Some("beta" | "nightly") => true,
+            Some("stable") => false,
+            _ => beta_build,
+        }
+    }
+
+    pub fn release_check_hours(&self) -> u64 {
+        self.get("releaseCheckHours")
+            .and_then(|hours| hours.parse().ok())
+            .unwrap_or(24)
     }
 
     pub fn update_every_minutes(&self) -> u64 {
@@ -115,9 +125,10 @@ const SWITCH: Holds = Holds::Choice(&["on", "off"]);
 
 /// Minutes between two checks for updates made by themselves.
 pub const UPDATE_EVERY: [&str; 6] = ["1", "5", "10", "15", "30", "60"];
+pub const RELEASE_CHECK_HOURS: [&str; 4] = ["1", "6", "24", "168"];
 const UPDATE_EVERY_AT_FIRST: u64 = 10;
 
-const KNOWN: [(&str, Holds); 19] = [
+const KNOWN: [(&str, Holds); 23] = [
     ("game", Holds::Text),
     ("config", Holds::Text),
     ("workshop", Holds::Text),
@@ -133,7 +144,11 @@ const KNOWN: [(&str, Holds); 19] = [
     ("databasesOff", Holds::List),
     ("replacementsIgnored", Holds::List),
     ("textureSkip", Holds::List),
-    ("updates", Holds::Choice(&["stable", "nightly"])),
+    ("watchedMods", Holds::Text),
+    ("releaseCheckHours", Holds::Choice(&RELEASE_CHECK_HOURS)),
+    ("seenReleaseBuild", Holds::Text),
+    ("pendingRelease", Holds::Text),
+    ("updates", Holds::Choice(&["stable", "beta", "nightly"])),
     ("updateEvery", Holds::Choice(&UPDATE_EVERY)),
     ("window", Holds::Text),
     ("windowMaximized", Holds::Choice(&["yes"])),
@@ -150,10 +165,11 @@ pub enum Switch {
     ShowMature,
     SteamKeyKept,
     AutoUpdates,
+    SkipUnsubscribeConfirmation,
 }
 
 impl Switch {
-    pub const ALL: [Switch; 9] = [
+    pub const ALL: [Switch; 10] = [
         Switch::CommunityRules,
         Switch::VersionWarnings,
         Switch::FileHints,
@@ -163,6 +179,7 @@ impl Switch {
         Switch::ShowMature,
         Switch::SteamKeyKept,
         Switch::AutoUpdates,
+        Switch::SkipUnsubscribeConfirmation,
     ];
 
     pub fn name(self) -> &'static str {
@@ -176,6 +193,7 @@ impl Switch {
             Switch::ShowMature => "showMature",
             Switch::SteamKeyKept => "steamKeyKept",
             Switch::AutoUpdates => "autoUpdates",
+            Switch::SkipUnsubscribeConfirmation => "skipUnsubscribeConfirmation",
         }
     }
 
@@ -189,7 +207,8 @@ impl Switch {
             Switch::GitForWorkshop
             | Switch::ShowMature
             | Switch::SteamKeyKept
-            | Switch::AutoUpdates => false,
+            | Switch::AutoUpdates
+            | Switch::SkipUnsubscribeConfirmation => false,
         }
     }
 }
@@ -197,6 +216,19 @@ impl Switch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_update_channel_defaults_to_the_build_and_honours_saved_choices() {
+        let mut settings = Settings::default();
+        assert!(settings.beta_updates(true));
+        assert!(!settings.beta_updates(false));
+        settings.set("updates", "stable").unwrap();
+        assert!(!settings.beta_updates(true));
+        settings.set("updates", "nightly").unwrap();
+        assert!(settings.beta_updates(false));
+        settings.set("updates", "beta").unwrap();
+        assert!(settings.beta_updates(false));
+    }
 
     #[test]
     fn a_value_of_several_is_read_one_by_one() {

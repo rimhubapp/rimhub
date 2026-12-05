@@ -346,6 +346,38 @@ fn the_inactive_filter_narrows_the_inactive_list_alone_and_holds_through_edits()
 }
 
 #[test]
+fn the_possible_duplicate_filter_shows_forks_and_the_details_name_the_other_mod() {
+    let (tmp, app) = installed();
+    roads_made_for_an_older_game(&tmp);
+    let mods_dir = tmp.path().join("game/Mods");
+    for (folder, xml) in [
+        (
+            "roads-next",
+            "<ModMetaData><packageId>Other.Roads</packageId><name>Ann.Roads (Continued)</name><author>Other</author></ModMetaData>",
+        ),
+        (
+            "roads-patch",
+            "<ModMetaData><packageId>Other.Patch</packageId><name>Ann.Roads Patch</name></ModMetaData>",
+        ),
+    ] {
+        let about = mods_dir.join(folder).join("About");
+        std::fs::create_dir_all(&about).unwrap();
+        std::fs::write(about.join("About.xml"), xml).unwrap();
+    }
+    let mut order = LoadOrder::read(&app, true, None);
+    order.set_inactive_filter("is:name-duplicate");
+    assert_eq!(listed(&order, &app, Side::Inactive), 2);
+    let original = roads(&order, Side::Inactive);
+    let details = order.details(&app, original);
+    assert_eq!(details.possible_duplicates.len(), 1);
+    assert!(
+        details.possible_duplicates[0]
+            .to_string()
+            .contains("Other.Roads")
+    );
+}
+
+#[test]
 fn saving_writes_the_load_order_and_marks_it_saved() {
     let (tmp, app) = installed();
     let mut order = LoadOrder::read(&app, true, None);

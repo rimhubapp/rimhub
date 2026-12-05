@@ -83,6 +83,7 @@ impl Filter {
             Some(("is", "notinsave")) => self.flags |= flag::NOT_IN_SAVE,
             Some(("is", "recent")) => self.flags |= flag::RECENT,
             Some(("is", "duplicate")) => self.flags |= flag::DUPLICATE,
+            Some(("is", "name-duplicate")) => self.flags |= flag::NAME_DUPLICATE,
             Some(("is", "new")) => self.flags |= flag::NEW,
             Some(("is", "changed")) => self.flags |= flag::CHANGED,
             Some(("is", "outdated")) => self.flags |= flag::OUTDATED,

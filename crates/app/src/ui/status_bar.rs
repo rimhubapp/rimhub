@@ -71,12 +71,16 @@ impl Shell {
                     d.child(self.tray_popup(&theme, &tasks, cx))
                 })
         });
-        let release = self.release.clone().map(|(version, page)| {
-            Btn::new("get-release", put(&say!("Get {}", version)))
+        let release = self.release.clone().map(|release| {
+            Btn::new("get-release", put(&say!("Get {}", release.version)))
                 .icon("external-link")
                 .height(height)
-                .tip(put(&say!("A newer version is published; opens its page")))
-                .on_click(move |_, _, cx| cx.open_url(&page))
+                .tip(put(&say!(
+                    "A newer version is published; view its release notes"
+                )))
+                .on_click(move |_, window, cx| {
+                    super::app_update::offer(release.clone(), window, cx)
+                })
         });
         div()
             .flex()

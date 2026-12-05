@@ -21,6 +21,10 @@ fn commit_of_build() {
 
 fn main() {
     commit_of_build();
+    println!("cargo::rerun-if-env-changed=RIMSTACK_RELEASE_CHANNEL");
+    if let Ok(channel) = std::env::var("RIMSTACK_RELEASE_CHANNEL") {
+        println!("cargo::rustc-env=RIMSTACK_RELEASE_CHANNEL={channel}");
+    }
     embed_resource::compile("assets/rimstack.rc", embed_resource::NONE)
         .manifest_required()
         .expect("the icon is compiled into the Windows program");

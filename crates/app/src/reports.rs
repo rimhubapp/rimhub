@@ -69,7 +69,9 @@ pub struct SettingsReport {
     pub git: Option<String>,
     pub self_check: bool,
     pub show_mature: bool,
-    pub nightly_updates: bool,
+    pub beta_updates: bool,
+    pub release_check_hours: u64,
+    pub skip_unsubscribe_confirmation: bool,
     pub logs_kept: usize,
     pub logs_kept_now: usize,
     pub replacements_ignored: Vec<String>,
@@ -132,6 +134,7 @@ pub enum ReleaseSaid {
     Newer {
         version: String,
         page: String,
+        notes: String,
     },
     Latest {},
     Failed {

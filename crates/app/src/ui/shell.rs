@@ -24,7 +24,7 @@ pub struct Shell {
     /// The turning arrows beside the work under way, a view of its own so that only it is drawn
     /// again while it turns.
     pub(crate) spinner: Entity<super::status_bar::Spinner>,
-    pub(crate) release: Option<(String, String)>,
+    pub(crate) release: Option<rimstack_core::sources::release::Release>,
     pub(crate) game: Entity<super::game::Game>,
     /// The search for the broken mod, as `bisect.json` keeps it between starts.
     pub(crate) hunt: crate::workspace::search::Hunt,
@@ -131,7 +131,8 @@ impl Shell {
                 super::app(cx).settle_writes();
                 true
             });
-            check_release(cx);
+            check_release(window.window_handle(), !unset, cx);
+            watch_mods(cx);
         }
         super::scenes::stage(&mut shell, options, window, cx);
         shell
@@ -401,45 +402,143 @@ fn keep_logs(cx: &mut Context<Shell>) {
     });
 }
 
-fn check_release(cx: &mut Context<Shell>) {
+fn watch_mods(cx: &mut Context<Shell>) {
+    cx.spawn(async move |shell, cx| {
+        let mut last = 0;
+        let mut delay = 4;
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(delay))
+                .await;
+            delay = 60;
+            if shell
+                .update(cx, |_, cx| {
+                    let every = super::app(cx).settings().update_every_minutes() * 60;
+                    let now = crate::workspace::now_secs();
+                    if now.saturating_sub(last) >= every {
+                        last = now;
+                        super::mod_watch::check(cx);
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+fn check_release(window: gpui::AnyWindowHandle, existing_install: bool, cx: &mut Context<Shell>) {
     use super::notices;
     use crate::words::put;
-    use rimstack_core::say;
-    const SETTLED: std::time::Duration = std::time::Duration::from_secs(4);
-    let app = super::app(cx);
-    let self_check = app
-        .settings()
-        .switch(rimstack_core::kept::settings::Switch::SelfCheck);
-    if !self_check {
-        return;
-    }
+    use rimstack_core::{kept::settings::Switch, say, sources::release::Release};
+    use std::time::{Duration, Instant};
+
     cx.spawn(async move |shell, cx| {
-        cx.background_executor().timer(SETTLED).await;
-        let _ = shell.update(cx, |_, cx| {
-            let nightly = app.settings().nightly_updates();
-            crate::jobs::run(
-                "release check",
-                cx,
-                move || crate::workspace::newest_release(nightly),
-                |shell, found, cx| {
-                    if let crate::reports::ReleaseSaid::Newer { version, page } = found {
-                        shell.release = Some((version.clone(), page.clone()));
-                        cx.notify();
-                        let running = crate::workspace::build_label();
-                        notices::offer(
-                            put(&say!(
-                                "RimStack {} is published; this is {}",
-                                version,
-                                running
-                            )),
-                            put(&say!("Open its page")),
-                            move |_, cx| cx.open_url(&page),
-                            cx,
-                        );
+        let mut delay = 4;
+        let mut last = None::<(bool, Instant)>;
+        let mut startup = true;
+        // The result lives on Shell; a completed job releases this flag on the UI thread.
+        let checking = std::rc::Rc::new(std::cell::Cell::new(false));
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_secs(delay))
+                .await;
+            delay = 60;
+            if shell
+                .update(cx, |shell, cx| {
+                    if shell.first_run.is_some() {
+                        return;
                     }
-                },
-            );
-        });
+                    if startup {
+                        super::app_update::whats_new(window, existing_install, cx);
+                        startup = false;
+                    }
+                    let app = super::app(cx);
+                    let settings = app.settings();
+                    let beta = settings.beta_updates(crate::workspace::beta_build());
+                    if !settings.switch(Switch::SelfCheck) {
+                        last = None;
+                        if shell.release.take().is_some() {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if last.is_some_and(|(channel, _)| channel != beta)
+                        && shell.release.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                    let every =
+                        Duration::from_secs(settings.release_check_hours().saturating_mul(3600));
+                    if checking.get()
+                        || last.is_some_and(|(channel, checked)| {
+                            channel == beta && checked.elapsed() < every
+                        })
+                    {
+                        return;
+                    }
+                    last = Some((beta, Instant::now()));
+                    checking.set(true);
+                    let checking = checking.clone();
+                    crate::jobs::run(
+                        "release check",
+                        cx,
+                        move || crate::workspace::newest_release(beta),
+                        move |shell, found, cx| {
+                            checking.set(false);
+                            let app = super::app(cx);
+                            let settings = app.settings();
+                            if !settings.switch(Switch::SelfCheck)
+                                || settings.beta_updates(crate::workspace::beta_build()) != beta
+                            {
+                                return;
+                            }
+                            drop(settings);
+                            match found {
+                                crate::reports::ReleaseSaid::Newer {
+                                    version,
+                                    page,
+                                    notes,
+                                } => {
+                                    let release = Release {
+                                        version,
+                                        page,
+                                        notes,
+                                    };
+                                    if shell.release.as_ref() != Some(&release) {
+                                        shell.release = Some(release.clone());
+                                        notices::offer(
+                                            put(&say!("RimStack {} is available", release.version)),
+                                            put(&say!("Release notes")),
+                                            move |window, cx| {
+                                                super::app_update::offer(
+                                                    release.clone(),
+                                                    window,
+                                                    cx,
+                                                )
+                                            },
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    }
+                                }
+                                crate::reports::ReleaseSaid::Latest {} => {
+                                    if shell.release.take().is_some() {
+                                        cx.notify();
+                                    }
+                                }
+                                crate::reports::ReleaseSaid::Failed { .. } => {}
+                            }
+                        },
+                    );
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
     })
     .detach();
 }
