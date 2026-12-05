@@ -282,6 +282,10 @@ impl Mods {
             });
             return;
         }
+        if changes == Changes::UNSUBSCRIBING {
+            self.show(cx);
+            return;
+        }
         if changes.within(untouched) {
             if self.details.is_some() {
                 self.describe(cx);
@@ -491,6 +495,7 @@ impl Mods {
     fn show(&mut self, cx: &mut Context<Self>) {
         let app = super::app(cx);
         let demo = self.demo;
+        let pending = self.list.read(cx).order.unsubscribing_mods(&app);
         let (rows, orders, fresh, conflicts) = self.edit_list(cx, |list, _| {
             list.standing = match demo {
                 true => Standing::default(),
@@ -503,6 +508,9 @@ impl Mods {
                         can_redo: session.can_redo(),
                     }),
             };
+            if !pending.is_empty() {
+                list.selection.retain(|id| !pending.contains(id));
+            }
             let order = &list.order;
             let rows = [Side::Active, Side::Inactive].map(|side| order.rows(&app, side));
             list.overview = (!demo && order.is_installed()).then(|| Rc::new(order.overview(&app)));
@@ -522,7 +530,7 @@ impl Mods {
         }
         self.orders = orders;
         self.sync_lists(cx);
-        if self.details.is_some() {
+        if self.details.is_some() || !pending.is_empty() {
             self.describe(cx);
         }
         self.reads.fresh = fresh;

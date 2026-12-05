@@ -5,7 +5,7 @@ use super::{Downloads, Waiting};
 use crate::ui::prompt::{self, Answer, Line, Question};
 use crate::words::put;
 use crate::workspace::changed::{MOST_ASKED, MOST_NOTES, NotesState, notes_asked};
-use crate::workspace::fetch::{Done, SteamAsk};
+use crate::workspace::fetch::{Done, SteamAsk, UnsubscribeTarget};
 use crate::workspace::now_secs;
 use gpui::{Context, Window};
 use rimstack_core::base::sentence::Sentence;
@@ -24,11 +24,18 @@ impl Downloads {
         if self.demo {
             return;
         }
-        let waits = Waiting {
-            doing: put(&doing),
-            updating,
-            work: Box::new(work),
-        };
+        self.enqueue(
+            Waiting {
+                doing: put(&doing),
+                updating,
+                report_result: false,
+                work: Box::new(work),
+            },
+            cx,
+        );
+    }
+
+    fn enqueue(&mut self, waits: Waiting, cx: &mut Context<Self>) {
         match self.tasks.running {
             true => self.tasks.waiting.push_back(waits),
             false => self.start(waits, cx),
@@ -39,12 +46,24 @@ impl Downloads {
         self.tasks.running = true;
         self.tasks.note = waits.doing;
         self.tasks.updating = waits.updating;
-        crate::jobs::run("download task", cx, waits.work, |downloads, done, cx| {
-            downloads.finish(done, cx);
-            if let Some(next) = downloads.tasks.waiting.pop_front() {
-                downloads.start(next, cx);
-            }
-        });
+        let report_result = waits.report_result;
+        crate::jobs::run(
+            "download task",
+            cx,
+            waits.work,
+            move |downloads, done, cx| {
+                let failed = done.note.is_err();
+                downloads.finish(done, cx);
+                if report_result {
+                    use crate::ui::notices::{self, Tone};
+                    let tone = if failed { Tone::Err } else { Tone::Ok };
+                    notices::say(downloads.tasks.note.clone(), tone, cx);
+                }
+                if let Some(next) = downloads.tasks.waiting.pop_front() {
+                    downloads.start(next, cx);
+                }
+            },
+        );
         cx.notify();
     }
 
@@ -247,7 +266,9 @@ impl Downloads {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = crate::ui::app(cx).mod_path(mod_id).unwrap_or_default();
+        let app = crate::ui::app(cx);
+        let path = app.mod_path(mod_id).unwrap_or_default();
+        let targets = app.unsubscribe_targets(&[mod_id]);
         let lines = vec![
             Line::Text(put(&say!(
                 "Steam must be running. It unsubscribes and then deletes the mod's folder:"
@@ -255,7 +276,7 @@ impl Downloads {
             Line::Path(path),
         ];
         let title = put(&say!("Unsubscribe from {}", name));
-        let run = self.answer(move |d, cx| d.unsubscribe(mod_id, cx), cx);
+        let run = self.answer(move |d, cx| d.unsubscribe(targets, cx), cx);
         prompt::ask(
             Question {
                 title,
@@ -295,14 +316,27 @@ impl Downloads {
         }
     }
 
-    pub fn unsubscribe(&mut self, mod_id: ModId, cx: &mut Context<Self>) {
+    pub(crate) fn unsubscribe(&mut self, targets: Vec<UnsubscribeTarget>, cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
         let app = crate::ui::app(cx);
-        self.task(
-            say!("Asking Steam…"),
-            None,
-            move || app.unsubscribe(mod_id),
-            cx,
-        );
+        let batch = app.queue_unsubscribe(targets);
+        if !batch.is_empty() {
+            self.enqueue(
+                Waiting {
+                    doing: put(&say_n!(
+                        batch.len(),
+                        "Unsubscribing from {} mod…",
+                        "Unsubscribing from {} mods…"
+                    )),
+                    updating: None,
+                    report_result: true,
+                    work: Box::new(move || app.unsubscribe(batch)),
+                },
+                cx,
+            );
+        }
     }
 
     pub fn subscribe(&mut self, workshop_id: String, cx: &mut Context<Self>) {

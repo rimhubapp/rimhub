@@ -32,6 +32,7 @@ const TICK: Duration = Duration::from_secs(60);
 struct Waiting {
     doing: String,
     updating: Option<ModId>,
+    report_result: bool,
     work: Box<dyn FnOnce() -> crate::workspace::fetch::Done + Send>,
 }
 

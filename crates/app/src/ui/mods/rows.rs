@@ -285,7 +285,7 @@ pub fn row(
         .filter(|_| columns.is_some() && !row.is_header);
     let pointed = around.pointed == Some(at);
     let body = if row.is_sub {
-        headings::sub(theme, row, side, at, pointed, mods.clone())
+        headings::sub(theme, row, side, row.list_row, pointed, mods.clone())
     } else if row.again {
         headings::again(theme, row)
     } else if row.is_header {
@@ -310,7 +310,7 @@ pub fn row(
     };
     let (is_header, is_sub, category, mod_id) =
         (row.is_header, row.is_sub, row.category, row.mod_id);
-    let (mods_for_menu, at_row, mod_index) = (mods.clone(), at, row.mod_index);
+    let (mods_for_menu, at_row, mod_index) = (mods.clone(), row.list_row, row.mod_index);
     let previewing = around.previewing;
     let ground = if chosen {
         Some(c.chosen)
@@ -465,7 +465,7 @@ pub fn row(
             let twice = event.click_count() >= 2 && !previewing;
             let active = side == Side::Active;
             let _ = mods.update(cx, |mods, cx| match (is_header, is_sub) {
-                (true, true) => mods.toggle_sub(side, at, cx),
+                (true, true) => mods.toggle_sub(side, at_row, cx),
                 (true, false) => mods.toggle_category(side, category, cx),
                 (false, _) => match mod_id {
                     Some(id) if twice => mods.toggle_mod(side, id, cx),

@@ -538,6 +538,21 @@ impl LoadOrder {
             .collect()
     }
 
+    pub(crate) fn unsubscribing_mods(&self, app: &App) -> HashSet<ModId> {
+        let paths = app.unsubscribing_paths();
+        if paths.is_empty() {
+            return HashSet::new();
+        }
+        let loaded = self.reading(app);
+        let Ok((library, _)) = loaded.as_ref() else {
+            return HashSet::new();
+        };
+        library
+            .ids()
+            .filter_map(|(id, mod_)| paths.contains(&mod_.path).then_some(id))
+            .collect()
+    }
+
     pub fn fresh(&self, app: &App, side: Side) -> Vec<ModId> {
         let loaded = self.reading(app);
         let Ok((library, _)) = &*loaded else {
@@ -547,12 +562,13 @@ impl LoadOrder {
             return Vec::new();
         }
         let seen = app.seen().reading();
+        let pending = app.unsubscribing_paths();
         let mods = self.list(side).mods().iter();
         mods.filter_map(|m| m.installed)
             .filter(|&i| {
-                library
-                    .get(i)
-                    .is_some_and(|m| seen.is_new(&m.path.to_string_lossy()))
+                library.get(i).is_some_and(|m| {
+                    !pending.contains(&m.path) && seen.is_new(&m.path.to_string_lossy())
+                })
             })
             .collect()
     }

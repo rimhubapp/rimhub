@@ -1,9 +1,13 @@
 use super::{FocusFilter, Mods, Redo, Save, Undo, pane_widths};
 use crate::ui::theme::{self, Theme};
+use crate::ui::widgets::label;
+use crate::words::put;
 use gpui::{
     Context, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
     div, prelude::FluentBuilder, px,
 };
+
+use rimstack_core::say_n;
 
 impl Focusable for Mods {
     fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
@@ -33,6 +37,7 @@ impl Render for Mods {
         let (_, _, details_width) =
             pane_widths(&theme, window.viewport_size().width, self.panes_wanted());
         let bulk = self.bulk_bar(&theme, cx);
+        let unsubscribing = crate::ui::app(cx).unsubscribing_count();
         let unread = self.unread(&theme, cx);
         let is_unread = unread.is_some();
         self.hints.anchors.forget_drawn();
@@ -98,6 +103,22 @@ impl Render for Mods {
             .when_some(unread, |d, unread| d.child(unread))
             .when(self.comparing.is_none() && !is_unread, |d| {
                 d.children(panes)
+            })
+            .when(unsubscribing > 0, |d| {
+                d.child(
+                    label(
+                        &theme,
+                        theme.small(),
+                        theme.colours.ink2,
+                        put(&say_n!(
+                            unsubscribing,
+                            "Unsubscribing from {} mod…",
+                            "Unsubscribing from {} mods…"
+                        )),
+                    )
+                    .px(theme::GAP)
+                    .py(theme::GAP_TINY),
+                )
             })
             .child(bulk)
             .children(hint)

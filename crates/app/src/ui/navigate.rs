@@ -20,7 +20,7 @@ pub enum Go {
     Browse(String),
     Subscribe(String),
     Redownload(ModId),
-    Unsubscribe(ModId),
+    Unsubscribe(Vec<crate::workspace::fetch::UnsubscribeTarget>),
     UpdateFromGit(ModId),
     Problem(
         super::problem::Act,

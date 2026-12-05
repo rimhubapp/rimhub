@@ -46,7 +46,11 @@ fn steamworks(app: &App, request: &str) -> std::process::ExitCode {
     let done = asked.and_then(|(action, ids)| {
         let library = library
             .ok_or_else(|| Error::program(said!("the game's Steam library was not found")))?;
-        steamworks::act(&library, action, &ids)
+        steamworks::act(&library, action, &ids, |id| {
+            if action == steamworks::Action::Unsubscribe {
+                println!("unsubscribed:{id}");
+            }
+        })
     });
     match done {
         Ok(()) => std::process::ExitCode::SUCCESS,

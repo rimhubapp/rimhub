@@ -255,7 +255,12 @@ fn said_by_steam(message: &[u8]) -> Option<String> {
 
 /// The process's environment must hold `environment()`. Slow: waits up to ten
 /// seconds for Steam's answers.
-pub fn act(library: &Path, action: Action, ids: &[u64]) -> Result<(), Error> {
+pub fn act(
+    library: &Path,
+    action: Action,
+    ids: &[u64],
+    mut confirmed: impl FnMut(u64),
+) -> Result<(), Error> {
     type Item = unsafe extern "C" fn(*mut c_void, u64) -> u64;
     // ISteamUGC::DownloadItem(id, high priority): true when Steam took it.
     type Fetch = unsafe extern "C" fn(*mut c_void, u64, bool) -> bool;
@@ -376,6 +381,11 @@ pub fn act(library: &Path, action: Action, ids: &[u64]) -> Result<(), Error> {
             })
             .collect();
         shutdown();
+        for &(id, outcome) in &outcomes {
+            if outcome == Outcome::Done {
+                confirmed(id);
+            }
+        }
         reported(&outcomes)
     }
 }

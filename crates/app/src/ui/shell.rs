@@ -219,7 +219,7 @@ impl Shell {
                 downloads.update(cx, |downloads, cx| match to {
                     Go::Subscribe(id) => downloads.subscribe(id.clone(), cx),
                     Go::Redownload(id) => downloads.redownload(*id, cx),
-                    Go::Unsubscribe(id) => downloads.unsubscribe(*id, cx),
+                    Go::Unsubscribe(targets) => downloads.unsubscribe(targets.clone(), cx),
                     Go::UpdateFromGit(id) => downloads.update_from_git(*id, cx),
                     _ => {}
                 });
