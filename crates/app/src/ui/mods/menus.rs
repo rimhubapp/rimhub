@@ -184,7 +184,7 @@ impl Mods {
                     crate::ui::navigate::go(crate::ui::navigate::Go::Redownload(id), cx);
                 });
             }
-            Action::Unsubscribe { mod_id } => self.ask_unsubscribe(*mod_id, window, cx),
+            Action::Unsubscribe { ids } => self.ask_unsubscribe_many(ids.clone(), window, cx),
             Action::UpdateFromGit { mod_id } => {
                 crate::ui::navigate::go(crate::ui::navigate::Go::UpdateFromGit(*mod_id), cx)
             }
@@ -441,21 +441,55 @@ impl Mods {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ask_unsubscribe_many(vec![id], window, cx);
+    }
+
+    pub(super) fn ask_unsubscribe_many(
+        &mut self,
+        ids: Vec<ModId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let app = crate::ui::app(cx);
-        let about = self.list.update(cx, |list, _| list.order.details(&app, id));
+        let ids: Vec<_> = ids
+            .into_iter()
+            .filter(|id| app.workshop_id(*id).is_some())
+            .collect();
+        let targets = app.unsubscribe_targets(&ids);
+        if targets.is_empty() {
+            return;
+        }
+        let (title, lines) = match ids.as_slice() {
+            [] => return,
+            [id] => {
+                let about = self
+                    .list
+                    .update(cx, |list, _| list.order.details(&app, *id));
+                (
+                    put(&say!("Unsubscribe from {}", about.name)),
+                    vec![
+                        Line::Text(put(&say!(
+                            "Steam must be running. It unsubscribes and then deletes the mod's folder:"
+                        ))),
+                        Line::Path(about.path),
+                    ],
+                )
+            }
+            _ => (
+                put(&say!("Unsubscribe from {} mods", ids.len())),
+                vec![Line::Text(put(&say!(
+                    "Steam must be running. It unsubscribes and then deletes the selected Workshop folders."
+                )))],
+            ),
+        };
         prompt::ask(
             Question {
-                title: put(&say!("Unsubscribe from {}", about.name.clone())),
-                lines: vec![
-                    Line::Text(put(&say!(
-                        "Steam must be running. It unsubscribes and then deletes the mod's folder:"
-                    ))),
-                    Line::Path(about.path.clone()),
-                ],
+                title,
+                lines,
                 label: put(&say!("Unsubscribe")),
                 danger: true,
                 run: Box::new(move |_, cx| {
-                    crate::ui::navigate::go(crate::ui::navigate::Go::Unsubscribe(id), cx);
+                    crate::ui::navigate::go(crate::ui::navigate::Go::Unsubscribe(targets), cx);
                 }),
             },
             window,

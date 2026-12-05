@@ -535,6 +535,17 @@ impl Mods {
             Entry::Title(put(&say!("Load order")).into()),
             headings(true, say!("Under category headings"), self.view.headings),
             headings(false, say!("One numbered list"), !self.view.headings),
+            {
+                let me = me.clone();
+                Entry::item(
+                    put(&say!("Review mods one at a time")),
+                    move |window, cx| {
+                        let _ = me.update(cx, |mods, cx| mods.start_review(window, cx));
+                    },
+                )
+                .off(self.list.read(cx).order.previewing() || self.list.read(cx).rescanning)
+                .into()
+            },
             Entry::Title(put(&say!("Order")).into()),
         ];
         entries.extend(self.order_entries(&self.orders.active, Mods::order_active, cx));

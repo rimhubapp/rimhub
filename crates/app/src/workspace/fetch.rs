@@ -1,9 +1,11 @@
 use super::App;
 use rimstack_core::base::error::{Error, Result};
+use rimstack_core::base::locks::Held;
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::sources::{git, redownload};
-use rimstack_core::{said, say};
+use rimstack_core::{said, say, say_n};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 pub struct Done {
@@ -22,6 +24,12 @@ impl Done {
             note,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct UnsubscribeTarget {
+    path: PathBuf,
+    workshop: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +64,10 @@ impl App {
     /// Through the program started again: Steam shows the game as running
     /// while its library is in use.
     pub fn ask_steam(&self, what: SteamAsk, ids: &[String]) -> Done {
+        self.ask_steam_report(what, ids).0
+    }
+
+    fn ask_steam_report(&self, what: SteamAsk, ids: &[String]) -> (Done, HashSet<u64>) {
         let request = format!("--steamworks={}:{}", what.word(), ids.join(","));
         // On Linux through /proc: the path of a program rebuilt or
         // updated while it runs no longer leads to it.
@@ -70,7 +82,16 @@ impl App {
                 rimstack_core::base::program::NETWORK,
             )
         });
-        Done::told(match ran {
+        let accepted = ran.as_ref().map_or_else(
+            |_| HashSet::new(),
+            |out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("unsubscribed:")?.parse().ok())
+                    .collect()
+            },
+        );
+        let done = Done::told(match ran {
             Ok(out) if out.status.success() && what == SteamAsk::Download => {
                 Ok(say!("Steam was asked to update {}", ids.len()))
             }
@@ -80,24 +101,139 @@ impl App {
                 String::from_utf8_lossy(&out.stderr).trim()
             ))),
             Err(problem) => Err(Error::program(said!("Steam was not asked: {}", problem))),
+        });
+        (done, accepted)
+    }
+
+    pub(crate) fn unsubscribe_targets(&self, ids: &[ModId]) -> Vec<UnsubscribeTarget> {
+        let loaded = self.library();
+        let Ok((library, _)) = loaded.as_ref() else {
+            return Vec::new();
+        };
+        ids.iter()
+            .filter_map(|id| library.get(*id))
+            .filter(|m| m.source == rimstack_core::rimworld::paths::Source::Workshop)
+            .map(|m| UnsubscribeTarget {
+                path: m.path.clone(),
+                workshop: m.folder.clone(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn queue_unsubscribe(
+        &self,
+        targets: Vec<UnsubscribeTarget>,
+    ) -> Vec<UnsubscribeTarget> {
+        let loaded = self.library();
+        let Ok((library, _)) = loaded.as_ref() else {
+            return Vec::new();
+        };
+        let installed: HashSet<_> = library
+            .ids()
+            .filter(|(_, m)| m.source == rimstack_core::rimworld::paths::Source::Workshop)
+            .map(|(_, m)| (m.path.as_path(), m.folder.as_str()))
+            .collect();
+        let mut pending = self.unsubscribing.held();
+        let batch: Vec<_> = targets
+            .into_iter()
+            .filter(|m| installed.contains(&(m.path.as_path(), m.workshop.as_str())))
+            .filter(|m| pending.insert(m.path.clone()))
+            .collect();
+        drop(pending);
+        if !batch.is_empty() {
+            self.publish(crate::changes::Changes::UNSUBSCRIBING);
+        }
+        batch
+    }
+
+    pub(crate) fn unsubscribing_paths(&self) -> HashSet<PathBuf> {
+        self.unsubscribing.held().clone()
+    }
+
+    pub(crate) fn unsubscribing_count(&self) -> usize {
+        self.unsubscribing.held().len()
+    }
+
+    pub(crate) fn unsubscribe(&self, batch: Vec<UnsubscribeTarget>) -> Done {
+        self.unsubscribe_with(batch, |ids| {
+            self.ask_steam_report(SteamAsk::Unsubscribe, ids)
         })
     }
 
-    pub fn unsubscribe(&self, id: ModId) -> Done {
-        let Some(workshop) = self.workshop_id(id) else {
-            return Done::told(Err(Error::refused(said!("Not a Workshop mod"))));
-        };
-        self.take_back_own_files(id);
-        self.ask_steam(SteamAsk::Unsubscribe, &[workshop])
+    fn unsubscribe_with(
+        &self,
+        batch: Vec<UnsubscribeTarget>,
+        ask: impl FnOnce(&[String]) -> (Done, HashSet<u64>),
+    ) -> Done {
+        let loaded = self.library();
+        if let Ok((library, _)) = loaded.as_ref() {
+            let paths: HashSet<_> = batch.iter().map(|item| &item.path).collect();
+            let ids: Vec<_> = library
+                .ids()
+                .filter_map(|(id, m)| paths.contains(&m.path).then_some(id))
+                .collect();
+            self.take_back_own_files(&ids);
+        }
+        let ids: Vec<_> = batch.iter().map(|item| item.workshop.clone()).collect();
+        let (mut done, accepted) = ask(&ids);
+        let waiting: Vec<_> = batch
+            .iter()
+            .filter(|item| {
+                done.note.is_ok()
+                    || item
+                        .workshop
+                        .parse::<u64>()
+                        .is_ok_and(|id| accepted.contains(&id))
+            })
+            .collect();
+        if !waiting.is_empty() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let remaining = loop {
+                let remaining = waiting
+                    .iter()
+                    .filter(|item| !matches!(item.path.try_exists(), Ok(false)))
+                    .count();
+                if remaining == 0 || std::time::Instant::now() >= deadline {
+                    break remaining;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            };
+            if done.note.is_ok() {
+                done.note = if remaining == 0 {
+                    Ok(say_n!(
+                        ids.len(),
+                        "Unsubscribed from {} mod",
+                        "Unsubscribed from {} mods"
+                    ))
+                } else {
+                    Err(Error::program(said!(
+                        "Steam has not removed {} Workshop folders yet",
+                        remaining
+                    )))
+                };
+            }
+        }
+        self.rescan_with(|| {
+            let mut pending = self.unsubscribing.held();
+            for item in batch {
+                pending.remove(&item.path);
+            }
+        });
+        done
     }
 
     /// The DDS files RimStack made are deleted and the textures it set aside put back, so the
     /// folder holds only what the mod shipped.
-    fn take_back_own_files(&self, id: ModId) {
+    fn take_back_own_files(&self, ids: &[ModId]) {
+        if ids.is_empty() {
+            return;
+        }
         let never = std::sync::atomic::AtomicBool::new(false);
-        self.convert_textures(&[id], true, &never, &|_| {});
-        if let Err(problem) = self.unhide_mod(id) {
-            rimstack_core::problem!("{problem}");
+        self.convert_textures(ids, true, &never, &|_| {});
+        for &id in ids {
+            if let Err(problem) = self.unhide_mod(id) {
+                rimstack_core::problem!("{problem}");
+            }
         }
     }
 
@@ -270,7 +406,7 @@ mod tests {
         app.convert_textures(&[id], false, &stop, &|_| {});
         assert!(textures.join("road.dds").exists());
 
-        app.take_back_own_files(id);
+        app.take_back_own_files(&[id]);
 
         let mut left: Vec<String> = fs::read_dir(&textures)
             .unwrap()
@@ -278,6 +414,77 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["own.dds", "road.png", "rock.png"]);
+    }
+
+    #[test]
+    fn a_partial_failure_restores_the_remaining_mod_and_it_can_be_retried() {
+        use super::Done;
+        use crate::workspace::load_order::{LoadOrder, Side};
+        use rimstack_core::base::error::Error;
+        use rimstack_core::said;
+
+        let (tmp, app) = installed();
+        let workshop = tmp.path().join("workshop");
+        for (folder, name) in [("900002", "Gone"), ("900003", "Kept")] {
+            let about = workshop.join(folder).join("About");
+            fs::create_dir_all(&about).unwrap();
+            fs::write(
+                about.join("About.xml"),
+                format!("<ModMetaData><packageId>test.{name}</packageId><name>{name}</name></ModMetaData>"),
+            ).unwrap();
+        }
+        let loaded = app.library();
+        let (library, _) = loaded.as_ref().as_ref().unwrap();
+        let mut ids: Vec<_> = library
+            .ids()
+            .filter(|(_, m)| m.path.starts_with(&workshop))
+            .map(|(id, m)| (m.folder.clone(), id))
+            .collect();
+        ids.sort_unstable();
+        let targets = app.unsubscribe_targets(&[ids[0].1, ids[1].1]);
+        app.rescan();
+        let batch = app.queue_unsubscribe(targets);
+        let delayed = workshop.join("900002");
+        let done = app.unsubscribe_with(batch, |ids| {
+            assert_eq!(ids, ["900002", "900003"]);
+            assert_eq!(app.unsubscribing_count(), 2);
+            let delayed = delayed.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                fs::remove_dir_all(delayed).unwrap();
+            });
+            (
+                Done::told(Err(Error::program(said!("Steam refused one mod")))),
+                [900002].into(),
+            )
+        });
+        assert!(done.note.is_err());
+        assert_eq!(app.unsubscribing_count(), 0);
+        let rows = LoadOrder::read(&app, true, None).rows(&app, Side::Inactive);
+        assert!(!rows.iter().any(|row| row.name.to_string() == "Gone"));
+        let kept = rows
+            .iter()
+            .find(|row| row.name.to_string() == "Kept")
+            .and_then(|row| row.mod_id)
+            .unwrap();
+        let batch = app.queue_unsubscribe(app.unsubscribe_targets(&[kept]));
+        let folder = workshop.join("900003");
+        let done = app.unsubscribe_with(batch, |ids| {
+            assert_eq!(ids, ["900003"]);
+            assert!(folder.is_dir());
+            let folder = folder.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                fs::remove_dir_all(folder).unwrap();
+            });
+            (
+                Done::told(Ok(said!("Steam accepted the request"))),
+                [900003].into(),
+            )
+        });
+        assert!(done.note.is_ok());
+        assert!(!folder.exists());
+        assert_eq!(app.unsubscribing_count(), 0);
     }
 
     #[test]

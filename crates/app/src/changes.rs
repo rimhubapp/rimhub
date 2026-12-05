@@ -32,6 +32,7 @@ impl Changes {
     pub const DOWNLOAD_LIST: Self = Self(1 << 21);
     pub const KEY: Self = Self(1 << 22);
     pub const SOURCE: Self = Self(1 << 23);
+    pub const UNSUBSCRIBING: Self = Self(1 << 24);
     pub const ALL: Self = Self(u64::MAX);
 
     pub const fn or(self, other: Self) -> Self {

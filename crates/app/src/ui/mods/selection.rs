@@ -47,6 +47,13 @@ impl Mods {
         let c = &theme.colours;
         let active = list.selected_active;
         let warned = list.order.version_warned(&list.selection).len();
+        let app = crate::ui::app(cx);
+        let workshop = !active
+            && !self.demo
+            && list
+                .selection
+                .iter()
+                .any(|id| app.workshop_id(*id).is_some());
         let in_order = active && self.orders.active_key.is_empty();
         let ask = |naming: Naming| {
             cx.listener(
@@ -99,6 +106,14 @@ impl Mods {
                                 .tip(put(&say!("Makes a tag the first of every selected mod: inside a category they are kept side by side under it")))
                                 .on_click(ask(Naming::Group)),
                         )
+                        .when(workshop, |d| {
+                            d.child(
+                                Btn::new("bulk-unsubscribe", put(&say!("Unsubscribe…")))
+                                    .on_click(cx.listener(|m, _, window, cx| {
+                                        m.ask_unsubscribe_many(m.chosen_ids(cx), window, cx);
+                                    })),
+                            )
+                        })
                         .when(warned > 0, |d| {
                             d.child(
                                 Btn::new("bulk-trust", put(&say!("Ignore version warning  {}", warned)))

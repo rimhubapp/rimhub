@@ -360,7 +360,9 @@ impl Mods {
         in_active: bool,
         cx: &mut Context<Self>,
     ) {
-        let mut ids = ids.into_iter();
+        let app = super::super::app(cx);
+        let pending = self.list.read(cx).order.unsubscribing_mods(&app);
+        let mut ids = ids.into_iter().filter(|id| !pending.contains(id));
         let first = ids.next();
         let mut others: Vec<ModId> = ids.filter(|id| Some(*id) != first).collect();
         others.sort();
@@ -428,9 +430,17 @@ impl Mods {
                     .selected_id(cx)
                     .filter(|_| self.list.read(cx).selected_active == (side == Side::Active));
                 let row = self.list.read(cx).order.list(side).step_from(current, by);
-                let id = row
-                    .and_then(|row| self.shown(side).rows.get(row))
-                    .and_then(|r| r.mod_id);
+                let id = row.and_then(|row| {
+                    let rows = &self.shown(side).rows;
+                    if by > 0 {
+                        rows.iter()
+                            .find_map(|r| (r.list_row >= row).then_some(r.mod_id).flatten())
+                    } else {
+                        rows.iter()
+                            .rev()
+                            .find_map(|r| (r.list_row <= row).then_some(r.mod_id).flatten())
+                    }
+                });
                 if let Some(id) = id {
                     self.select(Some(id), side == Side::Active, cx);
                     self.reveal_selected(side, false, cx);
@@ -498,10 +508,16 @@ impl Mods {
         let Some(row) = found else {
             return;
         };
-        if let Some(id) = self.active.rows.get(row).map(|r| r.mod_id) {
-            self.select(id, true, cx);
+        let shown = self
+            .active
+            .rows
+            .iter()
+            .enumerate()
+            .find(|(_, shown)| shown.list_row == row);
+        if let Some((at, row)) = shown {
+            self.select(row.mod_id, true, cx);
             self.list(Side::Active)
-                .update(cx, |list, cx| list.contain(row, cx));
+                .update(cx, |list, cx| list.contain(at, cx));
         }
     }
 

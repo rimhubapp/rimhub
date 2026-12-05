@@ -158,6 +158,7 @@ pub struct App {
     log_read: Mutex<Option<rimstack_core::kept::launches::LogRead>>,
     find: find::Find,
     rescans: crate::jobs::Single<()>,
+    unsubscribing: Mutex<HashSet<PathBuf>>,
     log_keeping: crate::jobs::Single<()>,
     /// Snapshots named and not yet written.
     snapshots_named: Arc<Mutex<HashSet<String>>>,
@@ -249,6 +250,7 @@ impl App {
             log_read: Mutex::new(None),
             find: find::Find::default(),
             rescans: crate::jobs::Single::default(),
+            unsubscribing: Mutex::default(),
             log_keeping: crate::jobs::Single::default(),
             snapshots_named: Arc::default(),
             records_waiting: Arc::default(),
@@ -489,9 +491,14 @@ impl App {
 
     /// Whoever still shows the earlier reading holds it until done.
     pub fn rescan(&self) {
+        self.rescan_with(|| {});
+    }
+
+    fn rescan_with(&self, before_publishing: impl FnOnce()) {
         let fresh = install::Install::of(self.paths()).read_all();
         self.install.put(fresh);
         self.textures_changed();
+        before_publishing();
         self.publish(crate::changes::Changes::LIBRARY);
     }
 
