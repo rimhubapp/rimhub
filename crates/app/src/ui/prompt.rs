@@ -11,6 +11,8 @@ use rimstack_core::say;
 pub enum Line {
     Text(String),
     Path(String),
+    Link(String, String),
+    Check(String, std::rc::Rc<std::cell::Cell<bool>>),
     Field {
         text: Entity<super::text_field::TextField>,
         placeholder: String,
@@ -64,6 +66,36 @@ pub fn install(cx: &mut App) -> Entity<Prompt> {
     });
     cx.set_global(Asking(prompt.clone()));
     prompt
+}
+
+pub(super) fn occupied(cx: &App) -> bool {
+    cx.try_global::<Asking>()
+        .is_some_and(|asking| asking.0.read(cx).asked.is_some())
+}
+
+pub(super) fn ask_unsubscribe(mut question: Question, window: &mut Window, cx: &mut App) {
+    use rimstack_core::kept::settings::Switch;
+    let app = super::app(cx);
+    let skip = Switch::SkipUnsubscribeConfirmation;
+    if app.settings().switch(skip) {
+        (question.run)(window, cx);
+        return;
+    }
+    let checked = std::rc::Rc::new(std::cell::Cell::new(false));
+    question.lines.push(Line::Check(
+        put(&say!("Don't show this again")),
+        checked.clone(),
+    ));
+    let run = question.run;
+    question.run = Box::new(move |window, cx| {
+        if checked.get() {
+            if let Err(error) = app.keep_setting(skip.name(), "on") {
+                super::notices::say(put(error.sentence()), super::notices::Tone::Err, cx);
+            }
+        }
+        run(window, cx);
+    });
+    ask(question, window, cx);
 }
 
 pub fn ask(question: Question, window: &mut Window, cx: &mut App) {
@@ -146,7 +178,8 @@ impl Render for Prompt {
         let lines: Vec<AnyElement> = asked
             .lines
             .iter()
-            .map(|line| match line {
+            .enumerate()
+            .map(|(at, line)| match line {
                 Line::Text(text) => div()
                     .sized_text(&theme, theme.body())
                     .text_color(c.ink2)
@@ -158,6 +191,34 @@ impl Render for Prompt {
                     .text_color(c.ink)
                     .child(super::widgets::breakable(path))
                     .into_any_element(),
+                Line::Link(label, url) => {
+                    let url = url.clone();
+                    Btn::new(("prompt-link", at), label.clone())
+                        .icon("external-link")
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .into_any_element()
+                }
+                Line::Check(label, checked) => {
+                    let checked = checked.clone();
+                    let prompt = cx.entity().downgrade();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme::GAP)
+                        .child(
+                            super::controls::Toggle::new(
+                                "prompt-check",
+                                checked.get(),
+                                label.clone(),
+                            )
+                            .on_flip(move |on, _, cx| {
+                                checked.set(on);
+                                let _ = prompt.update(cx, |_, cx| cx.notify());
+                            }),
+                        )
+                        .child(label.clone())
+                        .into_any_element()
+                }
                 Line::Field { text, placeholder } => super::field::Field {
                     id: "prompt-field",
                     text,
@@ -266,8 +327,82 @@ pub(crate) fn shown(cx: &App) -> Option<(String, Vec<String>, bool)> {
     let prompt = cx.try_global::<Asking>()?.0.read(cx);
     let asked = prompt.asked.as_ref()?;
     let lines = asked.lines.iter().map(|line| match line {
-        Line::Text(text) | Line::Path(text) => text.clone(),
+        Line::Text(text) | Line::Path(text) | Line::Link(text, _) | Line::Check(text, _) => {
+            text.clone()
+        }
         Line::Field { placeholder, .. } => placeholder.clone(),
     });
     Some((asked.title.clone(), lines.collect(), asked.danger))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::ui::{Options, install, shell::Shell};
+    use rimstack_core::kept::settings::Switch;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    #[gpui::test]
+    fn unsubscribe_confirmation_is_skipped_only_after_confirming_the_checkbox(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let app = Arc::new(crate::App::new(
+            root.path().join("home"),
+            &root.path().join("settings"),
+            &root.path().join("data"),
+            Default::default(),
+        ));
+        let options = Options {
+            demo: true,
+            ..Options::default()
+        };
+        cx.update(|cx| install(app.clone(), &options, cx));
+        let (_, cx) = cx.add_window_view(|window, cx| Shell::new(&options, window, cx));
+        let ran = Rc::new(Cell::new(0));
+        let ask = |window: &mut Window, cx: &mut App| {
+            let ran = ran.clone();
+            ask_unsubscribe(
+                Question {
+                    title: "Unsubscribe".into(),
+                    lines: vec![],
+                    label: "Unsubscribe".into(),
+                    danger: true,
+                    run: Box::new(move |_, _| ran.set(ran.get() + 1)),
+                },
+                window,
+                cx,
+            );
+        };
+        let finish = |answer: bool, window: &mut Window, cx: &mut App| {
+            let prompt = cx.global::<Asking>().0.clone();
+            prompt.update(cx, |prompt, cx| {
+                let Line::Check(_, checked) = &prompt.asked.as_ref().unwrap().lines[0] else {
+                    panic!("expected an unsubscribe checkbox");
+                };
+                checked.set(true);
+                if answer {
+                    prompt.answer(window, cx);
+                } else {
+                    prompt.close(window, cx);
+                }
+            });
+        };
+        cx.update(|window, cx| {
+            ask(window, cx);
+            finish(false, window, cx);
+        });
+        assert_eq!(ran.get(), 0);
+        assert!(!app.settings().switch(Switch::SkipUnsubscribeConfirmation));
+        cx.update(|window, cx| {
+            ask(window, cx);
+            finish(true, window, cx);
+            ask(window, cx);
+            assert!(shown(cx).is_none());
+        });
+        assert_eq!(ran.get(), 2);
+        assert!(app.settings().switch(Switch::SkipUnsubscribeConfirmation));
+    }
 }

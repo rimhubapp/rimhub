@@ -310,8 +310,9 @@ impl LoadOrder {
             let ids = self.active.mods().iter().map(|m| m.id.clone()).collect();
             app.session().record(ids);
         }
+        let name_duplicates = library.name_duplicate_groups().flatten().collect();
         for side in [Side::Active, Side::Inactive] {
-            let flags = self.flags(app, library, side);
+            let flags = self.flags(app, library, side, &name_duplicates);
             self.list_mut(side).set_flags(flags);
         }
         self.share_facts(app);
@@ -448,7 +449,13 @@ impl LoadOrder {
         self.active.show_by(order);
     }
 
-    fn flags(&self, app: &App, library: &Library, side: Side) -> Vec<u16> {
+    fn flags(
+        &self,
+        app: &App,
+        library: &Library,
+        side: Side,
+        name_duplicates: &HashSet<ModId>,
+    ) -> Vec<u16> {
         let in_conflict = self.in_conflict(app);
         let behind = app.behind().reading();
         let mut copies: HashMap<String, usize> = HashMap::new();
@@ -508,6 +515,10 @@ impl LoadOrder {
                     flag::RECENT,
                 ),
                 (copies.get(&key).is_some_and(|n| *n > 1), flag::DUPLICATE),
+                (
+                    m.installed.is_some_and(|id| name_duplicates.contains(&id)),
+                    flag::NAME_DUPLICATE,
+                ),
                 (
                     installed.is_some_and(|i| seen.is_new(&i.path.to_string_lossy())),
                     flag::NEW,

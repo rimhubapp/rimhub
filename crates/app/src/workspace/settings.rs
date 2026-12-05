@@ -179,7 +179,9 @@ impl App {
             git: self.git().clone(),
             self_check: settings.switch(Switch::SelfCheck),
             show_mature: settings.switch(Switch::ShowMature),
-            nightly_updates: settings.nightly_updates(),
+            beta_updates: settings.beta_updates(beta_build()),
+            release_check_hours: settings.release_check_hours(),
+            skip_unsubscribe_confirmation: settings.switch(Switch::SkipUnsubscribeConfirmation),
             logs_kept: settings.logs_kept().unwrap_or(10),
             logs_kept_now: rimstack_core::rimworld::logs::kept(&logs).len(),
             replacements_ignored: settings
@@ -602,7 +604,29 @@ pub fn build_label() -> String {
     }
 }
 
-pub fn newest_release(nightly: bool) -> ReleaseSaid {
+pub fn beta_build() -> bool {
+    option_env!("RIMSTACK_RELEASE_CHANNEL") == Some("beta")
+}
+
+pub fn release_build_id() -> String {
+    if beta_build() {
+        let short = COMMIT.get(..7).unwrap_or(COMMIT);
+        format!("beta {short}")
+    } else {
+        env!("CARGO_PKG_VERSION").to_owned()
+    }
+}
+
+pub fn installed_release() -> Result<Option<rimstack_core::sources::release::Release>, Error> {
+    rimstack_core::sources::release::installed(
+        env!("CARGO_PKG_VERSION"),
+        beta_build(),
+        std::env::consts::OS,
+        COMMIT,
+    )
+}
+
+pub fn newest_release(beta: bool) -> ReleaseSaid {
     use rimstack_core::sources::release::{Channel, Running, check, newer};
     let running = Running {
         commit: COMMIT,
@@ -610,16 +634,17 @@ pub fn newest_release(nightly: bool) -> ReleaseSaid {
             .and_then(|made| made.parse().ok())
             .unwrap_or(0),
     };
-    let channel = if nightly {
+    let channel = if beta {
         Channel::Nightly
     } else {
         Channel::Stable
     };
     match check(channel, std::env::consts::OS, running) {
-        Ok(Some(release)) if nightly || newer(env!("CARGO_PKG_VERSION"), &release.version) => {
+        Ok(Some(release)) if beta || newer(env!("CARGO_PKG_VERSION"), &release.version) => {
             ReleaseSaid::Newer {
                 version: release.version,
                 page: release.page,
+                notes: release.notes,
             }
         }
         Ok(_) => ReleaseSaid::Latest {},

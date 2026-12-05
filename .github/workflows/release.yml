@@ -28,6 +28,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_RELEASE_STRIP: "true"
   RIMSTACK_PROFILE: release
+  RIMSTACK_RELEASE_CHANNEL: ${{ (github.ref_type == 'tag' || inputs.tag) && 'stable' || 'beta' }}
 
 jobs:
   linux:

@@ -123,6 +123,8 @@ pub fn top_bar(state: TopState, window: &Window, cx: &mut Context<Shell>) -> imp
         true => put(&say!("Lists")),
         false => put(&say!("List: {}", list_name)),
     };
+    let swipe = put(&say!("Mod Swipe"));
+    let swipe_text = if tight { String::new() } else { swipe.clone() };
     let play = match running {
         true => put(&say!("Running")),
         false => put(&say!("Play")),
@@ -148,7 +150,11 @@ pub fn top_bar(state: TopState, window: &Window, cx: &mut Context<Shell>) -> imp
         }
         + match demo {
             true => px(0.),
-            false => theme::GAP + btn_width(window, &theme, &lists, true, true),
+            false => {
+                theme::GAP * 2.
+                    + btn_width(window, &theme, &lists, true, true)
+                    + btn_width(window, &theme, &swipe_text, true, false)
+            }
         };
     let play_width = btn_width_of(window, &theme, &play, true, false, true);
     let all_tabs = natural
@@ -447,6 +453,13 @@ pub fn top_bar(state: TopState, window: &Window, cx: &mut Context<Shell>) -> imp
                                 ))
                             }),
                     )
+                    .child(Btn::new("mod-swipe", swipe_text)
+                        .icon("layers")
+                        .tip(swipe)
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.go(Section::Mods, cx);
+                            shell.sections.mods.update(cx, |mods, cx| mods.start_review(window, cx));
+                        })))
                 }),
         )
         .child(

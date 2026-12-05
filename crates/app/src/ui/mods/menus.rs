@@ -482,7 +482,7 @@ impl Mods {
                 )))],
             ),
         };
-        prompt::ask(
+        prompt::ask_unsubscribe(
             Question {
                 title,
                 lines,

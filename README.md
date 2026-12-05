@@ -74,7 +74,9 @@ Everything else that writes happens only when you ask: converting textures (up t
 - **Find the broken mod.** It switches half your mods off, you play and say whether it still breaks, until one mod is left. Your list comes back after.
 - **Reads the game's errors.** Thousands of log lines become a few errors, each with the mod its stack trace points at and a report to copy.
 - **Saves.** Which mods each save was played with, what is missing, and its list as your load order in one click.
-- **Downloads and updates.** Paste Workshop, collection or Git links to subscribe, fetch with SteamCMD, or clone. Workshop, SteamCMD and Git mods update by themselves as often as you choose, and you see what changed since the game last started.
+- **Downloads and updates.** Paste Workshop, collection or Git links to subscribe, fetch with SteamCMD, or clone. Workshop, SteamCMD and Git mods update by themselves as often as you choose, and you see what changed since the game last started. Choose **Watch for updates** on a Workshop mod to get an alert when the author publishes a change.
+- **Mod Swipe.** Open it beside **Lists** to review one mod at a time with cached Workshop images, the description, supported versions, and update dates. The queue follows the displayed mod lists, including the inactive filters. **Possible duplicates by name** in the inactive filters helps find forks installed under different package IDs.
+- **RimStack updates.** Settings → About lets you select Stable or Beta and set how often to check the fork. RimStack shows release notes before you open the downloads page and shows **What's New** once after an upgrade.
 - **Browse the Workshop.** Search and filter the Steam Workshop inside RimStack, with or without a Steam key, then subscribe or download.
 - **Search mods' files.** A word or a pattern in every mod's XML, grouped by mod and file (Ctrl + Shift + F).
 - **Filters, saved lists, tags and notes, Undo and Redo,** load orders shared on Rentry.co, and every action from one search box (Ctrl + K).

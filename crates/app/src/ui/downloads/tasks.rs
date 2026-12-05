@@ -277,7 +277,7 @@ impl Downloads {
         ];
         let title = put(&say!("Unsubscribe from {}", name));
         let run = self.answer(move |d, cx| d.unsubscribe(targets, cx), cx);
-        prompt::ask(
+        prompt::ask_unsubscribe(
             Question {
                 title,
                 lines,

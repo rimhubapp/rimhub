@@ -42,7 +42,8 @@ mod window;
 pub use key::KeyState;
 pub use prefs::ModsView;
 pub use settings::{
-    build_label, font_choices, fonts_matching, judge_folder, newest_release, short_contrast,
+    beta_build, build_label, font_choices, fonts_matching, installed_release, judge_folder,
+    newest_release, release_build_id, short_contrast,
 };
 
 pub static STARTED: OnceLock<Instant> = OnceLock::new();

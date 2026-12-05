@@ -1,3 +1,4 @@
+mod app_update;
 pub mod around;
 pub mod assets;
 pub mod button;
@@ -19,6 +20,7 @@ pub mod listed;
 pub mod lists;
 pub mod logs;
 pub mod menu;
+mod mod_watch;
 pub mod mods;
 pub mod motion;
 pub mod navigate;

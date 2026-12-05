@@ -409,15 +409,24 @@ impl Settings {
             return;
         }
         self.release_busy = true;
-        let nightly = super::app(cx).settings().nightly_updates();
+        let beta = super::app(cx)
+            .settings()
+            .beta_updates(crate::workspace::beta_build());
         crate::jobs::run(
             "release check",
             cx,
-            move || crate::workspace::newest_release(nightly),
-            |settings, found, cx| {
-                settings.release = Some(found);
+            move || crate::workspace::newest_release(beta),
+            move |settings, found, cx| {
                 settings.release_busy = false;
-                cx.notify();
+                let still_beta = super::app(cx)
+                    .settings()
+                    .beta_updates(crate::workspace::beta_build());
+                if beta == still_beta {
+                    settings.release = Some(found);
+                    cx.notify();
+                } else {
+                    settings.check_release(cx);
+                }
             },
         );
         cx.notify();

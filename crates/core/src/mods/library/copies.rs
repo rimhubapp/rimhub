@@ -130,6 +130,42 @@ mod tests {
     }
 
     #[test]
+    fn name_duplicates_match_forks_but_exclude_copies_of_the_same_package() {
+        let (tmp, copies) = library("<name>The Mod</name>", "<name>THE MOD</name>");
+        assert_eq!(copies.name_duplicate_groups().count(), 0);
+
+        let root = tmp.path().join("workshop");
+        add(
+            &root,
+            "88",
+            "NewAuthor.TheMod",
+            "<name> The  Mod (Continued) </name>",
+        );
+        add(
+            &root,
+            "99",
+            "Other.TheModPatch",
+            "<name>The Mod Patch</name>",
+        );
+        let roots = [
+            ModRoot {
+                path: tmp.path().join("Mods"),
+                source: Source::Local,
+            },
+            ModRoot {
+                path: root,
+                source: Source::Workshop,
+            },
+        ];
+        let with_fork = build(scan(&roots), &[], "1.7");
+        let mut groups = with_fork.name_duplicate_groups();
+        let matched = groups.next().unwrap();
+        assert!(groups.next().is_none());
+        assert_eq!(matched.len(), 3);
+        assert!(matched.contains(&by(&with_fork, Source::Workshop, "88")));
+    }
+
+    #[test]
     fn a_local_copy_and_its_workshop_subscription_find_each_other() {
         let (_tmp, library) = library(
             &versions("0.18.1", &["1.6"]),

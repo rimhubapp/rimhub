@@ -331,6 +331,7 @@ impl Downloads {
             return;
         }
         self.updates_busy = true;
+        super::mod_watch::check(cx);
         let app = super::app(cx);
         crate::jobs::run(
             "updates check",

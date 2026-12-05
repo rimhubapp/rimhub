@@ -6,7 +6,7 @@ use crate::words::put;
 use crate::workspace::load_order::{Details, Origin, Side};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, prelude::FluentBuilder,
 };
 use rimstack_core::mods::library::ModId;
 use rimstack_core::say;
@@ -16,6 +16,12 @@ pub(super) struct Review {
     remaining: VecDeque<ModId>,
     total: usize,
     details: Option<Details>,
+    workshop_id: Option<String>,
+    images: Vec<std::path::PathBuf>,
+    pictures: crate::ui::pictures::Pictures,
+    workshop_updated: Option<u64>,
+    workshop_description: Option<String>,
+    previewing: crate::jobs::Lane,
 }
 
 impl Review {
@@ -51,9 +57,88 @@ impl Mods {
             total: remaining.len(),
             remaining,
             details,
+            workshop_id: None,
+            images: Vec::new(),
+            pictures: Default::default(),
+            workshop_updated: None,
+            workshop_description: None,
+            previewing: Default::default(),
         });
+        self.review_previews(cx);
         self.focus_wanted = false;
         window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn review_previews(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = self.review.as_mut() else {
+            return;
+        };
+        let app = crate::ui::app(cx);
+        let id = review.remaining.front().and_then(|id| app.workshop_id(*id));
+        if id == review.workshop_id {
+            return;
+        }
+        review.workshop_id = id.clone();
+        review.images.clear();
+        review.workshop_updated = None;
+        review.workshop_description = None;
+        let Some(id) = id else {
+            review.previewing.cancel();
+            return;
+        };
+        review.previewing.run(
+            "mod swipe previews",
+            cx,
+            move |turn| {
+                use rimstack_core::base::markup::Piece;
+                let shown = app.browse_details(&id)?;
+                if !turn.current() {
+                    return None;
+                }
+                let mut urls = HashSet::new();
+                let urls = std::iter::once(shown.preview_url.clone())
+                    .chain(shown.screenshot_urls.iter().cloned())
+                    .chain(shown.picture_urls())
+                    .filter(|url| !url.is_empty() && urls.insert(url.clone()))
+                    .take(4)
+                    .collect::<Vec<_>>();
+                let images = app
+                    .browse_images(&urls)
+                    .into_iter()
+                    .filter_map(|(_, path)| path)
+                    .collect();
+                let description = shown
+                    .pieces
+                    .iter()
+                    .filter_map(|piece| match piece {
+                        Piece::Text(blocks) => Some(blocks.iter()),
+                        Piece::Image(_) => None,
+                    })
+                    .flatten()
+                    .map(|block| block.text())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                Some((images, shown.updated, description))
+            },
+            |mods, result, cx| {
+                if let (Some(review), Some((images, updated, description))) =
+                    (mods.review.as_mut(), result)
+                {
+                    review.images = images;
+                    review.workshop_updated = (updated > 0).then_some(updated);
+                    review.workshop_description = (!description.is_empty()).then_some(description);
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    fn advance_review(&mut self, cx: &mut Context<Self>) {
+        if let Some(review) = self.review.as_mut() {
+            review.remaining.pop_front();
+        }
+        self.refresh_review(cx);
         cx.notify();
     }
 
@@ -66,14 +151,15 @@ impl Mods {
         if let Some(mut review) = self.review.take() {
             review.details = self.review_details(review.remaining.front().copied(), cx);
             self.review = Some(review);
+            self.review_previews(cx);
         }
     }
 
     fn review_next(&mut self, active: bool, cx: &mut Context<Self>) {
-        let Some(mut review) = self.review.take() else {
+        let Some(review) = self.review.take() else {
             return;
         };
-        if let Some(id) = review.remaining.pop_front() {
+        if let Some(&id) = review.remaining.front() {
             let app = crate::ui::app(cx);
             if !self
                 .list
@@ -84,14 +170,16 @@ impl Mods {
             {
                 self.toggle_mod(Side::of(!active), id, cx);
             }
-            review.details = self.review_details(review.remaining.front().copied(), cx);
         }
         self.review = Some(review);
-        cx.notify();
+        self.advance_review(cx);
     }
 
     fn end_review(&mut self, cx: &mut Context<Self>) {
-        self.review = None;
+        if let Some(review) = self.review.take() {
+            review.previewing.cancel();
+            review.pictures.of("", cx);
+        }
         self.focus_wanted = true;
         cx.notify();
     }
@@ -141,7 +229,7 @@ impl Mods {
                         theme,
                         theme.heading(),
                         c.ink,
-                        put(&say!("Review mods")),
+                        put(&say!("Mod Swipe")),
                     ))
                     .child(
                         Btn::new("review-exit", put(&say!("Done")))
@@ -150,6 +238,7 @@ impl Mods {
                     ),
             )
             .when_some(review.details.as_ref(), |d, details| {
+                let pictures = review.pictures.of(&details.path, cx);
                 let at = review.total - review.remaining.len() + 1;
                 d.child(
                     div()
@@ -157,6 +246,7 @@ impl Mods {
                         .flex_col()
                         .w_full()
                         .max_w(theme.sized(640.))
+                        .flex_1()
                         .min_h_0()
                         .gap(theme::GAP)
                         .p(theme::GAP_WIDE)
@@ -185,19 +275,158 @@ impl Mods {
                         ))
                         .child(
                             div()
-                                .id("review-description")
+                                .id(("review-description", at))
                                 .min_h_0()
+                                .flex_1()
                                 .overflow_y_scroll()
+                                .child(div().flex().flex_wrap().gap(theme::GAP_SMALL).children({
+                                    let local =
+                                        details.preview.as_ref().map(std::path::PathBuf::from);
+                                    let images: Vec<_> = if review.images.is_empty() {
+                                        local.into_iter().collect()
+                                    } else {
+                                        review.images.clone()
+                                    };
+                                    images.into_iter().map(|path| {
+                                        pictures
+                                            .img(path)
+                                            .w(theme.sized(132.))
+                                            .h(theme.sized(88.))
+                                            .object_fit(gpui::ObjectFit::Contain)
+                                    })
+                                }))
+                                .when(!details.game_versions.is_empty(), |d| {
+                                    d.child(label(
+                                        theme,
+                                        theme.small(),
+                                        c.ink2,
+                                        put(&say!(
+                                            "Supported RimWorld versions: {}",
+                                            details.game_versions
+                                        )),
+                                    ))
+                                })
+                                .when(!details.version.is_empty(), |d| {
+                                    d.child(label(
+                                        theme,
+                                        theme.small(),
+                                        c.ink2,
+                                        put(&say!("Mod version: {}", details.version)),
+                                    ))
+                                })
+                                .when_some(
+                                    review.workshop_updated.or(details.updated).and_then(|t| {
+                                        chrono::DateTime::from_timestamp(t.try_into().ok()?, 0)
+                                    }),
+                                    |d, time| {
+                                        d.child(label(
+                                            theme,
+                                            theme.small(),
+                                            c.ink2,
+                                            put(&say!(
+                                                "Updated: {}",
+                                                time.with_timezone(&chrono::Local)
+                                                    .format("%Y-%m-%d")
+                                                    .to_string()
+                                            )),
+                                        ))
+                                    },
+                                )
+                                .when(!details.possible_duplicates.is_empty(), |d| {
+                                    d.child(label(
+                                        theme,
+                                        theme.small(),
+                                        c.warn,
+                                        put(&say!("Possible duplicates by name")),
+                                    ))
+                                    .children(
+                                        details.possible_duplicates.iter().map(|duplicate| {
+                                            label(theme, theme.small(), c.ink, put(duplicate))
+                                                .whitespace_normal()
+                                        }),
+                                    )
+                                })
+                                .when(!details.requires.is_empty(), |d| {
+                                    d.child(label(
+                                        theme,
+                                        theme.small(),
+                                        c.ink2,
+                                        put(&say!(
+                                            "Requires: {}",
+                                            details
+                                                .requires
+                                                .iter()
+                                                .map(|required| required.name.as_str())
+                                                .collect::<Vec<_>>()
+                                                .join(", ")
+                                        )),
+                                    ))
+                                })
                                 .child(
-                                    label(theme, theme.body(), c.ink, details.description.clone())
-                                        .whitespace_normal(),
+                                    label(
+                                        theme,
+                                        theme.body(),
+                                        c.ink,
+                                        review
+                                            .workshop_description
+                                            .as_ref()
+                                            .unwrap_or(&details.description)
+                                            .clone(),
+                                    )
+                                    .whitespace_normal(),
                                 ),
                         )
                         .child(
                             div()
                                 .flex()
                                 .flex_none()
+                                .flex_wrap()
                                 .gap(theme::GAP)
+                                .when_some(review.workshop_id.clone(), |d, id| {
+                                    let page = crate::ui::workshop_page(&id);
+                                    let watching = crate::ui::mod_watch::contains(&id, cx);
+                                    let updated = review.workshop_updated.unwrap_or(0);
+                                    d.child(
+                                        Btn::new("review-workshop", put(&say!("Workshop")))
+                                            .on_click(move |_, _, cx| cx.open_url(&page)),
+                                    )
+                                    .child(
+                                        Btn::new(
+                                            "review-watch",
+                                            put(&if watching {
+                                                say!("Stop watching updates")
+                                            } else {
+                                                say!("Watch for updates")
+                                            }),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |_, _, _, cx| {
+                                                crate::ui::mod_watch::toggle(&id, updated, cx);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .when(!active, |d| {
+                                        d.child(
+                                            Btn::new(
+                                                "review-unsubscribe",
+                                                put(&say!("Unsubscribe")),
+                                            )
+                                            .on_click(
+                                                cx.listener(|mods, _, window, cx| {
+                                                    if let Some(id) = mods
+                                                        .review
+                                                        .as_ref()
+                                                        .and_then(|r| r.remaining.front())
+                                                        .copied()
+                                                    {
+                                                        mods.ask_unsubscribe(id, window, cx);
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                    })
+                                })
                                 .child(
                                     Btn::new("review-left", put(&say!("← Deactivate"))).on_click(
                                         cx.listener(|mods, _, _, cx| mods.review_next(false, cx)),
