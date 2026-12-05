@@ -18,6 +18,7 @@ pub(super) struct Review {
     details: Option<Details>,
     workshop_id: Option<String>,
     images: Vec<std::path::PathBuf>,
+    image_index: usize,
     pictures: crate::ui::pictures::Pictures,
     workshop_updated: Option<u64>,
     workshop_description: Option<String>,
@@ -40,14 +41,23 @@ impl Review {
 
 impl Mods {
     pub(crate) fn start_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.begin_review(cx) {
+            self.focus_wanted = false;
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// The review opens on the inactive mods shown; false when it cannot open now.
+    pub(crate) fn begin_review(&mut self, cx: &mut Context<Self>) -> bool {
         let list = self.list.read(cx);
         if list.rescanning || list.order.previewing() || self.comparing.is_some() {
-            return;
+            return false;
         }
         let mut seen = HashSet::new();
-        let remaining: VecDeque<_> = [Side::Active, Side::Inactive]
-            .into_iter()
-            .flat_map(|side| self.shown(side).rows.iter())
+        let remaining: VecDeque<_> = self
+            .shown(Side::Inactive)
+            .rows
+            .iter()
             .filter(|row| row.source != Origin::Game)
             .filter_map(|row| row.mod_id)
             .filter(|id| seen.insert(*id))
@@ -59,15 +69,15 @@ impl Mods {
             details,
             workshop_id: None,
             images: Vec::new(),
+            image_index: 0,
             pictures: Default::default(),
             workshop_updated: None,
             workshop_description: None,
             previewing: Default::default(),
         });
         self.review_previews(cx);
-        self.focus_wanted = false;
-        window.focus(&self.focus, cx);
         cx.notify();
+        true
     }
 
     fn review_previews(&mut self, cx: &mut Context<Self>) {
@@ -81,6 +91,7 @@ impl Mods {
         }
         review.workshop_id = id.clone();
         review.images.clear();
+        review.image_index = 0;
         review.workshop_updated = None;
         review.workshop_description = None;
         let Some(id) = id else {
@@ -101,7 +112,7 @@ impl Mods {
                     .chain(shown.screenshot_urls.iter().cloned())
                     .chain(shown.picture_urls())
                     .filter(|url| !url.is_empty() && urls.insert(url.clone()))
-                    .take(4)
+                    .take(12)
                     .collect::<Vec<_>>();
                 let images = app
                     .browse_images(&urls)
@@ -155,11 +166,11 @@ impl Mods {
         }
     }
 
-    fn review_next(&mut self, active: bool, cx: &mut Context<Self>) {
+    fn review_next(&mut self, add: bool, cx: &mut Context<Self>) {
         let Some(review) = self.review.take() else {
             return;
         };
-        if let Some(&id) = review.remaining.front() {
+        if let Some(&id) = review.remaining.front().filter(|_| add) {
             let app = crate::ui::app(cx);
             if !self
                 .list
@@ -168,11 +179,21 @@ impl Mods {
                 .unsubscribing_mods(&app)
                 .contains(&id)
             {
-                self.toggle_mod(Side::of(!active), id, cx);
+                self.toggle_mod(Side::Inactive, id, cx);
             }
         }
         self.review = Some(review);
         self.advance_review(cx);
+    }
+
+    fn step_review_image(&mut self, next: bool, cx: &mut Context<Self>) {
+        let Some(review) = self.review.as_mut().filter(|r| r.images.len() > 1) else {
+            return;
+        };
+        let count = review.images.len();
+        let step = if next { 1 } else { count - 1 };
+        review.image_index = (review.image_index + step) % count;
+        cx.notify();
     }
 
     fn end_review(&mut self, cx: &mut Context<Self>) {
@@ -202,14 +223,6 @@ impl Mods {
     pub(super) fn review_screen(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let review = self.review.as_ref().unwrap();
         let current = review.remaining.front().copied();
-        let active = current.is_some_and(|id| {
-            self.list
-                .read(cx)
-                .order
-                .list(Side::Active)
-                .position_of(id)
-                .is_some()
-        });
         let c = &theme.colours;
         div()
             .flex()
@@ -245,56 +258,107 @@ impl Mods {
                         .flex()
                         .flex_col()
                         .w_full()
-                        .max_w(theme.sized(640.))
+                        .max_w(theme.sized(760.))
                         .flex_1()
                         .min_h_0()
                         .gap(theme::GAP)
                         .p(theme::GAP_WIDE)
                         .bg(c.bar)
                         .rounded(theme::GAP_SMALL)
-                        .child(label(
-                            theme,
-                            theme.small(),
-                            c.ink2,
-                            put(&say!("{} of {}", at, review.total)),
-                        ))
-                        .child(
-                            label(theme, theme.heading(), c.ink, details.name.clone())
-                                .whitespace_normal(),
-                        )
-                        .child(label(theme, theme.body(), c.ink2, details.author.clone()))
-                        .child(label(
-                            theme,
-                            theme.body(),
-                            c.ink2,
-                            if active {
-                                put(&say!("Active"))
-                            } else {
-                                put(&say!("Inactive"))
-                            },
-                        ))
                         .child(
                             div()
                                 .id(("review-description", at))
+                                .flex()
+                                .flex_col()
+                                .gap(theme::GAP)
                                 .min_h_0()
                                 .flex_1()
                                 .overflow_y_scroll()
-                                .child(div().flex().flex_wrap().gap(theme::GAP_SMALL).children({
-                                    let local =
-                                        details.preview.as_ref().map(std::path::PathBuf::from);
-                                    let images: Vec<_> = if review.images.is_empty() {
-                                        local.into_iter().collect()
-                                    } else {
-                                        review.images.clone()
-                                    };
-                                    images.into_iter().map(|path| {
-                                        pictures
-                                            .img(path)
-                                            .w(theme.sized(132.))
-                                            .h(theme.sized(88.))
-                                            .object_fit(gpui::ObjectFit::Contain)
-                                    })
-                                }))
+                                .child(label(
+                                    theme,
+                                    theme.small(),
+                                    c.ink2,
+                                    put(&say!("{} of {}", at, review.total)),
+                                ))
+                                .child(
+                                    label(theme, theme.display(), c.ink, details.name.clone())
+                                        .whitespace_normal(),
+                                )
+                                .when(!details.author.is_empty(), |d| {
+                                    d.child(label(
+                                        theme,
+                                        theme.body(),
+                                        c.ink2,
+                                        details.author.clone(),
+                                    ))
+                                })
+                                .when_some(
+                                    review.images.get(review.image_index).cloned().or_else(|| {
+                                        details.preview.as_ref().map(std::path::PathBuf::from)
+                                    }),
+                                    |d, path| {
+                                        d.child(
+                                            div()
+                                                .w_full()
+                                                .h(theme.sized(260.))
+                                                .flex_none()
+                                                .rounded(theme::CORNER)
+                                                .overflow_hidden()
+                                                .bg(c.well)
+                                                .child(
+                                                    pictures
+                                                        .img(path)
+                                                        .size_full()
+                                                        .object_fit(gpui::ObjectFit::Contain),
+                                                ),
+                                        )
+                                    },
+                                )
+                                .when(review.images.len() > 1, |d| {
+                                    let count = review.images.len();
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(theme::GAP)
+                                            .child(
+                                                Btn::new("review-photo-back", put(&say!("Back")))
+                                                    .on_click(cx.listener(|mods, _, _, cx| {
+                                                        mods.step_review_image(false, cx);
+                                                    })),
+                                            )
+                                            .child(label(
+                                                theme,
+                                                theme.small(),
+                                                c.ink2,
+                                                put(&say!(
+                                                    "{} of {}",
+                                                    review.image_index + 1,
+                                                    count
+                                                )),
+                                            ))
+                                            .child(
+                                                Btn::new("review-photo-next", put(&say!("Next")))
+                                                    .on_click(cx.listener(|mods, _, _, cx| {
+                                                        mods.step_review_image(true, cx);
+                                                    })),
+                                            ),
+                                    )
+                                })
+                                .child(
+                                    label(
+                                        theme,
+                                        theme.body(),
+                                        c.ink,
+                                        review
+                                            .workshop_description
+                                            .as_ref()
+                                            .unwrap_or(&details.description)
+                                            .clone(),
+                                    )
+                                    .whitespace_normal(),
+                                )
                                 .when(!details.game_versions.is_empty(), |d| {
                                     d.child(label(
                                         theme,
@@ -361,20 +425,7 @@ impl Mods {
                                                 .join(", ")
                                         )),
                                     ))
-                                })
-                                .child(
-                                    label(
-                                        theme,
-                                        theme.body(),
-                                        c.ink,
-                                        review
-                                            .workshop_description
-                                            .as_ref()
-                                            .unwrap_or(&details.description)
-                                            .clone(),
-                                    )
-                                    .whitespace_normal(),
-                                ),
+                                }),
                         )
                         .child(
                             div()
@@ -406,34 +457,25 @@ impl Mods {
                                             }),
                                         ),
                                     )
-                                    .when(!active, |d| {
-                                        d.child(
-                                            Btn::new(
-                                                "review-unsubscribe",
-                                                put(&say!("Unsubscribe")),
-                                            )
-                                            .on_click(
-                                                cx.listener(|mods, _, window, cx| {
-                                                    if let Some(id) = mods
-                                                        .review
-                                                        .as_ref()
-                                                        .and_then(|r| r.remaining.front())
-                                                        .copied()
-                                                    {
-                                                        mods.ask_unsubscribe(id, window, cx);
-                                                    }
-                                                }),
-                                            ),
-                                        )
-                                    })
+                                    .child(
+                                        Btn::new("review-unsubscribe", put(&say!("Unsubscribe")))
+                                            .on_click(cx.listener(|mods, _, window, cx| {
+                                                if let Some(id) = mods
+                                                    .review
+                                                    .as_ref()
+                                                    .and_then(|r| r.remaining.front())
+                                                    .copied()
+                                                {
+                                                    mods.ask_unsubscribe(id, window, cx);
+                                                }
+                                            })),
+                                    )
                                 })
+                                .child(Btn::new("review-left", put(&say!("← Skip"))).on_click(
+                                    cx.listener(|mods, _, _, cx| mods.review_next(false, cx)),
+                                ))
                                 .child(
-                                    Btn::new("review-left", put(&say!("← Deactivate"))).on_click(
-                                        cx.listener(|mods, _, _, cx| mods.review_next(false, cx)),
-                                    ),
-                                )
-                                .child(
-                                    Btn::new("review-right", put(&say!("Activate →")))
+                                    Btn::new("review-right", put(&say!("Add to active list →")))
                                         .primary()
                                         .on_click(
                                             cx.listener(|mods, _, _, cx| {
@@ -446,7 +488,7 @@ impl Mods {
             })
             .when(current.is_none(), |d| {
                 let message = if review.total == 0 {
-                    say!("No mods to review in the current view")
+                    say!("No inactive mods to review in the current view")
                 } else {
                     say!("Review complete")
                 };
@@ -472,14 +514,13 @@ mod tests {
                     mods.start_review(window, cx);
                     let list = mods.list.read(cx);
                     let review = mods.review.as_mut().unwrap();
+                    assert!(
+                        review.remaining.iter().all(|id| {
+                            list.order.list(Side::Inactive).position_of(*id).is_some()
+                        })
+                    );
                     let first = review.remaining[0];
-                    assert!(list.order.list(Side::Active).position_of(first).is_some());
-                    let second = review
-                        .remaining
-                        .iter()
-                        .copied()
-                        .find(|id| list.order.list(Side::Inactive).position_of(*id).is_some())
-                        .unwrap();
+                    let second = review.remaining[1];
                     review.remaining = [first, second].into();
                     review.total = 2;
                     (first, second)
@@ -502,6 +543,7 @@ mod tests {
             .unwrap();
         };
         key(&mut cx, "left", false);
+        cx.update(|cx| assert!(!crate::ui::app(cx).session().is_dirty()));
         key(&mut cx, "right", true);
         cx.update(|cx| {
             let mods = mods.read(cx);

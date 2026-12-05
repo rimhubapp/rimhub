@@ -1677,5 +1677,8 @@
  "Show only": "다음만 표시",
  "Show only some of the inactive mods": "비활성 모드 중 일부만 표시",
  "last updated on the Workshop this many years ago or more": "창작마당에서 마지막으로 업데이트된 지 이만큼의 해 이상 지남",
- "not made for the installed game version": "설치된 게임 버전용이 아님"
+ "not made for the installed game version": "설치된 게임 버전용이 아님",
+ "← Skip": "← 건너뛰기",
+ "Add to active list →": "활성 목록에 추가 →",
+ "No inactive mods to review in the current view": "현재 화면에 검토할 비활성 모드가 없습니다"
 }

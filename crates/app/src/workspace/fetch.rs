@@ -8,6 +8,12 @@ use rimstack_core::{said, say, say_n};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+/// How long Steam is given to remove an unsubscribed item's folder before RimStack does.
+#[cfg(not(test))]
+const UNSUBSCRIBE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+const UNSUBSCRIBE_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub struct Done {
     pub note: Result<Sentence>,
     pub wrote: bool,
@@ -187,17 +193,30 @@ impl App {
             })
             .collect();
         if !waiting.is_empty() {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            let remaining = loop {
-                let remaining = waiting
+            let still_there = || {
+                waiting
                     .iter()
                     .filter(|item| !matches!(item.path.try_exists(), Ok(false)))
-                    .count();
-                if remaining == 0 || std::time::Instant::now() >= deadline {
-                    break remaining;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(250));
+                    .count()
             };
+            let deadline = std::time::Instant::now() + UNSUBSCRIBE_GRACE;
+            while still_there() > 0 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            // Steam often leaves an unsubscribed item's folder until it next tidies up, and
+            // the mod would be read back as installed meanwhile; its folder is removed here.
+            for item in &waiting {
+                if matches!(item.path.try_exists(), Ok(false)) {
+                    continue;
+                }
+                if let Err(problem) = std::fs::remove_dir_all(&item.path) {
+                    rimstack_core::problem!(
+                        "unsubscribed folder {} not removed: {problem}",
+                        item.path.display()
+                    );
+                }
+            }
+            let remaining = still_there();
             if done.note.is_ok() {
                 done.note = if remaining == 0 {
                     Ok(say_n!(
@@ -485,6 +504,44 @@ mod tests {
         assert!(done.note.is_ok());
         assert!(!folder.exists());
         assert_eq!(app.unsubscribing_count(), 0);
+    }
+
+    #[test]
+    fn a_folder_steam_leaves_behind_is_removed_and_the_mod_stays_gone() {
+        use super::Done;
+        use crate::workspace::load_order::{LoadOrder, Side};
+        use rimstack_core::said;
+
+        let (tmp, app) = installed();
+        let workshop = tmp.path().join("workshop");
+        let about = workshop.join("900004").join("About");
+        fs::create_dir_all(&about).unwrap();
+        fs::write(
+            about.join("About.xml"),
+            "<ModMetaData><packageId>test.Lingering</packageId><name>Lingering</name></ModMetaData>",
+        )
+        .unwrap();
+        let loaded = app.library();
+        let (library, _) = loaded.as_ref().as_ref().unwrap();
+        let id = library
+            .ids()
+            .find(|(_, m)| m.folder == "900004")
+            .map(|(id, _)| id)
+            .unwrap();
+        drop(loaded);
+        let batch = app.queue_unsubscribe(app.unsubscribe_targets(&[id]));
+        let done = app.unsubscribe_with(batch, |_| {
+            (
+                Done::told(Ok(said!("Steam accepted the request"))),
+                [900004].into(),
+            )
+        });
+
+        assert!(done.note.is_ok());
+        assert!(!workshop.join("900004").exists());
+        assert_eq!(app.unsubscribing_count(), 0);
+        let rows = LoadOrder::read(&app, true, None).rows(&app, Side::Inactive);
+        assert!(!rows.iter().any(|row| row.name.to_string() == "Lingering"));
     }
 
     #[test]
