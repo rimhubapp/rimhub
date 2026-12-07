@@ -3,6 +3,8 @@
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
 mod icons;
+mod lists;
+mod palette;
 mod panels;
 
 use rune::{Color, Cursor, Cx, El, KeyEvent, Tx, col, el, icon, row, text};
@@ -54,14 +56,17 @@ pub fn act(s: &mut App, action: Action) {
 
 pub fn view(s: &App, _cx: &mut Cx<App>) -> El {
     let k = kit();
-    col()
+    let mut overlays = Vec::new();
+    palette::overlay(s, &k, &mut overlays);
+    let window = col()
         .key("window")
         .w_full()
         .h_full()
         .fill(k.c.bg_deep)
         .child(toolbar(s, &k))
         .child(dock(s, &k))
-        .child(status_bar(s, &k))
+        .child(status_bar(s, &k));
+    rune_kit::root(window, overlays)
 }
 
 fn toolbar(s: &App, k: &Kit) -> El {
@@ -145,6 +150,14 @@ fn toolbar(s: &App, k: &Kit) -> El {
         .border(1.0, k.c.border_weak)
         .child(brand)
         .child(filter)
+        .child(
+            IconButton::new(&icons::COMMAND)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Command palette (Ctrl+K)")
+                .on_press(|s: &mut App| act(s, Action::PaletteOpen { query: None }))
+                .build(k)
+                .key("palette-open"),
+        )
         .child(el().grow(1.0))
         .child(tray(s, k))
         .child(divider(k))
@@ -380,6 +393,17 @@ pub fn plural(n: usize) -> &'static str {
 /// Return adds or removes the selected mod, ⌘Z / ⇧⌘Z undo and redo, ⌘1–4 pick a layout.
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     use rune::Key;
+    if ev.is_command('k') {
+        let open = !s.palette.open;
+        act(
+            s,
+            match open {
+                true => Action::PaletteOpen { query: None },
+                false => Action::PaletteClose,
+            },
+        );
+        return true;
+    }
     if ev.is_command('z') {
         act(
             s,

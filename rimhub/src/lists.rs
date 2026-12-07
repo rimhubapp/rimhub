@@ -1,0 +1,719 @@
+//! Lists: load orders kept under a name, to come back to later or to share as text.
+//!
+//! A list is one JSON file (`{"name", "ids"}`) written by `rimstack_core::kept::lists`, exactly
+//! as RimStack keeps its own, so the two apps read each other's lists.
+//!
+//! **Where they live.** RimHub keeps its lists in `<data>/RimHub/lists` (`brand::FOLDER`), where
+//! `<data>` is the data root RimStack uses too (`paths::app_dirs`: `%LOCALAPPDATA%` on Windows,
+//! `$XDG_DATA_HOME` or `~/.local/share` on Linux, `~/Library/Application Support` on macOS).
+//! RimStack's lists, in `<data>/RimStack/lists`, are read as well and shown marked "RimStack".
+//! RimHub writes only into its own folder, so a RimStack list can be loaded, copied and saved
+//! again (which makes RimHub's own copy, shown in its place), but not renamed or deleted here.
+//!
+//! The lists on show are the truth while the app runs; the disk follows on a background thread
+//! (see `Lists::write`). Headless runs and made-up mods keep lists for the run only.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use rimstack_core::kept::lists as kept;
+use rimstack_core::mods::list::Mod;
+use rimstack_core::mods::share;
+use rune::{TextEdit, Waker};
+use serde::Serialize;
+
+use crate::app::{Action, App};
+use crate::model::Side;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    RimHub,
+    /// Read from RimStack's folder; RimHub never writes there.
+    RimStack,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Kept {
+    pub name: String,
+    pub ids: Vec<String>,
+    pub from: Origin,
+}
+
+/// A change for the disk, done in the order asked.
+enum Job {
+    Save {
+        name: String,
+        ids: Vec<String>,
+    },
+    Delete {
+        name: String,
+    },
+    Rename {
+        from: String,
+        to: String,
+        ids: Vec<String>,
+    },
+}
+
+#[derive(Default)]
+pub struct Lists {
+    /// RimHub's own folder; `None` keeps lists for this run only.
+    pub own: Option<PathBuf>,
+    /// RimStack's folder, read only.
+    pub rimstack: Option<PathBuf>,
+    /// By name, case-blind.
+    pub kept: Vec<Kept>,
+    /// The Lists panel's name field and import box (view state, like the mod filter).
+    pub name: TextEdit,
+    pub paste: TextEdit,
+    /// The list last picked in the panel, which Rename renames.
+    pub chosen: Option<String>,
+    /// Package IDs the last loaded list names that aren't installed.
+    pub missing: Vec<String>,
+    /// The last list exported as text, waiting for the window to put it on the clipboard.
+    pub exported: Option<String>,
+    reading: Option<Receiver<Vec<Kept>>>,
+    writer: Option<Writer>,
+}
+
+/// The writer thread's way in (jobs, each with its folder) and out (how each went).
+type Writer = (Sender<(PathBuf, Job)>, Receiver<Result<(), String>>);
+
+/// RimHub's own lists folder and RimStack's, under the system's data folder.
+pub fn default_dirs() -> (Option<PathBuf>, Option<PathBuf>) {
+    use rimstack_core::rimworld::paths;
+    let env = &paths::from_environment;
+    let home = paths::home(env);
+    if home.as_os_str().is_empty() {
+        return (None, None);
+    }
+    let (_, data) = paths::app_dirs(paths::Os::running(), &home, env);
+    (
+        Some(data.join(crate::brand::FOLDER).join("lists")),
+        Some(data.join("RimStack").join("lists")),
+    )
+}
+
+/// A list's file name, as `kept::lists` makes it: two names written alike share one file.
+fn file_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || " -_.()".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Blocks on the disk: RimHub's lists first, so a RimStack list of the same name gives way.
+fn read_all(own: Option<PathBuf>, rimstack: Option<PathBuf>) -> Vec<Kept> {
+    let mut found: Vec<Kept> = Vec::new();
+    for (dir, from) in [(own, Origin::RimHub), (rimstack, Origin::RimStack)] {
+        let Some(dir) = dir else { continue };
+        for saved in kept::all(&dir) {
+            let taken = found.iter().any(|k| same(&k.name, &saved.name));
+            if let (false, Ok(ids)) = (taken, kept::load(&dir, &saved.name)) {
+                found.push(Kept {
+                    name: saved.name,
+                    ids,
+                    from,
+                });
+            }
+        }
+    }
+    found.sort_by_key(|k| k.name.to_lowercase());
+    found
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+fn run_job(dir: &std::path::Path, job: Job) -> Result<(), String> {
+    let e = |e: rimstack_core::base::error::Error| e.to_string();
+    match job {
+        Job::Save { name, ids } => kept::save(dir, &name, &ids).map_err(e),
+        Job::Delete { name } => kept::delete(dir, &name).map_err(e),
+        Job::Rename { from, to, ids } => {
+            // One file already: writing it again is the whole rename.
+            if file_name(&from) == file_name(&to) {
+                return kept::save(dir, &to, &ids).map_err(e);
+            }
+            // Names that differ only in case may share a file (Windows, macOS): the old one goes
+            // first, or deleting it would take the new one with it.
+            if file_name(&from).to_lowercase() == file_name(&to).to_lowercase() {
+                kept::delete(dir, &from).map_err(e)?;
+                return kept::save(dir, &to, &ids).map_err(e);
+            }
+            // Otherwise the new one is written before the old one goes, so a failure loses nothing.
+            kept::save(dir, &to, &ids).map_err(e)?;
+            kept::delete(dir, &from).map_err(e)
+        }
+    }
+}
+
+impl Lists {
+    pub fn at(own: Option<PathBuf>, rimstack: Option<PathBuf>) -> Lists {
+        Lists {
+            own,
+            rimstack,
+            ..Lists::default()
+        }
+    }
+
+    pub fn find(&self, name: &str) -> Option<&Kept> {
+        self.kept.iter().find(|k| same(&k.name, name))
+    }
+
+    /// Reads both folders: off the window's thread when there is one, in place headless.
+    pub fn read(&mut self, waker: Option<&Waker>) {
+        if self.own.is_none() && self.rimstack.is_none() {
+            return;
+        }
+        let (own, rimstack) = (self.own.clone(), self.rimstack.clone());
+        match waker {
+            Some(waker) => {
+                let (tx, rx) = channel();
+                let waker = waker.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(read_all(own, rimstack));
+                    waker();
+                });
+                self.reading = Some(rx);
+            }
+            None => self.landed(read_all(own, rimstack)),
+        }
+    }
+
+    /// Lists read from disk, keeping any kept this run that the read didn't see yet.
+    fn landed(&mut self, mut read: Vec<Kept>) {
+        for k in &self.kept {
+            let on_disk = read
+                .iter()
+                .any(|r| r.from == Origin::RimHub && same(&r.name, &k.name));
+            if k.from == Origin::RimHub && !on_disk {
+                read.retain(|r| !same(&r.name, &k.name));
+                read.push(k.clone());
+            }
+        }
+        read.sort_by_key(|k| k.name.to_lowercase());
+        self.kept = read;
+    }
+
+    /// Hands `job` to the one writer thread, which keeps the order jobs were asked in.
+    fn write(&mut self, job: Job, waker: Option<&Waker>) -> Result<(), String> {
+        let Some(dir) = self.own.clone() else {
+            return Ok(());
+        };
+        let Some(waker) = waker else {
+            return run_job(&dir, job);
+        };
+        if self.writer.is_none() {
+            let (jobs, rx) = channel::<(PathBuf, Job)>();
+            let (said, results) = channel();
+            let waker = waker.clone();
+            std::thread::spawn(move || {
+                while let Ok((dir, job)) = rx.recv() {
+                    let _ = said.send(run_job(&dir, job));
+                    waker();
+                }
+            });
+            self.writer = Some((jobs, results));
+        }
+        if let Some((jobs, _)) = &self.writer {
+            let _ = jobs.send((dir, job));
+        }
+        Ok(())
+    }
+
+    /// Lands a finished read and any failed write; `Some` says what the status bar should.
+    pub fn poll(&mut self, waker: Option<&Waker>) -> (bool, Option<String>) {
+        let mut changed = false;
+        if let Some(rx) = &self.reading
+            && let Ok(read) = rx.try_recv()
+        {
+            self.reading = None;
+            self.landed(read);
+            changed = true;
+        }
+        let mut failed = None;
+        if let Some((_, results)) = &self.writer {
+            while let Ok(result) = results.try_recv() {
+                if let Err(why) = result {
+                    failed = Some(format!("A list wasn't kept on disk: {why}"));
+                }
+            }
+        }
+        if failed.is_some() {
+            // What's on show may be ahead of the disk: show the disk again.
+            self.kept.clear();
+            self.read(waker);
+            changed = true;
+        }
+        (changed, failed)
+    }
+
+    /// Keeps `ids` as `name`, replacing RimHub's list of that name.
+    fn keep(&mut self, name: &str, ids: Vec<String>, waker: Option<&Waker>) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Give the list a name".into());
+        }
+        let clash = self.kept.iter().find(|k| {
+            k.from == Origin::RimHub
+                && !same(&k.name, name)
+                && file_name(&k.name).to_lowercase() == file_name(name).to_lowercase()
+        });
+        if let Some(other) = clash {
+            return Err(format!(
+                "The list {:?} is written almost the same way; give this one another name",
+                other.name
+            ));
+        }
+        self.write(
+            Job::Save {
+                name: name.into(),
+                ids: ids.clone(),
+            },
+            waker,
+        )?;
+        self.kept.retain(|k| !same(&k.name, name));
+        self.kept.push(Kept {
+            name: name.into(),
+            ids,
+            from: Origin::RimHub,
+        });
+        self.kept.sort_by_key(|k| k.name.to_lowercase());
+        self.chosen = Some(name.into());
+        Ok(())
+    }
+}
+
+/// The ID a list names a mod by: its package ID, or for a made-up mod (which has none) one made
+/// from its name, so made-up lists still round-trip.
+pub fn id_of(m: &Mod) -> String {
+    if !m.id.is_empty() {
+        return rimstack_core::rimworld::id::fold(&m.id);
+    }
+    let slug: String = m
+        .name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("madeup.{slug}")
+}
+
+fn active_ids(app: &App) -> Vec<String> {
+    app.mods
+        .list(Side::Active)
+        .iter()
+        .filter_map(|&u| app.mods.get(u))
+        .map(id_of)
+        .collect()
+}
+
+/// Every mod by the ID a list would name it by; the first of twins wins, the load order first.
+fn by_id(app: &App) -> HashMap<String, u32> {
+    let mut found = HashMap::new();
+    for side in [Side::Active, Side::Inactive] {
+        for &uid in app.mods.list(side) {
+            if let Some(m) = app.mods.get(uid) {
+                found.entry(id_of(m)).or_insert(uid);
+            }
+        }
+    }
+    found
+}
+
+fn named<'a>(app: &'a App, name: &str) -> Result<&'a Kept, String> {
+    app.lists
+        .find(name)
+        .ok_or_else(|| format!("No list is named {name:?}"))
+}
+
+fn some(ids: &[String], most: usize) -> String {
+    let mut said = ids
+        .iter()
+        .take(most)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if ids.len() > most {
+        said += &format!(" and {} more", ids.len() - most);
+    }
+    said
+}
+
+/// The list as text, in the format RimStack and RimSort share lists in.
+fn listing(app: &App, ids: &[String]) -> String {
+    let found = by_id(app);
+    let entries: Vec<share::Entry> = ids
+        .iter()
+        .map(|id| {
+            let m = found.get(id).and_then(|&u| app.mods.get(u));
+            let installed = m.and_then(|m| m.installed).and_then(|i| {
+                let game = app.game.as_ref()?;
+                game.library.get(i)
+            });
+            match (installed, m) {
+                (Some(i), _) => share::Entry {
+                    package_id: id.clone(),
+                    ..share::Entry::of(i)
+                },
+                (None, Some(m)) => share::Entry {
+                    name: m.name.clone(),
+                    package_id: id.clone(),
+                    url: None,
+                },
+                (None, None) => share::Entry {
+                    name: id.clone(),
+                    package_id: id.clone(),
+                    url: None,
+                },
+            }
+        })
+        .collect();
+    let version = app
+        .game
+        .as_ref()
+        .map(|g| g.library.game_version.clone())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "unknown".into());
+    share::listing(&version, &entries)
+}
+
+/// Handles the list actions for `App::run`.
+pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
+    let waker = app.waker.clone();
+    Ok(match action {
+        Action::ListSave { name } => {
+            let ids = active_ids(app);
+            let n = ids.len();
+            app.lists.keep(name, ids, waker.as_ref())?;
+            format!(
+                "Kept the load order as {:?} ({n} mod{})",
+                name.trim(),
+                crate::ui::plural(n)
+            )
+        }
+        Action::ListLoad { name } => {
+            let list = named(app, name)?.clone();
+            let found = by_id(app);
+            let (mut order, mut missing) = (Vec::new(), Vec::new());
+            for id in &list.ids {
+                match found.get(&rimstack_core::rimworld::id::fold(id)) {
+                    Some(&uid) if !order.contains(&uid) => order.push(uid),
+                    Some(_) => {}
+                    None => missing.push(id.clone()),
+                }
+            }
+            app.lists.chosen = Some(list.name.clone());
+            app.lists.missing = missing.clone();
+            if order.is_empty() {
+                return Err(format!(
+                    "None of the {} mods in {:?} is installed",
+                    list.ids.len(),
+                    list.name
+                ));
+            }
+            app.sort = None;
+            let n = order.len();
+            let moved = app.mods.replace_active(order);
+            let mut said = if moved {
+                format!(
+                    "Loaded {:?}: {n} mod{} (undo takes it back; Save writes it)",
+                    list.name,
+                    crate::ui::plural(n)
+                )
+            } else {
+                format!("{:?} is already the load order", list.name)
+            };
+            if !missing.is_empty() {
+                said += &format!(
+                    ". {} {} not installed: {}",
+                    missing.len(),
+                    if missing.len() == 1 { "is" } else { "are" },
+                    some(&missing, 3)
+                );
+            }
+            said
+        }
+        Action::ListDelete { name } => {
+            let list = named(app, name)?.clone();
+            if list.from == Origin::RimStack {
+                return Err(format!(
+                    "{:?} is RimStack's list; RimHub only reads those, so delete it in RimStack",
+                    list.name
+                ));
+            }
+            app.lists.write(
+                Job::Delete {
+                    name: list.name.clone(),
+                },
+                waker.as_ref(),
+            )?;
+            app.lists.kept.retain(|k| !same(&k.name, &list.name));
+            if app
+                .lists
+                .chosen
+                .as_deref()
+                .is_some_and(|c| same(c, &list.name))
+            {
+                app.lists.chosen = None;
+                app.lists.missing.clear();
+            }
+            // RimStack's list of that name, hidden behind RimHub's, shows again on the next read.
+            format!("Deleted the list {:?}", list.name)
+        }
+        Action::ListRename { name, to } => {
+            let list = named(app, name)?.clone();
+            let to = to.trim();
+            if list.from == Origin::RimStack {
+                return Err(format!(
+                    "{:?} is RimStack's list; save it under the new name to keep RimHub's own copy",
+                    list.name
+                ));
+            }
+            if to.is_empty() {
+                return Err("Give the list a new name".into());
+            }
+            if to == list.name {
+                return Ok(format!("{to:?} already has that name"));
+            }
+            if app
+                .lists
+                .find(to)
+                .is_some_and(|k| !same(&k.name, &list.name))
+            {
+                return Err(format!("A list is already named {to:?}"));
+            }
+            app.lists.write(
+                Job::Rename {
+                    from: list.name.clone(),
+                    to: to.into(),
+                    ids: list.ids.clone(),
+                },
+                waker.as_ref(),
+            )?;
+            for k in &mut app.lists.kept {
+                if same(&k.name, &list.name) {
+                    k.name = to.into();
+                }
+            }
+            app.lists.kept.sort_by_key(|k| k.name.to_lowercase());
+            app.lists.chosen = Some(to.into());
+            format!("Renamed {:?} to {to:?}", list.name)
+        }
+        Action::ListExport { name } => {
+            let (title, ids) = match name {
+                Some(name) => {
+                    let list = named(app, name)?;
+                    (format!("{:?}", list.name), list.ids.clone())
+                }
+                None => ("The load order".to_string(), active_ids(app)),
+            };
+            let n = ids.len();
+            app.lists.exported = Some(listing(app, &ids));
+            format!(
+                "{title} as text ({n} mod{}), in the format RimStack and RimSort share",
+                crate::ui::plural(n)
+            )
+        }
+        Action::ListImport { name, text } => {
+            let ids = share::ids_in(text);
+            if ids.is_empty() {
+                return Err(
+                    "No package IDs in the pasted text (lines like \"Name [author.mod]\")".into(),
+                );
+            }
+            let found = by_id(app);
+            let missing = ids.iter().filter(|id| !found.contains_key(*id)).count();
+            let n = ids.len();
+            app.lists.keep(name, ids, waker.as_ref())?;
+            app.lists.paste = TextEdit::new("");
+            let mut said = format!(
+                "Imported {:?}: {n} mod{}",
+                name.trim(),
+                crate::ui::plural(n)
+            );
+            if missing > 0 {
+                said += &format!(", {missing} not installed");
+            }
+            said + ". Load it to use it"
+        }
+        _ => return Err("Not a list action".into()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Mods;
+    use rimstack_core::mods::demo;
+
+    /// An app whose lists live in a throwaway folder, with RimStack's beside it.
+    fn app(tag: &str) -> (App, PathBuf) {
+        let root = std::env::temp_dir().join(format!("rimhub-lists-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut all = demo::generate(40);
+        for (i, m) in all.iter_mut().enumerate() {
+            m.id = format!("Test.Mod{i}");
+            m.name = format!("Mod {i}");
+        }
+        let inactive = all.split_off(10);
+        let mut a = App::with(Mods::new(all, inactive), "test");
+        a.lists = Lists::at(Some(root.join("RimHub")), Some(root.join("RimStack")));
+        (a, root)
+    }
+
+    fn active(a: &App) -> Vec<String> {
+        a.mods
+            .list(Side::Active)
+            .iter()
+            .map(|&u| a.mods.get(u).unwrap().name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_list_is_saved_loaded_as_one_undo_step_and_deleted() {
+        let (mut a, root) = app("cycle");
+        let first = active(&a);
+        a.apply(&Action::ListSave {
+            name: "Base".into(),
+        })
+        .unwrap();
+        assert!(root.join("RimHub").join("Base.json").exists());
+
+        a.apply(&Action::Activate {
+            name: "Mod 20".into(),
+        })
+        .unwrap();
+        a.apply(&Action::Deactivate {
+            name: "Mod 0".into(),
+        })
+        .unwrap();
+        let edited = active(&a);
+        a.apply(&Action::ListLoad {
+            name: "base".into(),
+        })
+        .unwrap();
+        assert_eq!(active(&a), first, "the list's order, nothing else");
+        assert!(a.lists.missing.is_empty());
+        a.apply(&Action::Undo).unwrap();
+        assert_eq!(active(&a), edited, "one step takes it back");
+
+        a.apply(&Action::ListDelete {
+            name: "Base".into(),
+        })
+        .unwrap();
+        assert!(a.lists.kept.is_empty());
+        assert!(!root.join("RimHub").join("Base.json").exists());
+        assert!(
+            a.apply(&Action::ListLoad {
+                name: "Base".into()
+            })
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rimstacks_lists_load_but_stay_rimstacks() {
+        let (mut a, root) = app("rimstack");
+        // Written by RimStack's own code into RimStack's folder.
+        let ids: Vec<String> = ["test.mod12", "test.mod3", "someone.gone", "test.mod30"]
+            .map(String::from)
+            .to_vec();
+        kept::save(&root.join("RimStack"), "Medieval run", &ids).unwrap();
+        a.lists.read(None);
+        assert_eq!(a.lists.kept.len(), 1);
+        assert_eq!(a.lists.kept[0].from, Origin::RimStack);
+
+        a.apply(&Action::ListLoad {
+            name: "Medieval run".into(),
+        })
+        .unwrap();
+        assert_eq!(active(&a), ["Mod 12", "Mod 3", "Mod 30"]);
+        assert_eq!(a.lists.missing, ["someone.gone"], "reported, not dropped");
+        assert!(a.notice.contains("someone.gone"), "{}", a.notice);
+
+        assert!(
+            a.apply(&Action::ListDelete {
+                name: "Medieval run".into()
+            })
+            .is_err()
+        );
+        assert!(root.join("RimStack").join("Medieval run.json").exists());
+        // Saving under its name makes RimHub's own copy, which then shows in its place.
+        a.apply(&Action::ListSave {
+            name: "Medieval run".into(),
+        })
+        .unwrap();
+        a.lists.read(None);
+        assert_eq!(a.lists.kept.len(), 1);
+        assert_eq!(a.lists.kept[0].from, Origin::RimHub);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rename_export_and_import_round_trip_as_text() {
+        let (mut a, root) = app("text");
+        a.apply(&Action::ListSave { name: "One".into() }).unwrap();
+        a.apply(&Action::ListRename {
+            name: "One".into(),
+            to: "Two".into(),
+        })
+        .unwrap();
+        assert!(root.join("RimHub").join("Two.json").exists());
+        assert!(!root.join("RimHub").join("One.json").exists());
+
+        a.apply(&Action::ListExport {
+            name: Some("Two".into()),
+        })
+        .unwrap();
+        let text = a.lists.exported.clone().unwrap();
+        assert!(text.contains("Mod 0 [test.mod0]"), "{text}");
+        let pasted = format!("{text}Gone [someone.gone][No url specified]\n");
+        a.apply(&Action::ListImport {
+            name: "Shared".into(),
+            text: pasted,
+        })
+        .unwrap();
+        assert!(a.notice.contains("1 not installed"), "{}", a.notice);
+        let shared = a.lists.find("shared").unwrap();
+        assert_eq!(shared.ids.len(), 11);
+        assert!(
+            a.apply(&Action::ListImport {
+                name: "Nothing".into(),
+                text: "just words".into()
+            })
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn made_up_mods_keep_lists_for_the_run() {
+        let mut a = App::demo();
+        a.apply(&Action::ListSave {
+            name: "Demo".into(),
+        })
+        .unwrap();
+        let before = active(&a);
+        a.apply(&Action::Toggle {
+            name: before[0].clone(),
+        })
+        .unwrap();
+        a.apply(&Action::ListLoad {
+            name: "Demo".into(),
+        })
+        .unwrap();
+        assert_eq!(active(&a), before);
+    }
+}
