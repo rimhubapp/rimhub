@@ -227,6 +227,11 @@ pub struct Logs {
 }
 
 impl Logs {
+    /// The error group picked in the list, if any.
+    pub fn selected_group(&self) -> Option<&Group> {
+        self.loaded.as_ref()?.groups.get(self.group?)
+    }
+
     pub fn is_reading(&self) -> bool {
         self.reading.is_some()
     }

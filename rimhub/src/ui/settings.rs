@@ -6,7 +6,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, SegmentedCont
 
 use super::{act, icons, lucide};
 use crate::app::{Action, App};
-use crate::prefs::{TEXT_SCALES, UI_SCALES};
+use crate::prefs::{Nav, TEXT_SCALES, UI_SCALES};
 use crate::theme::Theme;
 
 const LINKS: [(&str, &str, &str); 3] = [
@@ -73,6 +73,37 @@ pub fn body(s: &App, k: &Kit) -> El {
     })
     .build(k)
     .key("settings-ui-scale");
+    let nav = SegmentedControl::new(
+        &Nav::ALL.map(|n| n.label().to_owned()),
+        Nav::ALL.iter().position(|n| *n == prefs.nav),
+    )
+    .label("Navigation")
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::Navigation { nav: Nav::ALL[i] }))
+    .build(k)
+    .key("settings-nav");
+    let customize = Button::new("Customize layout…")
+        .icon(&lucide::LAYOUT)
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut App| {
+            act(s, Action::SettingsClose);
+            act(s, Action::Customize);
+        })
+        .build(k)
+        .key("settings-customize");
+    let advisories = Switch::new(prefs.ignored_version.is_none())
+        .label(format!(
+            "Show mods that don't list RimWorld {}",
+            crate::model::current_game()
+        ))
+        .description("As one banner above the load order, not a warning on every row")
+        .on_toggle(|s: &mut App| {
+            let on = s.settings.prefs.ignored_version.is_none();
+            act(s, Action::IgnoreAdvisories { on })
+        })
+        .build(k)
+        .key("settings-advisories");
     let motion = Switch::new(prefs.reduce_motion)
         .label("Reduce motion")
         .description("Panels and controls change without sliding or growing")
@@ -82,12 +113,12 @@ pub fn body(s: &App, k: &Kit) -> El {
         })
         .build(k)
         .key("settings-motion");
-    col()
-        .key("settings")
+    // A readable column, centred, rather than controls stretched across the window.
+    let column = col()
+        .key("settings-column")
         .w_full()
-        .padding(16.0)
-        .gap(18.0)
-        .scroll(rune::ScrollSpec::default())
+        .max_w(720.0)
+        .gap(20.0)
         .child(
             section("Theme", &lucide::PALETTE, k)
                 .child(themes)
@@ -99,9 +130,29 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .child(section_label("Interface size", k))
                 .child(ui_scale),
         )
+        .child(
+            section("Layout", &lucide::PANEL_LEFT, k)
+                .child(section_label("Screens", k))
+                .child(nav)
+                .child(hint(
+                    "Top tabs keep the most room for mods; the left rail suits many screens."
+                        .into(),
+                    k,
+                ))
+                .child(row().child(customize)),
+        )
+        .child(section("Load order", &lucide::LIST, k).child(advisories))
         .child(section("Motion", &lucide::LAYERS, k).child(motion))
         .child(rule(k))
-        .child(about(k))
+        .child(about(k));
+    col()
+        .key("settings")
+        .w_full()
+        .items_center()
+        .px(24.0)
+        .py(20.0)
+        .scroll(rune::ScrollSpec::default())
+        .child(column)
         .scroll_bar(k)
 }
 

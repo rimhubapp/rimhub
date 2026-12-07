@@ -27,6 +27,9 @@ pub fn act_copying(s: &mut App, action: Action, tx: &mut Tx) {
         tx.copy(text);
         s.notice = format!("{}; copied to the clipboard", s.notice);
     }
+    if let Some(text) = s.clipboard.take() {
+        tx.copy(text);
+    }
 }
 
 pub fn count(s: &App) -> String {

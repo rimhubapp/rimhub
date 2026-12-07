@@ -5,10 +5,10 @@
 use std::collections::HashSet;
 
 use rimstack_core::mods::list::{Category, Mod};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The two lists, in the order `lists` keeps them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     Inactive,
@@ -48,12 +48,31 @@ pub enum Row {
     Mod(u32),
 }
 
-/// What the overview lists as needing a look.
+/// What the Issues view lists as needing a look.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Problem {
     pub kind: &'static str,
     pub uid: u32,
     pub text: String,
+}
+
+impl Problem {
+    /// An advisory (a mod not listing the current game) rather than an error that breaks a
+    /// game: advisories are summed up in one banner, errors counted in the load order's header.
+    pub fn is_advisory(&self) -> bool {
+        self.kind == "outdated"
+    }
+}
+
+/// The game version advisories are about, as the player reads it ("1.6").
+pub fn current_game() -> String {
+    format!("{}.{}", CURRENT.0, CURRENT.1)
+}
+
+/// Whether a mod's newest listed game version is older than the current one: its row shows that
+/// version as a pill.
+pub fn is_outdated(version: &str) -> bool {
+    older_than_current(version)
 }
 
 /// Both lists and every mod's category: a sort moves mods between categories, and undo puts
@@ -169,6 +188,21 @@ impl Mods {
             set.insert(category);
         }
         self.refresh();
+    }
+
+    /// Collapses (or opens) every heading on `side`.
+    pub fn set_all_collapsed(&mut self, side: Side, collapsed: bool) {
+        let set = &mut self.collapsed[side.index()];
+        if collapsed {
+            set.extend(Category::ALL);
+        } else {
+            set.clear();
+        }
+        self.refresh();
+    }
+
+    pub fn is_collapsed(&self, side: Side, category: Category) -> bool {
+        self.collapsed[side.index()].contains(&category)
     }
 
     /// Moves `uid` to the other list: into the load order at the end of its category, or back

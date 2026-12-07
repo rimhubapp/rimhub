@@ -8,11 +8,9 @@ use super::act;
 use crate::app::{Action, App};
 use crate::palette::{Entry, matches};
 
-/// Rows a list scrolls by, from `panels.rs`: the reveal lands the row near the top.
-const LIST_ROW: f32 = 28.0;
 const SHOWN: usize = 60;
 
-fn primary() -> &'static str {
+pub fn primary() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘"
     } else {
@@ -32,10 +30,7 @@ fn run_at(s: &mut App, at: usize, tx: &mut Tx) {
         },
         tx,
     );
-    if let Some((side, row)) = s.palette.reveal.take() {
-        let y = (row as f32 * LIST_ROW - 3.0 * LIST_ROW).max(0.0);
-        tx.scroll_to(format!("list-{}", side.key()), 0.0, y);
-    }
+    super::reveal(s, tx, false);
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {

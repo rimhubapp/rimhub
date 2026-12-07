@@ -1,48 +1,49 @@
-//! Each panel: its chrome (a title bar that drags the panel, maximize, close) and its body.
+//! Each panel: a header that carries the controls for what's in it, and its body. Panels sit
+//! edge to edge with hairlines between them. Customizing the layout swaps every header for a
+//! title bar that drags the panel, with maximize and close.
 
-use std::borrow::Cow;
+use rimstack_core::mods::list::Category;
+use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
-use rimstack_core::mods::list::{Category, Mod};
-use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
-
-use super::{act, empty, icons, lucide, plural};
+use super::{act, empty, icons, lucide, menus, plural, rows, surfaces};
 use crate::app::{Action, App};
 use crate::layout::{Panel, PanelDrag};
-use crate::model::{Row, Side};
+use crate::model::Side;
+use crate::workbench::{Inspector, View};
 
-/// The payload a mod row carries while it is dragged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModDrag(pub u32);
-
-/// Every list row's height, headings too (`virtual_rows` takes one): room for a 40-point
-/// thumbnail and a line of author under the name.
-pub const ROW: f32 = 48.0;
-const THUMB: f32 = 40.0;
+/// Every panel header's height.
+pub const HEADER: f32 = 34.0;
 
 pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
-    let (count, body) = match p {
-        Panel::Inactive => (
-            Some(count_of(s, Side::Inactive)),
-            mod_list(s, Side::Inactive, k),
-        ),
-        Panel::Active => (
-            Some(count_of(s, Side::Active)),
-            mod_list(s, Side::Active, k),
-        ),
-        Panel::Details => (None, super::details::details(s, k)),
-        Panel::Swipe => (Some(format!("{} left", s.swipe_left())), swipe(s, k)),
-        Panel::Overview => (None, overview(s, k)),
-        Panel::Sort => (
-            s.sort
-                .as_ref()
-                .map(|p| format!("{} move{}", p.moves.len(), plural(p.moves.len()))),
-            sort_preview(s, k),
-        ),
-        Panel::Lists => (Some(super::lists::count(s)), super::lists::body(s, k)),
-        Panel::Downloads => (super::downloads::count(s), super::downloads::body(s, k)),
-        Panel::Settings => (None, super::settings::body(s, k)),
-        Panel::Logs => (super::logs::count(s), super::logs::body(s, k)),
+    let sf = surfaces();
+    let body = match p {
+        Panel::Inactive => rows::list(s, Side::Inactive, k),
+        Panel::Active => rows::list(s, Side::Active, k),
+        Panel::Details => match s.view() {
+            View::Sort => super::inspector::sort_preview(s, k),
+            View::Issues => super::inspector::issues(s, k),
+            View::Details => super::details::details(s, k),
+        },
+        Panel::Swipe => swipe(s, k),
+        Panel::Overview => overview(s, k),
+        Panel::Sort => super::inspector::sort_preview(s, k),
+        Panel::Lists => super::lists::body(s, k),
+        Panel::Downloads => super::downloads::body(s, k),
+        Panel::Settings => super::settings::body(s, k),
+        Panel::Logs => super::logs::body(s, k),
+    };
+    // Three-tier depth from RimStack: focal work areas sit on `win`, side panels sit on `panel`.
+    let surface = match p {
+        Panel::Active | Panel::Downloads | Panel::Logs | Panel::Settings | Panel::Swipe => sf.win,
+        Panel::Inactive | Panel::Details | Panel::Overview | Panel::Sort | Panel::Lists => sf.panel,
+    };
+    // A screen of one panel (Downloads, Logs, Settings) needs no header naming it: the tab does.
+    let alone = s.layout.panes().len() == 1 && !matches!(p, Panel::Active | Panel::Inactive);
+    let header = match (s.is_customizing(), alone) {
+        (true, _) => Some(grip_bar(s, p, k)),
+        (false, true) => None,
+        (false, false) => Some(header(s, p, k)),
     };
     col()
         .key(format!("panel-{}-card", p.key()))
@@ -52,47 +53,324 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         .h_full()
         .min_h(0.0)
         .min_w(0.0)
-        .radius(10.0)
-        .fill(k.c.bg_base)
-        .border(1.0, k.c.border_weak)
-        .clip_rounded(10.0)
-        .child(title_bar(s, p, count, k))
+        .fill(surface)
+        .clip_rounded(0.0)
+        .children(header)
         .child(body.grow(1.0).min_h(0.0))
 }
 
 fn count_of(s: &App, side: Side) -> String {
     let (shown, all) = (s.mods.matched(side), s.mods.list(side).len());
     if shown == all {
-        all.to_string()
+        thousands(all)
     } else {
-        format!("{shown} of {all}")
+        format!("{} of {}", thousands(shown), thousands(all))
     }
 }
 
-/// Drag it to move the panel; double-click it to fill the window and again to restore.
-fn title_bar(s: &App, p: Panel, count: Option<String>, k: &Kit) -> El {
-    let maximized = s.layout.is_maximized(&p);
-    if s.locked {
-        // A locked layout: the same bar, without the controls that would move it.
-        return row()
-            .key(format!("panel-{}-grip", p.key()))
-            .w_full()
-            .h(36.0)
-            .px(12.0)
-            .gap(8.0)
-            .center_y()
-            .fill(k.c.layer_01)
-            .border(1.0, k.c.border_weak)
-            .child(icon(icons::panel(p), 14.0).color(k.c.icon_muted))
-            .child(
-                text(p.title())
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_strong)
-                    .shrink()
-                    .truncate(),
-            )
-            .children(count.map(|c| text(c).font(k.ty.small).color(k.c.text_faint)));
+fn thousands(n: usize) -> String {
+    super::logs::thousands(n)
+}
+
+/// The strip every header is drawn on.
+fn bar(key: String, k: &Kit) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .h(HEADER)
+        .pl(12.0)
+        .pr(6.0)
+        .gap(6.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+}
+
+fn title(t: &str, k: &Kit) -> El {
+    text(t.to_owned())
+        .font(k.ty.ui_medium)
+        .color(k.c.text_strong)
+        .truncate()
+}
+
+fn count(c: String, k: &Kit) -> El {
+    text(c).font(k.ty.small).color(k.c.text_muted)
+}
+
+fn header(s: &App, p: Panel, k: &Kit) -> El {
+    let key = format!("panel-{}-header", p.key());
+    match p {
+        Panel::Inactive => inactive_header(s, key, k),
+        Panel::Active => active_header(s, key, k),
+        Panel::Details | Panel::Sort => inspector_header(s, p, key, k),
+        _ => {
+            let n = match p {
+                Panel::Swipe => Some(format!("{} left", s.swipe_left())),
+                Panel::Lists => Some(super::lists::count(s)),
+                Panel::Downloads => super::downloads::count(s),
+                Panel::Logs => super::logs::count(s),
+                _ => None,
+            };
+            bar(key, k)
+                .child(title(p.title(), k))
+                .children(n.map(|c| count(c, k)))
+        }
     }
+}
+
+/// The filter both lists share: in Inactive's header, or the load order's when Inactive is
+/// closed. Ctrl+F reaches it from anywhere on the Mods screen.
+pub fn filter(s: &App, k: &Kit) -> El {
+    TextInput::new(&s.filter)
+        .placeholder("Filter mods")
+        .label("Filter both lists")
+        .leading_icon(&rune_kit::glyphs::SEARCH)
+        .clear_button()
+        .width(None)
+        .on_edit(|s: &mut App| &mut s.filter)
+        .on_change(|s: &mut App, _: &mut Tx| {
+            let text = s.filter.text.clone();
+            s.mods.set_filter(&text);
+        })
+        .build(k)
+        .key("filter")
+        .help("Filter both lists by name, author, package ID or category (Ctrl+F)")
+}
+
+fn inactive_header(s: &App, key: String, k: &Kit) -> El {
+    let categories = IconButton::new(&lucide::FUNNEL)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("Categories")
+        .help("Show or collapse categories")
+        .expanded(s.menu == Some(menus::CATEGORIES))
+        .on_press(|s: &mut App| menus::toggle(s, menus::CATEGORIES))
+        .build(k);
+    bar(key, k)
+        .child(title("Inactive", k))
+        .child(count(count_of(s, Side::Inactive), k).key("inactive-count"))
+        .child(el().w(4.0))
+        .child(filter(s, k).grow(1.0).min_w(60.0))
+        .child(menus::trigger(s, menus::CATEGORIES, categories, k))
+}
+
+/// The load order's header: its errors/warnings (and a way through them), history, Sort and Save,
+/// with the rest under ⋯. Everything here acts on the load order below it.
+fn active_header(s: &App, key: String, k: &Kit) -> El {
+    let sf = surfaces();
+    let (errors, advisories) = s.issues();
+    let issues = (!errors.is_empty() || !advisories.is_empty()).then(|| {
+        let (n, label, fg, bg, glyph) = if !errors.is_empty() {
+            let n = errors.len();
+            (
+                n,
+                format!("{n} error{}", plural(n)),
+                k.c.danger.fg,
+                k.c.danger.bg,
+                &lucide::CIRCLE_ALERT,
+            )
+        } else {
+            let n = advisories.len();
+            (
+                n,
+                format!("{n} warning{}", plural(n)),
+                k.c.warning.fg,
+                k.c.warning.bg,
+                &lucide::ALERT,
+            )
+        };
+        row()
+            .key("active-issues-group")
+            .gap(1.0)
+            .center_y()
+            .child(
+                row()
+                    .key("active-issues")
+                    .role("button")
+                    .label(format!("{label}: show issues"))
+                    .focusable(true)
+                    .h(24.0)
+                    .px(7.0)
+                    .gap(4.0)
+                    .center_y()
+                    .radius(5.0)
+                    .fill(bg)
+                    .border(1.0, fg.alpha(0.35))
+                    .hover(fg.alpha(0.22))
+                    .child(icon(glyph, 12.0).color(fg))
+                    .child(text(label).font(k.ty.small_medium).color(fg))
+                    .on_press(|s: &mut App| {
+                        act(
+                            s,
+                            Action::Inspect {
+                                view: Inspector::Issues,
+                            },
+                        )
+                    })
+                    .help(format!("Show all {n} issues in the inspector")),
+            )
+            .child(step(
+                &lucide::CHEVRON_UP,
+                -1,
+                "Previous issue",
+                "issues-prev",
+                k,
+            ))
+            .child(step(
+                &icons::CHEVRON_DOWN,
+                1,
+                "Next issue",
+                "issues-next",
+                k,
+            ))
+    });
+    let undo = IconButton::new(&icons::UNDO)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("Undo")
+        .help("Undo (Ctrl+Z)")
+        .disabled(!s.mods.can_undo())
+        .on_press(|s: &mut App| act(s, Action::Undo))
+        .build(k)
+        .key("undo");
+    let redo = IconButton::new(&icons::REDO)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("Redo")
+        .help("Redo (Ctrl+Shift+Z)")
+        .disabled(!s.mods.can_redo())
+        .on_press(|s: &mut App| act(s, Action::Redo))
+        .build(k)
+        .key("redo");
+    let sorting = s.sort.is_some();
+    let sort = row()
+        .key("sort")
+        .role("button")
+        .label("Sort")
+        .checked(sorting)
+        .focusable(true)
+        .h(24.0)
+        .px(8.0)
+        .gap(5.0)
+        .center_y()
+        .radius(5.0)
+        .fill(sf.moved.alpha(if sorting { 0.24 } else { 0.14 }))
+        .border(1.0, sf.moved.alpha(if sorting { 0.55 } else { 0.35 }))
+        .hover(sf.moved.alpha(0.24))
+        .child(icon(&lucide::SORT, 13.0).color(sf.moved))
+        .child(text("Sort").font(k.ty.small_medium).color(sf.moved))
+        .on_press(|s: &mut App| act(s, Action::Sort))
+        .help("Work out the load order from the mods' rules; every move is shown before it's kept");
+    let changes = s.mods.changes();
+    let help = match (&s.game, s.is_saving()) {
+        (_, true) => "Writing ModsConfig.xml".to_string(),
+        (None, _) => "Made-up mods can't be saved: start with --installed".to_string(),
+        (Some(_), _) => {
+            "Write ModsConfig.xml; the previous one is kept beside it (Ctrl+S)".to_string()
+        }
+    };
+    let save = Button::new(if s.is_saving() { "Saving…" } else { "Save" })
+        .icon(&lucide::SAVE)
+        // Play is the one filled button; unsaved changes outline Save instead.
+        .variant(if changes > 0 {
+            ButtonVariant::Outline
+        } else {
+            ButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::Small)
+        .disabled(changes == 0 || s.game.is_none() || s.is_saving())
+        .on_press(|s: &mut App| act(s, Action::Save))
+        .build(k)
+        .key("save")
+        .help(help);
+    let more = IconButton::new(&lucide::ELLIPSIS)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("More load order actions")
+        .help("Revert, categories, customize the layout")
+        .expanded(s.menu == Some(menus::MORE))
+        .on_press(|s: &mut App| menus::toggle(s, menus::MORE))
+        .build(k);
+    // Without Inactive beside it, the shared filter lives here.
+    let filter = (!s.layout.contains(&Panel::Inactive)).then(|| filter(s, k).w(200.0));
+    bar(key, k)
+        .gap(4.0)
+        .child(title("Load order", k))
+        .child(count(count_of(s, Side::Active), k).key("active-count"))
+        .children(issues.map(|i| el().pl(4.0).child(i)))
+        .child(el().grow(1.0).min_w(0.0))
+        .children(filter)
+        .child(undo)
+        .child(redo)
+        .child(sort)
+        .child(save)
+        .child(menus::trigger(s, menus::MORE, more, k))
+}
+
+fn step(glyph: &'static rune::Icon, by: isize, label: &str, key: &str, k: &Kit) -> El {
+    IconButton::new(glyph)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label(label)
+        .on_press(move |s: &mut App| act(s, Action::IssueStep { by }))
+        .build(k)
+        .key(key.to_owned())
+}
+
+/// The inspector's header names what it shows, with the way back to Details from Issues.
+fn inspector_header(s: &App, p: Panel, key: String, k: &Kit) -> El {
+    let view = if p == Panel::Sort {
+        View::Sort
+    } else {
+        s.view()
+    };
+    let back = IconButton::new(&lucide::ARROW_LEFT)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("Back to Details")
+        .on_press(|s: &mut App| {
+            act(
+                s,
+                Action::Inspect {
+                    view: Inspector::Details,
+                },
+            )
+        })
+        .build(k)
+        .key("inspector-back");
+    match view {
+        View::Details => bar(key, k).child(title("Details", k)),
+        View::Issues => {
+            let (errors, advisories) = s.issues();
+            bar(key, k)
+                .pl(4.0)
+                .child(back)
+                .child(title("Issues", k))
+                .child(count(
+                    format!(
+                        "{} error{} · {} advisor{}",
+                        errors.len(),
+                        plural(errors.len()),
+                        advisories.len(),
+                        if advisories.len() == 1 { "y" } else { "ies" }
+                    ),
+                    k,
+                ))
+        }
+        View::Sort => bar(key, k)
+            .child(title("Sort preview", k))
+            .children(s.sort.as_ref().map(|p| {
+                count(
+                    format!("{} move{}", p.moves.len(), plural(p.moves.len())),
+                    k,
+                )
+            })),
+    }
+}
+
+/// While customizing: drag it to move the panel; double-click it to fill the window and again
+/// to restore.
+fn grip_bar(s: &App, p: Panel, k: &Kit) -> El {
+    let maximized = s.layout.is_maximized(&p);
     let max = IconButton::new(if maximized {
         &icons::RESTORE
     } else {
@@ -118,25 +396,18 @@ fn title_bar(s: &App, p: Panel, count: Option<String>, k: &Kit) -> El {
     row()
         .key(format!("panel-{}-grip", p.key()))
         .w_full()
-        .h(36.0)
-        .pl(10.0)
+        .h(HEADER)
+        .pl(8.0)
         .pr(4.0)
         .gap(8.0)
         .center_y()
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_weak)
+        .fill(k.c.bg_accent.alpha(0.10))
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_focus.alpha(0.5))
         .cursor(Cursor::Grab)
         .help(p.blurb())
-        .child(icon(&icons::GRIP, 14.0).color(k.c.icon_faint))
+        .child(icon(&icons::GRIP, 14.0).color(k.c.icon_muted))
         .child(icon(icons::panel(p), 14.0).color(k.c.icon_muted))
-        .child(
-            text(p.title())
-                .font(k.ty.ui_medium)
-                .color(k.c.text_strong)
-                .shrink()
-                .truncate(),
-        )
-        .children(count.map(|c| text(c).font(k.ty.small).color(k.c.text_faint)))
+        .child(title(p.title(), k).shrink())
         .child(el().grow(1.0))
         .child(max)
         .child(close)
@@ -150,240 +421,6 @@ fn title_bar(s: &App, p: Panel, count: Option<String>, k: &Kit) -> El {
 pub fn hue(c: Category) -> Color {
     let at = Category::ALL.iter().position(|x| *x == c).unwrap_or(0);
     crate::theme::hue(at)
-}
-
-fn mod_list(s: &App, side: Side, k: &Kit) -> El {
-    let rows = s.mods.rows(side).len();
-    let kit = k.clone();
-    let list = col()
-        .key(format!("list-{}-rows", side.key()))
-        .w_full()
-        .growth(GrowthSpec::default())
-        .virtual_rows_version((s.mods.revision(), s.selected))
-        .virtual_rows(
-            rows,
-            ROW,
-            move |s: &App, i| Cow::Owned(row_key(s, side, i)),
-            move |s: &App, i| list_row(s, side, i, &kit),
-        );
-    let viewport = col()
-        .key(format!("list-{}", side.key()))
-        .role("listbox")
-        .label(match side {
-            Side::Active => "Load order",
-            Side::Inactive => "Inactive mods",
-        })
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .py(4.0)
-        .scroll(ScrollSpec::default())
-        .child(list)
-        .scroll_bar(k);
-    let empty = (rows == 0).then(|| match s.mods.filter().is_empty() {
-        true => empty::state(
-            &format!("list-{}-empty", side.key()),
-            &lucide::PACKAGE,
-            "Nothing here yet",
-            None,
-            k,
-        ),
-        false => empty::state(
-            &format!("list-{}-empty", side.key()),
-            &lucide::SEARCH,
-            "No mod matches the filter",
-            Some("Clear the filter to see every mod."),
-            k,
-        ),
-    });
-    // Dropping a mod from the other list onto this one moves it across.
-    col()
-        .key(format!("list-{}-drop", side.key()))
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .child(viewport)
-        .children(empty)
-        .accepts_payload(move |s: &App, d: &rune::DragPayload| {
-            d.downcast_ref::<ModDrag>()
-                .is_some_and(|m| s.mods.place(m.0).is_some_and(|(at, _)| at != side))
-        })
-        .on_payload_drop_as(move |s: &mut App, d: &ModDrag, _, _: &mut Tx| {
-            if let Some(name) = s.mods.get(d.0).map(|m| m.name.clone()) {
-                act(
-                    s,
-                    if side == Side::Active {
-                        Action::Activate { name }
-                    } else {
-                        Action::Deactivate { name }
-                    },
-                );
-            }
-        })
-}
-
-fn row_key(s: &App, side: Side, i: usize) -> String {
-    match s.mods.rows(side).get(i) {
-        Some(Row::Header { category, .. }) => format!("{}-h-{}", side.key(), category.key()),
-        Some(Row::Mod(uid)) => format!("mod-{uid}"),
-        None => format!("{}-gone-{i}", side.key()),
-    }
-}
-
-fn list_row(s: &App, side: Side, i: usize, k: &Kit) -> El {
-    match s.mods.rows(side).get(i).copied() {
-        Some(Row::Header {
-            category,
-            count,
-            collapsed,
-        }) => heading(side, category, count, collapsed, k),
-        Some(Row::Mod(uid)) => match s.mods.get(uid) {
-            Some(m) => mod_row(s, side, uid, m, k),
-            None => el().h(ROW),
-        },
-        None => el().h(ROW),
-    }
-}
-
-fn heading(side: Side, category: Category, count: usize, collapsed: bool, k: &Kit) -> El {
-    row()
-        .key(format!("{}-h-{}", side.key(), category.key()))
-        .role("button")
-        .label(format!("{} ({count})", category.label()))
-        .expanded(!collapsed)
-        .w_full()
-        .h(ROW)
-        .px(10.0)
-        .gap(8.0)
-        .center_y()
-        .hover(k.c.hover)
-        .child(
-            icon(
-                if collapsed {
-                    &icons::CHEVRON
-                } else {
-                    &icons::CHEVRON_DOWN
-                },
-                12.0,
-            )
-            .color(k.c.icon_faint),
-        )
-        .child(icon(icons::category(category), 13.0).color(hue(category)))
-        .child(
-            text(category.label().to_uppercase())
-                .font(k.ty.text_xsmall_medium)
-                .color(k.c.text_muted),
-        )
-        .child(
-            text(count.to_string())
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_faint),
-        )
-        .on_press(move |s: &mut App| s.mods.toggle_category(side, category))
-}
-
-fn mod_row(s: &App, side: Side, uid: u32, m: &Mod, k: &Kit) -> El {
-    let selected = s.selected == Some(uid);
-    let name = m.name.clone();
-    let place = match (side, s.mods.place(uid)) {
-        (Side::Active, Some((_, at))) => Some(at + 1),
-        _ => None,
-    };
-    let pending = s
-        .sort
-        .as_ref()
-        .and_then(|p| p.moves.iter().find(|mv| mv.uid == uid))
-        .map(|mv| mv.to);
-    let mut r = row()
-        .key(format!("mod-{uid}"))
-        .role("option")
-        .label(m.name.clone())
-        .a11y_selected(selected)
-        .w_full()
-        .h(ROW)
-        .pl(if place.is_some() { 6.0 } else { 24.0 })
-        .pr(10.0)
-        .gap(8.0)
-        .center_y()
-        .hover(k.c.hover)
-        .children(place.map(|n| {
-            row().w(32.0).justify_end().child(
-                text(n.to_string())
-                    .font(k.ty.text_xsmall)
-                    .color(k.c.text_faint),
-            )
-        }))
-        .child(thumbnail(s, uid, m, k))
-        // The name keeps its room; the author, under it, gives way first.
-        .child(
-            col()
-                .gap(1.0)
-                .shrink()
-                .min_w(0.0)
-                .child(
-                    text(m.name.clone())
-                        .font(k.ty.ui)
-                        .color(k.c.text_base)
-                        .truncate(),
-                )
-                .children((!m.author.is_empty()).then(|| {
-                    text(m.author.clone())
-                        .font(k.ty.small)
-                        .color(k.c.text_faint)
-                        .truncate()
-                })),
-        )
-        .child(el().grow(1.0))
-        .children(pending.map(|to| {
-            text(format!("→ {to}"))
-                .key(format!("mod-{uid}-moves"))
-                .font(k.ty.small_medium)
-                .color(k.c.text_accent)
-        }))
-        .on_press(move |s: &mut App| s.selected = Some(uid))
-        .on_double_press(move |s: &mut App| act(s, Action::Toggle { name: name.clone() }))
-        .drag_payload(ModDrag(uid))
-        .drag_preview_label(m.name.clone());
-    if selected {
-        r = r.fill(k.c.bg_accent.alpha(0.28));
-    }
-    if side == Side::Active {
-        // Dropping a mod on a load-order row puts it just above that row.
-        r = r.on_payload_drop_as(move |s: &mut App, d: &ModDrag, _, _: &mut Tx| {
-            let (Some(a), Some(b)) = (s.mods.get(d.0), s.mods.get(uid)) else {
-                return;
-            };
-            let (name, before) = (a.name.clone(), b.name.clone());
-            if d.0 != uid {
-                act(s, Action::MoveBefore { name, before });
-            }
-        });
-    }
-    r
-}
-
-/// A mod's preview, cut square, in its category's tint until it is decoded; a mod without one
-/// shows its initials on the tint. Decoding happens off the window's thread (see `images`), and
-/// the picture shows on its own once ready, so building a row never waits on the disk.
-fn thumbnail(s: &App, uid: u32, m: &Mod, k: &Kit) -> El {
-    let tint = hue(m.category);
-    let frame = el()
-        .key(format!("mod-{uid}-thumb"))
-        .size(THUMB, THUMB)
-        .radius(6.0)
-        .clip_rounded(6.0)
-        .fill(tint.alpha(0.16));
-    match s
-        .preview_of(uid)
-        .and_then(|p| s.images.get(&p, crate::images::THUMB))
-    {
-        Some(pixels) => frame.pixels_fit(&pixels, rune::SurfaceFit::Fill),
-        None => frame.center().child(
-            text(super::details::initials(&m.name))
-                .font(k.ty.small_medium)
-                .color(tint),
-        ),
-    }
 }
 
 pub(super) fn field(label: &str, value: String, k: &Kit) -> El {
@@ -491,6 +528,8 @@ fn swipe(s: &App, k: &Kit) -> El {
         .child(buttons)
 }
 
+/// Counts per category in the load order: an optional panel, docked while customizing. What
+/// needs a look lives in the inspector's Issues view.
 fn overview(s: &App, k: &Kit) -> El {
     let counts = s.mods.category_counts(Side::Active);
     let most = counts.iter().map(|(_, n)| *n).max().unwrap_or(1).max(1) as f32;
@@ -511,11 +550,11 @@ fn overview(s: &App, k: &Kit) -> El {
                             .truncate(),
                     )
                     .child(
-                        el().grow(1.0).h(8.0).radius(4.0).fill(k.c.layer_02).child(
+                        el().grow(1.0).h(6.0).radius(3.0).fill(k.c.layer_02).child(
                             el().w_frac(n as f32 / most)
                                 .h_full()
-                                .radius(4.0)
-                                .fill(hue(category)),
+                                .radius(3.0)
+                                .fill(k.c.icon_faint),
                         ),
                     )
                     .child(
@@ -526,182 +565,16 @@ fn overview(s: &App, k: &Kit) -> El {
                     ),
             )
         });
-    let problems = s.mods.problems();
-    let listed = problems
-        .iter()
-        .take(40)
-        .fold(col().key("overview-problems").gap(2.0), |c, p| {
-            let name = s
-                .mods
-                .get(p.uid)
-                .map(|m| m.name.clone())
-                .unwrap_or_default();
-            let tone = match p.kind {
-                "order" => k.c.danger.fg,
-                _ => k.c.warning.fg,
-            };
-            c.child(
-                row()
-                    .key(format!("problem-{}-{}", p.kind, p.uid))
-                    .role("button")
-                    .label(p.text.clone())
-                    .w_full()
-                    .px(6.0)
-                    .py(4.0)
-                    .gap(8.0)
-                    .radius(6.0)
-                    .center_y()
-                    .hover(k.c.hover)
-                    .child(el().size(6.0, 6.0).radius(3.0).fill(tone))
-                    .child(
-                        text(p.text.clone())
-                            .font(k.ty.small)
-                            .color(k.c.text_base)
-                            .shrink()
-                            .truncate(),
-                    )
-                    .on_press(move |s: &mut App| act(s, Action::Select { name: name.clone() })),
-            )
-        });
-    let heading = |t: String| text(t).font(k.ty.small_medium).color(k.c.text_muted);
     col()
         .key("overview")
         .w_full()
         .padding(14.0)
         .gap(12.0)
         .scroll(ScrollSpec::default())
-        .child(heading("Load order by category".into()))
+        .child(
+            text("Load order by category")
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
+        )
         .child(bars)
-        .child(el().w_full().h(1.0).fill(k.c.border_weak))
-        .child(heading(match problems.len() {
-            0 => "Nothing needs a look".into(),
-            n => format!("{n} thing{} to look at", plural(n)),
-        }))
-        .child(listed)
-}
-
-/// Every move a sort would make, grouped by why, with Keep and Cancel. Nothing in the load order
-/// changes until Keep.
-fn sort_preview(s: &App, k: &Kit) -> El {
-    let Some(preview) = &s.sort else {
-        return empty::state(
-            "sort-idle",
-            &lucide::SORT,
-            "Press Sort to see what would move, and why",
-            None,
-            k,
-        );
-    };
-    // The summary above, the buttons below it: both stay whole in a narrow panel.
-    let buttons = row()
-        .key("sort-buttons")
-        .gap(8.0)
-        .child(
-            Button::new("Cancel")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut App| act(s, Action::SortCancel))
-                .build(k)
-                .key("sort-cancel"),
-        )
-        .child(
-            Button::new("Keep sort")
-                .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut App| act(s, Action::SortApply))
-                .build(k)
-                .key("sort-apply"),
-        );
-    let actions = col()
-        .key("sort-actions")
-        .w_full()
-        .gap(8.0)
-        .child(
-            text(format!(
-                "{} of {} mods would move. Nothing changes until you keep it.",
-                preview.moves.len(),
-                s.mods.list(Side::Active).len()
-            ))
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .wrap(),
-        )
-        .child(buttons);
-    let groups = preview.grouped().into_iter().fold(
-        col().key("sort-groups").gap(14.0),
-        |c, (group, moves)| {
-            let rows = moves.into_iter().fold(col().gap(2.0), |c, mv| {
-                let name = mv.name.clone();
-                c.child(
-                    row()
-                        .key(format!("sort-move-{}", mv.uid))
-                        .role("button")
-                        .label(format!(
-                            "{} moves from {} to {} {}",
-                            mv.name, mv.from, mv.to, mv.why
-                        ))
-                        .w_full()
-                        .px(6.0)
-                        .py(5.0)
-                        .gap(10.0)
-                        .radius(6.0)
-                        .hover(k.c.hover)
-                        .child(
-                            text(format!("{} → {}", mv.from, mv.to))
-                                .font(k.ty.text_xsmall_medium)
-                                .color(k.c.text_accent)
-                                .w(64.0),
-                        )
-                        .child(
-                            col()
-                                .gap(1.0)
-                                .shrink()
-                                .child(
-                                    text(mv.name.clone())
-                                        .font(k.ty.ui)
-                                        .color(k.c.text_base)
-                                        .truncate(),
-                                )
-                                .child(
-                                    text(mv.why.clone())
-                                        .font(k.ty.small)
-                                        .color(k.c.text_faint)
-                                        .wrap(),
-                                ),
-                        )
-                        .on_press(move |s: &mut App| act(s, Action::Select { name: name.clone() })),
-                )
-            });
-            c.child(
-                col()
-                    .gap(6.0)
-                    .child(
-                        text(group.to_uppercase())
-                            .font(k.ty.text_xsmall_medium)
-                            .color(k.c.text_muted),
-                    )
-                    .child(rows),
-            )
-        },
-    );
-    col()
-        .key("sort-preview")
-        .w_full()
-        .min_h(0.0)
-        .child(
-            el().w_full()
-                .padding(12.0)
-                .border(1.0, k.c.border_weak)
-                .child(actions),
-        )
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .padding(14.0)
-                .scroll(ScrollSpec::default())
-                .child(groups)
-                .scroll_bar(k),
-        )
 }

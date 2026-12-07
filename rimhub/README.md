@@ -7,98 +7,106 @@
 </p>
 
 <p align="center">
-  <img src="screenshots/classic.png" alt="RimHub's Classic layout: inactive mods, the load order, details and an overview" width="860">
+  <img src="screenshots/workbench.png" alt="RimHub's Workbench layout: inactive mods, the load order table, and the Details inspector" width="860">
 </p>
 
 > **Early days.** RimHub is under active development. It reads your mods and can save your load
-> order (keeping a backup every time), but most of RimStack's other screens haven't moved over
-> yet. See [ROADMAP.md](ROADMAP.md).
+> order (keeping a backup every time), and shares `rimstack-core` with RimStack. See
+> [ROADMAP.md](ROADMAP.md).
 
 ## Arrange it your way
 
-RimHub is split into tabs along the top: **Mods**, **Downloads** and **Lists** (Ctrl+Tab moves
-between them). Each tab has its own panels and remembers its own layout, so the mods screen stays
-calm, and anything can still be opened side by side from the command palette (Ctrl+K).
+RimHub is split into screens — **Mods**, **Downloads**, **Lists**, and **Logs** (`Ctrl+Tab` or
+`Ctrl+1..4` moves between them), shown either as top tabs or as a slim left rail in **Settings**.
+Each screen keeps its own layout, so the Mods workbench stays calm, and anything can still be
+opened side by side from the command palette (`Ctrl+K`).
 
-Every part of RimHub is a panel you can move. Drag a panel's title bar onto another panel's
-edge to split it, onto its centre to swap them, or onto the window's edge to run it along the
-whole side. Drag the gaps to resize. Double-click a title bar to give that panel the whole window.
-
-Close a panel and it waits in the tray at the top: click it to bring it back, or drag it straight
-to where you want it. Your layout is remembered between launches.
-
-Prefer things to stay put? Pick a layout and press **Lock**:
+To rearrange panels, click **Layout** in the bottom-right status bar (or **Customize layout** in
+the palette) to enter **Customize mode**: drag a panel's title bar onto another panel's edge to
+split it, onto its centre to swap them, or onto the window's edge to run it along the whole side.
+Drag the hairlines to resize, or double-click a title bar to fill the window. Close a panel and it
+waits in the customize bar above. Click **Done** to keep your arrangement or press **Escape** to
+put it back.
 
 | | |
 |---|---|
-| **Classic** | Inactive mods, the load order, details and an overview, left to right. |
-| **Mirrored** | Details on the left, the inactive list in the middle, the load order on the right. |
-| **Review** | Mod Swipe and details beside the load order, for going through what's installed. |
-| **Focus** | Just the load order and the selected mod. |
+| **Workbench** | Inactive mods, the load order table, and the right-hand inspector (default). |
+| **Focus** | Just the load order and the inspector, for smaller windows or long reorder sessions. |
+| **Mirrored** | The inspector on the left, both mod lists side by side on the right. |
 
 <p align="center">
-  <img src="screenshots/mirrored.png" alt="The Mirrored layout, locked" width="49%">
-  <img src="screenshots/rearranged.png" alt="A rearranged workspace with Mod Swipe open" width="49%">
+  <img src="screenshots/mirrored.png" alt="The Mirrored layout" width="49%">
+  <img src="screenshots/customize.png" alt="Customize mode with panel grips, presets, and closed-panel tray" width="49%">
 </p>
 
 ## Themes
 
-The gear at the right of the toolbar opens **Settings**. Pick a theme and it applies at once, so
-clicking through them is the preview:
+The gear in the top bar (or bottom of the left rail) opens **Settings**. Pick a theme and it
+applies at once, so clicking through them is the preview:
 
 | | |
 |---|---|
-| **RimHub Dark** | The warm dark RimHub has always had (the default). |
+| **Midnight** | RimStack's cool slate-navy dark (the default), reserving colour for Play and warnings. |
+| **RimHub Dark** | RimHub's warm dark palette. |
 | **RimHub Light** | The same warmth on paper. |
-| **Midnight**, **OLED**, **Daylight** | RimStack's cool blue dark, true black, and cool light. |
+| **OLED**, **Daylight** | True black and cool light palettes from RimStack. |
 | **High contrast** | White on black, a yellow accent, and stronger edges and secondary text. |
 
-Category colours are redrawn for each theme so they stay readable on it. Settings also has text
-size, interface size, reduced motion, and About. Your choices are kept in `settings.json` in
+Category colours are redrawn for each theme so they stay readable on it. Settings also lets you
+switch between **Top tabs** and **Left rail** navigation, adjust text size, interface size, and
+reduced motion, and configure version advisories. Your choices are kept in `settings.json` in
 RimHub's folder (`%APPDATA%\RimHub` on Windows, `~/.config/RimHub` elsewhere).
 
 To make your own, save a `theme.json` in that folder. Every key is optional; what you leave out
 comes from `base`:
 
 ```json
-{ "name": "Ember", "base": "rimhub-dark", "bg": "#201a16", "fg": "#f1e8dc",
+{ "name": "Ember", "base": "midnight", "bg": "#201a16", "fg": "#f1e8dc",
   "accent": "#c8643c", "brand": "#e2bb7c", "high_contrast": false }
 ```
 
 It joins the list as its own card, and RimHub reads it again whenever you save it.
 
 <p align="center">
-  <img src="screenshots/settings.png" alt="Settings: the theme cards, text and interface size, motion, and About" width="49%">
-  <img src="screenshots/theme-light.png" alt="The Classic layout in RimHub Light" width="49%">
+  <img src="screenshots/settings.png" alt="Settings: themes, text and interface size, navigation, and About" width="49%">
+  <img src="screenshots/theme-light.png" alt="The Workbench layout in RimHub Light" width="49%">
 </p>
 
 ## Manage your load order
 
 - **Drag mods** between the lists to turn them on or off, or onto a load-order row to put them
-  just above it. Double-click or press Enter to do the same with the selected mod.
-- **Sort** shows every move it would make, and why, before anything changes. Keep it or cancel
-  it, and undo works either way.
+  just above it. Double-click or press `Enter` to do the same with the selected mod.
+- **Sort** previews every move in the right-hand inspector without narrowing the load order. Keep
+  it or cancel it, and undo works either way.
 
-  <img src="screenshots/sorting.png" alt="Sort's preview: three moves, each with its reason" width="720">
+  <img src="screenshots/sorting.png" alt="Sort's preview in the inspector: three moves, each with its reason" width="720">
 
 - **Save** writes RimWorld's `ModsConfig.xml` and keeps the previous one beside it. RimHub won't
   save while the game is running, and won't overwrite the file if something else changed it.
-- **Revert** goes back to the load order as last saved. **Undo/Redo** go back 100 steps.
-- **Overview** counts your load order by category and lists what needs a look: mods made for an
-  older RimWorld, the game or a DLC loading after content, and duplicates.
-- **Mod Swipe** shows your inactive mods one at a time: Left to skip, Right to add.
-- **Filter** by name, author or category.
+- **Revert** lives in the load order's `⋯` menu. **Undo/Redo** go back 100 steps.
+- **Issues & advisories**: Mods missing a current game version summary appear as one quiet
+  banner above the load order (**Show** / **Ignore for 1.x**); real load-order errors appear in
+  the load-order header and open in the inspector's **Issues** view (`F8` / `Shift+F8` steps
+  through them).
+- **Details** gives each mod **About**, **Load order** (position, requirements, load rules), and
+  **Files** tabs.
+- **Filter** by name, author, package ID, or category (`Ctrl+F`), or jump straight to any mod or
+  command with `Ctrl+K`.
 
 ### Keys
 
 | | |
 |---|---|
+| `Ctrl+K` | Command palette (commands and go-to-mod) |
+| `Ctrl+F` | Focus the mod filter |
 | `Ctrl+S` | Save |
 | `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y` | Undo / redo |
-| `Ctrl+1` … `Ctrl+4` | Classic, Mirrored, Review, Focus |
-| `↑` `↓` | Move the selection |
-| `Enter` | Add or remove the selected mod |
-| `←` `→` | Mod Swipe: skip / add (while it's open) |
+| `Ctrl+1` … `Ctrl+4` / `Ctrl+Tab` | Switch screens (Mods, Downloads, Lists, Logs) |
+| `F8` / `Shift+F8` | Next / previous issue in the load order |
+| `↑` `↓` / `Alt+↑` `Alt+↓` | Move the selection / nudge selected mod earlier or later |
+| `Enter` | Add or remove the selected mod (on the Mods screen) |
+| `←` `→` | Mod Swipe: skip / add (while Mod Swipe is open) |
+| `Escape` | Close menu, cancel customizing, or return inspector to Details |
 
 On macOS, use `Cmd` for `Ctrl`.
 

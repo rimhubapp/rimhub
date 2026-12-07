@@ -1,0 +1,396 @@
+//! Headless checks for the agreed design audit: toolbar fit at 1280 and 1440, RimStack-level row
+//! density, panel controls beside what they act on, no editing chrome outside customize mode,
+//! single primary Play action, >= 4.5:1 contrast across built-in themes, and input-replay fixes.
+
+use std::collections::HashSet;
+
+use rune::{Color, Env, Key, KeyEvent, Runtime};
+
+use crate::app::{Action, App};
+use crate::layout::Screen;
+use crate::model::Side;
+use crate::palette::{self, Run};
+use crate::prefs::Nav;
+use crate::theme::{Theme, ThemeName};
+use crate::ui;
+
+fn runtime(app: App, size: (f32, f32)) -> Runtime<App> {
+    let mut rt = Runtime::new(app, ui::view, size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn find(rt: &Runtime<App>, key: &str) -> rune::ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key} is laid out"))
+}
+
+fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
+    find(rt, key).rect
+}
+
+fn inside(inner: [f32; 4], outer: [f32; 4]) -> bool {
+    inner[0] >= outer[0] - 0.5
+        && inner[1] >= outer[1] - 0.5
+        && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+        && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5
+}
+
+fn assert_no_horizontal_overlap(rects: &[(&str, [f32; 4])], context: &str) {
+    let mut sorted = rects.to_vec();
+    sorted.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+    for pair in sorted.windows(2) {
+        let (name_a, a) = pair[0];
+        let (name_b, b) = pair[1];
+        assert!(
+            a[0] + a[2] <= b[0] + 0.5,
+            "{context}: {name_a} ({a:?}) overlaps {name_b} ({b:?})"
+        );
+    }
+}
+
+fn approx_color(a: Color, b: Color) -> bool {
+    (a.r - b.r).abs() < 0.02
+        && (a.g - b.g).abs() < 0.02
+        && (a.b - b.b).abs() < 0.02
+        && (a.a - b.a).abs() < 0.02
+}
+
+fn over(fg: Color, bg: Color) -> Color {
+    let a = fg.a;
+    Color {
+        r: bg.r * (1.0 - a) + fg.r * a,
+        g: bg.g * (1.0 - a) + fg.g * a,
+        b: bg.b * (1.0 - a) + fg.b * a,
+        a: 1.0,
+    }
+}
+
+fn contrast(a: Color, b: Color) -> f32 {
+    let (la, lb) = (a.luminance(), b.luminance());
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+#[test]
+fn toolbar_and_panel_headers_fit_at_1280_and_1440() {
+    type Case = (&'static str, fn(&mut App));
+    let cases: [Case; 4] = [
+        ("workbench", |_| {}),
+        ("dirty", |a| {
+            let _ = a.apply(&Action::Activate { name: "#1".into() });
+        }),
+        ("sorting", |a| {
+            let _ = a.apply(&Action::MoveBefore {
+                name: "#121".into(),
+                before: "#0".into(),
+            });
+            let _ = a.apply(&Action::Sort);
+        }),
+        ("rail", |a| {
+            let _ = a.apply(&Action::Navigation { nav: Nav::Rail });
+        }),
+    ];
+    for (w, h) in [(1280.0_f32, 720.0_f32), (1440.0, 880.0)] {
+        for (name, setup) in cases {
+            let mut a = App::demo();
+            setup(&mut a);
+            let rail = a.settings.prefs.nav == Nav::Rail;
+            let rt = runtime(a, (w, h));
+            let win = [0.0, 0.0, w, h];
+            let tb = rect(&rt, "toolbar");
+            assert!(
+                inside(tb, win),
+                "{name} at {w}x{h}: toolbar {tb:?} exceeds {win:?}"
+            );
+
+            let mut siblings = vec![
+                ("brand", rect(&rt, "brand")),
+                ("list-select", rect(&rt, "list-select")),
+                ("palette-open", rect(&rt, "palette-open")),
+                ("play", rect(&rt, "play")),
+            ];
+            if !rail {
+                siblings.push(("tabs", rect(&rt, "tabs")));
+                siblings.push(("settings-open", rect(&rt, "settings-open")));
+                for key in ["tab-mods", "tab-downloads", "tab-lists", "tab-logs"] {
+                    assert!(
+                        inside(rect(&rt, key), tb),
+                        "{name} at {w}x{h}: {key} clipped out of toolbar"
+                    );
+                }
+            } else {
+                let rail_rect = rect(&rt, "rail");
+                assert!(inside(rail_rect, win));
+                for key in [
+                    "tab-mods",
+                    "tab-downloads",
+                    "tab-lists",
+                    "tab-logs",
+                    "settings-open",
+                ] {
+                    assert!(
+                        inside(rect(&rt, key), rail_rect),
+                        "{name} at {w}x{h}: {key} outside rail"
+                    );
+                }
+            }
+            for (k, r) in &siblings {
+                assert!(
+                    inside(*r, tb) && inside(*r, win),
+                    "{name} at {w}x{h}: {k} ({r:?}) outside toolbar {tb:?}"
+                );
+            }
+            assert_no_horizontal_overlap(&siblings, &format!("{name} toolbar {w}x{h}"));
+
+            let ah = rect(&rt, "panel-active-header");
+            let active_items = [
+                ("active-count", rect(&rt, "active-count")),
+                ("active-issues-group", rect(&rt, "active-issues-group")),
+                ("undo", rect(&rt, "undo")),
+                ("redo", rect(&rt, "redo")),
+                ("sort", rect(&rt, "sort")),
+                ("save", rect(&rt, "save")),
+            ];
+            for (k, r) in &active_items {
+                assert!(
+                    inside(*r, ah),
+                    "{name} at {w}x{h}: {k} ({r:?}) outside active header {ah:?}"
+                );
+            }
+            assert_no_horizontal_overlap(&active_items, &format!("{name} active header {w}x{h}"));
+
+            let ih = rect(&rt, "panel-inactive-header");
+            let inactive_items = [
+                ("inactive-count", rect(&rt, "inactive-count")),
+                ("filter", rect(&rt, "filter")),
+            ];
+            for (k, r) in &inactive_items {
+                assert!(
+                    inside(*r, ih),
+                    "{name} at {w}x{h}: {k} ({r:?}) outside inactive header {ih:?}"
+                );
+            }
+            assert_no_horizontal_overlap(
+                &inactive_items,
+                &format!("{name} inactive header {w}x{h}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn workbench_density_meets_rimstack_targets_at_1440x880() {
+    let rt = runtime(App::demo(), (1440.0, 880.0));
+    let count_visible = |list_key: &str| -> usize {
+        let view = rect(&rt, list_key);
+        let keys: HashSet<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter(|e| {
+                let r = e.rect;
+                r[0] >= view[0] - 1.0
+                    && r[0] + r[2] <= view[0] + view[2] + 1.0
+                    && r[1] + r[3] > view[1] + 1.0
+                    && r[1] < view[1] + view[3] - 1.0
+            })
+            .filter_map(|e| {
+                let k = e.key?;
+                let rest = k.strip_prefix("mod-")?;
+                rest.chars().all(|c| c.is_ascii_digit()).then_some(k)
+            })
+            .collect();
+        keys.len()
+    };
+    let inactive = count_visible("list-inactive");
+    let active = count_visible("list-active");
+    assert!(
+        inactive >= 28,
+        "expected >= 28 inactive rows visible at 1440x880, got {inactive}"
+    );
+    assert!(
+        active >= 15,
+        "expected >= 15 active rows visible at 1440x880, got {active}"
+    );
+}
+
+#[test]
+fn controls_live_next_to_what_they_act_on() {
+    let rt = runtime(App::demo(), (1440.0, 880.0));
+    let tb = rect(&rt, "toolbar");
+    let ah = rect(&rt, "panel-active-header");
+    for key in ["undo", "redo", "sort", "save"] {
+        let r = rect(&rt, key);
+        assert!(inside(r, ah), "{key} sits in the load-order header");
+        assert!(!inside(r, tb), "{key} stays out of the global toolbar");
+    }
+    assert!(inside(rect(&rt, "play"), tb), "Play lives in the top bar");
+}
+
+#[test]
+fn no_panel_editing_chrome_outside_customize_mode() {
+    let mut rt = runtime(App::demo(), (1440.0, 880.0));
+    let has_editing_chrome = |rt: &Runtime<App>| -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key)
+            .filter(|k| {
+                k == "customize-bar"
+                    || k.starts_with("tray-")
+                    || k.starts_with("preset-")
+                    || k.ends_with("-grip")
+                    || k.ends_with("-close")
+                    || k.ends_with("-maximize")
+            })
+            .collect()
+    };
+    assert_eq!(
+        has_editing_chrome(&rt),
+        Vec::<String>::new(),
+        "default workbench hides panel editing chrome"
+    );
+    let before = rt.state.layout.clone();
+    rt.click("customize");
+    rt.frame(2.0 / 60.0);
+    assert!(rt.state.is_customizing());
+    for key in [
+        "customize-bar",
+        "tray-swipe",
+        "panel-inactive-grip",
+        "panel-active-grip",
+        "panel-details-grip",
+        "panel-active-close",
+        "panel-active-maximize",
+    ] {
+        assert!(rt.find(key).is_some(), "{key} shows in customize mode");
+    }
+    rt.click("customize-cancel");
+    rt.frame(3.0 / 60.0);
+    assert!(!rt.state.is_customizing());
+    assert_eq!(rt.state.layout, before);
+    assert_eq!(has_editing_chrome(&rt), Vec::<String>::new());
+}
+
+#[test]
+fn play_is_primary_accent_and_details_tabs_do_not_truncate() {
+    let k = Theme::built_in(ThemeName::default()).kit();
+    for size in [(1440.0, 880.0), (1280.0, 720.0)] {
+        let rt = runtime(App::demo(), size);
+        let play = find(&rt, "play");
+        assert!(
+            approx_color(play.fill, k.c.bg_icon_button_contrast),
+            "Play at {size:?} uses primary submit accent: {:?} vs {:?}",
+            play.fill,
+            k.c.bg_icon_button_contrast
+        );
+        for key in ["details-toggle", "sort", "save", "customize"] {
+            let el = find(&rt, key);
+            assert!(
+                !approx_color(el.fill, k.c.bg_icon_button_contrast),
+                "{key} at {size:?} must not use primary fill"
+            );
+        }
+        let load_order_tab = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some("Load order"))
+            .expect("Load order tab text rendered");
+        assert!(
+            !load_order_tab.text_cut,
+            "Details 'Load order' tab must not truncate at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn built_in_themes_keep_wcag_contrast_on_selected_rows_and_submit_buttons() {
+    for name in ThemeName::BUILT_IN {
+        let theme = Theme::built_in(name);
+        crate::theme::install(&theme, 1.0);
+        let k = theme.kit();
+        let sf = theme.surfaces();
+        let selected_bg = over(ui::rows::selected_fill(&k), sf.win);
+        let author_ratio = contrast(ui::rows::secondary(&k, true), selected_bg);
+        assert!(
+            author_ratio >= 4.5,
+            "{name:?} selected author contrast {author_ratio:.2}:1 < 4.5:1"
+        );
+        for (label, bg) in [
+            ("win", sf.win),
+            ("panel", sf.panel),
+            ("warning wash", over(k.c.warning.fg.alpha(0.06), sf.win)),
+            ("error wash", over(k.c.danger.fg.alpha(0.10), sf.win)),
+        ] {
+            let ratio = contrast(ui::rows::secondary(&k, false), bg);
+            assert!(
+                ratio >= 4.5,
+                "{name:?} unselected author on {label} contrast {ratio:.2}:1 < 4.5:1"
+            );
+        }
+        let submit_ratio = contrast(k.c.submit_fg, k.c.bg_icon_button_contrast);
+        assert!(
+            submit_ratio >= 4.5,
+            "{name:?} submit button contrast {submit_ratio:.2}:1 < 4.5:1"
+        );
+        for (label, bg) in [
+            ("win", sf.win),
+            ("chosen", sf.chosen),
+            ("ctl_hi", sf.ctl_hi),
+        ] {
+            let ratio = contrast(k.c.text_accent, bg);
+            assert!(
+                ratio >= 4.5,
+                "{name:?} text_accent on {label} contrast {ratio:.2}:1 < 4.5:1"
+            );
+        }
+        let seg_danger = contrast(k.c.danger.fg, sf.seg);
+        assert!(
+            seg_danger >= 4.5,
+            "{name:?} danger.fg on seg contrast {seg_danger:.2}:1 < 4.5:1"
+        );
+    }
+}
+
+#[test]
+fn input_replay_fixes_hold() {
+    // 1. Enter on Logs screen must never toggle or remove a mod.
+    let mut a = App::demo();
+    a.apply(&Action::LogsGenerate { lines: 500 }).unwrap();
+    let mut rt = runtime(a, (1440.0, 880.0));
+    assert_eq!(rt.state.screen, Screen::Logs);
+    assert_eq!(rt.state.mods.changes(), 0);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Default::default(),
+    });
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.mods.changes(), 0);
+
+    // 2. Exact mod-name search in palette selects that mod instead of creating a list.
+    let mut a = App::demo();
+    for side in [Side::Active, Side::Inactive] {
+        let uid = a.mods.list(side)[0];
+        let name = a.mods.get(uid).unwrap().name.clone();
+        let found = palette::matches(&a, &name);
+        assert_eq!(
+            found[0].run,
+            Run::GoTo(uid),
+            "exact match {name:?} ranks first"
+        );
+        a.apply(&Action::PaletteRun {
+            query: name,
+            at: None,
+        })
+        .unwrap();
+        assert_eq!(a.selected, Some(uid));
+        assert!(
+            a.lists.kept.is_empty(),
+            "exact mod match must not create a list"
+        );
+    }
+}

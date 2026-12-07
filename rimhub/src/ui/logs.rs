@@ -25,7 +25,7 @@ const GROUP: f32 = 50.0;
 const TRACE_SHOWN: usize = 12;
 
 /// `n` with a comma between each three digits: 200,000.
-fn thousands(n: usize) -> String {
+pub fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (at, c) in digits.chars().enumerate() {
@@ -507,12 +507,51 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
                 c.child(text(t.clone()).font(k.ty.mono).color(k.c.text_muted).wrap())
             })
     });
+    // The selected group's way out: to the mod its trace points at, or the trace to paste.
+    let actions = group.map(|g| {
+        let to = g.mods.first().cloned();
+        row()
+            .key("logs-detail-actions")
+            .gap(6.0)
+            .children(to.map(|name| {
+                Button::new(format!("Show {name} in Mods"))
+                    .icon(&super::lucide::PACKAGE)
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                        super::go(s, Action::LogsShowInMods, tx)
+                    })
+                    .build(k)
+                    .key("logs-show-in-mods")
+            }))
+            .child(
+                Button::new("Copy trace")
+                    .icon(&super::lucide::COPY)
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                        super::lists::act_copying(s, Action::LogsCopyTrace, tx)
+                    })
+                    .build(k)
+                    .key("logs-copy-trace"),
+            )
+    });
     strip
         .child(
-            text(about)
-                .key("logs-detail-about")
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted),
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(about)
+                        .key("logs-detail-about")
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_muted)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(el().grow(1.0))
+                .children(actions),
         )
         .child(
             text(loaded.line(line).to_string())

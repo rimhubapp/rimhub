@@ -57,12 +57,6 @@ pub static HUB: Icon = stroke(
     "rs-hub",
     r#"<circle cx="8" cy="8" r="2.1" fill="currentColor"/><g stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M8 5.2V2.6M8 10.8V13.4M10.4 6.6L12.7 5.3M5.6 9.4L3.3 10.7M10.4 9.4L12.7 10.7M5.6 6.6L3.3 5.3"/></g><g fill="currentColor"><circle cx="8" cy="2.1" r="1.1"/><circle cx="8" cy="13.9" r="1.1"/><circle cx="13.1" cy="5.05" r="1.1"/><circle cx="2.9" cy="10.95" r="1.1"/><circle cx="13.1" cy="10.95" r="1.1"/><circle cx="2.9" cy="5.05" r="1.1"/></g>"#,
 );
-/// The command palette's mark (Lucide's "command").
-pub static COMMAND: Icon = stroke(
-    "rs-command",
-    r#"<path d="M10 4V12A2 2 0 1 0 12 10H4A2 2 0 1 0 6 12V4A2 2 0 1 0 4 6H12A2 2 0 1 0 10 4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-);
-
 /// Each panel's glyph, beside its title and in the tray.
 pub fn panel(p: crate::layout::Panel) -> &'static Icon {
     use crate::layout::Panel;
@@ -76,7 +70,8 @@ pub fn panel(p: crate::layout::Panel) -> &'static Icon {
         Panel::Sort => &lucide::SORT,
         Panel::Settings => &lucide::SETTINGS,
         Panel::Lists => &lucide::SAVE,
-        Panel::Downloads => &ARROW_DOWN,
+        Panel::Downloads => &lucide::DOWNLOAD,
+        Panel::Logs => &lucide::SCROLL,
         // A panel added without a glyph of its own still gets one.
         _ => &lucide::LAYERS,
     }

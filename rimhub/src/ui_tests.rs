@@ -54,8 +54,10 @@ fn drag(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) {
 
 #[test]
 fn dragging_a_title_bar_onto_another_panels_bottom_edge_stacks_them() {
-    let mut rt = runtime(app());
-    let grip = rect(&rt, "panel-overview-grip");
+    let mut a = app();
+    a.apply(&crate::app::Action::Customize).unwrap();
+    let mut rt = runtime(a);
+    let grip = rect(&rt, "panel-details-grip");
     let inactive = rect(&rt, "panel-inactive");
     let from = (grip[0] + 60.0, grip[1] + grip[3] / 2.0);
     // In the panel's own bottom quarter, clear of the window-edge band below it.
@@ -67,8 +69,8 @@ fn dragging_a_title_bar_onto_another_panels_bottom_edge_stacks_them() {
 
     let layout = &rt.state.layout;
     let json = layout::to_json(layout);
-    assert!(layout.contains(&Panel::Overview));
-    let path = layout.find_pane(&Panel::Overview).unwrap();
+    assert!(layout.contains(&Panel::Details));
+    let path = layout.find_pane(&Panel::Details).unwrap();
     let parent = layout.node_at(&path[..path.len() - 1]).unwrap();
     let DockNode::Split {
         axis,
@@ -77,13 +79,13 @@ fn dragging_a_title_bar_onto_another_panels_bottom_edge_stacks_them() {
         ..
     } = parent
     else {
-        panic!("overview sits in a split: {json}")
+        panic!("details sits in a split: {json}")
     };
     assert_eq!(*axis, DockAxis::Vertical);
     assert!(matches!(**first, DockNode::Leaf(Panel::Inactive)), "{json}");
-    assert!(matches!(**second, DockNode::Leaf(Panel::Overview)));
+    assert!(matches!(**second, DockNode::Leaf(Panel::Details)));
 
-    let moved = rect(&rt, "panel-overview");
+    let moved = rect(&rt, "panel-details");
     let inactive = rect(&rt, "panel-inactive");
     assert!(
         moved[1] > inactive[1] && (moved[0] - inactive[0]).abs() < 1.0,
@@ -94,11 +96,13 @@ fn dragging_a_title_bar_onto_another_panels_bottom_edge_stacks_them() {
 #[test]
 fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
     let mut rt = runtime(app());
-    rt.click("panel-overview-close");
+    rt.click("customize");
     rt.frame(2.0 / 60.0);
+    rt.click("panel-details-close");
+    rt.frame(3.0 / 60.0);
     assert_eq!(
         layout::closed(&rt.state.layout),
-        vec![Panel::Swipe, Panel::Overview]
+        vec![Panel::Details, Panel::Swipe, Panel::Overview]
     );
 
     let chip = rect(&rt, "tray-swipe");
@@ -113,7 +117,10 @@ fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
         swipe[0] < 20.0 && swipe[3] > dock[3] * 0.9,
         "spans the window's left edge: {swipe:?}"
     );
-    assert_eq!(layout::closed(&rt.state.layout), vec![Panel::Overview]);
+    assert_eq!(
+        layout::closed(&rt.state.layout),
+        vec![Panel::Details, Panel::Overview]
+    );
 }
 
 #[test]
@@ -150,11 +157,13 @@ fn dragging_a_mod_onto_the_load_order_activates_it() {
 #[test]
 fn presets_maximize_and_the_status_line_are_reachable_by_key() {
     let mut rt = runtime(app());
-    rt.click("preset-focus");
+    rt.click("customize");
     rt.frame(2.0 / 60.0);
+    rt.click("preset-focus");
+    rt.frame(3.0 / 60.0);
     assert_eq!(rt.state.layout, Preset::Focus.layout());
     rt.click("panel-active-maximize");
-    rt.frame(3.0 / 60.0);
+    rt.frame(4.0 / 60.0);
     assert!(rt.state.layout.is_maximized(&Panel::Active));
     let full = rect(&rt, "panel-active");
     let dock = rect(&rt, "dock");
@@ -194,7 +203,7 @@ fn the_palette_runs_what_is_typed() {
     let mut want = app();
     want.apply(&ran).unwrap();
     assert_eq!(rt.state.layout, want.layout, "ran {:?}", second.label);
-    assert_eq!(rt.state.locked, want.locked);
+    assert_eq!(rt.state.customizing, want.customizing);
 
     rt.click("palette-open");
     rt.frame(6.0 / 60.0);
@@ -203,12 +212,12 @@ fn the_palette_runs_what_is_typed() {
 }
 
 #[test]
-fn rows_keep_a_square_thumbnail_centred_while_scrolling_two_thousand_mods() {
+fn rows_keep_a_thumbnail_centred_while_scrolling_two_thousand_mods() {
     let mut rt = runtime(App::with(
-        Mods::new(demo::generate(40), demo::generate(2_000)),
+        Mods::new(demo::generate(2_000), demo::generate(40)),
         "test",
     ));
-    let list = rect(&rt, "panel-inactive");
+    let list = rect(&rt, "panel-active");
     for n in 0..120 {
         rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, -600.0);
         rt.frame(f64::from(n + 2) / 60.0);
@@ -223,8 +232,8 @@ fn rows_keep_a_square_thumbnail_centred_while_scrolling_two_thousand_mods() {
     for t in &thumbs {
         let [_, _, w, h] = t.rect;
         assert!(
-            (w - 40.0).abs() < 0.5 && (h - 40.0).abs() < 0.5,
-            "40 points square"
+            (w - 52.0).abs() < 0.5 && (h - 30.0).abs() < 0.5,
+            "52x30 thumbnail: {w}x{h}"
         );
         let row_key = t.key.as_deref().unwrap().trim_end_matches("-thumb");
         if let Some(row) = rt
@@ -251,7 +260,7 @@ fn rows_keep_a_square_thumbnail_centred_while_scrolling_two_thousand_mods() {
                 .ok()
         })
         .collect();
-    let deep = rt.state.mods.list(Side::Inactive).len() / 3;
+    let deep = rt.state.mods.list(Side::Active).len() / 3;
     assert!(
         uids.iter()
             .any(|&u| rt.state.mods.place(u).is_some_and(|(_, at)| at > deep)),
@@ -263,21 +272,28 @@ fn rows_keep_a_square_thumbnail_centred_while_scrolling_two_thousand_mods() {
 fn a_requirement_in_details_selects_that_mod() {
     let mut a = app();
     a.selected = Some(15);
+    a.apply(&crate::app::Action::DetailsTab {
+        tab: crate::workbench::DetailsTab::Order,
+    })
+    .unwrap();
     let mut rt = runtime(a);
-    assert!(rt.find("details-hero").is_some());
+    assert!(rt.find("details-glyph").is_some());
     let needed = rt.state.info(15).unwrap().requires[0].uid.unwrap();
     rt.click("details-need-0");
     rt.frame(2.0 / 60.0);
     assert_eq!(rt.state.selected, Some(needed));
 }
 
-/// The Logs panel on a made-up log of `lines` lines, filling the window, with the app's poll
+/// The Logs screen on a made-up log of `lines` lines, with the app's poll
 /// (which lands reads and filters, and brings jumped-to lines into view).
 fn logs_runtime(lines: usize) -> Runtime<App> {
     use crate::app::Action;
     let mut a = app();
     a.apply(&Action::LogsGenerate { lines }).unwrap();
-    a.apply(&Action::Maximize { panel: Panel::Logs }).unwrap();
+    a.apply(&Action::Screen {
+        screen: crate::layout::Screen::Logs,
+    })
+    .unwrap();
     let mut rt = runtime(a);
     rt.poll = Some(|s: &mut App, _, tx| s.poll() | ui::logs::reveal(s, tx));
     rt.frame(2.0 / 60.0);
@@ -433,8 +449,10 @@ fn a_200k_line_log_scrolls_end_to_end_and_filters_without_work_proportional_to_i
     big.pointer_up(input[0] + 40.0, input[1] + input[3] / 2.0);
     big.frame(t / 60.0);
     t += 1.0;
+    ui::logs::work::take();
     let mut keystroke = Vec::new();
-    for c in "steel1".chars() {
+    let needle = "steel1";
+    for (i, c) in needle.chars().enumerate() {
         big.key(rune::KeyEvent {
             key: rune::Key::Text(c.to_string()),
             mods: Default::default(),
@@ -443,17 +461,28 @@ fn a_200k_line_log_scrolls_end_to_end_and_filters_without_work_proportional_to_i
         big.frame(t / 60.0);
         keystroke.push(started.elapsed().as_secs_f64() * 1000.0);
         t += 1.0;
+        // Discard any intermediate search that finished before the last character so we count
+        // only the newest edit landing.
+        if i + 1 < needle.len() {
+            ui::logs::work::take();
+        }
     }
-    assert_eq!(big.state.logs.filter.text, "steel1");
+    assert_eq!(big.state.logs.filter.text, needle);
+    let mut landed = ui::logs::work::take();
     let started = std::time::Instant::now();
     while big.state.logs.is_filtering() {
         assert!(started.elapsed().as_secs() < 30, "the filter lands");
         std::thread::yield_now();
         big.frame(t / 60.0);
+        let w = ui::logs::work::take();
+        landed.keyed += w.keyed;
+        landed.built += w.built;
         t += 1.0;
     }
     big.frame(t / 60.0);
-    let landed = ui::logs::work::take();
+    let w = ui::logs::work::take();
+    landed.keyed += w.keyed;
+    landed.built += w.built;
     let expected = big
         .state
         .logs
