@@ -55,6 +55,7 @@ pub fn startup() -> App {
             Err(why) => eprintln!("rimhub: --layout {path}: {why}"),
         }
     } else if !headless && !has("--fresh") {
+        app.settings = crate::prefs::Settings::load();
         app.layout_path = layout::default_path();
         if let Some(saved) = app.layout_path.as_deref().and_then(layout::load) {
             app.layout = saved;
@@ -123,6 +124,8 @@ pub fn describe(app: &App) -> Value {
         },
         "filter": app.mods.filter(),
         "locked": app.locked,
+        "appearance": app.settings.prefs,
+        "themes": app.settings.choices().iter().map(|t| json!({"theme": t.name, "label": t.label})).collect::<Vec<_>>(),
         "selected": selected,
         "panels": panels,
         "closed": layout::closed(&app.layout),
@@ -148,6 +151,10 @@ pub fn describe(app: &App) -> Value {
             {"do": "restore"},
             {"do": "lock", "on": true},
             {"do": "swipe_skip"}, {"do": "swipe_add"}, {"do": "swipe_restart"},
+            {"do": "settings_open"}, {"do": "settings_close"},
+            {"do": "theme_set", "theme": "rimhub-light"},
+            {"do": "text_size", "scale": 1.1}, {"do": "ui_scale", "scale": 1.15},
+            {"do": "reduce_motion", "on": true},
         ],
         "edges": ["Left", "Right", "Top", "Bottom", "Center"],
         "element_keys": {
@@ -156,6 +163,7 @@ pub fn describe(app: &App) -> Value {
             "lists": ["list-inactive", "list-active"], "rows": "mod-<uid>", "headings": "<side>-h-<category>",
             "details": ["details-name", "details-toggle", "details-up", "details-down"],
             "swipe": ["swipe-skip", "swipe-add", "swipe-restart"],
+            "settings": ["settings-open", "theme-<theme>", "settings-text-size", "settings-ui-scale", "settings-motion"],
         },
         "shortcuts": {
             "Ctrl/Cmd+Z": "undo", "Ctrl/Cmd+Shift+Z or Ctrl+Y": "redo", "Ctrl/Cmd+1..4": "layout presets",

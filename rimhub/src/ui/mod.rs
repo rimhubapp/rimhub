@@ -2,32 +2,32 @@
 //! and a status bar. Every interactive element has a stable key and an accessible name, so
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
+mod empty;
 mod icons;
+mod lucide;
 mod panels;
+mod settings;
 
 use rune::{Color, Cursor, Cx, El, KeyEvent, Tx, col, el, icon, row, text};
 use rune_kit::shell::Dock;
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, PaletteSeed, TextInput,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
 use crate::app::{Action, App};
 use crate::layout::{self, Panel, PanelDrag, Preset};
 use crate::model::Side;
 
-/// RimStack's own colours (the warm dark theme of the gpui app) seeding rune-kit's tokens.
+/// The kit of the theme in use (see `theme`): `view` installs it at the start of each run.
 pub fn kit() -> Kit {
-    Kit::from_palette(PaletteSeed {
-        bg: hex(0x1c1b19),
-        fg: hex(0xede9e2),
-        accent: hex(0x5466c8),
-    })
+    crate::theme::kit()
 }
 
 pub fn brand() -> Color {
-    hex(0xe2bb7c)
+    crate::theme::current().brand
 }
 
+/// An sRGB `0xrrggbb` as a colour. Themes now hold every colour, so only tests use it today;
+/// kept because other work in progress may.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn hex(rgb: u32) -> Color {
     let channel = |shift: u32| {
         let c = ((rgb >> shift) & 0xff) as f32 / 255.0;
@@ -52,7 +52,13 @@ pub fn act(s: &mut App, action: Action) {
     }
 }
 
-pub fn view(s: &App, _cx: &mut Cx<App>) -> El {
+pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    let prefs = &s.settings.prefs;
+    crate::theme::install(&s.settings.theme(), prefs.text_scale);
+    cx.zoom(prefs.ui_scale);
+    if prefs.reduce_motion {
+        cx.reduced_motion(true);
+    }
     let k = kit();
     col()
         .key("window")
@@ -81,11 +87,11 @@ fn toolbar(s: &App, k: &Kit) -> El {
                 .color(k.c.text_strong),
         );
     let filter = TextInput::new(&s.filter)
-        .placeholder("Filter mods: name, author, category")
+        .placeholder("Filter: name, author, category")
         .label("Filter mods")
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .clear_button()
-        .width(Some(300.0))
+        .width(Some(280.0))
         .on_edit(|s: &mut App| &mut s.filter)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.filter.text.clone();
@@ -109,6 +115,7 @@ fn toolbar(s: &App, k: &Kit) -> El {
     let undo = IconButton::new(&icons::UNDO)
         .variant(IconButtonVariant::GhostMuted)
         .label("Undo")
+        .help("Undo (Ctrl+Z)")
         .disabled(!s.mods.can_undo())
         .on_press(|s: &mut App| act(s, Action::Undo))
         .build(k)
@@ -116,30 +123,62 @@ fn toolbar(s: &App, k: &Kit) -> El {
     let redo = IconButton::new(&icons::REDO)
         .variant(IconButtonVariant::GhostMuted)
         .label("Redo")
+        .help("Redo (Ctrl+Shift+Z)")
         .disabled(!s.mods.can_redo())
         .on_press(|s: &mut App| act(s, Action::Redo))
         .build(k)
         .key("redo");
-    let lock = Button::new(if s.locked { "Locked" } else { "Lock" })
-        .variant(if s.locked {
-            ButtonVariant::Neutral
-        } else {
-            ButtonVariant::GhostMuted
-        })
-        .control_size(ControlSize::Small)
-        .on_press(|s: &mut App| {
-            let on = !s.locked;
-            act(s, Action::Lock { on })
+    let lock = IconButton::new(if s.locked {
+        &lucide::LOCK
+    } else {
+        &lucide::UNLOCK
+    })
+    .variant(if s.locked {
+        IconButtonVariant::Neutral
+    } else {
+        IconButtonVariant::GhostMuted
+    })
+    .pressed(s.locked)
+    .label(if s.locked {
+        "Unlock the layout"
+    } else {
+        "Lock the layout"
+    })
+    .help(if s.locked {
+        "The layout is locked: click to drag, resize and close panels again"
+    } else {
+        "Lock the layout: panels stay where they are"
+    })
+    .on_press(|s: &mut App| {
+        let on = !s.locked;
+        act(s, Action::Lock { on })
+    })
+    .build(k)
+    .key("lock");
+    let open = s.layout.contains(&Panel::Settings);
+    let gear = IconButton::new(&lucide::SETTINGS)
+        .variant(IconButtonVariant::GhostMuted)
+        .pressed(open)
+        .label(if open { "Close Settings" } else { "Settings" })
+        .help("Settings: theme, text size, motion, about")
+        .on_press(move |s: &mut App| {
+            act(
+                s,
+                if open {
+                    Action::SettingsClose
+                } else {
+                    Action::SettingsOpen
+                },
+            )
         })
         .build(k)
-        .key("lock")
-        .help("Lock the layout: panels stay where they are");
+        .key("settings-open");
     row()
         .key("toolbar")
         .w_full()
         .h(48.0)
         .px(14.0)
-        .gap(14.0)
+        .gap(12.0)
         .center_y()
         .fill(k.c.bg_base)
         .border(1.0, k.c.border_weak)
@@ -148,7 +187,11 @@ fn toolbar(s: &App, k: &Kit) -> El {
         .child(el().grow(1.0))
         .child(tray(s, k))
         .child(divider(k))
-        .child(text("Layout").font(k.ty.small).color(k.c.text_faint))
+        .child(
+            icon(&lucide::LAYOUT, 14.0)
+                .color(k.c.icon_faint)
+                .help("Layouts (Ctrl+1 to Ctrl+4)"),
+        )
         .child(presets)
         .child(lock)
         .child(divider(k))
@@ -156,6 +199,8 @@ fn toolbar(s: &App, k: &Kit) -> El {
         .child(redo)
         .child(divider(k))
         .child(save_controls(s, k))
+        .child(divider(k))
+        .child(gear)
 }
 
 /// Sort, Revert and Save: the three that decide what reaches the game.
@@ -166,6 +211,7 @@ fn save_controls(s: &App, k: &Kit) -> El {
     } else {
         "Sort"
     })
+    .icon(&lucide::SORT)
     .variant(ButtonVariant::GhostMuted)
     .control_size(ControlSize::Small)
     .on_press(|s: &mut App| act(s, Action::Sort))
@@ -173,6 +219,7 @@ fn save_controls(s: &App, k: &Kit) -> El {
     .key("sort")
     .help("Work out the load order from the mods' rules; every move is shown before it's kept");
     let revert = Button::new("Revert")
+        .icon(&lucide::REVERT)
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .disabled(changes == 0)
@@ -192,6 +239,7 @@ fn save_controls(s: &App, k: &Kit) -> El {
         ),
     };
     let save = Button::new(label)
+        .icon(&lucide::SAVE)
         .variant(if changes > 0 {
             ButtonVariant::Submit
         } else {
@@ -219,12 +267,17 @@ fn tray(s: &App, k: &Kit) -> El {
     if closed.is_empty() || s.locked {
         return el().key("tray");
     }
+    // More than three closed panels show as glyphs alone (named in their tooltips), so the
+    // toolbar keeps room for Save and Settings' gear.
+    let compact = closed.len() > 3;
     closed.into_iter().fold(
         row()
             .key("tray")
             .gap(6.0)
             .center_y()
-            .child(text("Closed").font(k.ty.small).color(k.c.text_faint)),
+            // No "Closed" caption: the toolbar has no room for it. Each chip says what it does
+            // when hovered.
+            .help("Closed panels"),
         |r, panel| {
             r.child(
                 row()
@@ -233,7 +286,7 @@ fn tray(s: &App, k: &Kit) -> El {
                     .label(format!("Open {}", panel.title()))
                     .focusable(true)
                     .h(26.0)
-                    .px(10.0)
+                    .px(if compact { 7.0 } else { 10.0 })
                     .gap(6.0)
                     .center_y()
                     .radius(13.0)
@@ -241,16 +294,21 @@ fn tray(s: &App, k: &Kit) -> El {
                     .border(1.0, k.c.border_base)
                     .hover(k.c.hover)
                     .cursor(Cursor::Grab)
-                    .child(icon(&icons::GRIP, 12.0).color(k.c.icon_faint))
-                    .child(
+                    // The panel's glyph rather than a grip: the toolbar has no room for both, and
+                    // the grab cursor and tooltip already say it drags.
+                    .child(icon(icons::panel(panel), 13.0).color(k.c.icon_muted))
+                    .children((!compact).then(|| {
                         text(panel.title())
                             .font(k.ty.small_medium)
-                            .color(k.c.text_base),
-                    )
+                            .color(k.c.text_base)
+                    }))
                     .on_press(move |s: &mut App| act(s, Action::Open { panel }))
                     .drag_payload(PanelDrag(panel))
                     .drag_preview_label(panel.title())
-                    .help("Click to open, or drag onto a panel's edge"),
+                    .help(format!(
+                        "{}: click to open, or drag onto a panel's edge",
+                        panel.title()
+                    )),
             )
         },
     )
@@ -303,22 +361,14 @@ fn dock(s: &App, k: &Kit) -> El {
 }
 
 fn empty_dock(k: &Kit) -> El {
-    col()
-        .key("dock-empty")
-        .w_full()
-        .h_full()
-        .center()
-        .gap(10.0)
-        .child(
-            text("Every panel is closed")
-                .font(k.ty.body_medium)
-                .color(k.c.text_base),
-        )
-        .child(
-            text("Drag one from the tray above, or pick a layout.")
-                .font(k.ty.ui)
-                .color(k.c.text_muted),
-        )
+    empty::state(
+        "dock-empty",
+        &lucide::LAYOUT,
+        "Every panel is closed",
+        Some("Drag one from the tray above, or pick a layout."),
+        k,
+    )
+    .h_full()
 }
 
 fn status_bar(s: &App, k: &Kit) -> El {

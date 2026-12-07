@@ -13,7 +13,9 @@ mod brand;
 mod game;
 mod layout;
 mod model;
+mod prefs;
 mod sorting;
+mod theme;
 mod ui;
 
 #[cfg(test)]
@@ -142,6 +144,43 @@ pub const SCENES: &[Scene] = &[
     ("empty", |s| {
         act_all(s, &Panel::ALL.map(|panel| Action::Close { panel }))
     }),
+    ("theme-light", |s| {
+        act_all(
+            s,
+            &[
+                Action::Preset {
+                    preset: Preset::Classic,
+                },
+                Action::ThemeSet {
+                    theme: theme::ThemeName::RimhubLight,
+                },
+            ],
+        )
+    }),
+    ("theme-contrast", |s| {
+        act_all(
+            s,
+            &[
+                Action::Preset {
+                    preset: Preset::Classic,
+                },
+                Action::ThemeSet {
+                    theme: theme::ThemeName::Contrast,
+                },
+            ],
+        )
+    }),
+    ("settings", |s| {
+        act_all(
+            s,
+            &[
+                Action::Preset {
+                    preset: Preset::Focus,
+                },
+                Action::SettingsOpen,
+            ],
+        )
+    }),
 ];
 
 fn main() {
@@ -153,12 +192,17 @@ fn main() {
         );
         return;
     }
+    // The window's and taskbar's icon; the Windows program's own comes from build.rs.
+    let _ = rune::set_app_icon(include_bytes!("../assets/rimhub-256.png").as_slice());
     rune::run(AppSpec {
         scenes: SCENES,
         min_size: Some((900.0, 560.0)),
         on_key: Some(ui::on_key),
-        setup: Some(|s: &mut App, waker| s.waker = Some(waker)),
-        poll: Some(|s: &mut App, _, _| s.poll()),
+        setup: Some(|s: &mut App, waker| {
+            s.settings.watch(waker.clone());
+            s.waker = Some(waker);
+        }),
+        poll: Some(|s: &mut App, _, _| s.poll() | s.settings.poll()),
         ..AppSpec::new(brand::NAME, (1440.0, 880.0), agent::startup, ui::view)
     });
 }

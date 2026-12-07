@@ -1,0 +1,259 @@
+//! The Settings panel: theme (each choice applies at once, so picking is previewing), text size,
+//! interface size, reduced motion, and About.
+
+use rune::{El, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, SegmentedControl, Switch};
+
+use super::{act, icons, lucide};
+use crate::app::{Action, App};
+use crate::prefs::{TEXT_SCALES, UI_SCALES};
+use crate::theme::Theme;
+
+const LINKS: [(&str, &str, &str); 3] = [
+    (
+        "settings-link-rimhub",
+        "RimHub",
+        "https://github.com/rimhubapp/rimhub",
+    ),
+    (
+        "settings-link-rimstack",
+        "RimStack",
+        "https://github.com/TheForgotten69/RimStack",
+    ),
+    ("settings-link-lucide", "Lucide icons", "https://lucide.dev"),
+];
+
+pub fn body(s: &App, k: &Kit) -> El {
+    let prefs = &s.settings.prefs;
+    let themes = s.settings.choices().into_iter().fold(
+        row().key("settings-themes").w_full().gap(8.0).flex_wrap(),
+        |r, t| r.child(theme_card(&t, t.name == s.settings.theme().name, k)),
+    );
+    let own_hint = match (&s.settings.own, &s.settings.own_path) {
+        (Some(_), _) => "Your theme.json is read again whenever you save it.".to_owned(),
+        (None, Some(path)) => format!(
+            "Add your own: a theme.json at {} (see the README).",
+            path.display()
+        ),
+        (None, None) => format!(
+            "Add your own: a theme.json in the {} folder (see the README).",
+            crate::brand::FOLDER
+        ),
+    };
+    let percent = |v: &f32| format!("{}%", (v * 100.0).round());
+    let text_size = SegmentedControl::new(
+        &TEXT_SCALES.iter().map(percent).collect::<Vec<_>>(),
+        TEXT_SCALES.iter().position(|v| *v == prefs.text_scale),
+    )
+    .label("Text size")
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| {
+        act(
+            s,
+            Action::TextSize {
+                scale: TEXT_SCALES[i],
+            },
+        )
+    })
+    .build(k)
+    .key("settings-text-size");
+    let ui_scale = SegmentedControl::new(
+        &UI_SCALES.iter().map(percent).collect::<Vec<_>>(),
+        UI_SCALES.iter().position(|v| *v == prefs.ui_scale),
+    )
+    .label("Interface size")
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| {
+        act(
+            s,
+            Action::UiScale {
+                scale: UI_SCALES[i],
+            },
+        )
+    })
+    .build(k)
+    .key("settings-ui-scale");
+    let motion = Switch::new(prefs.reduce_motion)
+        .label("Reduce motion")
+        .description("Panels and controls change without sliding or growing")
+        .on_toggle(|s: &mut App| {
+            let on = !s.settings.prefs.reduce_motion;
+            act(s, Action::ReduceMotion { on })
+        })
+        .build(k)
+        .key("settings-motion");
+    col()
+        .key("settings")
+        .w_full()
+        .padding(16.0)
+        .gap(18.0)
+        .scroll(rune::ScrollSpec::default())
+        .child(
+            section("Theme", &lucide::PALETTE, k)
+                .child(themes)
+                .child(hint(own_hint, k)),
+        )
+        .child(
+            section("Text size", &lucide::TYPE, k)
+                .child(text_size)
+                .child(section_label("Interface size", k))
+                .child(ui_scale),
+        )
+        .child(section("Motion", &lucide::LAYERS, k).child(motion))
+        .child(rule(k))
+        .child(about(k))
+        .scroll_bar(k)
+}
+
+/// A small window onto the theme: its background, text, accent and brand, and its name.
+fn theme_card(t: &Theme, chosen: bool, k: &Kit) -> El {
+    let name = t.name;
+    let tk = t.kit();
+    let preview = col()
+        .w_full()
+        .h(52.0)
+        .padding(8.0)
+        .gap(6.0)
+        .radius(6.0)
+        .fill(t.bg)
+        .border(1.0, tk.c.border_base)
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(icon(&icons::HUB, 12.0).color(t.brand))
+                .child(text("Aa").font(k.ty.small_medium).color(t.fg)),
+        )
+        .child(
+            row()
+                .gap(4.0)
+                .child(el().size(22.0, 6.0).radius(3.0).fill(t.accent))
+                .children((0..4).map(|at| el().size(10.0, 6.0).radius(3.0).fill(t.hue(at * 2)))),
+        );
+    let mut card = col()
+        .key(format!("theme-{}", name.key()))
+        .role("radio")
+        .label(t.label.clone())
+        .checked(chosen)
+        .focusable(true)
+        .w(114.0)
+        .padding(6.0)
+        .gap(6.0)
+        .radius(10.0)
+        .border(if chosen { 2.0 } else { 1.0 }, {
+            if chosen {
+                k.c.border_focus
+            } else {
+                k.c.border_weak
+            }
+        })
+        .hover(k.c.hover)
+        .child(preview)
+        .child(
+            text(t.label.clone())
+                .font(k.ty.small_medium)
+                .color(if chosen {
+                    k.c.text_strong
+                } else {
+                    k.c.text_muted
+                })
+                .truncate(),
+        )
+        .on_press(move |s: &mut App| act(s, Action::ThemeSet { theme: name }))
+        .help(format!("Use {}", t.label));
+    if chosen {
+        card = card.fill(k.c.bg_accent.alpha(0.12));
+    }
+    card
+}
+
+fn section(title: &str, glyph: &'static rune::Icon, k: &Kit) -> El {
+    col().w_full().gap(10.0).child(
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(icon(glyph, 14.0).color(k.c.icon_muted))
+            .child(
+                text(title.to_owned())
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_strong),
+            ),
+    )
+}
+
+fn section_label(title: &str, k: &Kit) -> El {
+    text(title.to_owned())
+        .font(k.ty.small_medium)
+        .color(k.c.text_muted)
+        .mt(4.0)
+}
+
+fn hint(says: String, k: &Kit) -> El {
+    text(says).font(k.ty.small).color(k.c.text_faint).wrap()
+}
+
+fn rule(k: &Kit) -> El {
+    el().w_full().h(1.0).fill(k.c.border_weak)
+}
+
+fn about(k: &Kit) -> El {
+    let links = LINKS
+        .into_iter()
+        .fold(row().gap(6.0).flex_wrap(), |r, (key, label, url)| {
+            r.child(
+                Button::new(label)
+                    .icon(&lucide::LINK)
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(move |_: &mut App, tx: &mut Tx| {
+                        let _ = tx.open_url_then(
+                            url,
+                            move |s: &mut App,
+                                  result: Result<(), rune::OpenUrlError>,
+                                  _: &mut Tx| {
+                                if result.is_err() {
+                                    s.notice = format!("Couldn't open {url}");
+                                }
+                            },
+                        );
+                    })
+                    .build(k)
+                    .key(key)
+                    .help(url),
+            )
+        });
+    col()
+        .key("settings-about")
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .gap(10.0)
+                .center_y()
+                .child(icon(&icons::HUB, 22.0).color(super::brand()))
+                .child(
+                    col()
+                        .gap(1.0)
+                        .child(
+                            text(crate::brand::NAME)
+                                .font(k.ty.body_medium)
+                                .color(k.c.text_strong),
+                        )
+                        .child(
+                            text(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                                .key("settings-version")
+                                .font(k.ty.small)
+                                .color(k.c.text_muted),
+                        ),
+                ),
+        )
+        .child(hint(crate::brand::TAGLINE.into(), k))
+        .child(hint(
+            format!(
+                "{}. RimHub is free software under the GPL-3.0-or-later. Icons by Lucide (ISC).",
+                crate::brand::CREDIT
+            ),
+            k,
+        ))
+        .child(links)
+}
