@@ -420,6 +420,41 @@ impl Mods {
         out
     }
 
+    /// Makes `order` (distinct mods) the load order and every other mod inactive, as one step
+    /// undo takes back: loading a list.
+    pub fn replace_active(&mut self, order: Vec<u32>) -> bool {
+        if order == self.lists[1] || order.iter().any(|&u| self.get(u).is_none()) {
+            return false;
+        }
+        self.remember();
+        let keep: HashSet<u32> = order.iter().copied().collect();
+        let mut inactive: Vec<u32> = self
+            .lists
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|u| !keep.contains(u))
+            .collect();
+        sort_inactive(&self.all, &mut inactive);
+        self.lists = [inactive, order];
+        self.refresh();
+        true
+    }
+
+    /// Opens the heading `uid` sits under, so its row shows; its side and row, unless the filter
+    /// hides it.
+    pub fn reveal(&mut self, uid: u32) -> Option<(Side, usize)> {
+        let (side, _) = self.place(uid)?;
+        let category = self.all[uid as usize].category;
+        if self.collapsed[side.index()].remove(&category) {
+            self.refresh();
+        }
+        let at = self.rows[side.index()]
+            .iter()
+            .position(|r| *r == Row::Mod(uid))?;
+        Some((side, at))
+    }
+
     fn matches(&self, m: &Mod) -> bool {
         if self.filter.is_empty() {
             return true;
