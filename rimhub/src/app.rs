@@ -634,7 +634,10 @@ mod tests {
         };
         a.drop_panel(Panel::Swipe, &drop).unwrap();
         assert!(a.layout.contains(&Panel::Swipe));
-        assert_eq!(layout::closed(&a.layout), vec![Panel::Overview]);
+        assert_eq!(
+            layout::closed(&a.layout),
+            vec![Panel::Overview, Panel::Downloads]
+        );
     }
 
     #[test]

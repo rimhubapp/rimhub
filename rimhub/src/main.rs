@@ -140,6 +140,15 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("downloads", |s| {
+        act_all(
+            s,
+            &[Action::Preset {
+                preset: Preset::Classic,
+            }],
+        );
+        downloads::scene(s);
+    }),
     ("empty", |s| {
         act_all(s, &Panel::ALL.map(|panel| Action::Close { panel }))
     }),
