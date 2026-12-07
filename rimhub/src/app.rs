@@ -1,0 +1,810 @@
+//! The window's state and the one place it changes. Clicks, keys, drags, tests and an agent's
+//! `--actions` JSON all become an [`Action`] and go through [`App::apply`], so whatever a person
+//! can do, a script can do by name and check by name, without hunting for pixels.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use std::sync::mpsc::{Receiver, channel};
+
+use rimstack_core::mods::demo;
+use rimstack_core::mods::library::Library;
+use rune::{TextEdit, Waker};
+use rune_kit::shell::{DockDropTarget, DockEdge, DockLayout};
+use serde::{Deserialize, Serialize};
+
+use crate::game::Game;
+use crate::layout::{self, Panel, Preset};
+use crate::model::{Mods, Row, Side};
+use crate::sorting;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Action {
+    /// Mods are named as they are shown; the first exact (case-blind) match wins.
+    Select {
+        name: String,
+    },
+    Activate {
+        name: String,
+    },
+    Deactivate {
+        name: String,
+    },
+    Toggle {
+        name: String,
+    },
+    /// Puts `name` in the load order just before `before`.
+    MoveBefore {
+        name: String,
+        before: String,
+    },
+    Nudge {
+        name: String,
+        by: isize,
+    },
+    Filter {
+        text: String,
+    },
+    Undo,
+    Redo,
+    Preset {
+        preset: Preset,
+    },
+    Open {
+        panel: Panel,
+    },
+    Close {
+        panel: Panel,
+    },
+    /// Docks `panel` against `target`'s edge (`Left`, `Right`, `Top`, `Bottom`, or `Center` to
+    /// swap or replace), or against the whole window's edge without a target.
+    Dock {
+        panel: Panel,
+        target: Option<Panel>,
+        edge: DockEdge,
+    },
+    Maximize {
+        panel: Panel,
+    },
+    Restore,
+    SwipeSkip,
+    SwipeAdd,
+    SwipeRestart,
+    /// Freezes the layout: no dragging, resizing or closing panels until unlocked.
+    Lock {
+        on: bool,
+    },
+    /// Writes the load order to `ModsConfig.xml`, keeping a backup beside it.
+    Save,
+    /// Puts the load order back as it was last saved.
+    Revert,
+    /// Works out the sorted order and shows every move with its reason; nothing changes yet.
+    Sort,
+    /// Keeps the sort on show (one step for undo).
+    SortApply,
+    SortCancel,
+}
+
+pub struct App {
+    pub mods: Mods,
+    pub selected: Option<u32>,
+    pub filter: TextEdit,
+    pub layout: DockLayout<Panel>,
+    /// Where the layout is kept; `None` keeps it for this run only (headless runs, `--fresh`).
+    pub layout_path: Option<PathBuf>,
+    pub skipped: HashSet<u32>,
+    /// The last thing that happened, said in the status bar.
+    pub notice: String,
+    pub source: String,
+    pub locked: bool,
+    /// The installed game; `None` for made-up mods, which can't be saved.
+    pub game: Option<Game>,
+    /// A sort on show, waiting to be kept or dropped.
+    pub sort: Option<sorting::Preview>,
+    /// Wakes the window when a save finishes; `None` headless, where saves run in place.
+    pub waker: Option<Waker>,
+    saving: Option<Receiver<Result<Vec<String>, String>>>,
+}
+
+impl App {
+    pub fn demo() -> App {
+        // One set of distinct mods, every 19th in the load order, so no name is on both sides.
+        let (mut active, mut inactive) = (Vec::new(), Vec::new());
+        for (i, m) in demo::generate(2300).into_iter().enumerate() {
+            if i % 19 == 0 {
+                active.push(m)
+            } else {
+                inactive.push(m)
+            }
+        }
+        App::with(
+            Mods::new(active, inactive),
+            "2,300 made-up mods (--installed reads yours)",
+        )
+    }
+
+    pub fn with(mods: Mods, source: impl Into<String>) -> App {
+        let selected = mods.list(Side::Active).first().copied();
+        App {
+            mods,
+            selected,
+            filter: TextEdit::new(""),
+            layout: Preset::Classic.layout(),
+            layout_path: None,
+            skipped: HashSet::new(),
+            notice: "Drag a panel's title bar onto another panel's edge to rearrange.".into(),
+            source: source.into(),
+            locked: false,
+            game: None,
+            sort: None,
+            waker: None,
+            saving: None,
+        }
+    }
+
+    /// The installed mods, read by `rimstack-core` exactly as the gpui app reads them.
+    pub fn installed() -> Result<App, String> {
+        let started = std::time::Instant::now();
+        let game = Game::read()?;
+        let library = &game.library;
+        let source = format!(
+            "{} active, {} inactive, read in {} ms",
+            library.active.len(),
+            library.inactive.len(),
+            started.elapsed().as_millis()
+        );
+        let mods = Mods::new(library.active.clone(), library.inactive.clone());
+        let mut app = App::with(mods, source);
+        app.game = Some(game);
+        Ok(app)
+    }
+
+    /// A mod by its shown name, its package ID, or `#<uid>` (for twins with one name).
+    pub fn find(&self, name: &str) -> Option<u32> {
+        if let Some(uid) = name
+            .trim()
+            .strip_prefix('#')
+            .and_then(|n| n.parse::<u32>().ok())
+        {
+            return self.mods.get(uid).map(|_| uid);
+        }
+        let name = name.trim().to_lowercase();
+        Side::ALL
+            .into_iter()
+            .flat_map(|side| self.mods.list(side).iter().copied())
+            .find(|&uid| {
+                self.mods.get(uid).is_some_and(|m| {
+                    m.name.to_lowercase() == name || (!m.id.is_empty() && m.id == name)
+                })
+            })
+    }
+
+    fn named(&self, name: &str) -> Result<u32, String> {
+        self.find(name)
+            .ok_or_else(|| format!("no mod is named {name:?}"))
+    }
+
+    /// The next inactive mod Mod Swipe offers: the shown inactive rows, in order, less those
+    /// skipped this round.
+    pub fn swipe_next(&self) -> Option<u32> {
+        self.swipe_queue().next()
+    }
+
+    pub fn swipe_left(&self) -> usize {
+        self.swipe_queue().count()
+    }
+
+    fn swipe_queue(&self) -> impl Iterator<Item = u32> + '_ {
+        self.mods
+            .rows(Side::Inactive)
+            .iter()
+            .filter_map(|row| match row {
+                Row::Mod(uid) if !self.skipped.contains(uid) => Some(*uid),
+                _ => None,
+            })
+    }
+
+    pub fn apply(&mut self, action: &Action) -> Result<(), String> {
+        let said = self.run(action)?;
+        self.notice = said;
+        Ok(())
+    }
+
+    fn run(&mut self, action: &Action) -> Result<String, String> {
+        // A sort on show was worked out from the list as it was: a change to the list drops it.
+        let edits = matches!(
+            action,
+            Action::Activate { .. }
+                | Action::Deactivate { .. }
+                | Action::Toggle { .. }
+                | Action::MoveBefore { .. }
+                | Action::Nudge { .. }
+                | Action::Undo
+                | Action::Redo
+                | Action::SwipeAdd
+                | Action::Revert
+        );
+        if edits {
+            self.sort = None;
+        }
+        let rearranges = matches!(
+            action,
+            Action::Open { .. }
+                | Action::Close { .. }
+                | Action::Dock { .. }
+                | Action::Maximize { .. }
+                | Action::Restore
+        );
+        if self.locked && rearranges {
+            return Err("The layout is locked; unlock it to rearrange panels".into());
+        }
+        Ok(match action {
+            Action::Select { name } => {
+                self.selected = Some(self.named(name)?);
+                format!("Selected {name}")
+            }
+            Action::Activate { name } | Action::Deactivate { name } | Action::Toggle { name } => {
+                let uid = self.named(name)?;
+                let want = match action {
+                    Action::Activate { .. } => Some(Side::Active),
+                    Action::Deactivate { .. } => Some(Side::Inactive),
+                    _ => None,
+                };
+                let now = self.mods.place(uid).map(|(s, _)| s);
+                let to = want.unwrap_or_else(|| now.unwrap_or(Side::Inactive).other());
+                if now == Some(to) {
+                    return Ok(format!("{name} is already {}", to.key()));
+                }
+                self.mods.move_to(uid, to, None);
+                self.selected = Some(uid);
+                match to {
+                    Side::Active => format!("Added {name} to the load order"),
+                    Side::Inactive => format!("Removed {name} from the load order"),
+                }
+            }
+            Action::MoveBefore { name, before } => {
+                let (uid, target) = (self.named(name)?, self.named(before)?);
+                if !self.mods.move_to(uid, Side::Active, Some(target)) {
+                    return Err(format!("{name} is already there"));
+                }
+                self.selected = Some(uid);
+                format!("Moved {name} before {before}")
+            }
+            Action::Nudge { name, by } => {
+                let uid = self.named(name)?;
+                if !self.mods.nudge(uid, *by) {
+                    return Err(format!("{name} can't move further"));
+                }
+                format!("Moved {name} {}", if *by < 0 { "up" } else { "down" })
+            }
+            Action::Filter { text } => {
+                self.filter = TextEdit::new(text.as_str());
+                self.mods.set_filter(text);
+                format!(
+                    "{} active and {} inactive mods match",
+                    self.mods.matched(Side::Active),
+                    self.mods.matched(Side::Inactive)
+                )
+            }
+            Action::Undo => {
+                if !self.mods.undo() {
+                    return Err("Nothing to undo".into());
+                }
+                "Undone".into()
+            }
+            Action::Redo => {
+                if !self.mods.redo() {
+                    return Err("Nothing to redo".into());
+                }
+                "Redone".into()
+            }
+            Action::Preset { preset } => {
+                self.set_layout(preset.layout());
+                format!("{} layout", preset.label())
+            }
+            Action::Open { panel } => {
+                if self.layout.contains(panel) {
+                    return Ok(format!("{} is already open", panel.title()));
+                }
+                self.layout.dock_at_root(*panel, DockEdge::Right, 0.3);
+                self.layout_changed();
+                format!("Opened {}", panel.title())
+            }
+            Action::Close { panel } => {
+                if !self.layout.remove(panel) {
+                    return Err(format!("{} is not open", panel.title()));
+                }
+                self.layout_changed();
+                format!("Closed {}; it waits in the tray above", panel.title())
+            }
+            Action::Dock {
+                panel,
+                target,
+                edge,
+            } => {
+                let drop = match target {
+                    Some(t) => DockDropTarget::Leaf {
+                        pane: *t,
+                        edge: *edge,
+                    },
+                    None => DockDropTarget::Outer(*edge),
+                };
+                self.drop_panel(*panel, &drop)?
+            }
+            Action::Maximize { panel } => {
+                if !self.layout.toggle_maximize(*panel) {
+                    self.layout_changed();
+                    return Ok(format!("Restored {}", panel.title()));
+                }
+                self.layout_changed();
+                format!(
+                    "{} fills the window; double-click its title to restore",
+                    panel.title()
+                )
+            }
+            Action::Restore => {
+                self.layout.restore().ok_or("Nothing is maximized")?;
+                self.layout_changed();
+                "Restored the layout".into()
+            }
+            Action::SwipeSkip => {
+                let uid = self.swipe_next().ok_or("Nothing left to swipe")?;
+                self.skipped.insert(uid);
+                self.selected = self.swipe_next().or(Some(uid));
+                format!(
+                    "Skipped {}",
+                    self.mods.get(uid).map_or("", |m| m.name.as_str())
+                )
+            }
+            Action::SwipeAdd => {
+                let uid = self.swipe_next().ok_or("Nothing left to swipe")?;
+                self.mods.move_to(uid, Side::Active, None);
+                self.selected = self.swipe_next().or(Some(uid));
+                format!(
+                    "Added {} to the load order",
+                    self.mods.get(uid).map_or("", |m| m.name.as_str())
+                )
+            }
+            Action::Save => return self.save(),
+            Action::Revert => {
+                if !self.mods.revert() {
+                    return Err("Nothing to revert: the load order is as saved".into());
+                }
+                "Back to the saved load order (undo takes it back)".into()
+            }
+            Action::Sort => {
+                let fallback = Library::default();
+                let library = self.game.as_ref().map_or(&fallback, |g| &g.library);
+                let preview = sorting::preview(&self.mods, library);
+                let n = preview.moves.len();
+                if n == 0 {
+                    self.sort = None;
+                    return Ok("Already sorted: nothing would move".into());
+                }
+                self.sort = Some(preview);
+                if !self.layout.contains(&Panel::Sort) && !self.locked {
+                    self.layout
+                        .dock_at_leaf(Panel::Sort, &Panel::Active, DockEdge::Right, 0.42);
+                }
+                format!(
+                    "Sort would move {n} mod{}: keep it or cancel",
+                    crate::ui::plural(n)
+                )
+            }
+            Action::SortApply => {
+                let preview = self.sort.take().ok_or("No sort on show")?;
+                let n = preview.moves.len();
+                self.mods
+                    .set_active_order(preview.order, &preview.categories);
+                if self.layout.contains(&Panel::Sort) && !self.locked {
+                    self.layout.remove(&Panel::Sort);
+                }
+                format!(
+                    "Sorted: {n} mod{} moved (undo takes it back)",
+                    crate::ui::plural(n)
+                )
+            }
+            Action::SortCancel => {
+                self.sort.take().ok_or("No sort on show")?;
+                if self.layout.contains(&Panel::Sort) && !self.locked {
+                    self.layout.remove(&Panel::Sort);
+                }
+                "Sort dropped: nothing moved".into()
+            }
+            Action::Lock { on } => {
+                self.locked = *on;
+                if *on {
+                    "Layout locked".into()
+                } else {
+                    "Layout unlocked: drag title bars to rearrange".into()
+                }
+            }
+            Action::SwipeRestart => {
+                self.skipped.clear();
+                "Mod Swipe starts over".into()
+            }
+        })
+    }
+
+    fn save(&mut self) -> Result<String, String> {
+        let game = self
+            .game
+            .as_ref()
+            .ok_or("These are made-up mods: start with --installed to save yours")?;
+        if self.saving.is_some() {
+            return Err("Already saving".into());
+        }
+        if self.mods.changes() == 0 {
+            return Ok("Nothing to save".into());
+        }
+        let job = game.saving(self.mods.active_ids());
+        match &self.waker {
+            // A window: the disk is touched off its thread, and `poll` lands the answer.
+            Some(waker) => {
+                let (tx, rx) = channel();
+                let waker = waker.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(job.run());
+                    waker();
+                });
+                self.saving = Some(rx);
+                Ok("Saving…".into())
+            }
+            None => {
+                let ids = job.run()?;
+                Ok(self.saved(ids))
+            }
+        }
+    }
+
+    fn saved(&mut self, ids: Vec<String>) -> String {
+        self.mods.mark_saved();
+        if let Some(game) = &mut self.game {
+            game.saved_ids = ids;
+            let backup = crate::game::backup_of(&game.config);
+            return format!(
+                "Saved ModsConfig.xml (the previous one is kept as {})",
+                backup.file_name().unwrap_or_default().to_string_lossy()
+            );
+        }
+        "Saved".into()
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Lands a finished save; true when something changed on screen.
+    pub fn poll(&mut self) -> bool {
+        let Some(rx) = &self.saving else { return false };
+        let Ok(result) = rx.try_recv() else {
+            return false;
+        };
+        self.saving = None;
+        self.notice = match result {
+            Ok(ids) => self.saved(ids),
+            Err(why) => format!("Not saved: {why}"),
+        };
+        true
+    }
+
+    /// Applies a resolved dock drop: from a drag, the tray, or an action.
+    pub fn drop_panel(
+        &mut self,
+        panel: Panel,
+        target: &DockDropTarget<Panel>,
+    ) -> Result<String, String> {
+        if self.locked {
+            return Err("The layout is locked".into());
+        }
+        let outcome = self.layout.apply_drop(panel, target, 0.5);
+        if !outcome.changed() {
+            return Err(format!("{} stays where it is", panel.title()));
+        }
+        self.layout_changed();
+        Ok(match outcome {
+            rune_kit::shell::DockOutcome::Replaced { previous } => {
+                format!(
+                    "{} took {}'s place; {} waits in the tray",
+                    panel.title(),
+                    previous.title(),
+                    previous.title()
+                )
+            }
+            rune_kit::shell::DockOutcome::Swapped => format!("Swapped {}", panel.title()),
+            _ => format!("Docked {}", panel.title()),
+        })
+    }
+
+    pub fn set_layout(&mut self, layout: DockLayout<Panel>) {
+        self.layout = layout;
+        self.layout_changed();
+    }
+
+    pub fn layout_changed(&mut self) {
+        if let Some(path) = &self.layout_path {
+            layout::save_in_background(path.clone(), &self.layout);
+        }
+    }
+
+    /// Moves the selection within its list's shown rows.
+    pub fn step_selection(&mut self, by: isize) {
+        let Some(uid) = self.selected else { return };
+        let Some((side, _)) = self.mods.place(uid) else {
+            return;
+        };
+        let shown: Vec<u32> = self
+            .mods
+            .rows(side)
+            .iter()
+            .filter_map(|r| if let Row::Mod(u) = r { Some(*u) } else { None })
+            .collect();
+        if let Some(at) = shown.iter().position(|&u| u == uid) {
+            let to = (at as isize + by).clamp(0, shown.len() as isize - 1) as usize;
+            self.selected = Some(shown[to]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 30 active and 50 inactive mods, every name distinct.
+    fn app() -> App {
+        let (mut active, mut inactive) = (Vec::new(), Vec::new());
+        for (i, m) in demo::generate(80).into_iter().enumerate() {
+            if i % 8 < 3 {
+                active.push(m)
+            } else {
+                inactive.push(m)
+            }
+        }
+        App::with(Mods::new(active, inactive), "test")
+    }
+
+    fn first_name(a: &App, side: Side) -> String {
+        a.mods.get(a.mods.list(side)[0]).unwrap().name.clone()
+    }
+
+    #[test]
+    fn actions_from_json_drive_the_app_by_name() {
+        let mut a = app();
+        let name = first_name(&a, Side::Inactive);
+        let script = format!(
+            r#"[{{"do":"activate","name":"{name}"}},{{"do":"close","panel":"overview"}},
+               {{"do":"dock","panel":"details","target":"inactive","edge":"Bottom"}}]"#
+        );
+        let actions: Vec<Action> = serde_json::from_str(&script).unwrap();
+        for action in &actions {
+            a.apply(action).unwrap();
+        }
+        assert_eq!(
+            a.mods.place(a.find(&name).unwrap()).unwrap().0,
+            Side::Active
+        );
+        assert!(!a.layout.contains(&Panel::Overview));
+        assert_eq!(
+            layout::closed(&a.layout),
+            vec![Panel::Swipe, Panel::Overview]
+        );
+        assert!(
+            a.apply(&Action::Select {
+                name: "Not a mod".into()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dropping_a_closed_panel_on_a_centre_replaces_and_trays_the_other() {
+        let mut a = app();
+        let drop = DockDropTarget::Leaf {
+            pane: Panel::Overview,
+            edge: DockEdge::Center,
+        };
+        a.drop_panel(Panel::Swipe, &drop).unwrap();
+        assert!(a.layout.contains(&Panel::Swipe));
+        assert_eq!(layout::closed(&a.layout), vec![Panel::Overview]);
+    }
+
+    #[test]
+    fn a_locked_layout_refuses_to_rearrange_until_unlocked() {
+        let mut a = app();
+        a.apply(&Action::Preset {
+            preset: Preset::Mirrored,
+        })
+        .unwrap();
+        a.apply(&Action::Lock { on: true }).unwrap();
+        let before = a.layout.clone();
+        assert!(
+            a.apply(&Action::Close {
+                panel: Panel::Details
+            })
+            .is_err()
+        );
+        let drop = DockDropTarget::Outer(DockEdge::Top);
+        assert!(a.drop_panel(Panel::Swipe, &drop).is_err());
+        assert_eq!(a.layout, before);
+        a.apply(&Action::Preset {
+            preset: Preset::Focus,
+        })
+        .unwrap();
+        assert_eq!(
+            a.layout,
+            Preset::Focus.layout(),
+            "presets still switch while locked"
+        );
+        a.apply(&Action::Lock { on: false }).unwrap();
+        assert!(
+            a.apply(&Action::Close {
+                panel: Panel::Details
+            })
+            .is_ok()
+        );
+    }
+
+    /// A load order of `n` made-up mods with package IDs, and a `ModsConfig.xml` in a folder of
+    /// its own that holds it.
+    fn saveable(n: usize) -> (App, std::path::PathBuf) {
+        let mut active = demo::generate(n);
+        for (i, m) in active.iter_mut().enumerate() {
+            m.id = format!("test.mod{i}");
+        }
+        let inactive: Vec<_> = demo::generate(5)
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut m)| {
+                m.id = format!("test.spare{i}");
+                m.name = format!("Spare {i}");
+                m
+            })
+            .collect();
+        let dir = std::env::temp_dir().join(format!("rimhub-save-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("ModsConfig.xml");
+        let lis: String = active
+            .iter()
+            .map(|m| {
+                format!(
+                    "
+    <li>{}</li>",
+                    m.id
+                )
+            })
+            .collect();
+        let xml = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>
+<ModsConfigData>
+  <version>1.6</version>
+  <activeMods>{lis}
+  </activeMods>
+</ModsConfigData>
+"
+        );
+        std::fs::write(&config, xml).unwrap();
+        let mut library = Library::default();
+        library.active = active.clone();
+        let mut app = App::with(Mods::new(active, inactive), "test");
+        app.game = Some(Game::at(config.clone(), library));
+        (app, config)
+    }
+
+    #[test]
+    fn save_writes_modsconfig_keeps_a_backup_and_refuses_outside_changes() {
+        let (mut a, config) = saveable(6);
+        assert_eq!(a.apply(&Action::Save), Ok(()));
+        assert_eq!(a.notice, "Nothing to save");
+        a.apply(&Action::Activate {
+            name: "Spare 0".into(),
+        })
+        .unwrap();
+        a.apply(&Action::Save).unwrap();
+        let written = rimstack_core::rimworld::modsconfig::read(&config)
+            .unwrap()
+            .active;
+        assert!(written.contains(&"test.spare0".to_string()));
+        assert!(
+            crate::game::backup_of(&config).exists(),
+            "the old file is kept beside it"
+        );
+        assert_eq!(a.mods.changes(), 0);
+
+        // Someone else rewrites the file: the next save refuses rather than overwrite it.
+        let text = std::fs::read_to_string(&config)
+            .unwrap()
+            .replace("test.mod1", "other.mod");
+        std::fs::write(&config, text).unwrap();
+        a.apply(&Action::Deactivate {
+            name: "Spare 0".into(),
+        })
+        .unwrap();
+        let refused = a.apply(&Action::Save).unwrap_err();
+        assert!(refused.contains("changed outside"), "{refused}");
+        let _ = std::fs::remove_dir_all(config.parent().unwrap());
+    }
+
+    #[test]
+    fn made_up_mods_refuse_to_save() {
+        let mut a = app();
+        let name = first_name(&a, Side::Inactive);
+        a.apply(&Action::Activate { name }).unwrap();
+        assert!(a.apply(&Action::Save).unwrap_err().contains("made-up"));
+    }
+
+    #[test]
+    fn sort_previews_every_move_then_keeps_it_as_one_undo_step() {
+        let mut a = app();
+        let order = a.mods.list(Side::Active).to_vec();
+        let last = a.mods.get(*order.last().unwrap()).unwrap().name.clone();
+        let first = a.mods.get(order[0]).unwrap().name.clone();
+        // An interface mod dragged to the top: the categories say it belongs back down.
+        a.apply(&Action::MoveBefore {
+            name: last.clone(),
+            before: first,
+        })
+        .unwrap();
+        let moved = a.mods.list(Side::Active).to_vec();
+        a.apply(&Action::Sort).unwrap();
+        let preview = a.sort.clone().expect("a sort on show");
+        assert!(
+            preview.moves.iter().any(|m| m.name == last),
+            "{:?}",
+            preview.moves
+        );
+        assert!(preview.moves.iter().all(|m| !m.why.is_empty()));
+        assert_eq!(
+            a.mods.list(Side::Active),
+            moved.as_slice(),
+            "nothing moves before Keep"
+        );
+        assert!(a.layout.contains(&Panel::Sort));
+
+        a.apply(&Action::SortApply).unwrap();
+        let cats: Vec<_> = a
+            .mods
+            .list(Side::Active)
+            .iter()
+            .map(|&u| a.mods.get(u).unwrap().category)
+            .collect();
+        assert!(
+            cats.windows(2).all(|w| w[0] <= w[1]),
+            "back among its category: {cats:?}"
+        );
+        assert_ne!(
+            a.mods.list(Side::Active)[0],
+            moved[0],
+            "the dragged mod left the top"
+        );
+        assert!(!a.layout.contains(&Panel::Sort));
+        a.apply(&Action::Sort).unwrap();
+        assert!(a.sort.is_none(), "sorting the result again moves nothing");
+        a.apply(&Action::Undo).unwrap();
+        assert_eq!(a.mods.list(Side::Active), moved.as_slice());
+    }
+
+    #[test]
+    fn revert_goes_back_to_the_saved_order() {
+        let mut a = app();
+        let before = a.mods.list(Side::Active).to_vec();
+        let name = first_name(&a, Side::Inactive);
+        a.apply(&Action::Activate { name }).unwrap();
+        a.apply(&Action::Revert).unwrap();
+        assert_eq!(a.mods.list(Side::Active), before.as_slice());
+        assert_eq!(a.mods.changes(), 0);
+    }
+
+    #[test]
+    fn swipe_walks_the_shown_inactive_mods() {
+        let mut a = app();
+        let first = a.swipe_next().unwrap();
+        a.apply(&Action::SwipeSkip).unwrap();
+        let second = a.swipe_next().unwrap();
+        assert_ne!(first, second);
+        a.apply(&Action::SwipeAdd).unwrap();
+        assert_eq!(a.mods.place(second).unwrap().0, Side::Active);
+        a.apply(&Action::SwipeRestart).unwrap();
+        assert_eq!(a.swipe_next(), Some(first));
+    }
+}

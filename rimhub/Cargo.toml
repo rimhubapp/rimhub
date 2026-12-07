@@ -1,0 +1,42 @@
+# RimHub: a RimWorld mod manager on Rune, built on RimStack's engine (`rimstack-core`).
+# A workspace of its own, so Rune's `[patch.crates-io]` (winit, wgpu-hal, naga, parley,
+# AccessKit) never reaches the gpui-fast RimStack build in the root workspace.
+[workspace]
+resolver = "3"
+members = ["."]
+
+[package]
+name = "rimhub"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "rimhub"
+path = "src/main.rs"
+
+[features]
+default = []
+# Rune's headless agent flags (`--snap`, `--tree`, `--script`, ...) in release builds too.
+# Debug builds always have them.
+tooling = ["rune/tooling"]
+
+[dependencies]
+rimstack-core = { path = "../crates/core" }
+# Rune is pre-release: pinned to one `dev` rev, and every patch below must use the same rev.
+rune = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }

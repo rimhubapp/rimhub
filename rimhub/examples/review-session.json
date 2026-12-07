@@ -1,0 +1,8 @@
+[
+  { "do": "preset", "preset": "review" },
+  { "do": "filter", "text": "weapons" },
+  { "do": "swipe_skip" },
+  { "do": "swipe_add" },
+  { "do": "dock", "panel": "overview", "target": "active", "edge": "Bottom" },
+  { "do": "select", "name": "Vanilla Furniture 1" }
+]

@@ -1,0 +1,595 @@
+//! The mod lists, free of any UI: what a view shows and what a handler changes. Every mod has a
+//! stable `uid` (its index in `all`), so rows, selection, drags and undo carry a `u32`, never a
+//! name or a clone of the mod.
+
+use std::collections::HashSet;
+
+use rimstack_core::mods::list::{Category, Mod};
+use serde::Serialize;
+
+/// The two lists, in the order `lists` keeps them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Inactive,
+    Active,
+}
+
+impl Side {
+    pub const ALL: [Side; 2] = [Side::Inactive, Side::Active];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn other(self) -> Side {
+        match self {
+            Side::Inactive => Side::Active,
+            Side::Active => Side::Inactive,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Side::Inactive => "inactive",
+            Side::Active => "active",
+        }
+    }
+}
+
+/// One line of a shown list: a category heading or a mod.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Header {
+        category: Category,
+        count: usize,
+        collapsed: bool,
+    },
+    Mod(u32),
+}
+
+/// What the overview lists as needing a look.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Problem {
+    pub kind: &'static str,
+    pub uid: u32,
+    pub text: String,
+}
+
+/// Both lists and every mod's category: a sort moves mods between categories, and undo puts
+/// them back too.
+#[derive(Clone)]
+struct Snapshot {
+    lists: [Vec<u32>; 2],
+    categories: Vec<Category>,
+}
+
+/// A mod whose newest listed game version is older than this is outdated.
+const CURRENT: (u32, u32) = (1, 6);
+
+fn older_than_current(version: &str) -> bool {
+    let mut parts = version.split('.').map(|p| p.trim().parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) < CURRENT,
+        _ => false,
+    }
+}
+const UNDO_DEPTH: usize = 100;
+
+pub struct Mods {
+    all: Vec<Mod>,
+    /// `[inactive, active]`; the active list is the load order.
+    lists: [Vec<u32>; 2],
+    collapsed: [HashSet<Category>; 2],
+    filter: String,
+    rows: [Vec<Row>; 2],
+    /// Mods on each side the filter lets through.
+    matched: [usize; 2],
+    /// The load order as last saved, to say what changed.
+    saved: Vec<u32>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// Bumped whenever the rows change, so lazily built rows know to build again.
+    revision: u64,
+}
+
+impl Mods {
+    pub fn new(active: Vec<Mod>, inactive: Vec<Mod>) -> Self {
+        let mut all = Vec::with_capacity(active.len() + inactive.len());
+        let mut take = |list: Vec<Mod>| -> Vec<u32> {
+            list.into_iter()
+                .map(|m| {
+                    all.push(m);
+                    (all.len() - 1) as u32
+                })
+                .collect()
+        };
+        let active = take(active);
+        let mut inactive = take(inactive);
+        sort_inactive(&all, &mut inactive);
+        let mut mods = Mods {
+            all,
+            saved: active.clone(),
+            lists: [inactive, active],
+            collapsed: Default::default(),
+            filter: String::new(),
+            rows: Default::default(),
+            matched: [0; 2],
+            undo: Vec::new(),
+            redo: Vec::new(),
+            revision: 0,
+        };
+        mods.refresh();
+        mods
+    }
+
+    pub fn get(&self, uid: u32) -> Option<&Mod> {
+        self.all.get(uid as usize)
+    }
+
+    pub fn list(&self, side: Side) -> &[u32] {
+        &self.lists[side.index()]
+    }
+
+    pub fn rows(&self, side: Side) -> &[Row] {
+        &self.rows[side.index()]
+    }
+
+    pub fn matched(&self, side: Side) -> usize {
+        self.matched[side.index()]
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Which list `uid` is in and where.
+    pub fn place(&self, uid: u32) -> Option<(Side, usize)> {
+        Side::ALL.into_iter().find_map(|side| {
+            let at = self.lists[side.index()].iter().position(|&u| u == uid)?;
+            Some((side, at))
+        })
+    }
+
+    pub fn set_filter(&mut self, text: &str) {
+        let text = text.trim().to_lowercase();
+        if text != self.filter {
+            self.filter = text;
+            self.refresh();
+        }
+    }
+
+    pub fn toggle_category(&mut self, side: Side, category: Category) {
+        let set = &mut self.collapsed[side.index()];
+        if !set.remove(&category) {
+            set.insert(category);
+        }
+        self.refresh();
+    }
+
+    /// Moves `uid` to the other list: into the load order at the end of its category, or back
+    /// among the inactive mods in name order.
+    pub fn toggle(&mut self, uid: u32) -> Option<Side> {
+        let (side, _) = self.place(uid)?;
+        self.move_to(uid, side.other(), None);
+        Some(side.other())
+    }
+
+    /// Puts `uid` on `side`; in the load order, just before `before` when given.
+    pub fn move_to(&mut self, uid: u32, side: Side, before: Option<u32>) -> bool {
+        let Some((from, at)) = self.place(uid) else {
+            return false;
+        };
+        if from == side && (side == Side::Inactive || before == Some(uid)) {
+            return false;
+        }
+        self.remember();
+        self.lists[from.index()].remove(at);
+        match side {
+            Side::Inactive => {
+                let list = &mut self.lists[0];
+                list.push(uid);
+                sort_inactive(&self.all, list);
+            }
+            Side::Active => {
+                let place = before
+                    .and_then(|b| self.lists[1].iter().position(|&u| u == b))
+                    .unwrap_or_else(|| self.slot_in_order(uid));
+                self.lists[1].insert(place, uid);
+            }
+        }
+        self.refresh();
+        true
+    }
+
+    /// Moves an active mod one place up (`-1`) or down (`1`) in the load order.
+    pub fn nudge(&mut self, uid: u32, by: isize) -> bool {
+        let Some((Side::Active, at)) = self.place(uid) else {
+            return false;
+        };
+        let to = at as isize + by;
+        if to < 0 || to as usize >= self.lists[1].len() {
+            return false;
+        }
+        self.remember();
+        self.lists[1].swap(at, to as usize);
+        self.refresh();
+        true
+    }
+
+    /// After the last active mod whose category comes no later than `uid`'s.
+    fn slot_in_order(&self, uid: u32) -> usize {
+        let category = self.all[uid as usize].category;
+        let active = &self.lists[1];
+        active
+            .iter()
+            .rposition(|&u| self.all[u as usize].category <= category)
+            .map_or(0, |at| at + 1)
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            lists: self.lists.clone(),
+            categories: self.all.iter().map(|m| m.category).collect(),
+        }
+    }
+
+    fn restore(&mut self, to: Snapshot) -> Snapshot {
+        let now = self.snapshot();
+        self.lists = to.lists;
+        for (m, c) in self.all.iter_mut().zip(to.categories) {
+            m.category = c;
+        }
+        now
+    }
+
+    fn remember(&mut self) {
+        self.undo.push(self.snapshot());
+        if self.undo.len() > UNDO_DEPTH {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(before) = self.undo.pop() else {
+            return false;
+        };
+        let now = self.restore(before);
+        self.redo.push(now);
+        self.refresh();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(after) = self.redo.pop() else {
+            return false;
+        };
+        let now = self.restore(after);
+        self.undo.push(now);
+        self.refresh();
+        true
+    }
+
+    /// Mods that joined or left the load order, plus moves, since the last save.
+    pub fn changes(&self) -> usize {
+        let now: HashSet<u32> = self.lists[1].iter().copied().collect();
+        let then: HashSet<u32> = self.saved.iter().copied().collect();
+        let joined_or_left = now.symmetric_difference(&then).count();
+        let kept_now: Vec<u32> = self.lists[1]
+            .iter()
+            .copied()
+            .filter(|u| then.contains(u))
+            .collect();
+        // Moved: those outside the longest run that kept its order, so one mod dragged to the
+        // top is one change, not a shift of every mod below it.
+        let was_at: std::collections::HashMap<u32, usize> = self
+            .saved
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, u)| (u, i))
+            .collect();
+        let places: Vec<usize> = kept_now.iter().map(|u| was_at[u]).collect();
+        joined_or_left + places.len() - longest_rising(&places)
+    }
+
+    /// Package IDs of the load order, in order, for `ModsConfig.xml`; a folder that isn't a
+    /// readable mod has none and is left out.
+    pub fn active_ids(&self) -> Vec<String> {
+        self.lists[1]
+            .iter()
+            .map(|&u| self.all[u as usize].id.clone())
+            .filter(|id| !id.is_empty())
+            .collect()
+    }
+
+    /// Replaces the load order with `order` (the same mods, rearranged), with the categories a
+    /// sort settled on, as one step undo takes back.
+    pub fn set_active_order(&mut self, order: Vec<u32>, categories: &[(u32, Category)]) -> bool {
+        let mut same: Vec<u32> = order.clone();
+        let mut now = self.lists[1].clone();
+        same.sort_unstable();
+        now.sort_unstable();
+        if same != now {
+            return false;
+        }
+        self.remember();
+        for &(uid, category) in categories {
+            if let Some(m) = self.all.get_mut(uid as usize) {
+                m.category = category;
+            }
+        }
+        self.lists[1] = order;
+        self.refresh();
+        true
+    }
+
+    /// Puts the load order back as it was last saved; undo takes that back.
+    pub fn revert(&mut self) -> bool {
+        if self.changes() == 0 {
+            return false;
+        }
+        self.remember();
+        let saved = self.saved.clone();
+        let keep: HashSet<u32> = saved.iter().copied().collect();
+        let leaving: Vec<u32> = self.lists[1]
+            .iter()
+            .copied()
+            .filter(|u| !keep.contains(u))
+            .collect();
+        self.lists[0].retain(|u| !keep.contains(u));
+        self.lists[0].extend(leaving);
+        sort_inactive(&self.all, &mut self.lists[0]);
+        self.lists[1] = saved;
+        self.refresh();
+        true
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved = self.lists[1].clone();
+    }
+
+    /// Active mods per category, in category order, for the overview.
+    pub fn category_counts(&self, side: Side) -> Vec<(Category, usize)> {
+        let mut counts: Vec<(Category, usize)> = Vec::new();
+        for &uid in &self.lists[side.index()] {
+            let category = self.all[uid as usize].category;
+            match counts.iter_mut().find(|(c, _)| *c == category) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((category, 1)),
+            }
+        }
+        counts.sort_by_key(|(c, _)| *c);
+        counts
+    }
+
+    /// What needs a look in the load order: mods not updated for a current game version, the
+    /// game, a DLC or a loader loading after content, and names that appear twice.
+    pub fn problems(&self) -> Vec<Problem> {
+        let mut out = Vec::new();
+        let active = &self.lists[1];
+        let mut highest: Option<Category> = None;
+        let mut names: HashSet<String> = HashSet::new();
+        for &uid in active {
+            let m = &self.all[uid as usize];
+            if older_than_current(&m.latest_game) {
+                out.push(Problem {
+                    kind: "outdated",
+                    uid,
+                    text: format!("{} lists RimWorld {} at most", m.name, m.latest_game),
+                });
+            }
+            // Only what breaks a game: a loader, the game or a DLC after content has started.
+            if let Some(h) = highest
+                && m.category <= Category::Game
+                && h >= Category::Content
+            {
+                out.push(Problem {
+                    kind: "order",
+                    uid,
+                    text: format!(
+                        "{} ({}) loads after {}",
+                        m.name,
+                        m.category.label(),
+                        h.label()
+                    ),
+                });
+            }
+            highest = Some(highest.map_or(m.category, |h| h.max(m.category)));
+            if !names.insert(m.name.to_lowercase()) {
+                out.push(Problem {
+                    kind: "duplicate",
+                    uid,
+                    text: format!("{} is active twice", m.name),
+                });
+            }
+        }
+        out
+    }
+
+    fn matches(&self, m: &Mod) -> bool {
+        if self.filter.is_empty() {
+            return true;
+        }
+        self.filter.split_whitespace().all(|word| {
+            m.name.to_lowercase().contains(word)
+                || m.author.to_lowercase().contains(word)
+                || m.id.to_lowercase().contains(word)
+                || m.category.label().to_lowercase().contains(word)
+        })
+    }
+
+    /// Rebuilds both sides' rows: headings for each run of a category, hiding collapsed runs'
+    /// mods and anything the filter leaves out.
+    fn refresh(&mut self) {
+        self.revision += 1;
+        for side in Side::ALL {
+            let mut rows = Vec::new();
+            let mut matched = 0;
+            let list = &self.lists[side.index()];
+            let mut at = 0;
+            while at < list.len() {
+                let category = self.all[list[at] as usize].category;
+                let run_end = list[at..]
+                    .iter()
+                    .position(|&u| self.all[u as usize].category != category)
+                    .map_or(list.len(), |n| at + n);
+                let shown: Vec<u32> = list[at..run_end]
+                    .iter()
+                    .copied()
+                    .filter(|&u| self.matches(&self.all[u as usize]))
+                    .collect();
+                if !shown.is_empty() {
+                    matched += shown.len();
+                    let collapsed = self.collapsed[side.index()].contains(&category);
+                    rows.push(Row::Header {
+                        category,
+                        count: shown.len(),
+                        collapsed,
+                    });
+                    if !collapsed {
+                        rows.extend(shown.into_iter().map(Row::Mod));
+                    }
+                }
+                at = run_end;
+            }
+            self.rows[side.index()] = rows;
+            self.matched[side.index()] = matched;
+        }
+    }
+}
+
+/// The length of the longest strictly rising subsequence (patience sorting).
+fn longest_rising(values: &[usize]) -> usize {
+    let mut tails: Vec<usize> = Vec::new();
+    for &v in values {
+        let at = tails.partition_point(|&t| t < v);
+        if at == tails.len() {
+            tails.push(v);
+        } else {
+            tails[at] = v;
+        }
+    }
+    tails.len()
+}
+
+fn sort_inactive(all: &[Mod], list: &mut [u32]) {
+    list.sort_by_cached_key(|&u| {
+        let m = &all[u as usize];
+        (m.category, m.name.to_lowercase())
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rimstack_core::mods::demo;
+
+    fn mods() -> Mods {
+        Mods::new(demo::generate(40), demo::generate(60))
+    }
+
+    #[test]
+    fn activating_lands_at_the_end_of_its_category_and_undo_puts_it_back() {
+        let mut m = mods();
+        let uid = m.list(Side::Inactive)[0];
+        let category = m.get(uid).unwrap().category;
+        assert_eq!(m.toggle(uid), Some(Side::Active));
+        let (side, at) = m.place(uid).unwrap();
+        assert_eq!(side, Side::Active);
+        let active = m.list(Side::Active);
+        assert!(
+            active[..at]
+                .iter()
+                .all(|&u| m.get(u).unwrap().category <= category)
+        );
+        assert!(
+            active[at + 1..]
+                .iter()
+                .all(|&u| m.get(u).unwrap().category > category)
+        );
+        assert_eq!(m.changes(), 1);
+        assert!(m.undo());
+        assert_eq!(m.place(uid).unwrap().0, Side::Inactive);
+        assert_eq!(m.changes(), 0);
+        assert!(m.redo());
+        assert_eq!(m.place(uid).unwrap().0, Side::Active);
+    }
+
+    #[test]
+    fn the_filter_narrows_rows_and_keeps_headings_only_for_matches() {
+        let mut m = mods();
+        let total = m.matched(Side::Active);
+        m.set_filter("fluffy");
+        assert!(m.matched(Side::Active) < total);
+        for row in m.rows(Side::Active) {
+            if let Row::Mod(uid) = row {
+                assert!(
+                    m.get(*uid)
+                        .unwrap()
+                        .author
+                        .to_lowercase()
+                        .contains("fluffy")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn collapsing_a_category_hides_its_mods_but_keeps_its_heading() {
+        let mut m = mods();
+        let Row::Header { category, .. } = m.rows(Side::Active)[0] else {
+            panic!("a heading first")
+        };
+        m.toggle_category(Side::Active, category);
+        assert!(matches!(
+            m.rows(Side::Active)[0],
+            Row::Header {
+                collapsed: true,
+                ..
+            }
+        ));
+        assert!(matches!(m.rows(Side::Active)[1], Row::Header { .. }));
+    }
+
+    #[test]
+    fn only_versions_before_the_current_game_are_outdated() {
+        assert!(older_than_current("1.5") && older_than_current("1.4"));
+        assert!(
+            !older_than_current("1.6") && !older_than_current("1.9") && !older_than_current("")
+        );
+    }
+
+    #[test]
+    fn one_mod_dragged_to_the_top_is_one_change() {
+        let mut m = mods();
+        let order = m.list(Side::Active).to_vec();
+        m.move_to(*order.last().unwrap(), Side::Active, Some(order[0]));
+        assert_eq!(m.changes(), 1);
+        m.move_to(order[3], Side::Active, Some(order[1]));
+        assert_eq!(m.changes(), 2);
+    }
+
+    #[test]
+    fn dropping_before_another_mod_reorders_and_reports_the_move() {
+        let mut m = mods();
+        let order = m.list(Side::Active).to_vec();
+        assert!(m.move_to(order[5], Side::Active, Some(order[1])));
+        assert_eq!(m.list(Side::Active)[1], order[5]);
+        assert!(m.changes() > 0);
+        assert!(m.problems().iter().all(|p| p.kind != "duplicate"));
+    }
+}

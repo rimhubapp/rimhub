@@ -1,0 +1,164 @@
+//! The window driven headlessly, as a person would: real pointer drags on title bars and rows,
+//! clicks on keyed controls, then checks on the state and on where things were laid out.
+
+use rimstack_core::mods::demo;
+use rune::{Env, Runtime};
+use rune_kit::shell::{DockAxis, DockNode};
+
+use crate::app::App;
+use crate::layout::{self, Panel, Preset};
+use crate::model::{Mods, Side};
+use crate::ui;
+
+const SIZE: (f32, f32) = (1440.0, 880.0);
+
+fn runtime(app: App) -> Runtime<App> {
+    let mut rt = Runtime::new(app, ui::view, SIZE, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn app() -> App {
+    App::with(Mods::new(demo::generate(60), demo::generate(200)), "test")
+}
+
+fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key} is laid out"))
+        .rect
+}
+
+/// Presses on `from`, travels past the drag threshold, then on to `to` and lets go.
+fn drag(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) {
+    let mut t = 2.0;
+    let mut tick = |rt: &mut Runtime<App>| {
+        rt.frame(t / 60.0);
+        t += 1.0;
+    };
+    rt.pointer_down(from.0, from.1);
+    rt.pointer_move(from.0 + 30.0, from.1 + 4.0);
+    tick(rt);
+    assert!(rt.is_app_dragging(), "the press became a drag");
+    rt.pointer_move(to.0, to.1);
+    tick(rt);
+    rt.pointer_move(to.0 + 1.0, to.1 + 1.0);
+    tick(rt);
+    rt.pointer_up(to.0 + 1.0, to.1 + 1.0);
+    tick(rt);
+    tick(rt);
+}
+
+#[test]
+fn dragging_a_title_bar_onto_another_panels_bottom_edge_stacks_them() {
+    let mut rt = runtime(app());
+    let grip = rect(&rt, "panel-overview-grip");
+    let inactive = rect(&rt, "panel-inactive");
+    let from = (grip[0] + 60.0, grip[1] + grip[3] / 2.0);
+    // In the panel's own bottom quarter, clear of the window-edge band below it.
+    let to = (
+        inactive[0] + inactive[2] / 2.0,
+        inactive[1] + inactive[3] * 0.85,
+    );
+    drag(&mut rt, from, to);
+
+    let layout = &rt.state.layout;
+    let json = layout::to_json(layout);
+    assert!(layout.contains(&Panel::Overview));
+    let path = layout.find_pane(&Panel::Overview).unwrap();
+    let parent = layout.node_at(&path[..path.len() - 1]).unwrap();
+    let DockNode::Split {
+        axis,
+        first,
+        second,
+        ..
+    } = parent
+    else {
+        panic!("overview sits in a split: {json}")
+    };
+    assert_eq!(*axis, DockAxis::Vertical);
+    assert!(matches!(**first, DockNode::Leaf(Panel::Inactive)), "{json}");
+    assert!(matches!(**second, DockNode::Leaf(Panel::Overview)));
+
+    let moved = rect(&rt, "panel-overview");
+    let inactive = rect(&rt, "panel-inactive");
+    assert!(
+        moved[1] > inactive[1] && (moved[0] - inactive[0]).abs() < 1.0,
+        "laid out below it: {moved:?}"
+    );
+}
+
+#[test]
+fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
+    let mut rt = runtime(app());
+    rt.click("panel-overview-close");
+    rt.frame(2.0 / 60.0);
+    assert_eq!(
+        layout::closed(&rt.state.layout),
+        vec![Panel::Swipe, Panel::Overview]
+    );
+
+    let chip = rect(&rt, "tray-swipe");
+    let dock = rect(&rt, "dock");
+    let from = (chip[0] + chip[2] / 2.0, chip[1] + chip[3] / 2.0);
+    let to = (dock[0] + 8.0, dock[1] + dock[3] / 2.0);
+    drag(&mut rt, from, to);
+
+    assert!(rt.state.layout.contains(&Panel::Swipe));
+    let swipe = rect(&rt, "panel-swipe");
+    assert!(
+        swipe[0] < 20.0 && swipe[3] > dock[3] * 0.9,
+        "spans the window's left edge: {swipe:?}"
+    );
+    assert_eq!(layout::closed(&rt.state.layout), vec![Panel::Overview]);
+}
+
+#[test]
+fn dragging_a_mod_onto_the_load_order_activates_it() {
+    let mut rt = runtime(app());
+    let uid = rt
+        .state
+        .mods
+        .rows(Side::Inactive)
+        .iter()
+        .find_map(|r| match r {
+            crate::model::Row::Mod(u) => Some(*u),
+            _ => None,
+        });
+    let uid = uid.unwrap();
+    let row = rect(&rt, &format!("mod-{uid}"));
+    let list = rect(&rt, "list-active");
+    drag(
+        &mut rt,
+        (row[0] + 40.0, row[1] + row[3] / 2.0),
+        (list[0] + list[2] / 2.0, list[1] + list[3] - 30.0),
+    );
+    assert_eq!(rt.state.mods.place(uid).map(|(s, _)| s), Some(Side::Active));
+    assert_eq!(rt.state.mods.changes(), 1);
+
+    rt.click("undo");
+    rt.frame(20.0 / 60.0);
+    assert_eq!(
+        rt.state.mods.place(uid).map(|(s, _)| s),
+        Some(Side::Inactive)
+    );
+}
+
+#[test]
+fn presets_maximize_and_the_status_line_are_reachable_by_key() {
+    let mut rt = runtime(app());
+    rt.click("preset-focus");
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.layout, Preset::Focus.layout());
+    rt.click("panel-active-maximize");
+    rt.frame(3.0 / 60.0);
+    assert!(rt.state.layout.is_maximized(&Panel::Active));
+    let full = rect(&rt, "panel-active");
+    let dock = rect(&rt, "dock");
+    assert!((full[2] - dock[2]).abs() < 1.0, "fills the dock");
+    assert!(rt.find("panel-details").is_none(), "the others step aside");
+    assert!(rt.state.notice.contains("fills the window"));
+}
