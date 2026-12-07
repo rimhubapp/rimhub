@@ -62,6 +62,13 @@ impl Game {
         }
     }
 
+    /// The game's settings folder, where it writes `Player.log`: `ModsConfig.xml`'s folder's
+    /// parent.
+    pub fn settings_dir(&self) -> PathBuf {
+        let config = self.config.parent().unwrap_or(Path::new(""));
+        config.parent().unwrap_or(config).to_path_buf()
+    }
+
     pub fn saving(&self, ids: Vec<String>) -> Saving {
         Saving {
             config: self.config.clone(),

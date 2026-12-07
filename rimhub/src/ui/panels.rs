@@ -42,6 +42,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         Panel::Lists => (Some(super::lists::count(s)), super::lists::body(s, k)),
         Panel::Downloads => (super::downloads::count(s), super::downloads::body(s, k)),
         Panel::Settings => (None, super::settings::body(s, k)),
+        Panel::Logs => (super::logs::count(s), super::logs::body(s, k)),
     };
     col()
         .key(format!("panel-{}-card", p.key()))

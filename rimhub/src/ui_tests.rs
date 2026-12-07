@@ -270,3 +270,242 @@ fn a_requirement_in_details_selects_that_mod() {
     rt.frame(2.0 / 60.0);
     assert_eq!(rt.state.selected, Some(needed));
 }
+
+/// The Logs panel on a made-up log of `lines` lines, filling the window, with the app's poll
+/// (which lands reads and filters, and brings jumped-to lines into view).
+fn logs_runtime(lines: usize) -> Runtime<App> {
+    use crate::app::Action;
+    let mut a = app();
+    a.apply(&Action::LogsGenerate { lines }).unwrap();
+    a.apply(&Action::Maximize { panel: Panel::Logs }).unwrap();
+    let mut rt = runtime(a);
+    rt.poll = Some(|s: &mut App, _, tx| s.poll() | ui::logs::reveal(s, tx));
+    rt.frame(2.0 / 60.0);
+    ui::logs::work::take();
+    rt
+}
+
+/// The log lines laid out inside the list's viewport, by number (0-based).
+fn visible_lines(rt: &Runtime<App>) -> Vec<usize> {
+    let view = rect(rt, "logs-lines");
+    let mut found: Vec<usize> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter(|e| e.rect[1] >= view[1] - 1.0 && e.rect[1] + e.rect[3] <= view[1] + view[3] + 1.0)
+        .filter_map(|e| e.key.as_deref()?.strip_prefix("log-")?.parse().ok())
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+#[test]
+fn clicking_an_error_group_jumps_the_log_to_its_first_line() {
+    let mut rt = logs_runtime(20_000);
+    let last = rt.state.logs.loaded.as_ref().unwrap().groups.len() - 1;
+    let line = rt.state.logs.loaded.as_ref().unwrap().groups[last].line;
+    assert!(!visible_lines(&rt).contains(&line), "starts elsewhere");
+    rt.update(|s, _| {
+        s.logs.filter_by("INFO", None);
+    });
+    rt.frame(3.0 / 60.0);
+    rt.wheel(
+        rect(&rt, "logs-groups")[0] + 50.0,
+        rect(&rt, "logs-groups")[1] + 50.0,
+        -100_000.0,
+    );
+    rt.frame(4.0 / 60.0);
+    rt.frame(5.0 / 60.0);
+    let group = rect(&rt, &format!("logs-group-{last}"));
+    rt.pointer_down(group[0] + 40.0, group[1] + group[3] / 2.0);
+    rt.pointer_up(group[0] + 40.0, group[1] + group[3] / 2.0);
+    for t in 6..9 {
+        rt.frame(t as f64 / 60.0);
+    }
+    assert_eq!(rt.state.logs.group, Some(last));
+    assert_eq!(rt.state.logs.line, Some(line));
+    assert!(
+        rt.state.logs.filter.text.is_empty(),
+        "a hiding filter is cleared"
+    );
+    assert!(
+        visible_lines(&rt).contains(&line),
+        "line {line} in view: {:?}",
+        visible_lines(&rt)
+    );
+    assert!(
+        rt.find("logs-detail-text").is_some(),
+        "the detail strip shows the line whole"
+    );
+
+    // Clicking a line in view selects it without moving the list.
+    let shown = visible_lines(&rt);
+    let other = shown[shown.len() / 2 + 3];
+    let r = rect(&rt, &format!("log-{other}"));
+    rt.pointer_down(r[0] + 200.0, r[1] + r[3] / 2.0);
+    rt.pointer_up(r[0] + 200.0, r[1] + r[3] / 2.0);
+    rt.frame(10.0 / 60.0);
+    rt.frame(11.0 / 60.0);
+    assert_eq!(rt.state.logs.line, Some(other));
+    assert_eq!(visible_lines(&rt), shown, "the list stays put");
+}
+
+/// Wheels `frames` times by `dy` over the log, returning each frame's time (ms, sorted) and the
+/// most rows any one frame built or keyed.
+fn scroll_through(
+    rt: &mut Runtime<App>,
+    frames: usize,
+    dy: f32,
+    t: &mut f64,
+) -> (Vec<f64>, u64, u64) {
+    let view = rect(rt, "logs-lines");
+    let (x, y) = (view[0] + view[2] / 2.0, view[1] + view[3] / 2.0);
+    let (mut times, mut built, mut keyed) = (Vec::with_capacity(frames), 0, 0);
+    for _ in 0..frames {
+        rt.wheel(x, y, dy);
+        let started = std::time::Instant::now();
+        rt.frame(*t / 60.0);
+        times.push(started.elapsed().as_secs_f64() * 1000.0);
+        let w = ui::logs::work::take();
+        built = built.max(w.built);
+        keyed = keyed.max(w.keyed);
+        *t += 1.0;
+    }
+    times.sort_by(f64::total_cmp);
+    (times, built, keyed)
+}
+
+fn at(times: &[f64], p: f64) -> f64 {
+    times[((times.len() - 1) as f64 * p).round() as usize]
+}
+
+/// The point of the panel. Work is counted, not timed (debug timings are noisy): scrolling a
+/// 200,000-line log builds no more rows a frame than a 20,000-line one and never re-keys the
+/// list; it reaches the last line; typing a filter searches off the window's thread, the newest
+/// edit wins, and landing it costs the rows it shows, not the log.
+#[test]
+fn a_200k_line_log_scrolls_end_to_end_and_filters_without_work_proportional_to_it() {
+    let mut t = 10.0;
+    let mut small = logs_runtime(20_000);
+    let (small_times, small_built, small_keyed) = scroll_through(&mut small, 30, -2_000.0, &mut t);
+    let mut big = logs_runtime(200_000);
+    let (big_times, big_built, big_keyed) = scroll_through(&mut big, 30, -2_000.0, &mut t);
+    eprintln!(
+        "same scroll, 20k vs 200k lines: p50 {:.1} vs {:.1} ms, at most {small_built} vs {big_built} rows built a frame",
+        at(&small_times, 0.5),
+        at(&big_times, 0.5)
+    );
+    assert_eq!((small_keyed, big_keyed), (0, 0), "scrolling never re-keys");
+    assert!(
+        big_built <= small_built + 8,
+        "{big_built} vs {small_built} rows a frame"
+    );
+
+    // The whole log, in long strides: still bounded work a frame, and it gets to the end.
+    let lines = big.state.logs.rows();
+    let (times, built, keyed) = scroll_through(&mut big, 30, -160_000.0, &mut t);
+    let reached = visible_lines(&big).last().copied().unwrap_or(0);
+    eprintln!(
+        "200k end to end: {} frames, p50 {:.1} ms, p95 {:.1} ms, at most {built} rows built a frame, reached line {} of {lines}",
+        times.len(),
+        at(&times, 0.5),
+        at(&times, 0.95),
+        reached + 1
+    );
+    assert_eq!(keyed, 0);
+    assert!(
+        built <= 200,
+        "a frame builds a window's worth of rows at most: {built}"
+    );
+    assert_eq!(reached + 1, lines, "scrolled to the end");
+
+    // Typing a filter, with a window to wake: each keystroke only starts a search.
+    let woke = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let w = woke.clone();
+    big.update(move |s, _| {
+        s.waker = Some(std::sync::Arc::new(move || {
+            w.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }))
+    });
+    let input = rect(&big, "logs-filter");
+    big.pointer_down(input[0] + 40.0, input[1] + input[3] / 2.0);
+    big.pointer_up(input[0] + 40.0, input[1] + input[3] / 2.0);
+    big.frame(t / 60.0);
+    t += 1.0;
+    let mut keystroke = Vec::new();
+    for c in "steel1".chars() {
+        big.key(rune::KeyEvent {
+            key: rune::Key::Text(c.to_string()),
+            mods: Default::default(),
+        });
+        let started = std::time::Instant::now();
+        big.frame(t / 60.0);
+        keystroke.push(started.elapsed().as_secs_f64() * 1000.0);
+        t += 1.0;
+    }
+    assert_eq!(big.state.logs.filter.text, "steel1");
+    let started = std::time::Instant::now();
+    while big.state.logs.is_filtering() {
+        assert!(started.elapsed().as_secs() < 30, "the filter lands");
+        std::thread::yield_now();
+        big.frame(t / 60.0);
+        t += 1.0;
+    }
+    big.frame(t / 60.0);
+    let landed = ui::logs::work::take();
+    let expected = big
+        .state
+        .logs
+        .loaded
+        .as_ref()
+        .unwrap()
+        .matching("steel1")
+        .len();
+    eprintln!(
+        "typing \"steel1\": keystroke frames {:?} ms; landed {expected} matching lines, {} keyed",
+        keystroke
+            .iter()
+            .map(|ms| ms.round() as u64)
+            .collect::<Vec<_>>(),
+        landed.keyed
+    );
+    assert!(
+        woke.load(std::sync::atomic::Ordering::Relaxed) > 0,
+        "searched on a thread"
+    );
+    assert_eq!(big.state.logs.rows(), expected, "the newest edit won");
+    // Rune walks the blocks' keys a few times as the rows land; a block holds 32 lines.
+    let blocks = expected.div_ceil(32) as u64;
+    assert!(
+        landed.keyed <= 8 * blocks + 64,
+        "landing costs the {expected} lines shown ({blocks} blocks), not the log: {}",
+        landed.keyed
+    );
+    let shown = visible_lines(&big);
+    assert!(!shown.is_empty());
+    assert!(
+        shown.iter().all(|&l| big.state.logs.is_shown(l)),
+        "only matching lines are on screen: {shown:?}"
+    );
+
+    // Clearing the filter brings back every line: the one change that does cost the whole
+    // log, a key per 32 lines.
+    big.update(|s, _| {
+        s.logs.filter_by("", None);
+    });
+    let started = std::time::Instant::now();
+    big.frame(t / 60.0);
+    let cleared = started.elapsed().as_secs_f64() * 1000.0;
+    let work = ui::logs::work::take();
+    eprintln!(
+        "clearing the filter: {cleared:.0} ms, {} block keys for {lines} lines",
+        work.keyed
+    );
+    assert_eq!(big.state.logs.rows(), lines);
+    assert!(
+        work.keyed <= 8 * lines.div_ceil(32) as u64,
+        "{}",
+        work.keyed
+    );
+}

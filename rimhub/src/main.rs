@@ -18,6 +18,7 @@ mod images;
 mod info;
 mod layout;
 mod lists;
+mod logs;
 mod model;
 mod palette;
 mod prefs;
@@ -232,6 +233,27 @@ pub const SCENES: &[Scene] = &[
         );
         downloads::scene(s);
     }),
+    ("logs", |s| {
+        act_all(
+            s,
+            &[
+                Action::LogsGenerate { lines: 200_000 },
+                Action::LogsSelectGroup { at: 1 },
+            ],
+        )
+    }),
+    ("logs-filtered", |s| {
+        act_all(
+            s,
+            &[
+                Action::LogsGenerate { lines: 200_000 },
+                Action::LogsFilter {
+                    text: "cross-reference".into(),
+                },
+                Action::LogsSelectGroup { at: 0 },
+            ],
+        )
+    }),
     ("empty", |s| {
         act_all(s, &Panel::ALL.map(|panel| Action::Close { panel }))
     }),
@@ -299,7 +321,9 @@ fn main() {
             s.waker = Some(waker);
             s.images.run_in_background();
         }),
-        poll: Some(|s: &mut App, _, tx| ui::open_pending(s, tx) | s.poll() | s.settings.poll()),
+        poll: Some(|s: &mut App, _, tx| {
+            ui::open_pending(s, tx) | s.poll() | s.settings.poll() | ui::logs::reveal(s, tx)
+        }),
         ..AppSpec::new(brand::NAME, (1440.0, 880.0), agent::startup, ui::view)
     });
 }

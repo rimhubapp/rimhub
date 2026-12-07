@@ -52,6 +52,8 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/downloads.rs` | `Downloads`: the paste, the queue, the `Downloader` trait, the downloads actions, landing jobs in `poll` | app, model |
 | `src/downloads/` | `parse` (core's link readers), `real` (core's SteamCMD, Steam subscribe, Git), `fake` (made-up, no network), `store` (`downloads.json`), `wiring` (which downloader a run gets, `--describe`, the scene) | `rimstack-core` |
 | `src/ui/downloads.rs` | The Downloads panel: paste box, what it understood, the virtualized queue | app, downloads |
+| `src/logs.rs` | The Logs panel's state: a log read, split into line offsets and its errors grouped (with the mod each trace points at), off-thread; the filter (searched off-thread, newest edit wins) and the selection. A made-up log for scenes and tests. | `rimstack-core` logs |
+| `src/ui/logs.rs` | The Logs panel's body: error groups, the virtualized log (blocks of fixed-height lines), the detail strip, `reveal` from `poll` | app, logs |
 | `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
 | `src/theme.rs` | `Theme` (built-ins and the player's `theme.json`), the kit built from it, `install`/`kit()`/`hue()` | `rune-kit` palette |
 | `src/prefs.rs` | `Settings`: theme, text size, interface size, motion; `settings.json` writer; `theme.json` watcher | theme |
@@ -72,7 +74,14 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   mod between categories.
 - **The UI thread never blocks on the disk.** Saves run on a thread and wake the window, and
   `App::poll` lands them. Layout writes go through one coalescing writer. Headless runs have no
-  waker, so saves run in place there; that's deliberate, so tests stay synchronous.
+  waker, so saves run in place there; that's deliberate, so tests stay synchronous. Logs work the
+  same way: a log is read and grouped on a thread, and each filter edit searches on a thread whose
+  result `poll` lands only if it's still for the text in the box.
+- **Nothing on a frame grows with the log.** The log is one string plus line offsets; rows are
+  cut at `LISTED_CHARS` before shaping and never measured ahead. Rune keeps a key per virtual row
+  and walks them all when the rows change, so the log's virtual rows are blocks of 32 lines,
+  keyed by `(revision, block)`. A line inside one is keyed `log-<line>`, and a jump reveals it as
+  `block/log-<line>`, which Rune lands even before the block is built.
 - **Pictures arrive on their own.** `Images::get` returns a `rune::Pixels` handle at once; with a
   window, worker threads decode at the shown size (`THUMB` 80×80 fill, `HERO` fit 960×540) and
   `Pixels::set` wakes the window, so rows never rebuild for a picture. The newest asked decode
