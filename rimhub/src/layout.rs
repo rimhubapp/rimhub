@@ -112,53 +112,51 @@ pub struct PanelDrag(pub Panel);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Preset {
-    Classic,
-    /// Details on the left, the inactive list in the middle, the load order on the right.
-    Mirrored,
-    Review,
+    /// RimStack's workflow: inactive mods | the load order, widest | one full-height inspector.
+    /// Scripts written for the old Classic and Review layouts land here too.
+    #[serde(alias = "classic", alias = "review")]
+    Workbench,
+    /// Just the load order and the inspector, for small windows and long reorder sessions.
     Focus,
+    /// The inspector on the left, the two mod lists side by side on the right.
+    Mirrored,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 4] = [
-        Preset::Classic,
-        Preset::Mirrored,
-        Preset::Review,
-        Preset::Focus,
-    ];
+    pub const ALL: [Preset; 3] = [Preset::Workbench, Preset::Focus, Preset::Mirrored];
 
     pub fn label(self) -> &'static str {
         match self {
-            Preset::Classic => "Classic",
-            Preset::Mirrored => "Mirrored",
-            Preset::Review => "Review",
+            Preset::Workbench => "Workbench",
             Preset::Focus => "Focus",
+            Preset::Mirrored => "Mirrored",
         }
     }
 
     pub fn key(self) -> &'static str {
         match self {
-            Preset::Classic => "classic",
-            Preset::Mirrored => "mirrored",
-            Preset::Review => "review",
+            Preset::Workbench => "workbench",
             Preset::Focus => "focus",
+            Preset::Mirrored => "mirrored",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Preset::Workbench => "Inactive mods, the load order and the inspector side by side",
+            Preset::Focus => "The load order and the inspector, nothing else",
+            Preset::Mirrored => "The inspector on the left, both mod lists on the right",
         }
     }
 
     pub fn layout(self) -> DockLayout<Panel> {
         use Panel::*;
         let root = match self {
-            // RimStack's own: inactive | load order | details over the overview.
-            Preset::Classic => h(
-                0.26,
-                leaf(Inactive),
-                h(0.56, leaf(Active), v(0.64, leaf(Details), leaf(Overview))),
-            ),
-            Preset::Mirrored => h(0.28, leaf(Details), h(0.45, leaf(Inactive), leaf(Active))),
-            // Swiping through what is installed beside the load order it feeds.
-            Preset::Review => h(0.42, v(0.62, leaf(Swipe), leaf(Details)), leaf(Active)),
-            // Just the load order and what is selected in it.
-            Preset::Focus => h(0.62, leaf(Active), leaf(Details)),
+            // The load order is what's being edited, so it gets the most room; the inspector
+            // keeps enough for a description to read as prose.
+            Preset::Workbench => h(0.26, leaf(Inactive), h(0.6, leaf(Active), leaf(Details))),
+            Preset::Focus => h(0.64, leaf(Active), leaf(Details)),
+            Preset::Mirrored => h(0.28, leaf(Details), h(0.4, leaf(Inactive), leaf(Active))),
         };
         DockLayout::from_root(Some(root))
     }
@@ -171,15 +169,6 @@ fn leaf(p: Panel) -> DockNode<Panel> {
 fn h(ratio: f32, first: DockNode<Panel>, second: DockNode<Panel>) -> DockNode<Panel> {
     DockNode::Split {
         axis: DockAxis::Horizontal,
-        ratio,
-        first: Box::new(first),
-        second: Box::new(second),
-    }
-}
-
-fn v(ratio: f32, first: DockNode<Panel>, second: DockNode<Panel>) -> DockNode<Panel> {
-    DockNode::Split {
-        axis: DockAxis::Vertical,
         ratio,
         first: Box::new(first),
         second: Box::new(second),
@@ -235,11 +224,11 @@ impl Screen {
     pub fn default_layout(self) -> DockLayout<Panel> {
         use Panel::*;
         let root = match self {
-            Screen::Mods => return Preset::Classic.layout(),
-            // The queue, with the mod a finished download became beside it.
-            Screen::Downloads => h(0.62, leaf(Downloads), leaf(Details)),
+            Screen::Mods => return Preset::Workbench.layout(),
+            // A screen of its own: the paste box and the queue, nothing about the mods.
+            Screen::Downloads => return DockLayout::single(Downloads),
             // Lists beside the load order they load into.
-            Screen::Lists => h(0.36, leaf(Lists), h(0.56, leaf(Active), leaf(Details))),
+            Screen::Lists => h(0.42, leaf(Lists), leaf(Active)),
             // A big log wants the whole width.
             Screen::Logs => return DockLayout::single(Logs),
             Screen::Settings => return DockLayout::single(Settings),
@@ -381,7 +370,10 @@ mod tests {
                 "all but Sort's preview, Settings and the other tabs' panels"
             );
         }
-        assert_eq!(closed(&Preset::Classic.layout()), vec![Panel::Swipe]);
+        assert_eq!(
+            closed(&Preset::Workbench.layout()),
+            vec![Panel::Swipe, Panel::Overview]
+        );
     }
 
     #[test]

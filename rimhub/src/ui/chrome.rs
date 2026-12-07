@@ -1,0 +1,513 @@
+//! What frames the panels: the top bar (the app's mark, the list in use, the screens, search,
+//! Settings and Play), the left rail when the player navigates that way, the customize bar, and
+//! the status bar. Nothing here acts on one panel's content: that lives in the panel's header.
+
+use rune::{Color, Cursor, El, Icon, Shadow, col, el, icon, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Keybind, KeybindVariant, Kit,
+};
+
+use super::{act, brand, downloads, icons, lucide, menus, plural, surfaces};
+use crate::app::{Action, App};
+use crate::layout::{self, PanelDrag, Preset, Screen};
+use crate::model::Side;
+use crate::prefs::Nav;
+
+pub const TOP: f32 = 40.0;
+pub const STATUS: f32 = 24.0;
+pub const RAIL: f32 = 68.0;
+
+fn screen_glyph(screen: Screen) -> &'static Icon {
+    match screen {
+        Screen::Mods => &lucide::PACKAGE,
+        Screen::Downloads => &lucide::DOWNLOAD,
+        Screen::Lists => &lucide::LIST,
+        Screen::Logs => &lucide::SCROLL,
+        Screen::Settings => &lucide::SETTINGS,
+    }
+}
+
+/// What a screen's tab says wants attention: downloads to go, unsaved changes, errors read.
+fn note(s: &App, screen: Screen) -> Option<String> {
+    match screen {
+        Screen::Mods => (s.mods.changes() > 0).then(|| "•".to_string()),
+        Screen::Downloads => downloads::count(s),
+        Screen::Logs => s
+            .logs
+            .loaded
+            .as_ref()
+            .filter(|l| l.errors > 0)
+            .map(|l| l.errors.to_string()),
+        Screen::Lists | Screen::Settings => None,
+    }
+}
+
+fn clear(c: Color) -> Color {
+    Color { a: 0.0, ..c }
+}
+
+fn tabs(s: &App, k: &Kit) -> El {
+    let sf = surfaces();
+    Screen::TABS.into_iter().fold(
+        row()
+            .key("tabs")
+            .role("tablist")
+            .label("Screens")
+            .padding(2.0)
+            .gap(2.0)
+            .radius(8.0)
+            .fill(sf.seg)
+            .border(1.0, k.c.border_weak)
+            .center_y(),
+        |r, screen| {
+            let on = s.screen == screen;
+            let mut tab = row()
+                .key(format!("tab-{}", screen.key()))
+                .role("tab")
+                .label(screen.title())
+                .a11y_selected(on)
+                .focusable(true)
+                .h(26.0)
+                .px(10.0)
+                .gap(6.0)
+                .center_y()
+                .radius(6.0)
+                .child(
+                    text(screen.title())
+                        .font(if on { k.ty.ui_medium } else { k.ty.ui })
+                        .color(if on { k.c.text_strong } else { k.c.text_muted }),
+                )
+                .children(note(s, screen).map(|n| {
+                    if screen == Screen::Logs {
+                        row()
+                            .px(5.0)
+                            .py(1.0)
+                            .radius(999.0)
+                            .fill(if on { sf.seg } else { k.c.danger.bg })
+                            .child(text(n).font(k.ty.text_xsmall_medium).color(k.c.danger.fg))
+                    } else {
+                        text(n).font(k.ty.small_medium).color(k.c.text_accent)
+                    }
+                }))
+                .on_press(move |s: &mut App| act(s, Action::Screen { screen }));
+            tab = if on {
+                tab.fill(sf.ctl_hi)
+                    .border(1.0, k.c.bg_accent.alpha(0.75))
+                    .box_shadow(Shadow {
+                        blur: 6.0,
+                        spread: 0.5,
+                        color: k.c.bg_accent.alpha(0.28),
+                        ..Default::default()
+                    })
+            } else {
+                tab.fill(clear(sf.ctl_hi)).hover(k.c.hover)
+            };
+            r.child(tab)
+        },
+    )
+}
+
+/// A slim rail of screens down the left: a glyph with its name under it.
+pub fn rail(s: &App, k: &Kit) -> El {
+    let sf = surfaces();
+    let item = |screen: Screen| {
+        let on = s.screen == screen;
+        let tone = if on { k.c.text_strong } else { k.c.text_muted };
+        let mut glyph = row()
+            .gap(3.0)
+            .center_y()
+            .child(icon(screen_glyph(screen), 18.0).color(tone));
+        if let Some(n) = note(s, screen) {
+            let color = if screen == Screen::Logs {
+                k.c.danger.fg
+            } else {
+                k.c.text_accent
+            };
+            glyph = glyph.child(text(n).font(k.ty.text_xsmall_medium).color(color));
+        }
+        let mut cell = col()
+            .key(format!("tab-{}", screen.key()))
+            .role("tab")
+            .label(screen.title())
+            .a11y_selected(on)
+            .focusable(true)
+            .w(RAIL - 12.0)
+            .h(50.0)
+            .gap(3.0)
+            .items_center()
+            .justify_center()
+            .radius(8.0)
+            .child(glyph)
+            .child(text(screen.title()).font(k.ty.text_xsmall).color(tone))
+            .on_press(move |s: &mut App| act(s, Action::Screen { screen }));
+        cell = if on {
+            cell.fill(sf.ctl_hi)
+                .border(1.0, k.c.bg_accent.alpha(0.75))
+                .box_shadow(Shadow {
+                    blur: 6.0,
+                    spread: 0.5,
+                    color: k.c.bg_accent.alpha(0.28),
+                    ..Default::default()
+                })
+        } else {
+            cell.fill(clear(sf.ctl_hi)).hover(k.c.hover)
+        };
+        cell
+    };
+    let open = s.screen == Screen::Settings;
+    col()
+        .key("rail")
+        .role("tablist")
+        .label("Screens")
+        .w(RAIL)
+        .h_full()
+        .py(8.0)
+        .gap(4.0)
+        .items_center()
+        .fill(sf.bar)
+        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)
+        .children(Screen::TABS.map(item))
+        .child(el().grow(1.0))
+        .child(
+            item(Screen::Settings)
+                .key("settings-open")
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        if open {
+                            Action::SettingsClose
+                        } else {
+                            Action::SettingsOpen
+                        },
+                    )
+                }),
+        )
+}
+
+/// `List: <name> ▾`: the list in use, opening the kept lists to load and the Lists screen.
+fn list_selector(s: &App, k: &Kit) -> El {
+    let sf = surfaces();
+    let name = s.lists.chosen.clone().unwrap_or_else(|| "Current".into());
+    let open = s.menu == Some(menus::LIST);
+    let dirty = s.mods.changes() > 0;
+    let button = row()
+        .key("list-select")
+        .role("button")
+        .label(format!("List: {name}"))
+        .expanded(open)
+        .focusable(true)
+        .h(28.0)
+        .px(9.0)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
+        .fill(sf.ctl)
+        .border(1.0, k.c.border_weak)
+        .hover(sf.ctl_hi)
+        .child(icon(&lucide::LIST, 13.0).color(k.c.icon_muted))
+        .child(text("List:").font(k.ty.small).color(k.c.text_muted))
+        .child(
+            text(name)
+                .font(k.ty.small_medium)
+                .color(k.c.text_base)
+                .max_w(140.0)
+                .truncate(),
+        )
+        .children(dirty.then(|| el().size(6.0, 6.0).radius(3.0).fill(k.c.warning.fg)))
+        .child(icon(&icons::CHEVRON_DOWN, 10.0).color(k.c.icon_muted))
+        .on_press(|s: &mut App| menus::toggle(s, menus::LIST))
+        .help("Load a kept list, or manage them");
+    menus::trigger(s, menus::LIST, button, k)
+}
+
+/// Looks like a search field, opens the palette: one place to find a mod, a screen or a command.
+fn search(k: &Kit) -> El {
+    let sf = surfaces();
+    row()
+        .key("palette-open")
+        .role("button")
+        .label("Search mods and commands (Ctrl+K)")
+        .focusable(true)
+        .w(230.0)
+        .min_w(120.0)
+        .shrink()
+        .h(28.0)
+        .pl(9.0)
+        .pr(4.0)
+        .gap(7.0)
+        .center_y()
+        .radius(6.0)
+        .fill(sf.well)
+        .border(1.0, k.c.border_base)
+        .hover(k.c.hover)
+        .cursor(Cursor::Text)
+        .child(icon(&lucide::SEARCH, 13.0).color(k.c.icon_muted))
+        .child(
+            text("Search")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(
+            Keybind::new(&[super::palette::primary(), "K"])
+                .variant(KeybindVariant::Ghost)
+                .build(k),
+        )
+        .on_press(|s: &mut App| act(s, Action::PaletteOpen { query: None }))
+}
+
+/// ▶ Play: the window's one filled button, on every screen.
+fn play(s: &App, k: &Kit) -> El {
+    Button::new("Play")
+        .icon(&lucide::PLAY)
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut App| act(s, Action::Play))
+        .build(k)
+        .key("play")
+        .help(match s.game {
+            Some(_) => "Start RimWorld with the saved load order",
+            None => "Made-up mods have no game to start: run RimHub with --installed",
+        })
+}
+
+pub fn top_bar(s: &App, k: &Kit) -> El {
+    let sf = surfaces();
+    let rail = s.settings.prefs.nav == Nav::Rail;
+    let mark = row()
+        .gap(7.0)
+        .center_y()
+        .key("brand")
+        .help(format!(
+            "{} · {}",
+            crate::brand::TAGLINE,
+            crate::brand::CREDIT
+        ))
+        .child(icon(&icons::HUB, 17.0).color(brand()))
+        .child(text(crate::brand::NAME).font(k.ty.ui_medium).color(brand()));
+    let open = s.screen == Screen::Settings;
+    let gear = (!rail).then(|| {
+        IconButton::new(&lucide::SETTINGS)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .pressed(open)
+            .label(if open { "Close Settings" } else { "Settings" })
+            .help("Settings: theme, text size, navigation, layout")
+            .on_press(move |s: &mut App| {
+                act(
+                    s,
+                    if open {
+                        Action::SettingsClose
+                    } else {
+                        Action::SettingsOpen
+                    },
+                )
+            })
+            .build(k)
+            .key("settings-open")
+    });
+    row()
+        .key("toolbar")
+        .w_full()
+        .h(TOP)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .fill(sf.bar)
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+        .child(mark)
+        .child(list_selector(s, k))
+        .child(el().grow(1.0).min_w(0.0))
+        .children((!rail).then(|| tabs(s, k)))
+        .child(el().grow(1.0).min_w(0.0))
+        .child(search(k))
+        .children(gear)
+        .child(play(s, k))
+}
+
+/// While customizing: the presets, the closed panels to drag in, and Done or Cancel.
+pub fn customize_bar(s: &App, k: &Kit) -> El {
+    let presets = Preset::ALL
+        .into_iter()
+        .fold(row().key("presets").gap(2.0), |r, preset| {
+            let on = s.screen == Screen::Mods && s.layout == preset.layout();
+            r.child(
+                Button::new(preset.label())
+                    .variant(if on {
+                        ButtonVariant::Neutral
+                    } else {
+                        ButtonVariant::GhostMuted
+                    })
+                    .pressed(on)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| act(s, Action::Preset { preset }))
+                    .build(k)
+                    .key(format!("preset-{}", preset.key()))
+                    .help(preset.blurb()),
+            )
+        });
+    let default = s.screen.default_layout();
+    row()
+        .key("customize-bar")
+        .w_full()
+        .h(40.0)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .fill(k.c.bg_accent.alpha(0.12))
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_focus.alpha(0.5))
+        .child(icon(&lucide::LAYOUT, 14.0).color(k.c.icon_accent))
+        .child(
+            text("Customize layout")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong),
+        )
+        .children((s.screen == Screen::Mods).then(|| divider(k)))
+        .children((s.screen == Screen::Mods).then_some(presets))
+        .child(divider(k))
+        .child(tray(s, k))
+        .child(el().grow(1.0).min_w(0.0))
+        .children((s.layout != default).then(|| {
+            Button::new("Restore default")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| {
+                    let layout = s.screen.default_layout();
+                    s.set_layout(layout);
+                })
+                .build(k)
+                .key("customize-default")
+        }))
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::CustomizeCancel))
+                .build(k)
+                .key("customize-cancel")
+                .help("Put the layout back as it was (Escape)"),
+        )
+        .child(
+            Button::new("Done")
+                .icon(&lucide::CHECK)
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::CustomizeDone))
+                .build(k)
+                .key("customize-done"),
+        )
+}
+
+/// Closed panels: click one to dock it on the right, or drag it onto any panel's edge.
+fn tray(s: &App, k: &Kit) -> El {
+    let closed = layout::closed_on(&s.layout, s.screen);
+    if closed.is_empty() {
+        return text("Every panel is open")
+            .key("tray")
+            .font(k.ty.small)
+            .color(k.c.text_muted);
+    }
+    closed.into_iter().fold(
+        row()
+            .key("tray")
+            .gap(4.0)
+            .center_y()
+            .help("Closed panels: drag one onto a panel's edge"),
+        |r, panel| {
+            r.child(
+                row()
+                    .key(format!("tray-{}", panel.key()))
+                    .role("button")
+                    .label(format!("Dock {}", panel.title()))
+                    .focusable(true)
+                    .h(26.0)
+                    .px(8.0)
+                    .gap(6.0)
+                    .center_y()
+                    .radius(6.0)
+                    .border(1.0, k.c.border_weak)
+                    .hover(k.c.hover)
+                    .cursor(Cursor::Grab)
+                    .child(icon(icons::panel(panel), 13.0).color(k.c.icon_muted))
+                    .child(text(panel.title()).font(k.ty.small).color(k.c.text_base))
+                    .on_press(move |s: &mut App| act(s, Action::Open { panel }))
+                    .drag_payload(PanelDrag(panel))
+                    .drag_preview_label(panel.title())
+                    .help(format!(
+                        "{}: click to dock it on the right, or drag onto a panel's edge",
+                        panel.title()
+                    )),
+            )
+        },
+    )
+}
+
+fn divider(k: &Kit) -> El {
+    el().w(1.0).h(20.0).fill(k.c.border_weak)
+}
+
+pub fn status_bar(s: &App, k: &Kit) -> El {
+    let sf = surfaces();
+    let changes = s.mods.changes();
+    let changed = if changes == 0 {
+        text("No changes").font(k.ty.small).color(k.c.text_muted)
+    } else {
+        text(match s.game {
+            Some(_) => format!("{changes} unsaved change{}", plural(changes)),
+            None => format!(
+                "{changes} change{} (made-up mods are never saved)",
+                plural(changes)
+            ),
+        })
+        .font(k.ty.small)
+        .color(k.c.warning.fg)
+    };
+    let customize = (!s.is_customizing()).then(|| {
+        Button::new("Layout")
+            .icon(&lucide::LAYOUT)
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut App| act(s, Action::Customize))
+            .build(k)
+            .key("customize")
+            .help("Customize the layout: move, close and dock panels, or pick a preset")
+    });
+    row()
+        .key("status")
+        .w_full()
+        .h(STATUS)
+        .pl(12.0)
+        .pr(4.0)
+        .gap(14.0)
+        .center_y()
+        .fill(sf.bar)
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
+        .child(
+            text(format!(
+                "{} active · {} inactive",
+                s.mods.list(Side::Active).len(),
+                s.mods.list(Side::Inactive).len()
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_muted),
+        )
+        .child(changed)
+        .child(
+            text(s.notice.clone())
+                .key("notice")
+                .role("status")
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(
+            text(s.source.clone())
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .shrink()
+                .truncate(),
+        )
+        .children(customize)
+}

@@ -21,6 +21,33 @@ pub struct Prefs {
     pub text_scale: f32,
     pub ui_scale: f32,
     pub reduce_motion: bool,
+    /// Where the screens are listed: tabs along the top, or a slim rail down the left.
+    pub nav: Nav,
+    /// The game version whose "doesn't list it" advisories the player chose to hide. Scoped to
+    /// a version, so the next game version's advisories show again.
+    pub ignored_version: Option<String>,
+}
+
+/// How the screens are navigated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Nav {
+    /// Tabs in the top bar, beside the list selector.
+    #[default]
+    Tabs,
+    /// A slim rail of glyphs with labels down the window's left edge, as Linear and VS Code have.
+    Rail,
+}
+
+impl Nav {
+    pub const ALL: [Nav; 2] = [Nav::Tabs, Nav::Rail];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Nav::Tabs => "Top tabs",
+            Nav::Rail => "Left rail",
+        }
+    }
 }
 
 impl Default for Prefs {
@@ -30,6 +57,8 @@ impl Default for Prefs {
             text_scale: 1.0,
             ui_scale: 1.0,
             reduce_motion: false,
+            nav: Nav::Tabs,
+            ignored_version: None,
         }
     }
 }
@@ -66,13 +95,25 @@ impl Settings {
         }
     }
 
-    /// The theme in use: the chosen one, or RimHub Dark when the player's file has gone.
+    pub fn set_nav(&mut self, nav: Nav) -> String {
+        self.prefs.nav = nav;
+        self.changed();
+        format!("Navigation: {}", nav.label().to_lowercase())
+    }
+
+    /// Hides (or, with `None`, shows again) the version advisories for `version`.
+    pub fn set_ignored_version(&mut self, version: Option<String>) {
+        self.prefs.ignored_version = version;
+        self.changed();
+    }
+
+    /// The theme in use: the chosen one, or the default when the player's file has gone.
     pub fn theme(&self) -> Theme {
         // The choice of `Own` is kept while its file is missing, so the theme comes back when the
         // file does; meanwhile the picker should show RimHub Dark as the one in use.
         match (self.prefs.theme, &self.own) {
             (ThemeName::Own, Some(own)) => own.clone(),
-            (ThemeName::Own, None) => Theme::built_in(ThemeName::RimhubDark),
+            (ThemeName::Own, None) => Theme::built_in(ThemeName::default()),
             (name, _) => Theme::built_in(name),
         }
     }
@@ -217,6 +258,8 @@ mod tests {
             text_scale: 1.1,
             ui_scale: 1.3,
             reduce_motion: true,
+            nav: Nav::Rail,
+            ignored_version: Some("1.6".into()),
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));
@@ -224,6 +267,11 @@ mod tests {
         let old: Prefs = serde_json::from_str(r#"{"theme":"midnight"}"#).unwrap();
         assert_eq!(old.theme, ThemeName::Midnight);
         assert_eq!(old.text_scale, 1.0);
+        assert_eq!(
+            old.nav,
+            Nav::Tabs,
+            "settings from before the rail keep the tabs"
+        );
     }
 
     #[test]
@@ -235,6 +283,6 @@ mod tests {
         assert!(s.set_theme(ThemeName::Own).is_ok());
         assert_eq!(s.theme().label, "Ember");
         s.own = None;
-        assert_eq!(s.theme().name, ThemeName::RimhubDark, "falls back");
+        assert_eq!(s.theme().name, ThemeName::default(), "falls back");
     }
 }

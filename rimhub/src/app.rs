@@ -75,10 +75,45 @@ pub enum Action {
     SwipeSkip,
     SwipeAdd,
     SwipeRestart,
-    /// Freezes the layout: no dragging, resizing or closing panels until unlocked.
-    Lock {
+    /// Shows the layout's editing chrome (grips, close and maximize, the closed panels, the
+    /// presets). Nothing else changes; Done keeps what's arranged, Cancel puts it back.
+    Customize,
+    CustomizeDone,
+    CustomizeCancel,
+    /// Starts RimWorld (refused, politely, for made-up mods).
+    Play,
+    /// Screens as tabs along the top or a rail down the left.
+    Navigation {
+        nav: crate::prefs::Nav,
+    },
+    /// What the right-hand inspector shows: the selected mod, or every issue in the load order.
+    /// A sort on show takes it over until it's kept or cancelled.
+    Inspect {
+        view: crate::workbench::Inspector,
+    },
+    /// The Details view's tab: `about`, `order` or `files`.
+    DetailsTab {
+        tab: crate::workbench::DetailsTab,
+    },
+    /// Selects the next (`by` 1) or previous (`by` -1) mod with an error in the load order, or
+    /// with an advisory when there are no errors.
+    IssueStep {
+        by: isize,
+    },
+    /// Hides the "doesn't list RimWorld 1.x" advisories for the current game version, or shows
+    /// them again.
+    IgnoreAdvisories {
         on: bool,
     },
+    /// Collapses or opens every category heading of one list.
+    CollapseAll {
+        side: Side,
+        collapsed: bool,
+    },
+    /// Goes to the mod the selected error group's stack trace points at.
+    LogsShowInMods,
+    /// Copies the selected error group's first line and stack trace.
+    LogsCopyTrace,
     /// Writes the load order to `ModsConfig.xml`, keeping a backup beside it.
     Save,
     /// Puts the load order back as it was last saved.
@@ -206,7 +241,15 @@ pub struct App {
     /// The last thing that happened, said in the status bar.
     pub notice: String,
     pub source: String,
-    pub locked: bool,
+    /// While the layout is being customized: the layout as it was, for Cancel to put back.
+    pub customizing: Option<DockLayout<Panel>>,
+    /// The inspector's view and the Details view's tab.
+    pub inspector: crate::workbench::Inspector,
+    pub details_tab: crate::workbench::DetailsTab,
+    /// The open dropdown menu, by key (view state, like the palette's text).
+    pub menu: Option<&'static str>,
+    /// Text waiting for the window to put on the clipboard.
+    pub clipboard: Option<String>,
     /// The installed game; `None` for made-up mods, which can't be saved.
     pub game: Option<Game>,
     /// A sort on show, waiting to be kept or dropped.
@@ -251,14 +294,18 @@ impl App {
             mods,
             selected,
             filter: TextEdit::new(""),
-            layout: Preset::Classic.layout(),
+            layout: Preset::Workbench.layout(),
             screen: Screen::Mods,
             stashed: Default::default(),
             layout_path: None,
             skipped: HashSet::new(),
-            notice: "Drag a panel's title bar onto another panel's edge to rearrange.".into(),
+            notice: String::new(),
             source: source.into(),
-            locked: false,
+            customizing: None,
+            inspector: Default::default(),
+            details_tab: Default::default(),
+            menu: None,
+            clipboard: None,
             game: None,
             sort: None,
             waker: None,
@@ -359,17 +406,6 @@ impl App {
         );
         if edits {
             self.sort = None;
-        }
-        let rearranges = matches!(
-            action,
-            Action::Open { .. }
-                | Action::Close { .. }
-                | Action::Dock { .. }
-                | Action::Maximize { .. }
-                | Action::Restore
-        );
-        if self.locked && rearranges {
-            return Err("The layout is locked; unlock it to rearrange panels".into());
         }
         Ok(match action {
             Action::Select { name } => {
@@ -522,9 +558,19 @@ impl App {
                     return Ok("Already sorted: nothing would move".into());
                 }
                 self.sort = Some(preview);
-                if !self.layout.contains(&Panel::Sort) && !self.locked {
-                    self.layout
-                        .dock_at_leaf(Panel::Sort, &Panel::Active, DockEdge::Right, 0.42);
+                // The inspector shows the preview in place, so the load order keeps its width.
+                // Without one on this layout, the preview docks beside the load order.
+                if !self.layout.contains(&Panel::Details) && !self.layout.contains(&Panel::Sort) {
+                    if self.layout.contains(&Panel::Active) {
+                        self.layout.dock_at_leaf(
+                            Panel::Sort,
+                            &Panel::Active,
+                            DockEdge::Right,
+                            0.42,
+                        );
+                    } else {
+                        self.layout.dock_at_root(Panel::Sort, DockEdge::Right, 0.35);
+                    }
                 }
                 format!(
                     "Sort would move {n} mod{}: keep it or cancel",
@@ -536,7 +582,7 @@ impl App {
                 let n = preview.moves.len();
                 self.mods
                     .set_active_order(preview.order, &preview.categories);
-                if self.layout.contains(&Panel::Sort) && !self.locked {
+                if self.layout.contains(&Panel::Sort) {
                     self.layout.remove(&Panel::Sort);
                 }
                 format!(
@@ -546,19 +592,23 @@ impl App {
             }
             Action::SortCancel => {
                 self.sort.take().ok_or("No sort on show")?;
-                if self.layout.contains(&Panel::Sort) && !self.locked {
+                if self.layout.contains(&Panel::Sort) {
                     self.layout.remove(&Panel::Sort);
                 }
                 "Sort dropped: nothing moved".into()
             }
-            Action::Lock { on } => {
-                self.locked = *on;
-                if *on {
-                    "Layout locked".into()
-                } else {
-                    "Layout unlocked: drag title bars to rearrange".into()
-                }
-            }
+            Action::Customize
+            | Action::CustomizeDone
+            | Action::CustomizeCancel
+            | Action::Play
+            | Action::Navigation { .. }
+            | Action::Inspect { .. }
+            | Action::DetailsTab { .. }
+            | Action::IssueStep { .. }
+            | Action::IgnoreAdvisories { .. }
+            | Action::CollapseAll { .. }
+            | Action::LogsShowInMods
+            | Action::LogsCopyTrace => return crate::workbench::run(self, action),
             Action::SwipeRestart => {
                 self.skipped.clear();
                 "Mod Swipe starts over".into()
@@ -733,7 +783,7 @@ impl App {
         };
         let said = self.logs.open(source, owners, self.waker.as_ref())?;
         self.show(Screen::Logs);
-        if !self.layout.contains(&Panel::Logs) && !self.locked {
+        if !self.layout.contains(&Panel::Logs) {
             self.layout.dock_at_root(Panel::Logs, DockEdge::Bottom, 0.5);
             self.layout_changed();
         }
@@ -746,9 +796,6 @@ impl App {
         panel: Panel,
         target: &DockDropTarget<Panel>,
     ) -> Result<String, String> {
-        if self.locked {
-            return Err("The layout is locked".into());
-        }
         let outcome = self.layout.apply_drop(panel, target, 0.5);
         if !outcome.changed() {
             return Err(format!("{} stays where it is", panel.title()));
@@ -808,6 +855,8 @@ impl App {
             .stashed
             .remove(&screen)
             .unwrap_or_else(|| screen.default_layout());
+        // Leaving a screen keeps what was arranged on it.
+        self.customizing = None;
         let was = std::mem::replace(&mut self.layout, next);
         self.stashed.insert(self.screen, was);
         self.screen = screen;
@@ -859,7 +908,7 @@ mod tests {
         let mut a = app();
         let name = first_name(&a, Side::Inactive);
         let script = format!(
-            r#"[{{"do":"activate","name":"{name}"}},{{"do":"close","panel":"overview"}},
+            r#"[{{"do":"activate","name":"{name}"}},{{"do":"close","panel":"details"}},
                {{"do":"dock","panel":"details","target":"inactive","edge":"Bottom"}}]"#
         );
         let actions: Vec<Action> = serde_json::from_str(&script).unwrap();
@@ -870,7 +919,7 @@ mod tests {
             a.mods.place(a.find(&name).unwrap()).unwrap().0,
             Side::Active
         );
-        assert!(!a.layout.contains(&Panel::Overview));
+        assert!(a.layout.contains(&Panel::Details));
         assert_eq!(
             layout::closed(&a.layout),
             vec![Panel::Swipe, Panel::Overview]
@@ -887,48 +936,48 @@ mod tests {
     fn dropping_a_closed_panel_on_a_centre_replaces_and_trays_the_other() {
         let mut a = app();
         let drop = DockDropTarget::Leaf {
-            pane: Panel::Overview,
+            pane: Panel::Details,
             edge: DockEdge::Center,
         };
         a.drop_panel(Panel::Swipe, &drop).unwrap();
         assert!(a.layout.contains(&Panel::Swipe));
-        assert_eq!(layout::closed(&a.layout), vec![Panel::Overview]);
+        assert_eq!(
+            layout::closed(&a.layout),
+            vec![Panel::Details, Panel::Overview]
+        );
     }
 
     #[test]
-    fn a_locked_layout_refuses_to_rearrange_until_unlocked() {
+    fn presets_and_customize_round_trip_layouts() {
         let mut a = app();
         a.apply(&Action::Preset {
             preset: Preset::Mirrored,
         })
         .unwrap();
-        a.apply(&Action::Lock { on: true }).unwrap();
-        let before = a.layout.clone();
-        assert!(
-            a.apply(&Action::Close {
-                panel: Panel::Details
-            })
-            .is_err()
-        );
-        let drop = DockDropTarget::Outer(DockEdge::Top);
-        assert!(a.drop_panel(Panel::Swipe, &drop).is_err());
-        assert_eq!(a.layout, before);
+        let mirrored = a.layout.clone();
+        a.apply(&Action::Customize).unwrap();
+        assert!(a.is_customizing());
+        a.apply(&Action::Close {
+            panel: Panel::Details,
+        })
+        .unwrap();
+        assert!(!a.layout.contains(&Panel::Details));
+        a.apply(&Action::CustomizeCancel).unwrap();
+        assert_eq!(a.layout, mirrored, "Cancel puts the layout back");
+        assert!(!a.is_customizing());
+
         a.apply(&Action::Preset {
             preset: Preset::Focus,
         })
         .unwrap();
-        assert_eq!(
-            a.layout,
-            Preset::Focus.layout(),
-            "presets still switch while locked"
-        );
-        a.apply(&Action::Lock { on: false }).unwrap();
-        assert!(
-            a.apply(&Action::Close {
-                panel: Panel::Details
-            })
-            .is_ok()
-        );
+        assert_eq!(a.layout, Preset::Focus.layout());
+        a.apply(&Action::Customize).unwrap();
+        a.apply(&Action::Open {
+            panel: Panel::Overview,
+        })
+        .unwrap();
+        a.apply(&Action::CustomizeDone).unwrap();
+        assert!(a.layout.contains(&Panel::Overview), "Done keeps changes");
     }
 
     /// A load order of `n` made-up mods with package IDs, and a `ModsConfig.xml` in a folder of
@@ -1045,7 +1094,7 @@ mod tests {
             moved.as_slice(),
             "nothing moves before Keep"
         );
-        assert!(a.layout.contains(&Panel::Sort));
+        assert_eq!(a.view(), crate::workbench::View::Sort);
 
         a.apply(&Action::SortApply).unwrap();
         let cats: Vec<_> = a
@@ -1063,7 +1112,7 @@ mod tests {
             moved[0],
             "the dragged mod left the top"
         );
-        assert!(!a.layout.contains(&Panel::Sort));
+        assert_eq!(a.view(), crate::workbench::View::Details);
         a.apply(&Action::Sort).unwrap();
         assert!(a.sort.is_none(), "sorting the result again moves nothing");
         a.apply(&Action::Undo).unwrap();
@@ -1085,7 +1134,7 @@ mod tests {
     fn each_tab_keeps_its_own_layout_and_presets_go_back_to_mods() {
         let mut a = app();
         a.apply(&Action::Close {
-            panel: Panel::Overview,
+            panel: Panel::Details,
         })
         .unwrap();
         a.apply(&Action::Screen {
@@ -1103,7 +1152,7 @@ mod tests {
         })
         .unwrap();
         assert!(
-            !a.layout.contains(&Panel::Overview),
+            !a.layout.contains(&Panel::Details),
             "Mods came back as it was left"
         );
         a.apply(&Action::Screen {
@@ -1138,13 +1187,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_open_beside_a_locked_layout_and_themes_apply_by_key() {
+    fn settings_open_as_a_tab_and_themes_apply_by_key() {
         use crate::theme::ThemeName;
         let mut a = app();
-        a.apply(&Action::Lock { on: true }).unwrap();
         a.apply(&Action::SettingsOpen).unwrap();
+        assert_eq!(a.screen, Screen::Settings);
         assert!(a.layout.contains(&Panel::Settings));
-        assert!(!layout::closed(&a.layout).contains(&Panel::Settings));
+        assert!(layout::closed_on(&a.layout, Screen::Settings).is_empty());
         let json = r#"[{"do":"theme_set","theme":"contrast"},{"do":"text_size","scale":1.1}]"#;
         let actions: Vec<Action> = serde_json::from_str(json).unwrap();
         for action in &actions {
@@ -1161,6 +1210,7 @@ mod tests {
             "no theme.json in a test"
         );
         a.apply(&Action::SettingsClose).unwrap();
+        assert_eq!(a.screen, Screen::Mods);
         assert!(!a.layout.contains(&Panel::Settings));
         assert!(a.apply(&Action::SettingsClose).is_err());
     }

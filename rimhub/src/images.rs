@@ -19,8 +19,8 @@ pub enum Want {
     Fit(u32, u32),
 }
 
-/// A row's thumbnail: 40 points at 2x, so it stays sharp on a high-density screen.
-pub const THUMB: Want = Want::Fill(80, 80);
+/// A row's thumbnail: 52×30 points at 2x, matching RimStack's landscape preview tiles.
+pub const THUMB: Want = Want::Fill(104, 60);
 /// The hero in Details: as wide as a wide panel at 2x.
 pub const HERO: Want = Want::Fit(960, 540);
 
@@ -248,10 +248,10 @@ mod tests {
         let wide = picture(&dir, "Preview.png", 640, 360);
         let images = Images::default();
         let thumb = images.get(&wide, THUMB).unwrap();
-        assert_eq!(thumb.with_rgba(|w, h, _| (w, h)), Some((80, 80)));
+        assert_eq!(thumb.with_rgba(|w, h, _| (w, h)), Some((104, 60)));
         let hero = images.get(&wide, Want::Fit(320, 320)).unwrap();
         assert_eq!(hero.with_rgba(|w, h, _| (w, h)), Some((320, 180)));
-        assert_eq!(images.held(), (2, 80 * 80 * 4 + 320 * 180 * 4));
+        assert_eq!(images.held(), (2, 104 * 60 * 4 + 320 * 180 * 4));
         images.get(&wide, THUMB).unwrap();
         assert_eq!(images.held().0, 2, "asked again, not decoded again");
         let _ = std::fs::remove_dir_all(dir);
@@ -302,7 +302,7 @@ mod tests {
         images.stay_in_place();
         images.run_in_background();
         let pixels = images.get(&path, THUMB).unwrap();
-        assert_eq!(pixels.with_rgba(|w, h, _| (w, h)), Some((80, 80)));
+        assert_eq!(pixels.with_rgba(|w, h, _| (w, h)), Some((104, 60)));
         let _ = std::fs::remove_dir_all(dir);
     }
 

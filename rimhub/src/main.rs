@@ -21,11 +21,15 @@ mod lists;
 mod logs;
 mod model;
 mod palette;
+mod play;
 mod prefs;
 mod sorting;
 mod theme;
 mod ui;
+mod workbench;
 
+#[cfg(test)]
+mod design_tests;
 #[cfg(test)]
 mod ui_tests;
 
@@ -44,22 +48,8 @@ fn act_all(s: &mut App, actions: &[Action]) {
 type Scene = (&'static str, fn(&mut App));
 
 pub const SCENES: &[Scene] = &[
-    ("classic", |s| {
-        act_all(
-            s,
-            &[Action::Preset {
-                preset: Preset::Classic,
-            }],
-        )
-    }),
-    ("review", |s| {
-        act_all(
-            s,
-            &[Action::Preset {
-                preset: Preset::Review,
-            }],
-        )
-    }),
+    // The default: Inactive | Load order | the inspector, on RimStack's Midnight.
+    ("workbench", |_| {}),
     ("focus", |s| {
         act_all(
             s,
@@ -68,61 +58,39 @@ pub const SCENES: &[Scene] = &[
             }],
         )
     }),
-    ("filtered", |s| {
-        act_all(
-            s,
-            &[
-                Action::Preset {
-                    preset: Preset::Classic,
-                },
-                Action::Filter {
-                    text: "fluffy weapons".into(),
-                },
-            ],
-        )
-    }),
-    ("maximized", |s| {
-        act_all(
-            s,
-            &[
-                Action::Preset {
-                    preset: Preset::Classic,
-                },
-                Action::Maximize {
-                    panel: Panel::Active,
-                },
-            ],
-        )
-    }),
-    ("rearranged", |s| {
-        act_all(
-            s,
-            &[
-                Action::Preset {
-                    preset: Preset::Classic,
-                },
-                Action::Dock {
-                    panel: Panel::Details,
-                    target: None,
-                    edge: rune_kit::shell::DockEdge::Left,
-                },
-                Action::Close {
-                    panel: Panel::Overview,
-                },
-                Action::Open {
-                    panel: Panel::Swipe,
-                },
-            ],
-        )
-    }),
     ("mirrored", |s| {
         act_all(
             s,
+            &[Action::Preset {
+                preset: Preset::Mirrored,
+            }],
+        )
+    }),
+    ("customize", |s| {
+        act_all(
+            s,
             &[
-                Action::Preset {
-                    preset: Preset::Mirrored,
+                Action::Customize,
+                Action::Close {
+                    panel: Panel::Inactive,
                 },
-                Action::Lock { on: true },
+            ],
+        )
+    }),
+    ("filtered", |s| {
+        act_all(
+            s,
+            &[Action::Filter {
+                text: "fluffy weapons".into(),
+            }],
+        )
+    }),
+    ("dirty", |s| {
+        act_all(
+            s,
+            &[
+                Action::Activate { name: "#1".into() },
+                Action::Select { name: "#2".into() },
             ],
         )
     }),
@@ -130,9 +98,6 @@ pub const SCENES: &[Scene] = &[
         act_all(
             s,
             &[
-                Action::Preset {
-                    preset: Preset::Classic,
-                },
                 Action::MoveBefore {
                     name: "#121".into(),
                     before: "#0".into(),
@@ -149,21 +114,32 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("issues", |s| {
+        // Two loaders dragged under content: real errors, beside the version advisories.
+        let active = s.mods.list(model::Side::Active).to_vec();
+        let last = format!("#{}", active[active.len() - 1]);
+        act_all(
+            s,
+            &[
+                Action::MoveBefore {
+                    name: format!("#{}", active[0]),
+                    before: last.clone(),
+                },
+                Action::MoveBefore {
+                    name: format!("#{}", active[1]),
+                    before: last,
+                },
+                Action::Inspect {
+                    view: workbench::Inspector::Issues,
+                },
+                Action::IssueStep { by: 1 },
+            ],
+        )
+    }),
     ("lists", |s| {
         act_all(
             s,
             &[
-                Action::Preset {
-                    preset: Preset::Classic,
-                },
-                Action::Close {
-                    panel: Panel::Overview,
-                },
-                Action::Dock {
-                    panel: Panel::Lists,
-                    target: Some(Panel::Details),
-                    edge: rune_kit::shell::DockEdge::Bottom,
-                },
                 Action::ListSave {
                     name: "Vanilla plus".into(),
                 },
@@ -192,47 +168,30 @@ pub const SCENES: &[Scene] = &[
                 Action::ListLoad {
                     name: "From a friend".into(),
                 },
+                Action::Screen {
+                    screen: layout::Screen::Lists,
+                },
             ],
-        )
+        );
+        s.lists.chosen = Some("From a friend".into());
     }),
     ("palette", |s| {
         act_all(
             s,
-            &[
-                Action::Preset {
-                    preset: Preset::Classic,
-                },
-                Action::PaletteOpen {
-                    query: Some("lo".into()),
-                },
-            ],
+            &[Action::PaletteOpen {
+                query: Some("lo".into()),
+            }],
         )
     }),
     ("details-rich", |s| {
         act_all(
             s,
-            &[
-                Action::Preset {
-                    preset: Preset::Classic,
-                },
-                Action::Close {
-                    panel: Panel::Overview,
-                },
-                Action::Select {
-                    name: "Outland Biomes 286".into(),
-                },
-            ],
+            &[Action::Select {
+                name: "Outland Biomes 286".into(),
+            }],
         )
     }),
-    ("downloads", |s| {
-        act_all(
-            s,
-            &[Action::Preset {
-                preset: Preset::Classic,
-            }],
-        );
-        downloads::scene(s);
-    }),
+    ("downloads", downloads::scene),
     ("logs", |s| {
         act_all(
             s,
@@ -255,45 +214,45 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("empty", |s| {
-        act_all(s, &Panel::ALL.map(|panel| Action::Close { panel }))
+        act_all(s, &[Action::Customize]);
+        act_all(s, &Panel::ALL.map(|panel| Action::Close { panel }));
+    }),
+    ("theme-warm", |s| {
+        act_all(
+            s,
+            &[Action::ThemeSet {
+                theme: theme::ThemeName::RimhubDark,
+            }],
+        )
     }),
     ("theme-light", |s| {
         act_all(
             s,
             &[
-                Action::Preset {
-                    preset: Preset::Classic,
-                },
                 Action::ThemeSet {
                     theme: theme::ThemeName::RimhubLight,
                 },
+                Action::Activate { name: "#1".into() },
             ],
         )
     }),
     ("theme-contrast", |s| {
         act_all(
             s,
-            &[
-                Action::Preset {
-                    preset: Preset::Classic,
-                },
-                Action::ThemeSet {
-                    theme: theme::ThemeName::Contrast,
-                },
-            ],
+            &[Action::ThemeSet {
+                theme: theme::ThemeName::Contrast,
+            }],
         )
     }),
-    ("settings", |s| {
+    ("rail", |s| {
         act_all(
             s,
-            &[
-                Action::Preset {
-                    preset: Preset::Focus,
-                },
-                Action::SettingsOpen,
-            ],
+            &[Action::Navigation {
+                nav: prefs::Nav::Rail,
+            }],
         )
     }),
+    ("settings", |s| act_all(s, &[Action::SettingsOpen])),
 ];
 
 fn main() {

@@ -38,7 +38,8 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .w_full()
                 .padding(12.0)
                 .gap(8.0)
-                .border(1.0, k.c.border_weak)
+                .fill(super::surfaces().panel)
+                .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
                 .child(paste_box(s, k))
                 .children(understood(s, k))
                 .child(start_row(s, k)),

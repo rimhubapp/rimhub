@@ -53,12 +53,13 @@ fn entry(
     }
 }
 
-const PRESET_KEYS: [&[&str]; 4] = [&["Mod", "1"], &["Mod", "2"], &["Mod", "3"], &["Mod", "4"]];
+const SCREEN_KEYS: [&[&str]; 4] = [&["Mod", "1"], &["Mod", "2"], &["Mod", "3"], &["Mod", "4"]];
 
 /// The commands that make sense now, in the order an empty palette lists them.
 pub fn commands(s: &App) -> Vec<Entry> {
     let mut out = Vec::new();
     let order = "Load order";
+    out.push(entry("Game", "Play RimWorld", &[], Action::Play));
     let changes = s.mods.changes();
     if s.sort.is_some() {
         out.push(entry(order, "Keep the sort", &[], Action::SortApply));
@@ -95,6 +96,24 @@ pub fn commands(s: &App) -> Vec<Entry> {
             "Clear the filter",
             &[],
             Action::Filter { text },
+        ));
+    }
+    let (errors, advisories) = s.issues();
+    if !errors.is_empty() || !advisories.is_empty() {
+        let view = crate::workbench::Inspector::Issues;
+        out.push(entry(order, "Show issues", &[], Action::Inspect { view }));
+        out.push(entry(order, "Next issue", &[], Action::IssueStep { by: 1 }));
+    }
+    if !advisories.is_empty() {
+        let label = format!(
+            "Ignore mods that don't list RimWorld {}",
+            crate::model::current_game()
+        );
+        out.push(entry(
+            order,
+            label,
+            &[],
+            Action::IgnoreAdvisories { on: true },
         ));
     }
     if let Some((uid, m)) = s.selected.and_then(|u| s.mods.get(u).map(|m| (u, m))) {
@@ -145,43 +164,65 @@ pub fn commands(s: &App) -> Vec<Entry> {
             Action::SwipeRestart,
         ));
     }
-    for (n, preset) in Preset::ALL.into_iter().enumerate() {
-        let label = format!("{} layout", preset.label());
-        out.push(entry(
-            "Layout",
-            label,
-            PRESET_KEYS[n],
-            Action::Preset { preset },
-        ));
-    }
-    let on = !s.locked;
-    let label = if s.locked {
-        "Unlock the layout"
-    } else {
-        "Lock the layout"
-    };
-    out.push(entry("Layout", label, &[], Action::Lock { on }));
-    for screen in crate::layout::Screen::ALL
-        .into_iter()
-        .filter(|x| *x != s.screen)
-    {
-        out.push(entry(
-            "Tabs",
-            format!("Go to {}", screen.title()),
-            &[],
-            Action::Screen { screen },
-        ));
-    }
-    if !s.locked {
-        if Panel::ALL.iter().any(|p| s.layout.is_maximized(p)) {
-            out.push(entry("Layout", "Restore the layout", &[], Action::Restore));
+    for (n, screen) in crate::layout::Screen::TABS.into_iter().enumerate() {
+        if screen != s.screen {
+            out.push(entry(
+                "Go to",
+                screen.title(),
+                SCREEN_KEYS[n],
+                Action::Screen { screen },
+            ));
         }
-        for panel in Panel::ALL.into_iter().filter(|p| *p != Panel::Sort) {
+    }
+    if s.screen != crate::layout::Screen::Settings {
+        out.push(entry("Go to", "Settings", &[], Action::SettingsOpen));
+    }
+    let layout = "Layout";
+    if s.is_customizing() {
+        out.push(entry(
+            layout,
+            "Done customizing",
+            &[],
+            Action::CustomizeDone,
+        ));
+        out.push(entry(
+            layout,
+            "Cancel customizing",
+            &["Esc"],
+            Action::CustomizeCancel,
+        ));
+    } else {
+        out.push(entry(
+            layout,
+            "Customize the layout",
+            &[],
+            Action::Customize,
+        ));
+    }
+    for preset in Preset::ALL {
+        let label = format!("{} layout", preset.label());
+        out.push(entry(layout, label, &[], Action::Preset { preset }));
+    }
+    for nav in crate::prefs::Nav::ALL {
+        if nav != s.settings.prefs.nav {
+            let label = format!("Navigation: {}", nav.label().to_lowercase());
+            out.push(entry(layout, label, &[], Action::Navigation { nav }));
+        }
+    }
+    // Rearranging single panels is what customizing is for, so only then are they offered.
+    if s.is_customizing() {
+        if Panel::ALL.iter().any(|p| s.layout.is_maximized(p)) {
+            out.push(entry(layout, "Restore the layout", &[], Action::Restore));
+        }
+        for panel in Panel::ALL
+            .into_iter()
+            .filter(|p| !matches!(p, Panel::Sort | Panel::Settings))
+        {
             let title = panel.title();
             if !s.layout.contains(&panel) {
                 out.push(entry(
                     "Panels",
-                    format!("Open {title}"),
+                    format!("Dock {title} here"),
                     &[],
                     Action::Open { panel },
                 ));
@@ -235,7 +276,9 @@ pub fn commands(s: &App) -> Vec<Entry> {
     out
 }
 
-/// What `query` finds, best first: commands, a "save as list" for the words typed, then mods.
+/// What `query` finds, best first: a mod named exactly that, then commands and other mods by
+/// how well they match, and last a "save as list" for the words typed. Creating a list is never
+/// what a mod's name means.
 pub fn matches(s: &App, query: &str) -> Vec<Entry> {
     let q = query.trim().to_lowercase();
     let all = commands(s);
@@ -256,7 +299,11 @@ pub fn matches(s: &App, query: &str) -> Vec<Entry> {
         .flat_map(|side| s.mods.list(side).iter().map(move |&u| (side, u)))
         .filter_map(|(side, uid)| {
             let m = s.mods.get(uid)?;
-            let found = score(&m.name)?;
+            // A name typed whole outranks every command.
+            let found = match m.name.to_lowercase() == q {
+                true => i32::MAX / 2,
+                false => score(&m.name)?,
+            };
             let group = match side {
                 Side::Active => "Go to mod in the load order",
                 Side::Inactive => "Go to inactive mod",
@@ -278,18 +325,12 @@ pub fn matches(s: &App, query: &str) -> Vec<Entry> {
     found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     let mut out: Vec<Entry> = found.into_iter().map(|(_, e)| e).collect();
     let name = query.trim().to_string();
-    let save = entry(
+    out.push(entry(
         "Lists",
         format!("Save the load order as list \u{201c}{name}\u{201d}"),
         &[],
         Action::ListSave { name },
-    );
-    // After the commands that matched, before the mods: what typing a new name most likely means.
-    let at = out
-        .iter()
-        .position(|e| matches!(e.run, Run::GoTo(_)))
-        .unwrap_or(out.len());
-    out.insert(at, save);
+    ));
     out
 }
 
@@ -332,7 +373,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
 
 /// Selects `uid` and makes its row show: its heading opened, the filter cleared if it hides it,
 /// and its list's panel opened if it's closed.
-fn go_to(s: &mut App, uid: u32) -> Result<String, String> {
+pub fn go_to(s: &mut App, uid: u32) -> Result<String, String> {
     let name = s.mods.get(uid).map(|m| m.name.clone()).unwrap_or_default();
     s.selected = Some(uid);
     let mut place = s.mods.reveal(uid);
@@ -347,7 +388,7 @@ fn go_to(s: &mut App, uid: u32) -> Result<String, String> {
             Side::Active => Panel::Active,
             Side::Inactive => Panel::Inactive,
         };
-        if !s.layout.contains(&panel) && !s.locked {
+        if !s.layout.contains(&panel) {
             s.apply(&Action::Open { panel })?;
         }
     }
@@ -386,10 +427,14 @@ mod tests {
             .collect();
         let has = |want: &Action| all.contains(want);
         for want in [
+            Action::Play,
             Action::Sort,
             Action::Revert,
             Action::Undo,
-            Action::Lock { on: true },
+            Action::Customize,
+            Action::Navigation {
+                nav: crate::prefs::Nav::Rail,
+            },
             Action::SwipeSkip,
             Action::SwipeAdd,
             Action::ListExport { name: None },
@@ -399,6 +444,20 @@ mod tests {
             Action::ListDelete {
                 name: "Mine".into(),
             },
+        ] {
+            assert!(has(&want), "{want:?} is offered");
+        }
+        a.apply(&Action::Customize).unwrap();
+        let custom: Vec<Action> = commands(&a)
+            .into_iter()
+            .filter_map(|e| match e.run {
+                Run::Act(a) => Some(a),
+                Run::GoTo(_) => None,
+            })
+            .collect();
+        for want in [
+            Action::CustomizeDone,
+            Action::CustomizeCancel,
             Action::Close {
                 panel: Panel::Details,
             },
@@ -406,10 +465,13 @@ mod tests {
                 panel: Panel::Active,
             },
             Action::Open {
-                panel: Panel::Lists,
+                panel: Panel::Overview,
             },
         ] {
-            assert!(has(&want), "{want:?} is offered");
+            assert!(
+                custom.contains(&want),
+                "{want:?} is offered while customizing"
+            );
         }
         for preset in Preset::ALL {
             assert!(has(&Action::Preset { preset }));
