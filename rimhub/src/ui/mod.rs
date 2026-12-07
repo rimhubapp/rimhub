@@ -7,6 +7,7 @@ mod downloads;
 mod empty;
 mod icons;
 mod lists;
+pub mod logs;
 mod lucide;
 mod palette;
 mod panels;
@@ -108,6 +109,12 @@ fn tabs(s: &App, k: &Kit) -> El {
             let note = match screen {
                 Screen::Mods => (s.mods.changes() > 0).then(|| "•".to_string()),
                 Screen::Downloads => downloads::count(s),
+                Screen::Logs => s
+                    .logs
+                    .loaded
+                    .as_ref()
+                    .filter(|l| l.errors > 0)
+                    .map(|l| l.errors.to_string()),
                 Screen::Lists | Screen::Settings => None,
             };
             r.child(

@@ -167,6 +167,29 @@ pub enum Action {
     /// Opens Settings beside the dock (a locked layout too: it's not a rearrangement).
     SettingsOpen,
     SettingsClose,
+    /// Reads a log into the Logs panel: the file at `path`, or without one the newest log the
+    /// installed game wrote.
+    LogsOpen {
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// A made-up log of about `lines` lines whose errors point at the mods shown.
+    LogsGenerate {
+        lines: usize,
+    },
+    /// Shows only the log's lines holding `text` (case-blind); empty shows them all.
+    LogsFilter {
+        text: String,
+    },
+    /// Selects an error group (0-based, as listed: the most frequent first) and jumps the log to
+    /// its first line.
+    LogsSelectGroup {
+        at: usize,
+    },
+    /// Selects a line of the log by its number (1-based) and jumps to it.
+    LogsSelectLine {
+        line: usize,
+    },
 }
 
 pub struct App {
@@ -201,6 +224,8 @@ pub struct App {
     pub opening: Vec<crate::info::Opening>,
     /// The paste box and the download queue.
     pub downloads: crate::downloads::Downloads,
+    /// The Logs panel: a log read and grouped off the window's thread.
+    pub logs: crate::logs::Logs,
 }
 
 impl App {
@@ -246,6 +271,7 @@ impl App {
             downloads: crate::downloads::Downloads::new(std::sync::Arc::new(
                 crate::downloads::Fake::instant(),
             )),
+            logs: Default::default(),
         }
     }
 
@@ -566,6 +592,34 @@ impl App {
                 }
                 "Settings: theme, text size and motion".into()
             }
+            Action::LogsOpen { path } => {
+                let source = match (path, &self.game) {
+                    (Some(path), _) => crate::logs::Source::File(PathBuf::from(path)),
+                    (None, Some(game)) => crate::logs::Source::Game(game.settings_dir()),
+                    (None, None) => {
+                        return Err("These are made-up mods with no game log: give a path, or try a sample log"
+                            .into());
+                    }
+                };
+                self.open_log(source)?
+            }
+            Action::LogsGenerate { lines } => {
+                let mods = self
+                    .mods
+                    .list(Side::Active)
+                    .iter()
+                    .filter_map(|&u| self.mods.get(u))
+                    .map(|m| m.name.clone())
+                    .take(24)
+                    .collect();
+                self.open_log(crate::logs::Source::Sample {
+                    lines: (*lines).clamp(1, 2_000_000),
+                    mods,
+                })?
+            }
+            Action::LogsFilter { text } => self.logs.filter_by(text, self.waker.as_ref()),
+            Action::LogsSelectGroup { at } => self.logs.select_group(*at)?,
+            Action::LogsSelectLine { line } => self.logs.select_line(*line)?,
             Action::SettingsClose => {
                 if self.screen != Screen::Settings {
                     return Err("Settings is not open".into());
@@ -624,13 +678,13 @@ impl App {
         self.saving.is_some()
     }
 
-    /// Lands a finished save; true when something changed on screen.
+    /// Lands a finished save, log read or log filter; true when something changed on screen.
     pub fn poll(&mut self) -> bool {
         let (lists, said) = self.lists.poll(self.waker.as_ref());
         if let Some(said) = said {
             self.notice = said;
         }
-        let changed = crate::downloads::poll(self) | lists;
+        let changed = crate::downloads::poll(self) | lists | self.poll_logs();
         let Some(rx) = &self.saving else {
             return changed;
         };
@@ -643,6 +697,47 @@ impl App {
             Err(why) => format!("Not saved: {why}"),
         };
         true
+    }
+
+    fn poll_logs(&mut self) -> bool {
+        match self.logs.poll(self.waker.as_ref()) {
+            Some(said) => {
+                self.notice = said;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Reads a log for the Logs panel and opens the panel if it's closed.
+    fn open_log(&mut self, source: crate::logs::Source) -> Result<String, String> {
+        if self.logs.is_reading() {
+            return Err("Already reading a log".into());
+        }
+        let owners = match &self.game {
+            Some(game) => crate::logs::Owners::Installed(
+                game.library
+                    .active
+                    .iter()
+                    .filter_map(|m| Some((game.library.get(m.installed?)?.clone(), m.name.clone())))
+                    .collect(),
+            ),
+            None => crate::logs::Owners::Named(
+                Side::ALL
+                    .into_iter()
+                    .flat_map(|side| self.mods.list(side).iter())
+                    .filter_map(|&u| self.mods.get(u))
+                    .map(|m| m.name.clone())
+                    .collect(),
+            ),
+        };
+        let said = self.logs.open(source, owners, self.waker.as_ref())?;
+        self.show(Screen::Logs);
+        if !self.layout.contains(&Panel::Logs) && !self.locked {
+            self.layout.dock_at_root(Panel::Logs, DockEdge::Bottom, 0.5);
+            self.layout_changed();
+        }
+        Ok(said)
     }
 
     /// Applies a resolved dock drop: from a drag, the tray, or an action.
@@ -1068,5 +1163,38 @@ mod tests {
         a.apply(&Action::SettingsClose).unwrap();
         assert!(!a.layout.contains(&Panel::Settings));
         assert!(a.apply(&Action::SettingsClose).is_err());
+    }
+
+    #[test]
+    fn log_actions_open_filter_and_jump_and_refuse_in_words() {
+        let mut a = app();
+        let err = a.apply(&Action::LogsOpen { path: None }).unwrap_err();
+        assert!(err.contains("made-up mods"), "{err}");
+        assert!(a.apply(&Action::LogsFilter { text: "x".into() }).is_ok());
+        assert!(a.apply(&Action::LogsSelectGroup { at: 0 }).is_err());
+
+        a.apply(&Action::LogsGenerate { lines: 5_000 }).unwrap();
+        assert!(
+            a.layout.contains(&Panel::Logs),
+            "opening a log opens its panel"
+        );
+        assert!(a.notice.starts_with("Read 5"), "{}", a.notice);
+        let groups = a.logs.loaded.as_ref().unwrap().groups.clone();
+        assert!(
+            groups.iter().any(|g| !g.mods.is_empty()),
+            "traces point at the mods shown"
+        );
+
+        a.apply(&Action::LogsFilter {
+            text: "WARN".into(),
+        })
+        .unwrap();
+        let shown = a.logs.rows();
+        assert!(shown > 0 && shown < 5_000, "{shown}");
+        a.apply(&Action::LogsSelectGroup { at: 0 }).unwrap();
+        assert_eq!(a.logs.line, Some(groups[0].line));
+        assert!(a.apply(&Action::LogsSelectLine { line: 0 }).is_err());
+        a.apply(&Action::LogsSelectLine { line: 3 }).unwrap();
+        assert_eq!(a.logs.line, Some(2));
     }
 }

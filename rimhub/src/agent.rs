@@ -175,6 +175,12 @@ pub fn describe(app: &App) -> Value {
             {"do": "theme_set", "theme": "rimhub-light"},
             {"do": "text_size", "scale": 1.1}, {"do": "ui_scale", "scale": 1.15},
             {"do": "reduce_motion", "on": true},
+            {"do": "logs_generate", "lines": 200000},
+            {"do": "logs_open", "path": "C:/path/to/Player.log"},
+            {"do": "logs_open", "path": null},
+            {"do": "logs_filter", "text": "exception"},
+            {"do": "logs_select_group", "at": 0},
+            {"do": "logs_select_line", "line": 1},
     ]);
     json!({
         "app": crate::brand::NAME,
@@ -204,6 +210,11 @@ pub fn describe(app: &App) -> Value {
         "exported": app.lists.exported,
         "palette": palette,
         "downloads": crate::downloads::describe(app),
+        "logs": app.logs.loaded.as_ref().map(|l| json!({
+            "name": l.name, "lines": l.lines(), "shown": app.logs.rows(), "errors": l.errors,
+            "warnings": l.warnings, "filter": app.logs.filter.text, "selected_line": app.logs.line.map(|n| n + 1),
+            "groups": l.groups.iter().take(20).map(|g| json!({"count": g.count, "line": g.line + 1, "head": g.head, "mods": g.mods})).collect::<Vec<_>>(),
+        })),
         "actions": actions,
         "edges": ["Left", "Right", "Top", "Bottom", "Center"],
         "element_keys": {
@@ -219,6 +230,7 @@ pub fn describe(app: &App) -> Value {
                       "lists-paste-clipboard", "lists-import", "lists-missing"],
             "palette": ["palette-open", "palette-input", "palette-item-<n>", "palette-count"],
             "settings": ["settings-open", "theme-<theme>", "settings-text-size", "settings-ui-scale", "settings-motion"],
+            "logs": ["logs-filter", "logs-lines", "logs-groups", "logs-detail", "logs-open", "logs-sample", "log-<line, 0-based>", "logs-group-<at>"],
         },
         "shortcuts": {
             "Ctrl/Cmd+K": "command palette (Up/Down move, Return runs, Escape closes)",
