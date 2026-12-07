@@ -60,6 +60,7 @@ pub fn startup() -> App {
             app.layout = saved;
         }
     }
+    crate::downloads::attach(&mut app, headless);
     if let Some(given) = value("--actions") {
         let json = match given.strip_prefix('@') {
             Some(path) => std::fs::read_to_string(path).unwrap_or_else(|e| {
@@ -130,6 +131,7 @@ pub fn describe(app: &App) -> Value {
         "problems": app.mods.problems().into_iter().take(20).collect::<Vec<_>>(),
         "swipe_next": app.swipe_next().and_then(|u| app.mods.get(u)).map(|m| m.name.clone()),
         "notice": app.notice,
+        "downloads": crate::downloads::describe(app),
         "actions": [
             {"do": "select", "name": active},
             {"do": "activate", "name": inactive},
@@ -148,6 +150,11 @@ pub fn describe(app: &App) -> Value {
             {"do": "restore"},
             {"do": "lock", "on": true},
             {"do": "swipe_skip"}, {"do": "swipe_add"}, {"do": "swipe_restart"},
+            {"do": "downloads_paste", "text": "https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077 https://github.com/owner/SomeMod"},
+            {"do": "downloads_start"},
+            {"do": "downloads_retry", "id": 1},
+            {"do": "downloads_cancel", "id": 1},
+            {"do": "downloads_clear_finished"},
         ],
         "edges": ["Left", "Right", "Top", "Bottom", "Center"],
         "element_keys": {

@@ -2,6 +2,7 @@
 //! and a status bar. Every interactive element has a stable key and an accessible name, so
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
+mod downloads;
 mod icons;
 mod panels;
 

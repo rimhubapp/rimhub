@@ -358,6 +358,21 @@ impl Mods {
         true
     }
 
+    /// Adds a mod that was just installed, among the inactive ones. Undo never takes it out of
+    /// the lists: every kept snapshot learns of it too.
+    pub fn add_installed(&mut self, m: Mod) -> u32 {
+        self.all.push(m);
+        let uid = (self.all.len() - 1) as u32;
+        self.lists[0].push(uid);
+        sort_inactive(&self.all, &mut self.lists[0]);
+        for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            snapshot.lists[0].push(uid);
+            sort_inactive(&self.all, &mut snapshot.lists[0]);
+        }
+        self.refresh();
+        uid
+    }
+
     pub fn mark_saved(&mut self) {
         self.saved = self.lists[1].clone();
     }

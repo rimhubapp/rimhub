@@ -20,16 +20,18 @@ pub enum Panel {
     Overview,
     /// Sort's preview: opens on its own when a sort is on show.
     Sort,
+    Downloads,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 6] = [
+    pub const ALL: [Panel; 7] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
         Panel::Swipe,
         Panel::Overview,
         Panel::Sort,
+        Panel::Downloads,
     ];
 
     pub fn title(self) -> &'static str {
@@ -40,6 +42,7 @@ impl Panel {
             Panel::Swipe => "Mod Swipe",
             Panel::Overview => "Overview",
             Panel::Sort => "Sort preview",
+            Panel::Downloads => "Downloads",
         }
     }
 
@@ -52,6 +55,7 @@ impl Panel {
             Panel::Swipe => "swipe",
             Panel::Overview => "overview",
             Panel::Sort => "sort",
+            Panel::Downloads => "downloads",
         }
     }
 
@@ -70,6 +74,9 @@ impl Panel {
             Panel::Overview => "Counts per category and what needs a look.",
             Panel::Sort => {
                 "Every move Sort would make, with its reason. Nothing changes until you keep it."
+            }
+            Panel::Downloads => {
+                "Paste Workshop links, collections or Git links; see what they are, then download them."
             }
         }
     }
@@ -239,7 +246,10 @@ mod tests {
                 "all but Sort's preview"
             );
         }
-        assert_eq!(closed(&Preset::Classic.layout()), vec![Panel::Swipe]);
+        assert_eq!(
+            closed(&Preset::Classic.layout()),
+            vec![Panel::Swipe, Panel::Downloads]
+        );
     }
 
     #[test]
