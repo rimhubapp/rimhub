@@ -225,6 +225,12 @@ pub enum Action {
     LogsSelectLine {
         line: usize,
     },
+    UpdateAuto {
+        on: bool,
+    },
+    UpdateCheck,
+    UpdateInstall,
+    UpdateDismiss,
 }
 
 pub struct App {
@@ -269,6 +275,7 @@ pub struct App {
     pub downloads: crate::downloads::Downloads,
     /// The Logs panel: a log read and grouped off the window's thread.
     pub logs: crate::logs::Logs,
+    pub updates: crate::update_actions::Updates,
 }
 
 impl App {
@@ -319,6 +326,7 @@ impl App {
                 crate::downloads::Fake::instant(),
             )),
             logs: Default::default(),
+            updates: Default::default(),
         }
     }
 
@@ -391,6 +399,9 @@ impl App {
     }
 
     fn run(&mut self, action: &Action) -> Result<String, String> {
+        if self.updates.closing() {
+            return Err("The update installer is starting".into());
+        }
         // A sort on show was worked out from the list as it was: a change to the list drops it.
         let edits = matches!(
             action,
@@ -677,6 +688,10 @@ impl App {
                 self.show(Screen::Mods);
                 "Closed Settings".into()
             }
+            Action::UpdateAuto { .. }
+            | Action::UpdateCheck
+            | Action::UpdateInstall
+            | Action::UpdateDismiss => return crate::update_actions::run(self, action),
         })
     }
 
@@ -735,6 +750,7 @@ impl App {
             self.notice = said;
         }
         let changed = crate::downloads::poll(self) | lists | self.poll_logs();
+        let changed = changed | crate::update_actions::poll(self);
         let Some(rx) = &self.saving else {
             return changed;
         };

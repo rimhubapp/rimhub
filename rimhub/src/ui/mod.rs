@@ -16,6 +16,7 @@ mod palette;
 pub mod panels;
 pub mod rows;
 mod settings;
+pub mod update;
 
 use rune::{Color, Cx, El, KeyEvent, Tx, col, el, row};
 use rune_kit::shell::Dock;
@@ -114,6 +115,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(k.c.bg_deep)
         .child(chrome::top_bar(s, &k))
+        .children(update::notice(s, &k))
         .child(middle)
         .child(chrome::status_bar(s, &k));
     rune_kit::root(window, overlays)

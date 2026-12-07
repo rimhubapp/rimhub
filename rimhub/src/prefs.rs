@@ -26,6 +26,7 @@ pub struct Prefs {
     /// The game version whose "doesn't list it" advisories the player chose to hide. Scoped to
     /// a version, so the next game version's advisories show again.
     pub ignored_version: Option<String>,
+    pub check_updates: bool,
 }
 
 /// How the screens are navigated.
@@ -59,6 +60,7 @@ impl Default for Prefs {
             reduce_motion: false,
             nav: Nav::Tabs,
             ignored_version: None,
+            check_updates: false,
         }
     }
 }
@@ -167,7 +169,7 @@ impl Settings {
         }
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         if let Some(path) = &self.path {
             save_in_background(path.clone(), &self.prefs);
         }
@@ -260,6 +262,7 @@ mod tests {
             reduce_motion: true,
             nav: Nav::Rail,
             ignored_version: Some("1.6".into()),
+            check_updates: true,
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));
@@ -272,6 +275,7 @@ mod tests {
             Nav::Tabs,
             "settings from before the rail keep the tabs"
         );
+        assert!(!old.check_updates);
     }
 
     #[test]

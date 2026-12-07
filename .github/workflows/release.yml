@@ -1,0 +1,89 @@
+name: Release RimHub
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.repository == 'rimhubapp/rimhub'
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rimhub
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate release configuration
+        env:
+          KEY: ${{ secrets.RIMHUB_UPDATER_PRIVATE_KEY }}
+          PASSWORD: ${{ secrets.RIMHUB_UPDATER_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (!$env:KEY -or !$env:PASSWORD) { throw 'Configure both RimHub updater signing secrets' }
+          if ((Get-Content keys/updater.pub -Raw).StartsWith('PLACEHOLDER')) {
+            throw 'Replace the updater public key before tagging a release'
+          }
+          $metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'rimhub').version
+          if ($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+              $env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag must match the stable RimHub crate version' }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rimhub
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager@0.11.8
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Build the Windows installer
+        run: cargo packager --release --formats nsis --target x86_64-pc-windows-msvc
+      - name: Sign the Windows installer
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.RIMHUB_UPDATER_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.RIMHUB_UPDATER_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $installer = "target/dist/rimhub_${version}_x64-setup.exe"
+          if (!(Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'NSIS installer is missing' }
+          cargo packager signer sign $installer *> $null
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath "$installer.sig" -PathType Leaf)) {
+            throw 'Installer signing failed. Check the RimHub signing secrets.'
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rimhub-windows-x64
+          path: |
+            rimhub/target/dist/*-setup.exe
+            rimhub/target/dist/*-setup.exe.sig
+          if-no-files-found: error
+
+  draft-release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: rimhub-windows-x64
+          path: upload
+      - name: Verify the signature and prepare the manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" --jq .body > notes.md
+          python3 .github/scripts/make_latest_json.py --dir upload --tag "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" --notes notes.md --public-key rimhub/keys/updater.pub \
+            --out upload/latest.json
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          installer="upload/rimhub_${GITHUB_REF_NAME#v}_x64-setup.exe"
+          gh release create "$GITHUB_REF_NAME" "$installer" "$installer.sig" upload/latest.json \
+            --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "RimHub $GITHUB_REF_NAME" --notes-file notes.md

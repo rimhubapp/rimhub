@@ -26,6 +26,8 @@ mod prefs;
 mod sorting;
 mod theme;
 mod ui;
+mod update;
+mod update_actions;
 mod workbench;
 
 #[cfg(test)]
@@ -253,6 +255,10 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("settings", |s| act_all(s, &[Action::SettingsOpen])),
+    ("settings-update", |s| {
+        crate::update_actions::demo(s);
+        act_all(s, &[Action::SettingsOpen]);
+    }),
 ];
 
 fn main() {
@@ -286,6 +292,7 @@ fn main() {
                 | s.settings.poll()
                 | ui::logs::reveal(s, tx)
                 | play::poll(s)
+                | update_actions::window_effects(s, tx)
         }),
         ..AppSpec::new(brand::NAME, (1440.0, 880.0), agent::startup, ui::view)
     });
