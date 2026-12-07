@@ -21,6 +21,7 @@ pub struct Prefs {
     pub text_scale: f32,
     pub ui_scale: f32,
     pub reduce_motion: bool,
+    pub check_updates: bool,
 }
 
 impl Default for Prefs {
@@ -30,6 +31,7 @@ impl Default for Prefs {
             text_scale: 1.0,
             ui_scale: 1.0,
             reduce_motion: false,
+            check_updates: false,
         }
     }
 }
@@ -126,7 +128,7 @@ impl Settings {
         }
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         if let Some(path) = &self.path {
             save_in_background(path.clone(), &self.prefs);
         }
@@ -217,6 +219,7 @@ mod tests {
             text_scale: 1.1,
             ui_scale: 1.3,
             reduce_motion: true,
+            check_updates: true,
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));
@@ -224,6 +227,7 @@ mod tests {
         let old: Prefs = serde_json::from_str(r#"{"theme":"midnight"}"#).unwrap();
         assert_eq!(old.theme, ThemeName::Midnight);
         assert_eq!(old.text_scale, 1.0);
+        assert!(!old.check_updates);
     }
 
     #[test]

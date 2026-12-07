@@ -12,6 +12,7 @@ mod lucide;
 mod palette;
 mod panels;
 mod settings;
+pub mod update;
 
 use rune::{Color, Cursor, Cx, El, KeyEvent, Tx, col, el, icon, row, text};
 use rune_kit::shell::Dock;
@@ -89,6 +90,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(k.c.bg_deep)
         .child(toolbar(s, &k))
+        .children(update::notice(s, &k))
         .child(dock(s, &k))
         .child(status_bar(s, &k));
     rune_kit::root(window, overlays)

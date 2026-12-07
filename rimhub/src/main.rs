@@ -25,6 +25,8 @@ mod prefs;
 mod sorting;
 mod theme;
 mod ui;
+mod update;
+mod update_actions;
 
 #[cfg(test)]
 mod ui_tests;
@@ -294,6 +296,10 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("settings-update", |s| {
+        crate::update_actions::demo(s);
+        act_all(s, &[Action::SettingsOpen]);
+    }),
 ];
 
 fn main() {
@@ -322,7 +328,11 @@ fn main() {
             s.images.run_in_background();
         }),
         poll: Some(|s: &mut App, _, tx| {
-            ui::open_pending(s, tx) | s.poll() | s.settings.poll() | ui::logs::reveal(s, tx)
+            ui::open_pending(s, tx)
+                | s.poll()
+                | s.settings.poll()
+                | ui::logs::reveal(s, tx)
+                | update_actions::window_effects(s, tx)
         }),
         ..AppSpec::new(brand::NAME, (1440.0, 880.0), agent::startup, ui::view)
     });

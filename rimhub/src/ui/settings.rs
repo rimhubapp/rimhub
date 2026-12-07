@@ -101,7 +101,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         )
         .child(section("Motion", &lucide::LAYERS, k).child(motion))
         .child(rule(k))
-        .child(about(k))
+        .child(about(s, k))
         .scroll_bar(k)
 }
 
@@ -196,7 +196,7 @@ fn rule(k: &Kit) -> El {
     el().w_full().h(1.0).fill(k.c.border_weak)
 }
 
-fn about(k: &Kit) -> El {
+fn about(s: &App, k: &Kit) -> El {
     let links = LINKS
         .into_iter()
         .fold(row().gap(6.0).flex_wrap(), |r, (key, label, url)| {
@@ -256,4 +256,5 @@ fn about(k: &Kit) -> El {
             k,
         ))
         .child(links)
+        .child(super::update::settings(s, k))
 }

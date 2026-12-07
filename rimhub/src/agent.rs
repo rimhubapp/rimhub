@@ -45,7 +45,7 @@ pub fn startup() -> App {
     } else {
         App::demo()
     };
-    let headless = HEADLESS.iter().any(|f| has(f));
+    let headless = rune::is_headless() || HEADLESS.iter().any(|f| has(f));
     if headless {
         app.images.stay_in_place();
     }
@@ -88,6 +88,9 @@ pub fn startup() -> App {
             }
             Err(why) => eprintln!("rimhub: --actions isn't a list of actions: {why}"),
         }
+    }
+    if !headless {
+        crate::update_actions::attach(&mut app);
     }
     app
 }
@@ -172,6 +175,8 @@ pub fn describe(app: &App) -> Value {
             {"do": "palette_run", "query": "focus layout"},
             {"do": "palette_run", "query": active, "at": 1},
             {"do": "settings_open"}, {"do": "settings_close"},
+            {"do": "update_auto", "on": true}, {"do": "update_check"},
+            {"do": "update_install"}, {"do": "update_dismiss"},
             {"do": "theme_set", "theme": "rimhub-light"},
             {"do": "text_size", "scale": 1.1}, {"do": "ui_scale", "scale": 1.15},
             {"do": "reduce_motion", "on": true},
