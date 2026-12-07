@@ -1,0 +1,73 @@
+# How RimHub fits together
+
+RimHub is one binary crate in a Cargo workspace of its own (`rimhub/Cargo.toml`). It depends on:
+
+- **`rimstack-core`** (`../crates/core`): reads mods, rules and the game's files, sorts, and writes
+  `ModsConfig.xml`. RimHub uses it unchanged. A change there also affects the gpui RimStack app,
+  so make it in RimStack's style and run both test suites.
+- **`rune` / `rune-kit`**: the UI framework and its components, pinned to one `dev` revision.
+  Rune needs `[patch.crates-io]` entries (winit, wgpu-hal, naga, parley, AccessKit). That's why
+  RimHub has its own workspace: the patches never reach the gpui build in the root workspace.
+
+## Data flow
+
+```
+ input (click, key, drag, --actions JSON, test)
+        │
+        ▼
+   Action ──► App::apply ──► App::run ──► Mods / DockLayout / Game
+                                  │                 │
+                                  ▼                 ▼
+                           App::notice        (refresh rows, revision++)
+                                                    │
+ Rune re-runs ui::view(&App) ◄──────────────────────┘
+```
+
+Every state change is an `Action` (`src/app.rs`). The UI builds an `Action` and calls `act`.
+Tests and `--actions` do the same. Nothing else mutates `App`. The only exceptions are pure
+view state: clicking to select, typing in the filter, collapsing a category heading, and divider
+ratios while dragging.
+
+## Modules
+
+| File | Holds | Depends on |
+|---|---|---|
+| `src/main.rs` | `AppSpec`, the named `SCENES`, `setup`/`poll` wiring | everything |
+| `src/brand.rs` | The app's name, folder and credit. Renaming RimHub changes only this file. | — |
+| `src/app.rs` | `App` (all state), `Action`, `apply`. Save runs off-thread, landed by `poll`. | model, layout, game, sorting |
+| `src/model.rs` | `Mods`: both lists by `uid`, rows, filter, undo/redo snapshots, change count, problems | `rimstack-core` types only |
+| `src/layout.rs` | `Panel`, `Preset`, the `DockLayout` JSON, the coalescing background layout writer | `rune-kit` dock types |
+| `src/game.rs` | `Game`: the installed library, the `ModsConfig.xml` path, the expected order, `Saving` | `rimstack-core` |
+| `src/sorting.rs` | Sort preview: `ordering::sorted_by_category` and `sort_reasons`, turned into moves | `rimstack-core` |
+| `src/agent.rs` | Start-up flags (`--installed`, `--layout`, `--actions`, `--fresh`) and `--describe` | app, layout |
+| `src/ui/mod.rs` | The window: toolbar, tray, dock, status bar, `on_key`, the kit/palette | app, panels |
+| `src/ui/panels.rs` | Panel chrome and each panel's body (lists, details, swipe, overview, sort) | app, model |
+| `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
+| `src/ui_tests.rs` | Headless window tests: real pointer drags through `rune::Runtime` | all |
+
+## Rules the code relies on
+
+- **`uid` is identity.** A mod's `uid` is its index in `Mods::all`, stable for the run. Rows,
+  selection, drags and undo carry a `u32`, never a name or a clone. Actions from outside use
+  names, package IDs or `#uid`, resolved by `App::find`.
+- **Rows are derived.** `Mods::refresh` rebuilds both sides' rows after every change and bumps
+  `revision`. The virtualized lists key their rebuild on `(revision, selected)`.
+- **Undo is a snapshot.** It holds both lists and every mod's category, because Sort can move a
+  mod between categories.
+- **The UI thread never blocks on the disk.** Saves run on a thread and wake the window, and
+  `App::poll` lands them. Layout writes go through one coalescing writer. Headless runs have no
+  waker, so saves run in place there; that's deliberate, so tests stay synchronous.
+- **Headless means hands off.** `--snap`, `--tree`, `--script`, `--describe` and the rest neither
+  read nor write the user's saved layout.
+- **Sort's preview is transient.** `Panel::Sort` opens and closes with a sort, never shows in the
+  tray, and any edit to the load order drops a sort on show.
+
+## Testing layers
+
+1. `model.rs` tests: list behaviour with no UI.
+2. `app.rs` tests: actions end to end, including saving to a throwaway `ModsConfig.xml`.
+3. `layout.rs` tests: presets and JSON round trips.
+4. `ui_tests.rs`: the real view in `rune::Runtime`, driven by pointer events, asserting on state
+   and on laid-out rects by key.
+5. By eye: `--snap` a scene and look at the PNG. CI runs 1–4. Step 5 is for whoever changes the
+   UI.

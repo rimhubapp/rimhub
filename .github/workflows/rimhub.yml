@@ -1,0 +1,38 @@
+name: rimhub
+
+# RimHub is its own Cargo workspace (Rune's crate patches stay out of RimStack's build),
+# so it gets its own checks: on changes to it or to the engine it shares.
+on:
+  pull_request:
+    paths:
+      - "rimhub/**"
+      - "crates/core/**"
+      - ".github/workflows/rimhub.yml"
+
+concurrency:
+  group: rimhub-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rimhub
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rimhub
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test

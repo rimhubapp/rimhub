@@ -1,0 +1,430 @@
+//! The window: a toolbar (filter, layouts, the tray of closed panels, undo), the dock of panels,
+//! and a status bar. Every interactive element has a stable key and an accessible name, so
+//! `--tree` and an agent's script can find it by what it is, not where it is drawn.
+
+mod icons;
+mod panels;
+
+use rune::{Color, Cursor, Cx, El, KeyEvent, Tx, col, el, icon, row, text};
+use rune_kit::shell::Dock;
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, PaletteSeed, TextInput,
+};
+
+use crate::app::{Action, App};
+use crate::layout::{self, Panel, PanelDrag, Preset};
+use crate::model::Side;
+
+/// RimStack's own colours (the warm dark theme of the gpui app) seeding rune-kit's tokens.
+pub fn kit() -> Kit {
+    Kit::from_palette(PaletteSeed {
+        bg: hex(0x1c1b19),
+        fg: hex(0xede9e2),
+        accent: hex(0x5466c8),
+    })
+}
+
+pub fn brand() -> Color {
+    hex(0xe2bb7c)
+}
+
+pub fn hex(rgb: u32) -> Color {
+    let channel = |shift: u32| {
+        let c = ((rgb >> shift) & 0xff) as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Color {
+        r: channel(16),
+        g: channel(8),
+        b: channel(0),
+        a: 1.0,
+    }
+}
+
+/// Runs `action` from a handler and says what happened (or why not) in the status bar.
+pub fn act(s: &mut App, action: Action) {
+    if let Err(why) = s.apply(&action) {
+        s.notice = why;
+    }
+}
+
+pub fn view(s: &App, _cx: &mut Cx<App>) -> El {
+    let k = kit();
+    col()
+        .key("window")
+        .w_full()
+        .h_full()
+        .fill(k.c.bg_deep)
+        .child(toolbar(s, &k))
+        .child(dock(s, &k))
+        .child(status_bar(s, &k))
+}
+
+fn toolbar(s: &App, k: &Kit) -> El {
+    let brand = row()
+        .gap(8.0)
+        .center_y()
+        .key("brand")
+        .help(format!(
+            "{} · {}",
+            crate::brand::TAGLINE,
+            crate::brand::CREDIT
+        ))
+        .child(icon(&icons::HUB, 18.0).color(brand()))
+        .child(
+            text(crate::brand::NAME)
+                .font(k.ty.body_medium)
+                .color(k.c.text_strong),
+        );
+    let filter = TextInput::new(&s.filter)
+        .placeholder("Filter mods: name, author, category")
+        .label("Filter mods")
+        .leading_icon(&rune_kit::glyphs::SEARCH)
+        .clear_button()
+        .width(Some(300.0))
+        .on_edit(|s: &mut App| &mut s.filter)
+        .on_change(|s: &mut App, _: &mut Tx| {
+            let text = s.filter.text.clone();
+            s.mods.set_filter(&text);
+        })
+        .build(k)
+        .key("filter");
+    let presets = Preset::ALL
+        .into_iter()
+        .fold(row().key("presets").gap(2.0), |r, preset| {
+            r.child(
+                Button::new(preset.label())
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| act(s, Action::Preset { preset }))
+                    .build(k)
+                    .key(format!("preset-{}", preset.key()))
+                    .help(format!("{} layout", preset.label())),
+            )
+        });
+    let undo = IconButton::new(&icons::UNDO)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Undo")
+        .disabled(!s.mods.can_undo())
+        .on_press(|s: &mut App| act(s, Action::Undo))
+        .build(k)
+        .key("undo");
+    let redo = IconButton::new(&icons::REDO)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Redo")
+        .disabled(!s.mods.can_redo())
+        .on_press(|s: &mut App| act(s, Action::Redo))
+        .build(k)
+        .key("redo");
+    let lock = Button::new(if s.locked { "Locked" } else { "Lock" })
+        .variant(if s.locked {
+            ButtonVariant::Neutral
+        } else {
+            ButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut App| {
+            let on = !s.locked;
+            act(s, Action::Lock { on })
+        })
+        .build(k)
+        .key("lock")
+        .help("Lock the layout: panels stay where they are");
+    row()
+        .key("toolbar")
+        .w_full()
+        .h(48.0)
+        .px(14.0)
+        .gap(14.0)
+        .center_y()
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_weak)
+        .child(brand)
+        .child(filter)
+        .child(el().grow(1.0))
+        .child(tray(s, k))
+        .child(divider(k))
+        .child(text("Layout").font(k.ty.small).color(k.c.text_faint))
+        .child(presets)
+        .child(lock)
+        .child(divider(k))
+        .child(undo)
+        .child(redo)
+        .child(divider(k))
+        .child(save_controls(s, k))
+}
+
+/// Sort, Revert and Save: the three that decide what reaches the game.
+fn save_controls(s: &App, k: &Kit) -> El {
+    let changes = s.mods.changes();
+    let sort = Button::new(if s.sort.is_some() {
+        "Sorting…"
+    } else {
+        "Sort"
+    })
+    .variant(ButtonVariant::GhostMuted)
+    .control_size(ControlSize::Small)
+    .on_press(|s: &mut App| act(s, Action::Sort))
+    .build(k)
+    .key("sort")
+    .help("Work out the load order from the mods' rules; every move is shown before it's kept");
+    let revert = Button::new("Revert")
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .disabled(changes == 0)
+        .on_press(|s: &mut App| act(s, Action::Revert))
+        .build(k)
+        .key("revert")
+        .help("Back to the load order as last saved");
+    let (label, help) = match (&s.game, s.is_saving()) {
+        (_, true) => ("Saving…", "Writing ModsConfig.xml".to_string()),
+        (None, _) => (
+            "Save",
+            "Made-up mods can't be saved: start with --installed".to_string(),
+        ),
+        (Some(_), _) => (
+            "Save",
+            "Write ModsConfig.xml; the previous one is kept beside it (Ctrl+S)".to_string(),
+        ),
+    };
+    let save = Button::new(label)
+        .variant(if changes > 0 {
+            ButtonVariant::Submit
+        } else {
+            ButtonVariant::Neutral
+        })
+        .control_size(ControlSize::Small)
+        .disabled(changes == 0 || s.game.is_none() || s.is_saving())
+        .on_press(|s: &mut App| act(s, Action::Save))
+        .build(k)
+        .key("save")
+        .help(help);
+    row()
+        .key("save-controls")
+        .gap(4.0)
+        .center_y()
+        .child(sort)
+        .child(revert)
+        .child(save)
+}
+
+/// Closed panels wait here: click one to open it on the right, or drag it onto any panel's
+/// edge to open it exactly there.
+fn tray(s: &App, k: &Kit) -> El {
+    let closed = layout::closed(&s.layout);
+    if closed.is_empty() || s.locked {
+        return el().key("tray");
+    }
+    closed.into_iter().fold(
+        row()
+            .key("tray")
+            .gap(6.0)
+            .center_y()
+            .child(text("Closed").font(k.ty.small).color(k.c.text_faint)),
+        |r, panel| {
+            r.child(
+                row()
+                    .key(format!("tray-{}", panel.key()))
+                    .role("button")
+                    .label(format!("Open {}", panel.title()))
+                    .focusable(true)
+                    .h(26.0)
+                    .px(10.0)
+                    .gap(6.0)
+                    .center_y()
+                    .radius(13.0)
+                    .fill(k.c.layer_02)
+                    .border(1.0, k.c.border_base)
+                    .hover(k.c.hover)
+                    .cursor(Cursor::Grab)
+                    .child(icon(&icons::GRIP, 12.0).color(k.c.icon_faint))
+                    .child(
+                        text(panel.title())
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base),
+                    )
+                    .on_press(move |s: &mut App| act(s, Action::Open { panel }))
+                    .drag_payload(PanelDrag(panel))
+                    .drag_preview_label(panel.title())
+                    .help("Click to open, or drag onto a panel's edge"),
+            )
+        },
+    )
+}
+
+fn divider(k: &Kit) -> El {
+    el().w(1.0).h(22.0).fill(k.c.border_weak)
+}
+
+fn dock(s: &App, k: &Kit) -> El {
+    let dock = Dock::new(&s.layout, |p: &Panel| panels::panel(s, *p, k))
+        .key("dock")
+        .pane_key(|p: &Panel| format!("panel-{}", p.key()))
+        .min_pane_size(180.0)
+        .divider_width(6.0)
+        .divider_color(Color {
+            a: 0.0,
+            ..k.c.bg_deep
+        })
+        .active_divider_color(k.c.border_focus)
+        .outer_edge_band(26.0)
+        .preview_fill(k.c.bg_accent.alpha(0.18))
+        .preview_border(2.0, k.c.border_focus)
+        .preview_radius(10.0)
+        .tab_stop(true)
+        .empty(empty_dock(k))
+        .on_ratio_change(|s: &mut App, path, ratio| {
+            if !s.locked && s.layout.set_ratio(&path, ratio) {
+                s.layout_changed();
+            }
+        })
+        .on_divider_double_press(|s: &mut App, path| {
+            if s.layout.reset_ratio(&path) {
+                s.layout_changed();
+            }
+        })
+        .on_drop_with_source(
+            |d: &PanelDrag| Some(d.0),
+            |s: &mut App, d: &PanelDrag, target, _: &mut Tx| match s.drop_panel(d.0, &target) {
+                Ok(said) | Err(said) => s.notice = said,
+            },
+        )
+        .build(k);
+    el().key("dock-frame")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(6.0)
+        .child(dock)
+}
+
+fn empty_dock(k: &Kit) -> El {
+    col()
+        .key("dock-empty")
+        .w_full()
+        .h_full()
+        .center()
+        .gap(10.0)
+        .child(
+            text("Every panel is closed")
+                .font(k.ty.body_medium)
+                .color(k.c.text_base),
+        )
+        .child(
+            text("Drag one from the tray above, or pick a layout.")
+                .font(k.ty.ui)
+                .color(k.c.text_muted),
+        )
+}
+
+fn status_bar(s: &App, k: &Kit) -> El {
+    let changes = s.mods.changes();
+    let changed = if changes == 0 {
+        text("No changes").font(k.ty.small).color(k.c.text_faint)
+    } else {
+        text(match s.game {
+            Some(_) => format!("{changes} unsaved change{}", plural(changes)),
+            None => format!(
+                "{changes} change{} (made-up mods are never saved)",
+                plural(changes)
+            ),
+        })
+        .font(k.ty.small)
+        .color(k.c.warning.fg)
+    };
+    row()
+        .key("status")
+        .w_full()
+        .h(28.0)
+        .px(14.0)
+        .gap(16.0)
+        .center_y()
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_weak)
+        .child(
+            text(format!(
+                "{} active · {} inactive",
+                s.mods.list(Side::Active).len(),
+                s.mods.list(Side::Inactive).len()
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_muted),
+        )
+        .child(changed)
+        .child(
+            text(s.notice.clone())
+                .key("notice")
+                .role("status")
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(
+            text(s.source.clone())
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .truncate(),
+        )
+}
+
+pub fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// Keys nothing focused claimed. Arrows move the selection (or swipe, with Mod Swipe open),
+/// Return adds or removes the selected mod, ⌘Z / ⇧⌘Z undo and redo, ⌘1–4 pick a layout.
+pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    use rune::Key;
+    if ev.is_command('z') {
+        act(
+            s,
+            if ev.mods.shift {
+                Action::Redo
+            } else {
+                Action::Undo
+            },
+        );
+        return true;
+    }
+    if ev.is_command('s') {
+        act(s, Action::Save);
+        return true;
+    }
+    if ev.is_command('y') {
+        act(s, Action::Redo);
+        return true;
+    }
+    for (n, preset) in Preset::ALL.into_iter().enumerate() {
+        if ev.is_command(char::from(b'1' + n as u8)) {
+            act(s, Action::Preset { preset });
+            return true;
+        }
+    }
+    if tx.text_focused() {
+        return false;
+    }
+    let swiping = s.layout.contains(&Panel::Swipe);
+    match ev.key {
+        Key::Up => s.step_selection(-1),
+        Key::Down => s.step_selection(1),
+        Key::Left if swiping => act(s, Action::SwipeSkip),
+        Key::Right if swiping => act(s, Action::SwipeAdd),
+        Key::Enter => {
+            let Some(name) = s
+                .selected
+                .and_then(|u| s.mods.get(u))
+                .map(|m| m.name.clone())
+            else {
+                return false;
+            };
+            act(s, Action::Toggle { name });
+        }
+        _ => return false,
+    }
+    true
+}

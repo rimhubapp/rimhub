@@ -1,0 +1,168 @@
+//! What makes the app easy for an agent to drive and check, on top of Rune's own `--snap`,
+//! `--tree` and `--script`:
+//!
+//! - `--describe` prints the app's state as JSON (panels, the layout tree, counts, problems, the
+//!   selected mod) and every action it accepts, then exits without opening a window.
+//! - `--actions '<json>'` (or `--actions @file.json`) applies actions by name before the first
+//!   frame, so `--actions ... --snap out.png` renders the result of an intent.
+//! - `--layout file.json` starts from a layout written by hand or by `--describe`.
+//! - `--installed` reads the real mods with `rimstack-core`; the default is 2,300 made-up ones.
+//! - `--fresh` neither reads nor keeps the user's saved layout (headless runs never do).
+
+use serde_json::{Value, json};
+
+use crate::app::{Action, App};
+use crate::layout::{self, Panel, Preset};
+use crate::model::Side;
+
+/// Rune's flags that mean "no person is watching": such runs leave the saved layout alone.
+const HEADLESS: [&str; 6] = [
+    "--snap",
+    "--tree",
+    "--script",
+    "--video",
+    "--strip",
+    "--describe",
+];
+
+pub fn startup() -> App {
+    let args = rune::extra_args();
+    let all: Vec<String> = std::env::args().collect();
+    let has = |flag: &str| args.iter().any(|a| a == flag) || all.iter().any(|a| a == flag);
+    let value = |flag: &str| {
+        let find = |list: &[String]| {
+            list.iter()
+                .position(|a| a == flag)
+                .and_then(|i| list.get(i + 1).cloned())
+        };
+        find(args).or_else(|| find(&all))
+    };
+    let mut app = if has("--installed") {
+        App::installed().unwrap_or_else(|why| {
+            eprintln!("rimhub: couldn't read the installed mods ({why}); showing made-up ones");
+            App::demo()
+        })
+    } else {
+        App::demo()
+    };
+    let headless = HEADLESS.iter().any(|f| has(f));
+    if let Some(path) = value("--layout") {
+        match std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|j| layout::parse(&j))
+        {
+            Ok(l) => app.layout = l,
+            Err(why) => eprintln!("rimhub: --layout {path}: {why}"),
+        }
+    } else if !headless && !has("--fresh") {
+        app.layout_path = layout::default_path();
+        if let Some(saved) = app.layout_path.as_deref().and_then(layout::load) {
+            app.layout = saved;
+        }
+    }
+    if let Some(given) = value("--actions") {
+        let json = match given.strip_prefix('@') {
+            Some(path) => std::fs::read_to_string(path).unwrap_or_else(|e| {
+                eprintln!("rimhub: --actions {path}: {e}");
+                "[]".into()
+            }),
+            None => given,
+        };
+        match serde_json::from_str::<Vec<Action>>(&json) {
+            Ok(actions) => {
+                for (n, action) in actions.iter().enumerate() {
+                    if let Err(why) = app.apply(action) {
+                        eprintln!("rimhub: action {n} ({action:?}): {why}");
+                    }
+                }
+            }
+            Err(why) => eprintln!("rimhub: --actions isn't a list of actions: {why}"),
+        }
+    }
+    app
+}
+
+pub fn wants_describe() -> bool {
+    std::env::args().any(|a| a == "--describe")
+}
+
+pub fn describe(app: &App) -> Value {
+    let selected = app.selected.and_then(|u| app.mods.get(u)).map(|m| {
+        json!({ "name": m.name, "uid": app.selected, "package_id": m.id, "author": m.author, "category": m.category.label(),
+                "side": app.mods.place(app.selected.unwrap_or_default()).map(|(s, _)| s) })
+    });
+    let panels: Vec<Value> = Panel::ALL
+        .into_iter()
+        .map(|p| {
+            json!({
+                "panel": p, "title": p.title(), "about": p.blurb(),
+                "open": app.layout.contains(&p), "maximized": app.layout.is_maximized(&p),
+                "keys": { "pane": format!("panel-{}", p.key()), "title_bar": format!("panel-{}-grip", p.key()),
+                          "close": format!("panel-{}-close", p.key()), "maximize": format!("panel-{}-maximize", p.key()),
+                          "tray": format!("tray-{}", p.key()) },
+            })
+        })
+        .collect();
+    let first = |side| {
+        app.mods
+            .list(side)
+            .first()
+            .and_then(|&u| app.mods.get(u))
+            .map(|m| m.name.clone())
+            .unwrap_or_default()
+    };
+    let (active, inactive) = (first(Side::Active), first(Side::Inactive));
+    json!({
+        "app": crate::brand::NAME,
+        "source": app.source,
+        "counts": {
+            "active": app.mods.list(Side::Active).len(), "inactive": app.mods.list(Side::Inactive).len(),
+            "shown_active": app.mods.matched(Side::Active), "shown_inactive": app.mods.matched(Side::Inactive),
+            "unsaved_changes": app.mods.changes(),
+            "problems": app.mods.problems().len(),
+        },
+        "filter": app.mods.filter(),
+        "locked": app.locked,
+        "selected": selected,
+        "panels": panels,
+        "closed": layout::closed(&app.layout),
+        "layout": serde_json::to_value(&app.layout).unwrap_or(Value::Null),
+        "problems": app.mods.problems().into_iter().take(20).collect::<Vec<_>>(),
+        "swipe_next": app.swipe_next().and_then(|u| app.mods.get(u)).map(|m| m.name.clone()),
+        "notice": app.notice,
+        "actions": [
+            {"do": "select", "name": active},
+            {"do": "activate", "name": inactive},
+            {"do": "deactivate", "name": active},
+            {"do": "toggle", "name": active},
+            {"do": "move_before", "name": active, "before": active},
+            {"do": "nudge", "name": active, "by": 1},
+            {"do": "filter", "text": "vanilla"},
+            {"do": "undo"}, {"do": "redo"},
+            {"do": "preset", "preset": Preset::Review},
+            {"do": "open", "panel": Panel::Swipe},
+            {"do": "close", "panel": Panel::Overview},
+            {"do": "dock", "panel": Panel::Details, "target": Panel::Inactive, "edge": "Bottom"},
+            {"do": "dock", "panel": Panel::Overview, "target": null, "edge": "Top"},
+            {"do": "maximize", "panel": Panel::Active},
+            {"do": "restore"},
+            {"do": "lock", "on": true},
+            {"do": "swipe_skip"}, {"do": "swipe_add"}, {"do": "swipe_restart"},
+        ],
+        "edges": ["Left", "Right", "Top", "Bottom", "Center"],
+        "element_keys": {
+            "filter": "filter", "undo": "undo", "redo": "redo", "status": "notice",
+            "presets": Preset::ALL.map(|p| format!("preset-{}", p.key())),
+            "lists": ["list-inactive", "list-active"], "rows": "mod-<uid>", "headings": "<side>-h-<category>",
+            "details": ["details-name", "details-toggle", "details-up", "details-down"],
+            "swipe": ["swipe-skip", "swipe-add", "swipe-restart"],
+        },
+        "shortcuts": {
+            "Ctrl/Cmd+Z": "undo", "Ctrl/Cmd+Shift+Z or Ctrl+Y": "redo", "Ctrl/Cmd+1..4": "layout presets",
+            "Up/Down": "move the selection", "Return": "add or remove the selected mod",
+            "Left/Right": "Mod Swipe skip/add (while it is open)",
+            "drag a title bar": "move a panel", "double-click a title bar": "fill the window / restore",
+            "drag a mod": "reorder the load order, or drop it on the other list",
+        },
+    })
+}
