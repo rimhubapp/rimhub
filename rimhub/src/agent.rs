@@ -52,15 +52,15 @@ pub fn startup() -> App {
     if let Some(path) = value("--layout") {
         match std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
-            .and_then(|j| layout::parse(&j))
+            .and_then(|j| layout::parse_workspace(&j))
         {
-            Ok(l) => app.layout = l,
+            Ok(w) => app.restore_workspace(w),
             Err(why) => eprintln!("rimhub: --layout {path}: {why}"),
         }
     } else if !headless && !has("--fresh") {
         app.layout_path = layout::default_path();
-        if let Some(saved) = app.layout_path.as_deref().and_then(layout::load) {
-            app.layout = saved;
+        if let Some(saved) = app.layout_path.as_deref().and_then(layout::load_workspace) {
+            app.restore_workspace(saved);
         }
     }
     // Lists are the player's: kept on disk only for their installed mods in a real window.
@@ -137,6 +137,7 @@ pub fn describe(app: &App) -> Value {
         json!({ "open": app.palette.open, "query": app.palette.query.text, "matches": matches });
     let actions = json!([
             {"do": "select", "name": active},
+            {"do": "screen", "screen": "downloads"},
             {"do": "open_folder", "name": active},
             {"do": "downloads_paste", "text": "https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077 https://github.com/owner/SomeMod"},
             {"do": "downloads_start"},
@@ -183,7 +184,10 @@ pub fn describe(app: &App) -> Value {
         "locked": app.locked,
         "selected": selected,
         "panels": panels,
-        "closed": layout::closed(&app.layout),
+        "screen": app.screen,
+        "screens": layout::Screen::ALL,
+        "closed": layout::closed_on(&app.layout, app.screen),
+        "workspace": serde_json::to_value(app.workspace()).unwrap_or(Value::Null),
         "layout": serde_json::to_value(&app.layout).unwrap_or(Value::Null),
         "problems": app.mods.problems().into_iter().take(20).collect::<Vec<_>>(),
         "swipe_next": app.swipe_next().and_then(|u| app.mods.get(u)).map(|m| m.name.clone()),

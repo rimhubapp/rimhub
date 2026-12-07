@@ -14,7 +14,7 @@ use rune_kit::shell::{DockDropTarget, DockEdge, DockLayout};
 use serde::{Deserialize, Serialize};
 
 use crate::game::Game;
-use crate::layout::{self, Panel, Preset};
+use crate::layout::{self, Panel, Preset, Screen};
 use crate::model::{Mods, Row, Side};
 use crate::sorting;
 
@@ -50,6 +50,10 @@ pub enum Action {
     Redo,
     Preset {
         preset: Preset,
+    },
+    /// Shows a tab: Mods, Downloads or Lists, each with its own layout.
+    Screen {
+        screen: Screen,
     },
     Open {
         panel: Panel,
@@ -150,7 +154,10 @@ pub struct App {
     pub mods: Mods,
     pub selected: Option<u32>,
     pub filter: TextEdit,
+    /// The layout of the tab showing; the other tabs' wait in `stashed`.
     pub layout: DockLayout<Panel>,
+    pub screen: Screen,
+    pub stashed: std::collections::BTreeMap<Screen, DockLayout<Panel>>,
     /// Where the layout is kept; `None` keeps it for this run only (headless runs, `--fresh`).
     pub layout_path: Option<PathBuf>,
     pub skipped: HashSet<u32>,
@@ -199,6 +206,8 @@ impl App {
             selected,
             filter: TextEdit::new(""),
             layout: Preset::Classic.layout(),
+            screen: Screen::Mods,
+            stashed: Default::default(),
             layout_path: None,
             skipped: HashSet::new(),
             notice: "Drag a panel's title bar onto another panel's edge to rearrange.".into(),
@@ -375,8 +384,13 @@ impl App {
                 "Redone".into()
             }
             Action::Preset { preset } => {
+                self.show(Screen::Mods);
                 self.set_layout(preset.layout());
                 format!("{} layout", preset.label())
+            }
+            Action::Screen { screen } => {
+                self.show(*screen);
+                format!("{} tab", screen.title())
             }
             Action::Open { panel } => {
                 if self.layout.contains(panel) {
@@ -449,6 +463,8 @@ impl App {
                 "Back to the saved load order (undo takes it back)".into()
             }
             Action::Sort => {
+                // The preview docks beside the load order, which is on the Mods tab.
+                self.show(Screen::Mods);
                 let fallback = Library::default();
                 let library = self.game.as_ref().map_or(&fallback, |g| &g.library);
                 let preview = sorting::preview(&self.mods, library);
@@ -622,8 +638,43 @@ impl App {
 
     pub fn layout_changed(&mut self) {
         if let Some(path) = &self.layout_path {
-            layout::save_in_background(path.clone(), &self.layout);
+            layout::save_in_background(path.clone(), &self.workspace());
         }
+    }
+
+    /// Every tab's layout, the showing one included.
+    pub fn workspace(&self) -> layout::Workspace {
+        let mut screens = self.stashed.clone();
+        screens.insert(self.screen, self.layout.clone());
+        layout::Workspace {
+            screen: self.screen,
+            screens,
+        }
+    }
+
+    /// Starts from a kept workspace: its tab showing, the rest stashed.
+    pub fn restore_workspace(&mut self, mut w: layout::Workspace) {
+        self.screen = w.screen;
+        self.layout = w
+            .screens
+            .remove(&w.screen)
+            .unwrap_or_else(|| w.screen.default_layout());
+        self.stashed = w.screens;
+    }
+
+    /// Shows `screen`'s tab, keeping the one showing for when it comes back.
+    pub fn show(&mut self, screen: Screen) {
+        if screen == self.screen {
+            return;
+        }
+        let next = self
+            .stashed
+            .remove(&screen)
+            .unwrap_or_else(|| screen.default_layout());
+        let was = std::mem::replace(&mut self.layout, next);
+        self.stashed.insert(self.screen, was);
+        self.screen = screen;
+        self.layout_changed();
     }
 
     /// Moves the selection within its list's shown rows.
@@ -685,12 +736,7 @@ mod tests {
         assert!(!a.layout.contains(&Panel::Overview));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![
-                Panel::Swipe,
-                Panel::Overview,
-                Panel::Lists,
-                Panel::Downloads
-            ]
+            vec![Panel::Swipe, Panel::Overview]
         );
         assert!(
             a.apply(&Action::Select {
@@ -709,10 +755,7 @@ mod tests {
         };
         a.drop_panel(Panel::Swipe, &drop).unwrap();
         assert!(a.layout.contains(&Panel::Swipe));
-        assert_eq!(
-            layout::closed(&a.layout),
-            vec![Panel::Overview, Panel::Lists, Panel::Downloads]
-        );
+        assert_eq!(layout::closed(&a.layout), vec![Panel::Overview]);
     }
 
     #[test]
@@ -899,6 +942,49 @@ mod tests {
         a.apply(&Action::Revert).unwrap();
         assert_eq!(a.mods.list(Side::Active), before.as_slice());
         assert_eq!(a.mods.changes(), 0);
+    }
+
+    #[test]
+    fn each_tab_keeps_its_own_layout_and_presets_go_back_to_mods() {
+        let mut a = app();
+        a.apply(&Action::Close {
+            panel: Panel::Overview,
+        })
+        .unwrap();
+        a.apply(&Action::Screen {
+            screen: Screen::Downloads,
+        })
+        .unwrap();
+        assert!(a.layout.contains(&Panel::Downloads));
+        // Side by side: a Mods panel opened on the Downloads tab stays there.
+        a.apply(&Action::Open {
+            panel: Panel::Active,
+        })
+        .unwrap();
+        a.apply(&Action::Screen {
+            screen: Screen::Mods,
+        })
+        .unwrap();
+        assert!(
+            !a.layout.contains(&Panel::Overview),
+            "Mods came back as it was left"
+        );
+        a.apply(&Action::Screen {
+            screen: Screen::Downloads,
+        })
+        .unwrap();
+        assert!(a.layout.contains(&Panel::Active));
+        a.apply(&Action::Preset {
+            preset: Preset::Focus,
+        })
+        .unwrap();
+        assert_eq!(a.screen, Screen::Mods);
+        assert_eq!(a.layout, Preset::Focus.layout());
+        let w = a.workspace();
+        assert_eq!(w.screens.len(), 2, "Mods and Downloads were visited");
+        let mut b = app();
+        b.restore_workspace(w.clone());
+        assert_eq!(b.workspace(), w);
     }
 
     #[test]

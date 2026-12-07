@@ -16,6 +16,10 @@
 
 ## Arrange it your way
 
+RimHub is split into tabs along the top: **Mods**, **Downloads** and **Lists** (Ctrl+Tab moves
+between them). Each tab has its own panels and remembers its own layout, so the mods screen stays
+calm, and anything can still be opened side by side from the command palette (Ctrl+K).
+
 Every part of RimHub is a panel you can move. Drag a panel's title bar onto another panel's
 edge to split it, onto its centre to swap them, or onto the window's edge to run it along the
 whole side. Drag the gaps to resize. Double-click a title bar to give that panel the whole window.

@@ -36,7 +36,7 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/brand.rs` | The app's name, folder and credit. Renaming RimHub changes only this file. | — |
 | `src/app.rs` | `App` (all state), `Action`, `apply`. Save runs off-thread, landed by `poll`. | model, layout, game, sorting |
 | `src/model.rs` | `Mods`: both lists by `uid`, rows, filter, undo/redo snapshots, change count, problems | `rimstack-core` types only |
-| `src/layout.rs` | `Panel`, `Preset`, the `DockLayout` JSON, the coalescing background layout writer | `rune-kit` dock types |
+| `src/layout.rs` | `Panel`, `Screen` (the tabs, each panel's home tab, each tab's default), `Preset`, the `Workspace` JSON (every tab's `DockLayout`), the coalescing background layout writer | `rune-kit` dock types |
 | `src/game.rs` | `Game`: the installed library, the `ModsConfig.xml` path, the expected order, `Saving` | `rimstack-core` |
 | `src/sorting.rs` | Sort preview: `ordering::sorted_by_category` and `sort_reasons`, turned into moves | `rimstack-core` |
 | `src/lists.rs` | `Lists`: kept load orders (`kept::lists` JSON), the list actions, share-format text; one background reader and one ordered writer | app, model, `rimstack-core` |
@@ -92,6 +92,9 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 - **The palette is built from `Action`s.** Each entry carries the `Action` it runs (or a `uid` to
   go to), recomputed from state each frame, so it can't offer what the app would refuse.
   `palette_run { query, at }` runs entry `at` of what `query` finds, exactly as typing does.
+- **Tabs swap layouts.** `App::layout` is the showing tab's layout; `App::show` stashes it in
+  `App::stashed` and brings the other back, so panel and dock code never needs to know about tabs.
+  The tray lists the showing tab's own closed panels (`Panel::home`).
 - **Sort's preview is transient.** `Panel::Sort` opens and closes with a sort, never shows in the
   tray, and any edit to the load order drops a sort on show.
 
