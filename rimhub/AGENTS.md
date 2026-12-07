@@ -85,6 +85,15 @@ Don't report a UI change as done without step 4. Don't report anything as done w
   change small and in its style, and run `cargo test -p rimstack-core` from the repo root too.
 - The app's name lives only in `src/brand.rs`.
 
+**Upstream (RimStack)**
+- `crates/core` comes from [RimStack](https://github.com/TheForgotten69/RimStack). Pull its
+  engine fixes with `git fetch upstream && git merge upstream/main` (remote `upstream` =
+  `https://github.com/TheForgotten69/RimStack`). Then run `cargo test -p rimstack-core` from the
+  root and the full gate in `rimhub/`.
+- RimStack's release, website and package workflows aren't in this repo, so a merge that brings
+  them back needs them deleted again. Keep `RIMSTACK.md`, not upstream's `README.md`.
+- A core fix that's good for RimStack too is worth offering upstream as a pull request.
+
 **Style**
 - Rust 2024, `cargo fmt`, clippy clean, `#![forbid(unsafe_code)]`.
 - Comments say *why*, in plain sentences, as the existing code does. Keep files under about 800

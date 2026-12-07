@@ -16,6 +16,20 @@ updates:
     commit-message:
       prefix: "Dependencies:"
 
+  # RimHub's own workspace. Rune is a git dependency pinned to a rev: bump it by hand
+  # (rimhub/AGENTS.md, "Dependencies").
+  - package-ecosystem: cargo
+    directory: /rimhub
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "Dependencies:"
+
   - package-ecosystem: github-actions
     directories: ["/", "/.github/actions/*"]
     schedule:
