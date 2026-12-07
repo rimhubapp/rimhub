@@ -60,6 +60,11 @@ pub fn startup() -> App {
             app.layout = saved;
         }
     }
+    // Lists are the player's: kept on disk only for their installed mods in a real window.
+    if app.game.is_some() && !headless {
+        let (own, rimstack) = crate::lists::default_dirs();
+        app.lists = crate::lists::Lists::at(own, rimstack);
+    }
     if let Some(given) = value("--actions") {
         let json = match given.strip_prefix('@') {
             Some(path) => std::fs::read_to_string(path).unwrap_or_else(|e| {
@@ -112,6 +117,48 @@ pub fn describe(app: &App) -> Value {
             .unwrap_or_default()
     };
     let (active, inactive) = (first(Side::Active), first(Side::Inactive));
+    // Built apart from the main object so serde_json's macro stays under the recursion limit.
+    let kept: Vec<Value> = app
+        .lists
+        .kept
+        .iter()
+        .map(|l| json!({ "name": l.name, "mods": l.ids.len(), "from": l.from }))
+        .collect();
+    let matches: Vec<Value> = crate::palette::matches(app, &app.palette.query.text)
+        .iter()
+        .take(10)
+        .map(|e| json!({ "label": e.label, "group": e.group }))
+        .collect();
+    let palette =
+        json!({ "open": app.palette.open, "query": app.palette.query.text, "matches": matches });
+    let actions = json!([
+            {"do": "select", "name": active},
+            {"do": "activate", "name": inactive},
+            {"do": "deactivate", "name": active},
+            {"do": "toggle", "name": active},
+            {"do": "move_before", "name": active, "before": active},
+            {"do": "nudge", "name": active, "by": 1},
+            {"do": "filter", "text": "vanilla"},
+            {"do": "undo"}, {"do": "redo"},
+            {"do": "preset", "preset": Preset::Review},
+            {"do": "open", "panel": Panel::Swipe},
+            {"do": "close", "panel": Panel::Overview},
+            {"do": "dock", "panel": Panel::Details, "target": Panel::Inactive, "edge": "Bottom"},
+            {"do": "dock", "panel": Panel::Overview, "target": null, "edge": "Top"},
+            {"do": "maximize", "panel": Panel::Active},
+            {"do": "restore"},
+            {"do": "lock", "on": true},
+            {"do": "swipe_skip"}, {"do": "swipe_add"}, {"do": "swipe_restart"},
+            {"do": "list_save", "name": "Medieval run"},
+            {"do": "list_load", "name": "Medieval run"},
+            {"do": "list_rename", "name": "Medieval run", "to": "Tribal run"},
+            {"do": "list_delete", "name": "Tribal run"},
+            {"do": "list_export", "name": "Medieval run"}, {"do": "list_export"},
+            {"do": "list_import", "name": "From a friend", "text": "Harmony [brrainz.harmony][No url specified]"},
+            {"do": "palette_open", "query": "swipe"}, {"do": "palette_close"},
+            {"do": "palette_run", "query": "focus layout"},
+            {"do": "palette_run", "query": active, "at": 1},
+    ]);
     json!({
         "app": crate::brand::NAME,
         "source": app.source,
@@ -130,25 +177,11 @@ pub fn describe(app: &App) -> Value {
         "problems": app.mods.problems().into_iter().take(20).collect::<Vec<_>>(),
         "swipe_next": app.swipe_next().and_then(|u| app.mods.get(u)).map(|m| m.name.clone()),
         "notice": app.notice,
-        "actions": [
-            {"do": "select", "name": active},
-            {"do": "activate", "name": inactive},
-            {"do": "deactivate", "name": active},
-            {"do": "toggle", "name": active},
-            {"do": "move_before", "name": active, "before": active},
-            {"do": "nudge", "name": active, "by": 1},
-            {"do": "filter", "text": "vanilla"},
-            {"do": "undo"}, {"do": "redo"},
-            {"do": "preset", "preset": Preset::Review},
-            {"do": "open", "panel": Panel::Swipe},
-            {"do": "close", "panel": Panel::Overview},
-            {"do": "dock", "panel": Panel::Details, "target": Panel::Inactive, "edge": "Bottom"},
-            {"do": "dock", "panel": Panel::Overview, "target": null, "edge": "Top"},
-            {"do": "maximize", "panel": Panel::Active},
-            {"do": "restore"},
-            {"do": "lock", "on": true},
-            {"do": "swipe_skip"}, {"do": "swipe_add"}, {"do": "swipe_restart"},
-        ],
+        "lists": kept,
+        "lists_missing": app.lists.missing,
+        "exported": app.lists.exported,
+        "palette": palette,
+        "actions": actions,
         "edges": ["Left", "Right", "Top", "Bottom", "Center"],
         "element_keys": {
             "filter": "filter", "undo": "undo", "redo": "redo", "status": "notice",
@@ -156,8 +189,13 @@ pub fn describe(app: &App) -> Value {
             "lists": ["list-inactive", "list-active"], "rows": "mod-<uid>", "headings": "<side>-h-<category>",
             "details": ["details-name", "details-toggle", "details-up", "details-down"],
             "swipe": ["swipe-skip", "swipe-add", "swipe-restart"],
+            "lists_panel": ["lists-name", "lists-save", "lists-rename", "lists-copy-order", "lists-item-<name>",
+                      "lists-load-<name>", "lists-copy-<name>", "lists-delete-<name>", "lists-paste",
+                      "lists-paste-clipboard", "lists-import", "lists-missing"],
+            "palette": ["palette-open", "palette-input", "palette-item-<n>", "palette-count"],
         },
         "shortcuts": {
+            "Ctrl/Cmd+K": "command palette (Up/Down move, Return runs, Escape closes)",
             "Ctrl/Cmd+Z": "undo", "Ctrl/Cmd+Shift+Z or Ctrl+Y": "redo", "Ctrl/Cmd+1..4": "layout presets",
             "Up/Down": "move the selection", "Return": "add or remove the selected mod",
             "Left/Right": "Mod Swipe skip/add (while it is open)",

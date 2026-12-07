@@ -12,7 +12,9 @@ mod app;
 mod brand;
 mod game;
 mod layout;
+mod lists;
 mod model;
+mod palette;
 mod sorting;
 mod ui;
 
@@ -139,6 +141,65 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("lists", |s| {
+        act_all(
+            s,
+            &[
+                Action::Preset {
+                    preset: Preset::Classic,
+                },
+                Action::Close {
+                    panel: Panel::Overview,
+                },
+                Action::Dock {
+                    panel: Panel::Lists,
+                    target: Some(Panel::Details),
+                    edge: rune_kit::shell::DockEdge::Bottom,
+                },
+                Action::ListSave {
+                    name: "Vanilla plus".into(),
+                },
+                Action::Toggle { name: "#0".into() },
+                Action::ListSave {
+                    name: "Medieval run".into(),
+                },
+                Action::ListExport {
+                    name: Some("Medieval run".into()),
+                },
+            ],
+        );
+        // A friend's copy of it, with two mods this game doesn't have.
+        let text = s.lists.exported.take().unwrap_or_default()
+            + "Rimfeller [madeup.rimfeller][No url specified]
+               Glitter Tech [madeup.glitter_tech][No url specified]
+";
+        act_all(
+            s,
+            &[
+                Action::ListImport {
+                    name: "From a friend".into(),
+                    text,
+                },
+                Action::Revert,
+                Action::ListLoad {
+                    name: "From a friend".into(),
+                },
+            ],
+        )
+    }),
+    ("palette", |s| {
+        act_all(
+            s,
+            &[
+                Action::Preset {
+                    preset: Preset::Classic,
+                },
+                Action::PaletteOpen {
+                    query: Some("lo".into()),
+                },
+            ],
+        )
+    }),
     ("empty", |s| {
         act_all(s, &Panel::ALL.map(|panel| Action::Close { panel }))
     }),
@@ -157,7 +218,10 @@ fn main() {
         scenes: SCENES,
         min_size: Some((900.0, 560.0)),
         on_key: Some(ui::on_key),
-        setup: Some(|s: &mut App, waker| s.waker = Some(waker)),
+        setup: Some(|s: &mut App, waker| {
+            s.lists.read(Some(&waker));
+            s.waker = Some(waker)
+        }),
         poll: Some(|s: &mut App, _, _| s.poll()),
         ..AppSpec::new(brand::NAME, (1440.0, 880.0), agent::startup, ui::view)
     });

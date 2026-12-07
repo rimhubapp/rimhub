@@ -46,20 +46,24 @@ Your current RimStack shows preview images in rows and a large one in Details.
 - **Done when:** rows show 40-point thumbnails without dropping frames while scrolling 2,000
   mods, and Details matches the gpui screen's content.
 
-### 3. ⬜ Lists (profiles)
+### 3. ✅ Lists (profiles)
 - Core: `crates/core/src/kept/lists.rs`, `crates/core/src/mods/share.rs`.
 - gpui reference: `crates/app/src/workspace/lists.rs`.
 - `Panel::Lists`: save the load order under a name, load one (into the editor, undoable, not
   saved until Save), export and import as text.
 - **Done when:** actions `list_save { name }`, `list_load { name }` and `list_delete { name }`
   work, are tested, and lists written by RimStack load in RimHub.
+- Shipped: `src/lists.rs`, `src/ui/lists.rs`, scene `lists`. Also rename, export/import as text,
+  missing mods reported. Lists live in `<data>/RimHub/lists`; RimStack's are read (not written).
 
-### 4. ⬜ Command palette
+### 4. ✅ Command palette
 - gpui reference: `crates/app/src/ui/command_list.rs`, `crates/app/src/ui/commands.rs`.
 - `Ctrl+K` opens a rune-kit `Combobox` over every `Action` that makes sense right now, plus
   "go to mod" by fuzzy name. Each entry shows its shortcut.
 - **Done when:** every toolbar button and panel action is reachable from the palette, and a test
   runs one by typing.
+- Shipped: `src/palette.rs`, `src/ui/palette.rs`, scene `palette`, toolbar button
+  `palette-open`. Actions `palette_open`, `palette_close`, `palette_run { query, at }`.
 
 ### 5. ⬜ Downloads
 - Core: `crates/core/src/sources/downloads.rs`, `crates/core/src/sources/` (Steam, SteamCMD,

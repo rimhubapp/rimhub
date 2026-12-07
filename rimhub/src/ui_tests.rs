@@ -98,7 +98,7 @@ fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
     rt.frame(2.0 / 60.0);
     assert_eq!(
         layout::closed(&rt.state.layout),
-        vec![Panel::Swipe, Panel::Overview]
+        vec![Panel::Swipe, Panel::Overview, Panel::Lists]
     );
 
     let chip = rect(&rt, "tray-swipe");
@@ -113,7 +113,10 @@ fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
         swipe[0] < 20.0 && swipe[3] > dock[3] * 0.9,
         "spans the window's left edge: {swipe:?}"
     );
-    assert_eq!(layout::closed(&rt.state.layout), vec![Panel::Overview]);
+    assert_eq!(
+        layout::closed(&rt.state.layout),
+        vec![Panel::Overview, Panel::Lists]
+    );
 }
 
 #[test]
@@ -161,4 +164,43 @@ fn presets_maximize_and_the_status_line_are_reachable_by_key() {
     assert!((full[2] - dock[2]).abs() < 1.0, "fills the dock");
     assert!(rt.find("panel-details").is_none(), "the others step aside");
     assert!(rt.state.notice.contains("fills the window"));
+}
+
+/// The palette as a person uses it: the toolbar button, typing in its field, Down, then Return.
+#[test]
+fn the_palette_runs_what_is_typed() {
+    use rune::{Key, KeyEvent};
+    let press = |rt: &mut Runtime<App>, key: Key, t: f64| {
+        rt.key(KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        rt.frame(t / 60.0);
+    };
+    let mut rt = runtime(app());
+    rt.click("palette-open");
+    rt.frame(2.0 / 60.0);
+    rt.settle_all();
+    assert!(rt.state.palette.open);
+    press(&mut rt, Key::Text("layout".into()), 3.0);
+    assert_eq!(rt.state.palette.query.text, "layout");
+    let found = crate::palette::matches(&rt.state, "layout");
+    let second = found[1].clone();
+    press(&mut rt, Key::Down, 4.0);
+    assert_eq!(rt.state.palette.at, 1);
+    press(&mut rt, Key::Enter, 5.0);
+    assert!(!rt.state.palette.open, "running closes it");
+    let crate::palette::Run::Act(ran) = second.run else {
+        panic!("a command first: {second:?}")
+    };
+    // Whatever the second match was, the app is now as if that action had run.
+    let mut want = app();
+    want.apply(&ran).unwrap();
+    assert_eq!(rt.state.layout, want.layout, "ran {:?}", second.label);
+    assert_eq!(rt.state.locked, want.locked);
+
+    rt.click("palette-open");
+    rt.frame(6.0 / 60.0);
+    press(&mut rt, Key::Escape, 7.0);
+    assert!(!rt.state.palette.open, "Escape closes it");
 }
