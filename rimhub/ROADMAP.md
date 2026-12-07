@@ -33,7 +33,7 @@ RimStack slows to a crawl on big logs. The goal is to stay smooth on a 200k-line
   the whole log in debug in under the frame budget Rune prints. Actions: `logs_open`,
   `logs_filter { text }`, `logs_select_group { at }`.
 
-### 2. ⬜ Mod images and rich details
+### 2. ✅ Mod images and rich details
 Your current RimStack shows preview images in rows and a large one in Details.
 - Core: `crates/core/src/sources/previews.rs`, `crates/core/src/mods/details.rs`,
   `crates/core/src/mods/describe.rs`.
