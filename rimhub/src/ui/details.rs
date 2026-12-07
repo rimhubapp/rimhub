@@ -141,7 +141,7 @@ fn badges(m: &Mod, info: &Info, k: &Kit) -> El {
         .key("details-badges")
         .w_full()
         .gap(6.0)
-        .wrap()
+        .flex_wrap()
         .center_y()
         .child(
             row()
@@ -195,7 +195,7 @@ fn badges(m: &Mod, info: &Info, k: &Kit) -> El {
 fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
     let side = s.mods.place(uid).map(|(side, _)| side);
     let name = m.name.clone();
-    let mut actions = row().key("details-actions").gap(8.0).wrap();
+    let mut actions = row().key("details-actions").w_full().gap(8.0).flex_wrap();
     actions = actions.child(
         Button::new(if side == Some(Side::Active) {
             "Remove from load order"

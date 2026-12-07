@@ -49,6 +49,9 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/ui/details.rs` | The Details body: hero, badges, actions, requirements, the description's markup blocks | app, info, images |
 | `src/images.rs` | `Images`: previews decoded at the size shown on worker threads, an LRU bounded by count and bytes | `image`, `rune::Pixels` |
 | `src/info.rs` | `Info` (what Details shows beyond the row), made-up facts, `OpenFolder`/`OpenWorkshop` queuing | app, `rimstack-core` |
+| `src/downloads.rs` | `Downloads`: the paste, the queue, the `Downloader` trait, the downloads actions, landing jobs in `poll` | app, model |
+| `src/downloads/` | `parse` (core's link readers), `real` (core's SteamCMD, Steam subscribe, Git), `fake` (made-up, no network), `store` (`downloads.json`), `wiring` (which downloader a run gets, `--describe`, the scene) | `rimstack-core` |
+| `src/ui/downloads.rs` | The Downloads panel: paste box, what it understood, the virtualized queue | app, downloads |
 | `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
 | `src/ui_tests.rs` | Headless window tests: real pointer drags through `rune::Runtime` | all |
 
@@ -72,6 +75,11 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 - **Opening things is the window's job.** `OpenFolder`/`OpenWorkshop` queue an `Opening` in
   `App::opening`; `ui::open_pending` hands them to Rune's `Tx::open_path`/`open_url`, which
   records them and launches nothing in headless runs and tests.
+- **Downloads never block and never fake a real game.** Each look-up or download is one job on
+  a thread that wakes the window; `App::poll` lands its messages and starts the next. Headless
+  (no waker) jobs run in place, so tests stay synchronous. Made-up mods get the `Fake`
+  downloader; an installed game gets the real one in the window and an `Unavailable` one
+  headless, so a test or `--snap` never reaches Steam or the network.
 - **Headless means hands off.** `--snap`, `--tree`, `--script`, `--describe` and the rest neither
   read nor write the user's saved layout.
 - **Lists: RimHub writes only its own folder.** Lists are `kept::lists` files in

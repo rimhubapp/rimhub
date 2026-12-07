@@ -1,0 +1,413 @@
+//! The Downloads panel: the paste box, what the paste was understood as, and the queue.
+
+use std::borrow::Cow;
+
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, Progress, ScrollBar as _,
+    TextArea,
+};
+
+use super::{act, plural};
+use crate::app::{Action, App};
+use crate::downloads::{Entry, Kind, Pasted, Standing, State};
+
+const ROW: f32 = 48.0;
+
+/// The title bar's count: what's left to do, or how many rows there are.
+pub fn count(s: &App) -> Option<String> {
+    let d = &s.downloads;
+    if d.entries.is_empty() {
+        return None;
+    }
+    let left = d.count(|st| !st.finished());
+    Some(match left {
+        0 => format!("{} finished", d.entries.len()),
+        n => format!("{n} to go"),
+    })
+}
+
+pub fn body(s: &App, k: &Kit) -> El {
+    col()
+        .key("downloads")
+        .w_full()
+        .min_h(0.0)
+        .child(
+            col()
+                .key("downloads-top")
+                .w_full()
+                .padding(12.0)
+                .gap(8.0)
+                .border(1.0, k.c.border_weak)
+                .child(paste_box(s, k))
+                .children(understood(s, k))
+                .child(start_row(s, k)),
+        )
+        .child(queue(s, k))
+}
+
+fn paste_box(s: &App, k: &Kit) -> El {
+    TextArea::new(&s.downloads.paste)
+        .placeholder(
+            "Paste Workshop links or ids, collections, or Git links: any mix, any separator",
+        )
+        .label("Links to download")
+        .rows(3)
+        .width(None)
+        .on_edit(|s: &mut App| &mut s.downloads.paste)
+        .on_change(|s: &mut App, _: &mut Tx| {
+            let text = s.downloads.paste.text.clone();
+            act(s, Action::DownloadsPaste { text });
+        })
+        .build(k)
+        .key("downloads-paste")
+}
+
+/// One line per pasted link: its kind, what Steam calls it, and whether it's new.
+fn understood(s: &App, k: &Kit) -> Option<El> {
+    let d = &s.downloads;
+    if d.pasted.is_empty() && d.not_understood.is_empty() {
+        return None;
+    }
+    let lines = d
+        .pasted
+        .iter()
+        .enumerate()
+        .take(30)
+        .fold(col().gap(2.0), |c, (i, p)| c.child(pasted_line(i, p, k)));
+    let more = d.pasted.len().saturating_sub(30);
+    Some(
+        col()
+            .key("downloads-understood")
+            .role("list")
+            .label("What the paste was understood as")
+            .w_full()
+            .max_h(180.0)
+            .gap(4.0)
+            .scroll(ScrollSpec::default())
+            .child(lines)
+            .children((more > 0).then(|| {
+                text(format!("and {more} more"))
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+            }))
+            .children((!d.not_understood.is_empty()).then(|| {
+                text(format!(
+                    "Not a link: {}",
+                    d.not_understood
+                        .iter()
+                        .take(6)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+                .key("downloads-not-understood")
+                .font(k.ty.small)
+                .color(k.c.warning.fg)
+                .wrap()
+            }))
+            .children(d.look_up_error.as_ref().map(|why| {
+                text(format!("Steam didn't say what these are: {why}"))
+                    .key("downloads-look-up-error")
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .wrap()
+            }))
+            .children(d.is_looking_up().then(|| {
+                text("Asking Steam what these are…")
+                    .key("downloads-looking-up")
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+            })),
+    )
+}
+
+fn pasted_line(i: usize, p: &Pasted, k: &Kit) -> El {
+    let title = match (&p.title, p.children) {
+        (Some(t), Some(n)) => format!("{t} · {n} mod{}", plural(n)),
+        (Some(t), None) => t.clone(),
+        (None, _) => p.shown_source(),
+    };
+    let standing = Badge::new(p.standing.label())
+        .variant(match p.standing {
+            Standing::New => BadgeVariant::Success,
+            Standing::Unknown => BadgeVariant::Danger,
+            Standing::Installed | Standing::Queued => BadgeVariant::Subtle,
+            Standing::Repeated => BadgeVariant::Warning,
+        })
+        .build(k);
+    let faded = p.standing != Standing::New;
+    row()
+        .key(format!("downloads-pasted-{i}"))
+        .role("listitem")
+        .label(format!(
+            "{}: {title}, {}",
+            p.kind.label(),
+            p.standing.label()
+        ))
+        .w_full()
+        .h(24.0)
+        .gap(8.0)
+        .center_y()
+        .child(kind_tag(p.kind, k))
+        .child(
+            text(title)
+                .font(k.ty.ui)
+                .color(if faded { k.c.text_faint } else { k.c.text_base })
+                .shrink()
+                .truncate(),
+        )
+        .child(el().grow(1.0))
+        .child(standing)
+}
+
+fn kind_tag(kind: Kind, k: &Kit) -> El {
+    text(kind.label())
+        .font(k.ty.text_xsmall_medium)
+        .color(match kind {
+            Kind::Git => k.c.warning.fg,
+            Kind::Collection => k.c.text_accent,
+            _ => k.c.text_muted,
+        })
+        .w(72.0)
+        .truncate()
+}
+
+fn start_row(s: &App, k: &Kit) -> El {
+    let d = &s.downloads;
+    let new = d
+        .pasted
+        .iter()
+        .filter(|p| p.standing == Standing::New)
+        .count();
+    let waiting = d.count(|st| *st == State::Queued);
+    let (label, says) = match (new, waiting, d.is_busy()) {
+        (0, 0, _) => ("Download", "Nothing new to download yet".to_string()),
+        (0, n, true) => ("Download", format!("{n} waiting")),
+        (0, n, false) => ("Resume", format!("{n} waiting from last time")),
+        (n, _, _) => ("Download", format!("{n} new link{} to download", plural(n))),
+    };
+    row()
+        .key("downloads-start-row")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(says)
+                .key("downloads-summary")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .shrink()
+                .truncate(),
+        )
+        .child(el().grow(1.0))
+        .child(
+            Button::new(label)
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Small)
+                .disabled(new == 0 && (waiting == 0 || d.is_busy()))
+                .on_press(|s: &mut App| act(s, Action::DownloadsStart))
+                .build(k)
+                .key("downloads-start"),
+        )
+}
+
+fn queue(s: &App, k: &Kit) -> El {
+    let d = &s.downloads;
+    let finished = d.count(|st| matches!(st, State::Done | State::Cancelled));
+    let heading = row()
+        .key("downloads-queue-head")
+        .w_full()
+        .h(36.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            text("QUEUE")
+                .font(k.ty.text_xsmall_medium)
+                .color(k.c.text_muted),
+        )
+        .child(
+            text(d.entries.len().to_string())
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_faint),
+        )
+        .child(el().grow(1.0))
+        .child(
+            Button::new("Clear finished")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .disabled(finished == 0)
+                .on_press(|s: &mut App| act(s, Action::DownloadsClearFinished))
+                .build(k)
+                .key("downloads-clear"),
+        );
+    if d.entries.is_empty() {
+        return col().w_full().grow(1.0).min_h(0.0).child(heading).child(
+            col().w_full().grow(1.0).center().padding(16.0).child(
+                text("Downloads show here, with how far each one is")
+                    .key("downloads-empty")
+                    .font(k.ty.ui)
+                    .color(k.c.text_faint),
+            ),
+        );
+    }
+    let kit = k.clone();
+    let rows = col()
+        .key("downloads-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(d.revision)
+        .virtual_rows(
+            d.entries.len(),
+            ROW,
+            |s: &App, i| {
+                Cow::Owned(match s.downloads.entries.get(i) {
+                    Some(e) => format!("download-{}", e.id),
+                    None => format!("download-gone-{i}"),
+                })
+            },
+            move |s: &App, i| match s.downloads.entries.get(i) {
+                Some(e) => entry_row(e, &kit),
+                None => el().h(ROW),
+            },
+        );
+    col().w_full().grow(1.0).min_h(0.0).child(heading).child(
+        col()
+            .key("downloads-queue")
+            .role("list")
+            .label("Download queue")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(rows)
+            .scroll_bar(k),
+    )
+}
+
+fn entry_row(e: &Entry, k: &Kit) -> El {
+    let id = e.id;
+    let (tone, line) = match &e.state {
+        State::Failed { why } => (k.c.danger.fg, why.clone()),
+        State::Done if e.kind != Kind::Collection => (
+            k.c.success.fg,
+            if e.note.is_empty() {
+                "Among the inactive mods".into()
+            } else {
+                e.note.clone()
+            },
+        ),
+        State::Cancelled => (k.c.text_faint, "Cancelled".into()),
+        _ => (
+            k.c.text_faint,
+            if e.note.is_empty() {
+                source_line(e)
+            } else {
+                e.note.clone()
+            },
+        ),
+    };
+    let status: El = match &e.state {
+        State::Downloading { progress } => col()
+            .w(120.0)
+            .gap(3.0)
+            .child(
+                text(match progress {
+                    Some(p) => format!("Downloading {:.0}%", p * 100.0),
+                    None => "Downloading".into(),
+                })
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_accent),
+            )
+            .child(Progress::new(*progress).build(k).label("Download progress")),
+        st => Badge::new(st.label())
+            .variant(match st {
+                State::Done => BadgeVariant::Success,
+                State::Failed { .. } => BadgeVariant::Danger,
+                State::Resolving | State::Installing => BadgeVariant::Accent,
+                _ => BadgeVariant::Subtle,
+            })
+            .build(k),
+    };
+    let button = match &e.state {
+        State::Failed { .. } | State::Cancelled => Some(
+            Button::new("Retry")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| act(s, Action::DownloadsRetry { id }))
+                .build(k)
+                .key(format!("download-{id}-retry")),
+        ),
+        _ => None,
+    };
+    let (cancel_label, cancel_help) = if e.state.finished() {
+        ("Remove", "Take it off the list")
+    } else {
+        ("Cancel", "Stop this download")
+    };
+    let cancel = Button::new(cancel_label)
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App| act(s, Action::DownloadsCancel { id }))
+        .build(k)
+        .key(format!("download-{id}-cancel"))
+        .help(cancel_help);
+    row()
+        .key(format!("download-{id}"))
+        .role("listitem")
+        .label(format!("{}: {}. {line}", e.title, e.state.label()))
+        .w_full()
+        .h(ROW)
+        .pl(if e.from.is_some() { 28.0 } else { 12.0 })
+        .pr(8.0)
+        .gap(10.0)
+        .center_y()
+        .hover(k.c.hover)
+        .child(
+            col()
+                .gap(2.0)
+                .shrink()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(kind_tag(e.kind, k).w(64.0))
+                        .child(
+                            text(e.title.clone())
+                                .font(k.ty.ui)
+                                .color(k.c.text_base)
+                                .shrink()
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    text(line)
+                        .key(format!("download-{id}-line"))
+                        .font(k.ty.small)
+                        .color(tone)
+                        .truncate(),
+                ),
+        )
+        .child(status)
+        .children(button)
+        .child(cancel)
+}
+
+fn source_line(e: &Entry) -> String {
+    let size = e.size.map(|b| format!(" · {}", megabytes(b)));
+    match e.kind {
+        Kind::Git => e.source.clone(),
+        _ => format!("Workshop #{}{}", e.source, size.unwrap_or_default()),
+    }
+}
+
+fn megabytes(bytes: u64) -> String {
+    match bytes as f64 / 1_000_000.0 {
+        mb if mb < 1.0 => format!("{:.0} KB", bytes as f64 / 1_000.0),
+        mb if mb < 100.0 => format!("{mb:.1} MB"),
+        mb => format!("{mb:.0} MB"),
+    }
+}

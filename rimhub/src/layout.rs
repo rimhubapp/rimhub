@@ -22,10 +22,11 @@ pub enum Panel {
     Sort,
     /// Load orders kept under a name.
     Lists,
+    Downloads,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 7] = [
+    pub const ALL: [Panel; 8] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -33,6 +34,7 @@ impl Panel {
         Panel::Overview,
         Panel::Sort,
         Panel::Lists,
+        Panel::Downloads,
     ];
 
     pub fn title(self) -> &'static str {
@@ -44,6 +46,7 @@ impl Panel {
             Panel::Overview => "Overview",
             Panel::Sort => "Sort preview",
             Panel::Lists => "Lists",
+            Panel::Downloads => "Downloads",
         }
     }
 
@@ -57,6 +60,7 @@ impl Panel {
             Panel::Overview => "overview",
             Panel::Sort => "sort",
             Panel::Lists => "lists",
+            Panel::Downloads => "downloads",
         }
     }
 
@@ -78,6 +82,9 @@ impl Panel {
             }
             Panel::Lists => {
                 "Load orders kept under a name: load one, or share it as text RimStack and RimSort read."
+            }
+            Panel::Downloads => {
+                "Paste Workshop links, collections or Git links; see what they are, then download them."
             }
         }
     }
@@ -249,7 +256,7 @@ mod tests {
         }
         assert_eq!(
             closed(&Preset::Classic.layout()),
-            vec![Panel::Swipe, Panel::Lists]
+            vec![Panel::Swipe, Panel::Lists, Panel::Downloads]
         );
     }
 
