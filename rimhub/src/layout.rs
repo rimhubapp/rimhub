@@ -20,16 +20,19 @@ pub enum Panel {
     Overview,
     /// Sort's preview: opens on its own when a sort is on show.
     Sort,
+    /// Theme, text size, motion and About: opened by the toolbar's gear.
+    Settings,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 6] = [
+    pub const ALL: [Panel; 7] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
         Panel::Swipe,
         Panel::Overview,
         Panel::Sort,
+        Panel::Settings,
     ];
 
     pub fn title(self) -> &'static str {
@@ -40,6 +43,7 @@ impl Panel {
             Panel::Swipe => "Mod Swipe",
             Panel::Overview => "Overview",
             Panel::Sort => "Sort preview",
+            Panel::Settings => "Settings",
         }
     }
 
@@ -52,6 +56,7 @@ impl Panel {
             Panel::Swipe => "swipe",
             Panel::Overview => "overview",
             Panel::Sort => "sort",
+            Panel::Settings => "settings",
         }
     }
 
@@ -71,6 +76,7 @@ impl Panel {
             Panel::Sort => {
                 "Every move Sort would make, with its reason. Nothing changes until you keep it."
             }
+            Panel::Settings => "Theme, text size, motion, and about RimHub.",
         }
     }
 }
@@ -157,11 +163,11 @@ fn v(ratio: f32, first: DockNode<Panel>, second: DockNode<Panel>) -> DockNode<Pa
 }
 
 /// Panels not in the layout, in the order the tray shows them. Sort's preview isn't one: it
-/// opens and closes with a sort.
+/// opens and closes with a sort. Nor is Settings: the toolbar's gear opens it.
 pub fn closed(layout: &DockLayout<Panel>) -> Vec<Panel> {
     Panel::ALL
         .into_iter()
-        .filter(|p| *p != Panel::Sort && !layout.contains(p))
+        .filter(|p| !matches!(p, Panel::Sort | Panel::Settings) && !layout.contains(p))
         .collect()
 }
 
@@ -235,8 +241,8 @@ mod tests {
             let open = layout.panes().len();
             assert_eq!(
                 open + closed(&layout).len(),
-                Panel::ALL.len() - 1,
-                "all but Sort's preview"
+                Panel::ALL.len() - 2,
+                "all but Sort's preview and Settings"
             );
         }
         assert_eq!(closed(&Preset::Classic.layout()), vec![Panel::Swipe]);

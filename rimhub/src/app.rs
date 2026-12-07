@@ -84,6 +84,25 @@ pub enum Action {
     /// Keeps the sort on show (one step for undo).
     SortApply,
     SortCancel,
+    /// Picks a theme by key: `rimhub-dark`, `rimhub-light`, `midnight`, `oled`, `daylight`,
+    /// `contrast`, or `own` (the player's `theme.json`).
+    ThemeSet {
+        theme: crate::theme::ThemeName,
+    },
+    /// Text size, 1 as designed.
+    TextSize {
+        scale: f32,
+    },
+    /// The whole interface's size, as a browser's zoom.
+    UiScale {
+        scale: f32,
+    },
+    ReduceMotion {
+        on: bool,
+    },
+    /// Opens Settings beside the dock (a locked layout too: it's not a rearrangement).
+    SettingsOpen,
+    SettingsClose,
 }
 
 pub struct App {
@@ -104,6 +123,8 @@ pub struct App {
     pub sort: Option<sorting::Preview>,
     /// Wakes the window when a save finishes; `None` headless, where saves run in place.
     pub waker: Option<Waker>,
+    /// Theme, text size and the rest of Settings.
+    pub settings: crate::prefs::Settings,
     saving: Option<Receiver<Result<Vec<String>, String>>>,
 }
 
@@ -139,6 +160,7 @@ impl App {
             game: None,
             sort: None,
             waker: None,
+            settings: Default::default(),
             saving: None,
         }
     }
@@ -423,6 +445,25 @@ impl App {
             Action::SwipeRestart => {
                 self.skipped.clear();
                 "Mod Swipe starts over".into()
+            }
+            Action::ThemeSet { theme } => self.settings.set_theme(*theme)?,
+            Action::TextSize { scale } => self.settings.set_text_scale(*scale)?,
+            Action::UiScale { scale } => self.settings.set_ui_scale(*scale)?,
+            Action::ReduceMotion { on } => self.settings.set_reduce_motion(*on),
+            Action::SettingsOpen => {
+                if !self.layout.contains(&Panel::Settings) {
+                    self.layout
+                        .dock_at_root(Panel::Settings, DockEdge::Right, 0.28);
+                    self.layout_changed();
+                }
+                "Settings: theme, text size and motion".into()
+            }
+            Action::SettingsClose => {
+                if !self.layout.remove(&Panel::Settings) {
+                    return Err("Settings is not open".into());
+                }
+                self.layout_changed();
+                "Closed Settings".into()
             }
         })
     }
@@ -806,5 +847,33 @@ mod tests {
         assert_eq!(a.mods.place(second).unwrap().0, Side::Active);
         a.apply(&Action::SwipeRestart).unwrap();
         assert_eq!(a.swipe_next(), Some(first));
+    }
+
+    #[test]
+    fn settings_open_beside_a_locked_layout_and_themes_apply_by_key() {
+        use crate::theme::ThemeName;
+        let mut a = app();
+        a.apply(&Action::Lock { on: true }).unwrap();
+        a.apply(&Action::SettingsOpen).unwrap();
+        assert!(a.layout.contains(&Panel::Settings));
+        assert!(!layout::closed(&a.layout).contains(&Panel::Settings));
+        let json = r#"[{"do":"theme_set","theme":"contrast"},{"do":"text_size","scale":1.1}]"#;
+        let actions: Vec<Action> = serde_json::from_str(json).unwrap();
+        for action in &actions {
+            a.apply(action).unwrap();
+        }
+        assert_eq!(a.settings.theme().name, ThemeName::Contrast);
+        assert_eq!(a.settings.prefs.text_scale, 1.1);
+        assert!(a.apply(&Action::TextSize { scale: 3.0 }).is_err());
+        assert!(
+            a.apply(&Action::ThemeSet {
+                theme: ThemeName::Own
+            })
+            .is_err(),
+            "no theme.json in a test"
+        );
+        a.apply(&Action::SettingsClose).unwrap();
+        assert!(!a.layout.contains(&Panel::Settings));
+        assert!(a.apply(&Action::SettingsClose).is_err());
     }
 }

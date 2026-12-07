@@ -2,6 +2,8 @@
 
 use rune::Icon;
 
+use super::lucide;
+
 const fn stroke(name: &'static str, body: &'static str) -> Icon {
     Icon {
         name,
@@ -55,3 +57,36 @@ pub static HUB: Icon = stroke(
     "rs-hub",
     r#"<circle cx="8" cy="8" r="2.1" fill="currentColor"/><g stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M8 5.2V2.6M8 10.8V13.4M10.4 6.6L12.7 5.3M5.6 9.4L3.3 10.7M10.4 9.4L12.7 10.7M5.6 6.6L3.3 5.3"/></g><g fill="currentColor"><circle cx="8" cy="2.1" r="1.1"/><circle cx="8" cy="13.9" r="1.1"/><circle cx="13.1" cy="5.05" r="1.1"/><circle cx="2.9" cy="10.95" r="1.1"/><circle cx="13.1" cy="10.95" r="1.1"/><circle cx="2.9" cy="5.05" r="1.1"/></g>"#,
 );
+
+/// Each panel's glyph, beside its title and in the tray.
+pub fn panel(p: crate::layout::Panel) -> &'static Icon {
+    use crate::layout::Panel;
+    #[allow(unreachable_patterns)]
+    match p {
+        Panel::Inactive => &lucide::PACKAGE,
+        Panel::Active => &lucide::LIST,
+        Panel::Details => &lucide::INFO,
+        Panel::Swipe => &lucide::LAYERS,
+        Panel::Overview => &lucide::LAYOUT,
+        Panel::Sort => &lucide::SORT,
+        Panel::Settings => &lucide::SETTINGS,
+        // A panel added without a glyph of its own still gets one.
+        _ => &lucide::LAYERS,
+    }
+}
+
+/// Each category's glyph, as RimStack draws it.
+pub fn category(c: rimstack_core::mods::list::Category) -> &'static Icon {
+    use rimstack_core::mods::list::Category;
+    match c {
+        Category::Loaders => &lucide::PLUG,
+        Category::Game => &lucide::GAMEPAD,
+        Category::Libraries => &lucide::LIBRARY,
+        Category::Content => &lucide::PACKAGE,
+        Category::Patches => &lucide::WRENCH,
+        Category::Textures => &lucide::IMAGE,
+        Category::Interface => &lucide::LAYOUT,
+        Category::Tweaks => &lucide::CLOCK,
+        Category::Last => &lucide::TO_LAST,
+    }
+}
