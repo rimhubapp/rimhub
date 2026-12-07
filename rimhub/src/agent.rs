@@ -46,6 +46,9 @@ pub fn startup() -> App {
         App::demo()
     };
     let headless = HEADLESS.iter().any(|f| has(f));
+    if headless {
+        app.images.stay_in_place();
+    }
     if let Some(path) = value("--layout") {
         match std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
@@ -148,13 +151,17 @@ pub fn describe(app: &App) -> Value {
             {"do": "restore"},
             {"do": "lock", "on": true},
             {"do": "swipe_skip"}, {"do": "swipe_add"}, {"do": "swipe_restart"},
+            {"do": "open_folder", "name": active},
+            {"do": "open_workshop", "name": active},
         ],
         "edges": ["Left", "Right", "Top", "Bottom", "Center"],
         "element_keys": {
             "filter": "filter", "undo": "undo", "redo": "redo", "status": "notice",
             "presets": Preset::ALL.map(|p| format!("preset-{}", p.key())),
             "lists": ["list-inactive", "list-active"], "rows": "mod-<uid>", "headings": "<side>-h-<category>",
-            "details": ["details-name", "details-toggle", "details-up", "details-down"],
+            "details": ["details-name", "details-hero", "details-badges", "details-toggle", "details-up",
+                "details-down", "details-folder", "details-workshop", "details-need-<n>", "details-description"],
+            "thumbnails": "mod-<uid>-thumb",
             "swipe": ["swipe-skip", "swipe-add", "swipe-restart"],
         },
         "shortcuts": {

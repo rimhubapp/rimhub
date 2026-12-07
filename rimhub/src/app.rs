@@ -84,6 +84,14 @@ pub enum Action {
     /// Keeps the sort on show (one step for undo).
     SortApply,
     SortCancel,
+    /// Opens the mod's folder in the system's file manager (a window only; headless runs queue it).
+    OpenFolder {
+        name: String,
+    },
+    /// Opens the mod's Steam Workshop page in the browser (a window only, as `OpenFolder`).
+    OpenWorkshop {
+        name: String,
+    },
 }
 
 pub struct App {
@@ -105,6 +113,10 @@ pub struct App {
     /// Wakes the window when a save finishes; `None` headless, where saves run in place.
     pub waker: Option<Waker>,
     saving: Option<Receiver<Result<Vec<String>, String>>>,
+    /// Previews decoded at the size shown, bounded by count and bytes.
+    pub images: crate::images::Images,
+    /// Folders and pages to open, handed to the system by the window and never by a headless run.
+    pub opening: Vec<crate::info::Opening>,
 }
 
 impl App {
@@ -140,6 +152,8 @@ impl App {
             sort: None,
             waker: None,
             saving: None,
+            images: Default::default(),
+            opening: Vec::new(),
         }
     }
 
@@ -424,6 +438,8 @@ impl App {
                 self.skipped.clear();
                 "Mod Swipe starts over".into()
             }
+            Action::OpenFolder { name } => return self.open_folder(self.named(name)?),
+            Action::OpenWorkshop { name } => return self.open_workshop(self.named(name)?),
         })
     }
 

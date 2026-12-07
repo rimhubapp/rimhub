@@ -27,6 +27,8 @@ rimstack-core = { path = "../crates/core" }
 # Rune is pre-release: pinned to one `dev` rev, and every patch below must use the same rev.
 rune = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75", features = ["serde"] }
+# Previews, decoded and scaled off the window's thread; the same build `rimstack-core` uses.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

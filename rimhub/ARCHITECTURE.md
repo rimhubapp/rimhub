@@ -41,7 +41,10 @@ ratios while dragging.
 | `src/sorting.rs` | Sort preview: `ordering::sorted_by_category` and `sort_reasons`, turned into moves | `rimstack-core` |
 | `src/agent.rs` | Start-up flags (`--installed`, `--layout`, `--actions`, `--fresh`) and `--describe` | app, layout |
 | `src/ui/mod.rs` | The window: toolbar, tray, dock, status bar, `on_key`, the kit/palette | app, panels |
-| `src/ui/panels.rs` | Panel chrome and each panel's body (lists, details, swipe, overview, sort) | app, model |
+| `src/ui/panels.rs` | Panel chrome and each panel's body (lists with thumbnails, swipe, overview, sort) | app, model |
+| `src/ui/details.rs` | The Details body: hero, badges, actions, requirements, the description's markup blocks | app, info, images |
+| `src/images.rs` | `Images`: previews decoded at the size shown on worker threads, an LRU bounded by count and bytes | `image`, `rune::Pixels` |
+| `src/info.rs` | `Info` (what Details shows beyond the row), made-up facts, `OpenFolder`/`OpenWorkshop` queuing | app, `rimstack-core` |
 | `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
 | `src/ui_tests.rs` | Headless window tests: real pointer drags through `rune::Runtime` | all |
 
@@ -57,6 +60,14 @@ ratios while dragging.
 - **The UI thread never blocks on the disk.** Saves run on a thread and wake the window, and
   `App::poll` lands them. Layout writes go through one coalescing writer. Headless runs have no
   waker, so saves run in place there; that's deliberate, so tests stay synchronous.
+- **Pictures arrive on their own.** `Images::get` returns a `rune::Pixels` handle at once; with a
+  window, worker threads decode at the shown size (`THUMB` 80×80 fill, `HERO` fit 960×540) and
+  `Pixels::set` wakes the window, so rows never rebuild for a picture. The newest asked decode
+  first, and asks scrolled past are dropped. Headless runs call `Images::stay_in_place`, because
+  Rune runs `setup` there too and a snapshot must not depend on timing.
+- **Opening things is the window's job.** `OpenFolder`/`OpenWorkshop` queue an `Opening` in
+  `App::opening`; `ui::open_pending` hands them to Rune's `Tx::open_path`/`open_url`, which
+  records them and launches nothing in headless runs and tests.
 - **Headless means hands off.** `--snap`, `--tree`, `--script`, `--describe` and the rest neither
   read nor write the user's saved layout.
 - **Sort's preview is transient.** `Panel::Sort` opens and closes with a sort, never shows in the
