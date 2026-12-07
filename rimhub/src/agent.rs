@@ -130,6 +130,11 @@ pub fn describe(app: &App) -> Value {
         "problems": app.mods.problems().into_iter().take(20).collect::<Vec<_>>(),
         "swipe_next": app.swipe_next().and_then(|u| app.mods.get(u)).map(|m| m.name.clone()),
         "notice": app.notice,
+        "logs": app.logs.loaded.as_ref().map(|l| json!({
+            "name": l.name, "lines": l.lines(), "shown": app.logs.rows(), "errors": l.errors,
+            "warnings": l.warnings, "filter": app.logs.filter.text, "selected_line": app.logs.line.map(|n| n + 1),
+            "groups": l.groups.iter().take(20).map(|g| json!({"count": g.count, "line": g.line + 1, "head": g.head, "mods": g.mods})).collect::<Vec<_>>(),
+        })),
         "actions": [
             {"do": "select", "name": active},
             {"do": "activate", "name": inactive},
@@ -148,6 +153,12 @@ pub fn describe(app: &App) -> Value {
             {"do": "restore"},
             {"do": "lock", "on": true},
             {"do": "swipe_skip"}, {"do": "swipe_add"}, {"do": "swipe_restart"},
+            {"do": "logs_generate", "lines": 200000},
+            {"do": "logs_open", "path": "C:/path/to/Player.log"},
+            {"do": "logs_open", "path": null},
+            {"do": "logs_filter", "text": "exception"},
+            {"do": "logs_select_group", "at": 0},
+            {"do": "logs_select_line", "line": 1},
         ],
         "edges": ["Left", "Right", "Top", "Bottom", "Center"],
         "element_keys": {
@@ -156,6 +167,7 @@ pub fn describe(app: &App) -> Value {
             "lists": ["list-inactive", "list-active"], "rows": "mod-<uid>", "headings": "<side>-h-<category>",
             "details": ["details-name", "details-toggle", "details-up", "details-down"],
             "swipe": ["swipe-skip", "swipe-add", "swipe-restart"],
+            "logs": ["logs-filter", "logs-lines", "logs-groups", "logs-detail", "logs-open", "logs-sample", "log-<line, 0-based>", "logs-group-<at>"],
         },
         "shortcuts": {
             "Ctrl/Cmd+Z": "undo", "Ctrl/Cmd+Shift+Z or Ctrl+Y": "redo", "Ctrl/Cmd+1..4": "layout presets",

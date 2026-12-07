@@ -20,16 +20,19 @@ pub enum Panel {
     Overview,
     /// Sort's preview: opens on its own when a sort is on show.
     Sort,
+    /// The game's log: error groups beside the whole log, virtualized.
+    Logs,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 6] = [
+    pub const ALL: [Panel; 7] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
         Panel::Swipe,
         Panel::Overview,
         Panel::Sort,
+        Panel::Logs,
     ];
 
     pub fn title(self) -> &'static str {
@@ -40,6 +43,7 @@ impl Panel {
             Panel::Swipe => "Mod Swipe",
             Panel::Overview => "Overview",
             Panel::Sort => "Sort preview",
+            Panel::Logs => "Logs",
         }
     }
 
@@ -52,6 +56,7 @@ impl Panel {
             Panel::Swipe => "swipe",
             Panel::Overview => "overview",
             Panel::Sort => "sort",
+            Panel::Logs => "logs",
         }
     }
 
@@ -70,6 +75,9 @@ impl Panel {
             Panel::Overview => "Counts per category and what needs a look.",
             Panel::Sort => {
                 "Every move Sort would make, with its reason. Nothing changes until you keep it."
+            }
+            Panel::Logs => {
+                "The game's log: its errors grouped, the mod each points at, the whole log."
             }
         }
     }
@@ -239,7 +247,10 @@ mod tests {
                 "all but Sort's preview"
             );
         }
-        assert_eq!(closed(&Preset::Classic.layout()), vec![Panel::Swipe]);
+        assert_eq!(
+            closed(&Preset::Classic.layout()),
+            vec![Panel::Swipe, Panel::Logs]
+        );
     }
 
     #[test]
