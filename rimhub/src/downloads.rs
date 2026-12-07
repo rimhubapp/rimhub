@@ -12,6 +12,7 @@ mod fake;
 mod parse;
 mod real;
 mod store;
+mod wiring;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ pub use fake::Fake;
 pub use parse::{Pasted, Standing, parse};
 pub use real::{Real, steamworks_request};
 pub use store::default_file;
+pub use wiring::{attach, describe, scene};
 
 /// What a line of the paste or the queue is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +47,7 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Kind::Workshop => "Workshop",
-            Kind::Item => "Workshop item",
+            Kind::Item => "Item",
             Kind::Collection => "Collection",
             Kind::Git => "Git",
         }
@@ -159,8 +161,12 @@ pub trait Downloader: Send + Sync {
     /// Blocks: asks Steam about Workshop ids. Ids it doesn't know are left out.
     fn look_up(&self, ids: &[String]) -> Result<Vec<Found>, String>;
     /// Blocks: downloads and installs one mod. Checks `cancel` where it can stop cleanly.
-    fn fetch(&self, job: &Job, said: &(dyn Fn(Update) + Sync), cancel: &AtomicBool)
-    -> Result<Landed, String>;
+    fn fetch(
+        &self,
+        job: &Job,
+        said: &(dyn Fn(Update) + Sync),
+        cancel: &AtomicBool,
+    ) -> Result<Landed, String>;
 }
 
 enum Msg {
@@ -171,7 +177,8 @@ enum Msg {
         answer: Result<Vec<Found>, String>,
     },
     Update(u32, Update),
-    Fetched(u32, Result<Landed, String>),
+    /// Boxed: a mod is large, and the other messages are small.
+    Fetched(u32, Box<Result<Landed, String>>),
 }
 
 /// The paste box, what it understood, and the queue.
@@ -187,6 +194,10 @@ pub struct Downloads {
     known: HashMap<String, Found>,
     /// Ids Steam said nothing of.
     unknown: HashSet<String>,
+    /// Ids whose look-up failed (offline, Steam down): not asked again until Start.
+    unanswered: HashSet<String>,
+    /// Why the paste's last look-up failed.
+    pub look_up_error: Option<String>,
     looking_up: bool,
     /// A running queue job: a look-up or one entry's download, and how to stop it.
     busy: Option<(Option<u32>, Arc<AtomicBool>)>,
@@ -213,6 +224,8 @@ impl Downloads {
             installed: HashSet::new(),
             known: HashMap::new(),
             unknown: HashSet::new(),
+            unanswered: HashSet::new(),
+            look_up_error: None,
             looking_up: false,
             busy: None,
             started: false,
@@ -317,7 +330,11 @@ impl Downloads {
             .iter()
             .filter(|p| p.kind == Kind::Workshop && p.standing == Standing::New)
             .map(|p| p.source.clone())
-            .filter(|id| !self.known.contains_key(id) && !self.unknown.contains(id))
+            .filter(|id| {
+                !self.known.contains_key(id)
+                    && !self.unknown.contains(id)
+                    && !self.unanswered.contains(id)
+            })
             .collect()
     }
 
@@ -409,9 +426,9 @@ impl Downloads {
             e.kind = Kind::Collection;
             e.note = match all - queued {
                 0 => format!("{queued} mod{} queued", crate::ui::plural(queued)),
-                skipped => format!(
-                    "{queued} of {all} queued; {skipped} installed or already queued"
-                ),
+                skipped => {
+                    format!("{queued} of {all} queued; {skipped} installed or already queued")
+                }
             };
         }
     }
@@ -422,20 +439,27 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::DownloadsPaste { text } => {
             let d = &mut s.downloads;
-            d.paste = TextEdit::new(text.as_str());
+            // Typing in the box already changed it; replacing it would lose the caret.
+            if d.paste.text != *text {
+                d.paste = TextEdit::new(text.as_str());
+            }
             d.set_paste(text);
             look_up_paste(s);
             let d = &s.downloads;
             let new = d.pasted.iter().filter(|p| p.standing == Standing::New);
-            Ok(match (new.count(), d.pasted.len(), d.not_understood.len()) {
-                (_, 0, 0) => "Paste Workshop links, ids, collections or Git links".into(),
-                (_, 0, _) => "Nothing in the paste is a Workshop or Git link".into(),
-                (n, all, _) => format!("{n} of {all} pasted link{} to download", plural(all)),
-            })
+            Ok(
+                match (new.count(), d.pasted.len(), d.not_understood.len()) {
+                    (_, 0, 0) => "Paste Workshop links, ids, collections or Git links".into(),
+                    (_, 0, _) => "Nothing in the paste is a Workshop or Git link".into(),
+                    (n, all, _) => format!("{n} of {all} pasted link{} to download", plural(all)),
+                },
+            )
         }
         Action::DownloadsStart => {
             if s.game.is_some() && s.waker.is_none() {
-                return Err("Downloads run only in the window: headless runs never use the network".into());
+                return Err(
+                    "Downloads run only in the window: headless runs never use the network".into(),
+                );
             }
             let added = s.downloads.take_paste();
             let waiting = s.downloads.count(|st| *st == State::Queued);
@@ -452,7 +476,11 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 (true, n) => format!("Queued {n}; downloading"),
                 (false, _) => format!(
                     "Downloads finished: {} done, {failed} failed",
-                    d.count(|st| *st == State::Done)
+                    // A collection's own row isn't a download: its items are.
+                    d.entries
+                        .iter()
+                        .filter(|e| e.state == State::Done && e.kind != Kind::Collection)
+                        .count()
                 ),
             })
         }
@@ -615,7 +643,7 @@ fn start_next(s: &mut App) -> bool {
             let _ = tx.send(Msg::Update(id, u));
         };
         let got = backend.fetch(&job, &said, &stop);
-        let _ = tx.send(Msg::Fetched(id, got));
+        let _ = tx.send(Msg::Fetched(id, Box::new(got)));
     });
     true
 }
@@ -650,8 +678,17 @@ fn land(s: &mut App, msg: Msg) {
             let d = &mut s.downloads;
             if entries.is_empty() {
                 d.looking_up = false;
-                if let Ok(found) = &answer {
-                    d.learn(&asked, found);
+                match &answer {
+                    Ok(found) => {
+                        d.learn(&asked, found);
+                        d.look_up_error = None;
+                    }
+                    // Not asked again this run: offline, every edit would ask once more. Start
+                    // still asks, and says why on the row when it fails.
+                    Err(why) => {
+                        d.unanswered.extend(asked);
+                        d.look_up_error = Some(why.clone());
+                    }
                 }
                 d.apply_known();
                 return;
@@ -661,12 +698,14 @@ fn land(s: &mut App, msg: Msg) {
                 Ok(found) => {
                     d.learn(&asked, &found);
                     for id in entries {
-                        resolved(d, id);
+                        if d.entry(id).is_some_and(|e| e.state == State::Resolving) {
+                            resolved(d, id);
+                        }
                     }
                 }
                 Err(why) => {
                     for id in entries {
-                        if let Some(e) = d.entry_mut(id) {
+                        if let Some(e) = d.entry_mut(id).filter(|e| e.state == State::Resolving) {
                             e.state = State::Failed { why: why.clone() };
                         }
                     }
@@ -685,9 +724,10 @@ fn land(s: &mut App, msg: Msg) {
             }
         }
         Msg::Fetched(id, got) => {
-            let stopped = matches!(&s.downloads.busy, Some((_, stop)) if stop.load(Ordering::Relaxed));
+            let stopped =
+                matches!(&s.downloads.busy, Some((_, stop)) if stop.load(Ordering::Relaxed));
             s.downloads.busy = None;
-            let landed = match got {
+            let landed = match *got {
                 Ok(landed) => {
                     let uid = s.mods.add_installed(landed.m.clone());
                     s.downloads.installed.insert(folder_of(&s.downloads, id));
@@ -735,8 +775,7 @@ fn resolved(d: &mut Downloads, id: u32) {
     let Some(found) = d.known.get(&source).cloned() else {
         if let Some(e) = d.entry_mut(id) {
             e.state = State::Failed {
-                why: "Steam doesn't know this item: removed, private, or not a RimWorld mod"
-                    .into(),
+                why: "Steam doesn't know this item: removed, private, or not a RimWorld mod".into(),
             };
         }
         return;
@@ -760,65 +799,5 @@ fn resolved(d: &mut Downloads, id: u32) {
     }
 }
 
-/// After a restart: finished rows find their mod again by package ID.
-pub fn relink(s: &mut App) {
-    let found: Vec<(usize, Option<u32>)> = s
-        .downloads
-        .entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.state == State::Done && !e.package_id.is_empty())
-        .map(|(i, e)| (i, s.find(&e.package_id)))
-        .collect();
-    for (i, uid) in found {
-        s.downloads.entries[i].uid = uid;
-    }
-}
-
 #[cfg(test)]
 mod tests;
-
-/// Sets downloads up for this run. With a window: made-up mods download (paced, so progress
-/// shows) from the fake; an installed game downloads for real and keeps its queue in the app's
-/// folder. Headless keeps the instant fake and keeps nothing.
-pub fn attach(s: &mut App, headless: bool) {
-    if let Some(game) = &s.game {
-        s.downloads.installed = game
-            .library
-            .ids()
-            .map(|(_, m)| m.folder.clone())
-            .collect();
-    }
-    if headless {
-        return;
-    }
-    match (&s.game, Real::detect()) {
-        (Some(_), Some(real)) => {
-            let installed = std::mem::take(&mut s.downloads.installed);
-            s.downloads = Downloads::new(Arc::new(real));
-            s.downloads.installed = installed;
-            s.downloads.background_writes = true;
-            if let Some(file) = default_file() {
-                s.downloads.keep_in(file);
-            }
-            relink(s);
-        }
-        (Some(_), None) => {}
-        (None, _) => s.downloads = Downloads::new(Arc::new(Fake::paced())),
-    }
-}
-
-/// The queue in `--describe`.
-pub fn describe(s: &App) -> serde_json::Value {
-    let d = &s.downloads;
-    serde_json::json!({
-        "pasted": d.pasted,
-        "not_understood": d.not_understood,
-        "looking_up": d.is_looking_up(),
-        "running": d.is_busy(),
-        "queue": d.entries.iter().map(|e| serde_json::json!({
-            "id": e.id, "kind": e.kind, "title": e.title, "source": e.source,
-            "state": e.state, "note": e.note, "uid": e.uid,
-        })).collect::<Vec<_>>(),
-    })
-}

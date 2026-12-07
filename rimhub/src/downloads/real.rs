@@ -90,8 +90,9 @@ impl Real {
         let mut ask = rimstack_core::base::program::command(program);
         ask.arg(format!("--steamworks=subscribe:{}", job.source))
             .envs(steamworks::environment());
-        let ran = rimstack_core::base::program::run(&mut ask, rimstack_core::base::program::NETWORK)
-            .map_err(|e| format!("Steam was not asked: {e}"))?;
+        let ran =
+            rimstack_core::base::program::run(&mut ask, rimstack_core::base::program::NETWORK)
+                .map_err(|e| format!("Steam was not asked: {e}"))?;
         if !ran.status.success() {
             let why = String::from_utf8_lossy(&ran.stderr).trim().to_string();
             return Err(format!("Steam didn't subscribe: {why}"));
@@ -109,7 +110,9 @@ impl Real {
                 return Err("Stopped waiting; Steam keeps the subscription".into());
             }
             if started.elapsed() > STEAM_WAIT {
-                return Err("Subscribed, but Steam hasn't downloaded it yet. Open Steam to see why".into());
+                return Err(
+                    "Subscribed, but Steam hasn't downloaded it yet. Open Steam to see why".into(),
+                );
             }
             let have = downloading.as_deref().map_or(0, folder_size);
             said(Update::Progress(share(have, job.size)));
@@ -244,7 +247,8 @@ fn folder_size(dir: &Path) -> u64 {
 /// `rimhub --steamworks=subscribe:<id>`: the short-lived copy that asks Steam, started by
 /// `by_steam` with Steam's environment already set. `None` when this run isn't one.
 pub fn steamworks_request() -> Option<i32> {
-    let request = std::env::args().find_map(|a| a.strip_prefix("--steamworks=").map(String::from))?;
+    let request =
+        std::env::args().find_map(|a| a.strip_prefix("--steamworks=").map(String::from))?;
     let home = paths::home(&paths::from_environment);
     let found = paths::detect(&home, &paths::Overrides::from_env());
     let done = (|| {

@@ -58,12 +58,7 @@ impl Pasted {
     /// `owner/repo` for a Git link, `#id` for a Workshop id.
     pub fn shown_source(&self) -> String {
         match self.kind {
-            Kind::Git => self
-                .source
-                .split('/')
-                .skip(3)
-                .collect::<Vec<_>>()
-                .join("/"),
+            Kind::Git => self.source.split('/').skip(3).collect::<Vec<_>>().join("/"),
             _ => format!("Workshop #{}", self.source),
         }
     }

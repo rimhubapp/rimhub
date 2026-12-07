@@ -65,7 +65,7 @@ impl Downloader for Fake {
             .iter()
             .filter(|id| !id.ends_with("404"))
             .map(|id| {
-                let collection = number(id) % 7 == 0;
+                let collection = number(id).is_multiple_of(7);
                 Found {
                     id: id.clone(),
                     title: if collection {
