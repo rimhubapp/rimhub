@@ -2,6 +2,7 @@
 //! and a status bar. Every interactive element has a stable key and an accessible name, so
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
+mod details;
 mod icons;
 mod lists;
 mod palette;
@@ -52,6 +53,22 @@ pub fn act(s: &mut App, action: Action) {
     if let Err(why) = s.apply(&action) {
         s.notice = why;
     }
+}
+
+/// Hands queued folders and pages to the system through Rune, which records them instead in
+/// headless runs and tests; true when there were any.
+pub fn open_pending(s: &mut App, tx: &mut Tx) -> bool {
+    let queued = std::mem::take(&mut s.opening);
+    for open in &queued {
+        let refused = match open {
+            crate::info::Opening::Folder(path) => tx.open_path(path).err().map(|e| e.to_string()),
+            crate::info::Opening::Page(url) => tx.open_url(url).err().map(|e| e.to_string()),
+        };
+        if let Some(why) = refused {
+            s.notice = format!("Couldn't open it: {why}");
+        }
+    }
+    !queued.is_empty()
 }
 
 pub fn view(s: &App, _cx: &mut Cx<App>) -> El {

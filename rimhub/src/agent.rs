@@ -46,6 +46,9 @@ pub fn startup() -> App {
         App::demo()
     };
     let headless = HEADLESS.iter().any(|f| has(f));
+    if headless {
+        app.images.stay_in_place();
+    }
     if let Some(path) = value("--layout") {
         match std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
@@ -133,6 +136,8 @@ pub fn describe(app: &App) -> Value {
         json!({ "open": app.palette.open, "query": app.palette.query.text, "matches": matches });
     let actions = json!([
             {"do": "select", "name": active},
+            {"do": "open_folder", "name": active},
+            {"do": "open_workshop", "name": active},
             {"do": "activate", "name": inactive},
             {"do": "deactivate", "name": active},
             {"do": "toggle", "name": active},
@@ -187,7 +192,9 @@ pub fn describe(app: &App) -> Value {
             "filter": "filter", "undo": "undo", "redo": "redo", "status": "notice",
             "presets": Preset::ALL.map(|p| format!("preset-{}", p.key())),
             "lists": ["list-inactive", "list-active"], "rows": "mod-<uid>", "headings": "<side>-h-<category>",
-            "details": ["details-name", "details-toggle", "details-up", "details-down"],
+            "details": ["details-name", "details-hero", "details-badges", "details-toggle", "details-up",
+                "details-down", "details-folder", "details-workshop", "details-need-<n>", "details-description"],
+            "thumbnails": "mod-<uid>-thumb",
             "swipe": ["swipe-skip", "swipe-add", "swipe-restart"],
             "lists_panel": ["lists-name", "lists-save", "lists-rename", "lists-copy-order", "lists-item-<name>",
                       "lists-load-<name>", "lists-copy-<name>", "lists-delete-<name>", "lists-paste",

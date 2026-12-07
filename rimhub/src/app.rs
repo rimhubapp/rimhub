@@ -121,6 +121,14 @@ pub enum Action {
         #[serde(default)]
         at: Option<usize>,
     },
+    /// Opens the mod's folder in the system's file manager (a window only; headless runs queue it).
+    OpenFolder {
+        name: String,
+    },
+    /// Opens the mod's Steam Workshop page in the browser (a window only, as `OpenFolder`).
+    OpenWorkshop {
+        name: String,
+    },
 }
 
 pub struct App {
@@ -144,6 +152,10 @@ pub struct App {
     saving: Option<Receiver<Result<Vec<String>, String>>>,
     pub lists: crate::lists::Lists,
     pub palette: crate::palette::State,
+    /// Previews decoded at the size shown, bounded by count and bytes.
+    pub images: crate::images::Images,
+    /// Folders and pages to open, handed to the system by the window and never by a headless run.
+    pub opening: Vec<crate::info::Opening>,
 }
 
 impl App {
@@ -181,6 +193,8 @@ impl App {
             saving: None,
             lists: Default::default(),
             palette: Default::default(),
+            images: Default::default(),
+            opening: Vec::new(),
         }
     }
 
@@ -474,6 +488,8 @@ impl App {
             Action::PaletteOpen { .. } | Action::PaletteClose | Action::PaletteRun { .. } => {
                 return crate::palette::run(self, action);
             }
+            Action::OpenFolder { name } => return self.open_folder(self.named(name)?),
+            Action::OpenWorkshop { name } => return self.open_workshop(self.named(name)?),
         })
     }
 
