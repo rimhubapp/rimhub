@@ -21,6 +21,7 @@ mod lists;
 mod logs;
 mod model;
 mod palette;
+mod play;
 mod prefs;
 mod sorting;
 mod theme;
