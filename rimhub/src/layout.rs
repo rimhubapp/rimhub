@@ -5,6 +5,7 @@
 //! The tree is plain serde data, so the same JSON a user's layout is kept in can be written by
 //! hand, by a script, or by an agent (`--layout <file>`), and is printed by `--describe`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rune_kit::shell::{DockAxis, DockLayout, DockNode};
@@ -171,13 +172,100 @@ fn v(ratio: f32, first: DockNode<Panel>, second: DockNode<Panel>) -> DockNode<Pa
     }
 }
 
-/// Panels not in the layout, in the order the tray shows them. Sort's preview isn't one: it
-/// opens and closes with a sort.
-pub fn closed(layout: &DockLayout<Panel>) -> Vec<Panel> {
+/// The tabs along the top. Each keeps its own dockable layout, so Downloads and Lists get room of
+/// their own instead of crowding the mods; any panel can still be opened on any tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Screen {
+    Mods,
+    Downloads,
+    Lists,
+}
+
+impl Screen {
+    pub const ALL: [Screen; 3] = [Screen::Mods, Screen::Downloads, Screen::Lists];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Screen::Mods => "Mods",
+            Screen::Downloads => "Downloads",
+            Screen::Lists => "Lists",
+        }
+    }
+
+    /// The element key stem: `tab-<key>` is its tab.
+    pub fn key(self) -> &'static str {
+        match self {
+            Screen::Mods => "mods",
+            Screen::Downloads => "downloads",
+            Screen::Lists => "lists",
+        }
+    }
+
+    /// What the tab shows until the player rearranges it.
+    pub fn default_layout(self) -> DockLayout<Panel> {
+        use Panel::*;
+        let root = match self {
+            Screen::Mods => return Preset::Classic.layout(),
+            // The queue, with the mod a finished download became beside it.
+            Screen::Downloads => h(0.62, leaf(Downloads), leaf(Details)),
+            // Lists beside the load order they load into.
+            Screen::Lists => h(0.36, leaf(Lists), h(0.56, leaf(Active), leaf(Details))),
+        };
+        DockLayout::from_root(Some(root))
+    }
+}
+
+impl Panel {
+    /// The tab a panel belongs on: where its tray chip shows when it's closed, and where
+    /// "go to" takes you.
+    pub fn home(self) -> Screen {
+        match self {
+            Panel::Downloads => Screen::Downloads,
+            Panel::Lists => Screen::Lists,
+            _ => Screen::Mods,
+        }
+    }
+}
+
+/// Panels of `screen` not in its layout, in the order the tray shows them. Sort's preview isn't
+/// one: it opens and closes with a sort.
+pub fn closed_on(layout: &DockLayout<Panel>, screen: Screen) -> Vec<Panel> {
     Panel::ALL
         .into_iter()
-        .filter(|p| *p != Panel::Sort && !layout.contains(p))
+        .filter(|p| *p != Panel::Sort && p.home() == screen && !layout.contains(p))
         .collect()
+}
+
+/// The Mods tab's closed panels.
+#[cfg(test)]
+pub fn closed(layout: &DockLayout<Panel>) -> Vec<Panel> {
+    closed_on(layout, Screen::Mods)
+}
+
+/// Every tab's layout and which tab is showing: what `layout.json` keeps.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub screen: Screen,
+    pub screens: BTreeMap<Screen, DockLayout<Panel>>,
+}
+
+/// A kept workspace, or a layout from before there were tabs (it becomes the Mods tab's).
+pub fn parse_workspace(json: &str) -> Result<Workspace, String> {
+    if let Ok(mut w) = serde_json::from_str::<Workspace>(json) {
+        w.screens.values_mut().for_each(DockLayout::sanitize);
+        w.screens.retain(|_, l| !l.is_empty());
+        return Ok(w);
+    }
+    let mods = parse(json)?;
+    Ok(Workspace {
+        screen: Screen::Mods,
+        screens: BTreeMap::from([(Screen::Mods, mods)]),
+    })
+}
+
+pub fn load_workspace(path: &Path) -> Option<Workspace> {
+    parse_workspace(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 /// Kept in the app's own config folder; the variable `brand::LAYOUT_ENV` names another.
@@ -198,18 +286,21 @@ pub fn parse(json: &str) -> Result<DockLayout<Panel>, String> {
     Ok(layout)
 }
 
-pub fn load(path: &Path) -> Option<DockLayout<Panel>> {
-    let json = std::fs::read_to_string(path).ok()?;
-    parse(&json).ok().filter(|l| !l.is_empty())
-}
-
+#[cfg(test)]
 pub fn to_json(layout: &DockLayout<Panel>) -> String {
     serde_json::to_string_pretty(layout).unwrap_or_default()
 }
 
 /// Written off the UI thread by one writer that waits for changes to settle: a divider drag
 /// sends a layout every frame, and only the last one reaches the disk (or antivirus).
-pub fn save_in_background(path: PathBuf, layout: &DockLayout<Panel>) {
+pub fn save_in_background(path: PathBuf, workspace: &Workspace) {
+    write_in_background(
+        path,
+        serde_json::to_string_pretty(workspace).unwrap_or_default(),
+    );
+}
+
+fn write_in_background(path: PathBuf, json: String) {
     use std::sync::OnceLock;
     use std::sync::mpsc::{Sender, channel};
     use std::time::Duration;
@@ -234,7 +325,7 @@ pub fn save_in_background(path: PathBuf, layout: &DockLayout<Panel>) {
         std::sync::Mutex::new(tx)
     });
     if let Ok(tx) = writer.lock() {
-        let _ = tx.send((path, to_json(layout)));
+        let _ = tx.send((path, json));
     }
 }
 
@@ -250,14 +341,35 @@ mod tests {
             let open = layout.panes().len();
             assert_eq!(
                 open + closed(&layout).len(),
-                Panel::ALL.len() - 1,
-                "all but Sort's preview"
+                Panel::ALL.len() - 3,
+                "all but Sort's preview and the other tabs' panels"
             );
         }
-        assert_eq!(
-            closed(&Preset::Classic.layout()),
-            vec![Panel::Swipe, Panel::Lists, Panel::Downloads]
-        );
+        assert_eq!(closed(&Preset::Classic.layout()), vec![Panel::Swipe]);
+    }
+
+    #[test]
+    fn every_tab_round_trips_and_an_old_single_layout_becomes_the_mods_tab() {
+        let screens = Screen::ALL
+            .iter()
+            .map(|s| (*s, s.default_layout()))
+            .collect();
+        let w = Workspace {
+            screen: Screen::Lists,
+            screens,
+        };
+        let json = serde_json::to_string(&w).unwrap();
+        assert_eq!(parse_workspace(&json).unwrap(), w);
+        let old = parse_workspace(&to_json(&Preset::Focus.layout())).unwrap();
+        assert_eq!(old.screen, Screen::Mods);
+        assert_eq!(old.screens[&Screen::Mods], Preset::Focus.layout());
+        for screen in Screen::ALL {
+            assert!(
+                closed_on(&screen.default_layout(), screen)
+                    .iter()
+                    .all(|p| p.home() == screen)
+            );
+        }
     }
 
     #[test]

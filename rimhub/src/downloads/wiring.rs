@@ -102,8 +102,8 @@ pub fn scene(s: &mut App) {
     };
     run(
         s,
-        Action::Open {
-            panel: crate::layout::Panel::Downloads,
+        Action::Screen {
+            screen: crate::layout::Screen::Downloads,
         },
     );
     run(

@@ -161,6 +161,17 @@ pub fn commands(s: &App) -> Vec<Entry> {
         "Lock the layout"
     };
     out.push(entry("Layout", label, &[], Action::Lock { on }));
+    for screen in crate::layout::Screen::ALL
+        .into_iter()
+        .filter(|x| *x != s.screen)
+    {
+        out.push(entry(
+            "Tabs",
+            format!("Go to {}", screen.title()),
+            &[],
+            Action::Screen { screen },
+        ));
+    }
     if !s.locked {
         if Panel::ALL.iter().any(|p| s.layout.is_maximized(p)) {
             out.push(entry("Layout", "Restore the layout", &[], Action::Restore));

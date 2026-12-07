@@ -16,7 +16,7 @@ use rune_kit::{
 };
 
 use crate::app::{Action, App};
-use crate::layout::{self, Panel, PanelDrag, Preset};
+use crate::layout::{self, Panel, PanelDrag, Preset, Screen};
 use crate::model::Side;
 
 /// RimStack's own colours (the warm dark theme of the gpui app) seeding rune-kit's tokens.
@@ -85,6 +85,56 @@ pub fn view(s: &App, _cx: &mut Cx<App>) -> El {
         .child(dock(s, &k))
         .child(status_bar(s, &k));
     rune_kit::root(window, overlays)
+}
+
+/// Mods, Downloads, Lists: each tab its own dockable layout. A tab says when something on it
+/// wants attention (downloads to go, unsaved changes).
+fn tabs(s: &App, k: &Kit) -> El {
+    Screen::ALL.into_iter().fold(
+        row()
+            .key("tabs")
+            .role("tablist")
+            .label("Screens")
+            .gap(2.0)
+            .center_y(),
+        |r, screen| {
+            let on = s.screen == screen;
+            let note = match screen {
+                Screen::Mods => (s.mods.changes() > 0).then(|| "•".to_string()),
+                Screen::Downloads => downloads::count(s),
+                Screen::Lists => None,
+            };
+            r.child(
+                row()
+                    .key(format!("tab-{}", screen.key()))
+                    .role("tab")
+                    .label(screen.title())
+                    .a11y_selected(on)
+                    .focusable(true)
+                    .h(30.0)
+                    .px(12.0)
+                    .gap(6.0)
+                    .center_y()
+                    .radius(8.0)
+                    .fill(if on {
+                        k.c.layer_02
+                    } else {
+                        Color {
+                            a: 0.0,
+                            ..k.c.layer_02
+                        }
+                    })
+                    .hover(k.c.hover)
+                    .child(
+                        text(screen.title())
+                            .font(if on { k.ty.ui_medium } else { k.ty.ui })
+                            .color(if on { k.c.text_strong } else { k.c.text_muted }),
+                    )
+                    .children(note.map(|n| text(n).font(k.ty.small_medium).color(k.c.text_accent)))
+                    .on_press(move |s: &mut App| act(s, Action::Screen { screen })),
+            )
+        },
+    )
 }
 
 fn toolbar(s: &App, k: &Kit) -> El {
@@ -167,6 +217,7 @@ fn toolbar(s: &App, k: &Kit) -> El {
         .fill(k.c.bg_base)
         .border(1.0, k.c.border_weak)
         .child(brand)
+        .child(tabs(s, k))
         .child(filter)
         .child(
             IconButton::new(&icons::COMMAND)
@@ -178,9 +229,14 @@ fn toolbar(s: &App, k: &Kit) -> El {
         )
         .child(el().grow(1.0))
         .child(tray(s, k))
-        .child(divider(k))
-        .child(text("Layout").font(k.ty.small).color(k.c.text_faint))
-        .child(presets)
+        .children((s.screen == Screen::Mods).then(|| {
+            row()
+                .gap(14.0)
+                .center_y()
+                .child(divider(k))
+                .child(text("Layout").font(k.ty.small).color(k.c.text_faint))
+                .child(presets)
+        }))
         .child(lock)
         .child(divider(k))
         .child(undo)
@@ -246,7 +302,7 @@ fn save_controls(s: &App, k: &Kit) -> El {
 /// Closed panels wait here: click one to open it on the right, or drag it onto any panel's
 /// edge to open it exactly there.
 fn tray(s: &App, k: &Kit) -> El {
-    let closed = layout::closed(&s.layout);
+    let closed = layout::closed_on(&s.layout, s.screen);
     if closed.is_empty() || s.locked {
         return el().key("tray");
     }
@@ -431,6 +487,20 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 Action::Undo
             },
         );
+        return true;
+    }
+    // Ctrl+Tab and Ctrl+PageDown go to the next tab; with Shift, or PageUp, the one before.
+    let step = match ev.key {
+        Key::Tab if ev.mods.ctrl => Some(if ev.mods.shift { -1 } else { 1 }),
+        Key::PageDown if ev.mods.ctrl => Some(1),
+        Key::PageUp if ev.mods.ctrl => Some(-1),
+        _ => None,
+    };
+    if let Some(step) = step {
+        let all = Screen::ALL;
+        let at = all.iter().position(|x| *x == s.screen).unwrap_or(0) as isize;
+        let screen = all[(at + step).rem_euclid(all.len() as isize) as usize];
+        act(s, Action::Screen { screen });
         return true;
     }
     if ev.is_command('s') {
