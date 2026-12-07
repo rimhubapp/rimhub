@@ -58,6 +58,7 @@ pub fn startup() -> App {
             Err(why) => eprintln!("rimhub: --layout {path}: {why}"),
         }
     } else if !headless && !has("--fresh") {
+        app.settings = crate::prefs::Settings::load();
         app.layout_path = layout::default_path();
         if let Some(saved) = app.layout_path.as_deref().and_then(layout::load_workspace) {
             app.restore_workspace(saved);
@@ -170,6 +171,10 @@ pub fn describe(app: &App) -> Value {
             {"do": "palette_open", "query": "swipe"}, {"do": "palette_close"},
             {"do": "palette_run", "query": "focus layout"},
             {"do": "palette_run", "query": active, "at": 1},
+            {"do": "settings_open"}, {"do": "settings_close"},
+            {"do": "theme_set", "theme": "rimhub-light"},
+            {"do": "text_size", "scale": 1.1}, {"do": "ui_scale", "scale": 1.15},
+            {"do": "reduce_motion", "on": true},
     ]);
     json!({
         "app": crate::brand::NAME,
@@ -182,6 +187,8 @@ pub fn describe(app: &App) -> Value {
         },
         "filter": app.mods.filter(),
         "locked": app.locked,
+        "appearance": app.settings.prefs,
+        "themes": app.settings.choices().iter().map(|t| json!({"theme": t.name, "label": t.label})).collect::<Vec<_>>(),
         "selected": selected,
         "panels": panels,
         "screen": app.screen,
@@ -211,6 +218,7 @@ pub fn describe(app: &App) -> Value {
                       "lists-load-<name>", "lists-copy-<name>", "lists-delete-<name>", "lists-paste",
                       "lists-paste-clipboard", "lists-import", "lists-missing"],
             "palette": ["palette-open", "palette-input", "palette-item-<n>", "palette-count"],
+            "settings": ["settings-open", "theme-<theme>", "settings-text-size", "settings-ui-scale", "settings-motion"],
         },
         "shortcuts": {
             "Ctrl/Cmd+K": "command palette (Up/Down move, Return runs, Escape closes)",
