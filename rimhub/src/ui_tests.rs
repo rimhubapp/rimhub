@@ -162,3 +162,72 @@ fn presets_maximize_and_the_status_line_are_reachable_by_key() {
     assert!(rt.find("panel-details").is_none(), "the others step aside");
     assert!(rt.state.notice.contains("fills the window"));
 }
+
+#[test]
+fn rows_keep_a_square_thumbnail_centred_while_scrolling_two_thousand_mods() {
+    let mut rt = runtime(App::with(
+        Mods::new(demo::generate(40), demo::generate(2_000)),
+        "test",
+    ));
+    let list = rect(&rt, "panel-inactive");
+    for n in 0..120 {
+        rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, -600.0);
+        rt.frame(f64::from(n + 2) / 60.0);
+    }
+    rt.settle_all();
+    let thumbs: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-thumb")))
+        .collect();
+    assert!(thumbs.len() > 10, "rows in view show thumbnails");
+    for t in &thumbs {
+        let [_, _, w, h] = t.rect;
+        assert!(
+            (w - 40.0).abs() < 0.5 && (h - 40.0).abs() < 0.5,
+            "40 points square"
+        );
+        let row_key = t.key.as_deref().unwrap().trim_end_matches("-thumb");
+        if let Some(row) = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(row_key))
+        {
+            let centre = |r: [f32; 4]| r[1] + r[3] / 2.0;
+            assert!(
+                (centre(row.rect) - centre(t.rect)).abs() < 1.0,
+                "centred in its row"
+            );
+        }
+    }
+    let uids: Vec<u32> = thumbs
+        .iter()
+        .filter_map(|t| {
+            t.key
+                .as_deref()?
+                .strip_prefix("mod-")?
+                .split('-')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect();
+    let deep = rt.state.mods.list(Side::Inactive).len() / 3;
+    assert!(
+        uids.iter()
+            .any(|&u| rt.state.mods.place(u).is_some_and(|(_, at)| at > deep)),
+        "scrolled well past the top"
+    );
+}
+
+#[test]
+fn a_requirement_in_details_selects_that_mod() {
+    let mut a = app();
+    a.selected = Some(15);
+    let mut rt = runtime(a);
+    assert!(rt.find("details-hero").is_some());
+    let needed = rt.state.info(15).unwrap().requires[0].uid.unwrap();
+    rt.click("details-need-0");
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.selected, Some(needed));
+}

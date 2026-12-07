@@ -11,6 +11,8 @@ mod agent;
 mod app;
 mod brand;
 mod game;
+mod images;
+mod info;
 mod layout;
 mod model;
 mod sorting;
@@ -139,6 +141,22 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("details-rich", |s| {
+        act_all(
+            s,
+            &[
+                Action::Preset {
+                    preset: Preset::Classic,
+                },
+                Action::Close {
+                    panel: Panel::Overview,
+                },
+                Action::Select {
+                    name: "Outland Biomes 286".into(),
+                },
+            ],
+        )
+    }),
     ("empty", |s| {
         act_all(s, &Panel::ALL.map(|panel| Action::Close { panel }))
     }),
@@ -157,8 +175,11 @@ fn main() {
         scenes: SCENES,
         min_size: Some((900.0, 560.0)),
         on_key: Some(ui::on_key),
-        setup: Some(|s: &mut App, waker| s.waker = Some(waker)),
-        poll: Some(|s: &mut App, _, _| s.poll()),
+        setup: Some(|s: &mut App, waker| {
+            s.waker = Some(waker);
+            s.images.run_in_background();
+        }),
+        poll: Some(|s: &mut App, _, tx| ui::open_pending(s, tx) | s.poll()),
         ..AppSpec::new(brand::NAME, (1440.0, 880.0), agent::startup, ui::view)
     });
 }

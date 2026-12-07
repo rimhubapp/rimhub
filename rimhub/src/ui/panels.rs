@@ -4,9 +4,7 @@ use std::borrow::Cow;
 
 use rimstack_core::mods::list::{Category, Mod};
 use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Tx, col, el, icon, oklch, row, text};
-use rune_kit::{
-    Badge, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
 
 use super::{act, icons, plural};
 use crate::app::{Action, App};
@@ -17,7 +15,10 @@ use crate::model::{Row, Side};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModDrag(pub u32);
 
-const ROW: f32 = 28.0;
+/// Every list row's height, headings too (`virtual_rows` takes one): room for a 40-point
+/// thumbnail and a line of author under the name.
+pub const ROW: f32 = 48.0;
+const THUMB: f32 = 40.0;
 
 pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
     let (count, body) = match p {
@@ -29,7 +30,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
             Some(count_of(s, Side::Active)),
             mod_list(s, Side::Active, k),
         ),
-        Panel::Details => (None, details(s, k)),
+        Panel::Details => (None, super::details::details(s, k)),
         Panel::Swipe => (Some(format!("{} left", s.swipe_left())), swipe(s, k)),
         Panel::Overview => (None, overview(s, k)),
         Panel::Sort => (
@@ -289,7 +290,7 @@ fn mod_row(s: &App, side: Side, uid: u32, m: &Mod, k: &Kit) -> El {
         .a11y_selected(selected)
         .w_full()
         .h(ROW)
-        .pl(if place.is_some() { 6.0 } else { 28.0 })
+        .pl(if place.is_some() { 6.0 } else { 24.0 })
         .pr(10.0)
         .gap(8.0)
         .center_y()
@@ -301,17 +302,25 @@ fn mod_row(s: &App, side: Side, uid: u32, m: &Mod, k: &Kit) -> El {
                     .color(k.c.text_faint),
             )
         }))
+        .child(thumbnail(s, uid, m, k))
+        // The name keeps its room; the author, under it, gives way first.
         .child(
-            el().size(3.0, 14.0)
-                .radius(1.5)
-                .fill(hue(m.category).alpha(0.8)),
-        )
-        .child(
-            text(m.name.clone())
-                .font(k.ty.ui)
-                .color(k.c.text_base)
+            col()
+                .gap(1.0)
                 .shrink()
-                .truncate(),
+                .min_w(0.0)
+                .child(
+                    text(m.name.clone())
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .children((!m.author.is_empty()).then(|| {
+                    text(m.author.clone())
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .truncate()
+                })),
         )
         .child(el().grow(1.0))
         .children(pending.map(|to| {
@@ -320,15 +329,6 @@ fn mod_row(s: &App, side: Side, uid: u32, m: &Mod, k: &Kit) -> El {
                 .font(k.ty.small_medium)
                 .color(k.c.text_accent)
         }))
-        // The name keeps its room; the author gives way first.
-        .child(
-            text(m.author.clone())
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .max_w(96.0)
-                .shrink()
-                .truncate(),
-        )
         .on_press(move |s: &mut App| s.selected = Some(uid))
         .on_double_press(move |s: &mut App| act(s, Action::Toggle { name: name.clone() }))
         .drag_payload(ModDrag(uid))
@@ -351,7 +351,31 @@ fn mod_row(s: &App, side: Side, uid: u32, m: &Mod, k: &Kit) -> El {
     r
 }
 
-fn field(label: &str, value: String, k: &Kit) -> El {
+/// A mod's preview, cut square, in its category's tint until it is decoded; a mod without one
+/// shows its initials on the tint. Decoding happens off the window's thread (see `images`), and
+/// the picture shows on its own once ready, so building a row never waits on the disk.
+fn thumbnail(s: &App, uid: u32, m: &Mod, k: &Kit) -> El {
+    let tint = hue(m.category);
+    let frame = el()
+        .key(format!("mod-{uid}-thumb"))
+        .size(THUMB, THUMB)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .fill(tint.alpha(0.16));
+    match s
+        .preview_of(uid)
+        .and_then(|p| s.images.get(&p, crate::images::THUMB))
+    {
+        Some(pixels) => frame.pixels_fit(&pixels, rune::SurfaceFit::Fill),
+        None => frame.center().child(
+            text(super::details::initials(&m.name))
+                .font(k.ty.small_medium)
+                .color(tint),
+        ),
+    }
+}
+
+pub(super) fn field(label: &str, value: String, k: &Kit) -> El {
     row()
         .w_full()
         .gap(12.0)
@@ -370,127 +394,7 @@ fn field(label: &str, value: String, k: &Kit) -> El {
         )
 }
 
-fn details(s: &App, k: &Kit) -> El {
-    let Some((uid, m)) = s.selected.and_then(|u| s.mods.get(u).map(|m| (u, m))) else {
-        return col()
-            .key("details-empty")
-            .w_full()
-            .center()
-            .padding(24.0)
-            .child(
-                text("Select a mod to see it here")
-                    .font(k.ty.ui)
-                    .color(k.c.text_faint),
-            );
-    };
-    let side = s.mods.place(uid).map(|(side, _)| side);
-    let name = m.name.clone();
-    let mut actions = row().key("details-actions").gap(8.0).wrap();
-    actions = actions.child(
-        Button::new(if side == Some(Side::Active) {
-            "Remove from load order"
-        } else {
-            "Add to load order"
-        })
-        .variant(if side == Some(Side::Active) {
-            ButtonVariant::Neutral
-        } else {
-            ButtonVariant::Submit
-        })
-        .control_size(ControlSize::Small)
-        .on_press({
-            let name = name.clone();
-            move |s: &mut App| act(s, Action::Toggle { name: name.clone() })
-        })
-        .build(k)
-        .key("details-toggle"),
-    );
-    if side == Some(Side::Active) {
-        for (glyph, by, label) in [
-            (&icons::ARROW_UP, -1, "Load earlier"),
-            (&icons::ARROW_DOWN, 1, "Load later"),
-        ] {
-            let name = name.clone();
-            actions = actions.child(
-                IconButton::new(glyph)
-                    .variant(IconButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
-                    .label(label)
-                    .on_press(move |s: &mut App| {
-                        act(
-                            s,
-                            Action::Nudge {
-                                name: name.clone(),
-                                by,
-                            },
-                        )
-                    })
-                    .build(k)
-                    .key(format!("details-{}", if by < 0 { "up" } else { "down" })),
-            );
-        }
-    }
-    let mut sources = Vec::new();
-    for (on, label) in [
-        (m.workshop, "Workshop"),
-        (m.local, "Local"),
-        (m.git, "Git"),
-        (m.code, "Has code"),
-    ] {
-        if on {
-            sources.push(Badge::new(label).build(k));
-        }
-    }
-    let place = match s.mods.place(uid) {
-        Some((Side::Active, at)) => {
-            format!("Loads {} of {}", at + 1, s.mods.list(Side::Active).len())
-        }
-        _ => "Not in the load order".into(),
-    };
-    col()
-        .key("details")
-        .w_full()
-        .padding(16.0)
-        .gap(14.0)
-        .scroll(ScrollSpec::default())
-        .child(
-            col()
-                .gap(4.0)
-                .child(
-                    text(m.name.clone())
-                        .key("details-name")
-                        .font(k.ty.body_medium)
-                        .color(k.c.text_strong)
-                        .wrap(),
-                )
-                .child(
-                    text(format!("by {}", m.author))
-                        .font(k.ty.ui)
-                        .color(k.c.text_muted),
-                ),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(el().size(10.0, 10.0).radius(3.0).fill(hue(m.category)))
-                .child(
-                    text(m.category.label())
-                        .font(k.ty.small_medium)
-                        .color(k.c.text_base),
-                )
-                .children(sources),
-        )
-        .child(actions)
-        .child(el().w_full().h(1.0).fill(k.c.border_weak))
-        .child(field("Place", place, k))
-        .child(field("Version", or_dash(&m.version), k))
-        .child(field("Game", or_dash(&m.latest_game), k))
-        .child(field("Package ID", or_dash(&m.id), k))
-        .children((!m.tags.is_empty()).then(|| field("Tags", m.tags.join(", "), k)))
-}
-
-fn or_dash(s: &str) -> String {
+pub(super) fn or_dash(s: &str) -> String {
     if s.is_empty() {
         "—".into()
     } else {
