@@ -32,7 +32,8 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
             .gap(8.0)
             .flex_wrap()
             .center_y()
-            .fill(k.c.layer_01)
+            .fill(super::surfaces().panel)
+            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
             .child(
                 text(format!("Update available · {}", release.version))
                     .font(k.ty.small_medium)
@@ -67,11 +68,18 @@ pub fn settings(s: &App, k: &Kit) -> El {
         Phase::Downloading => "Downloading and verifying the installer…",
         Phase::Launching | Phase::Started => "Starting the installer…",
     };
-    let mut section = col()
-        .key("settings-updates")
-        .w_full()
-        .mt(6.0)
-        .gap(8.0)
+    let sf = super::surfaces();
+    let mut section = col().key("settings-updates").w_full().gap(8.0);
+    if updates.available.is_some() {
+        section = section
+            .padding(12.0)
+            .radius(8.0)
+            .fill(sf.panel)
+            .border(1.0, k.c.bg_accent.alpha(0.55));
+    } else {
+        section = section.mt(6.0);
+    }
+    section = section
         .child(
             text("Updates")
                 .font(k.ty.small_medium)
@@ -133,6 +141,10 @@ pub fn settings(s: &App, k: &Kit) -> El {
                     .key("settings-update-notes")
                     .w_full()
                     .max_h(116.0)
+                    .padding(8.0)
+                    .radius(6.0)
+                    .fill(sf.well)
+                    .border(1.0, k.c.border_weak)
                     .scroll(ScrollSpec::default())
                     .child(
                         text(notes)

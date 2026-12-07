@@ -117,8 +117,14 @@ pub fn body(s: &App, k: &Kit) -> El {
     let column = col()
         .key("settings-column")
         .w_full()
-        .max_w(720.0)
-        .gap(20.0)
+        .max_w(740.0)
+        .gap(16.0)
+        .children(
+            s.updates
+                .available
+                .is_some()
+                .then(|| super::update::settings(s, k)),
+        )
         .child(
             section("Theme", &lucide::PALETTE, k)
                 .child(themes)
@@ -150,7 +156,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         .w_full()
         .items_center()
         .px(24.0)
-        .py(20.0)
+        .py(16.0)
         .scroll(rune::ScrollSpec::default())
         .child(column)
         .scroll_bar(k)
@@ -187,7 +193,7 @@ fn theme_card(t: &Theme, chosen: bool, k: &Kit) -> El {
         .label(t.label.clone())
         .checked(chosen)
         .focusable(true)
-        .w(114.0)
+        .w(112.0)
         .padding(6.0)
         .gap(6.0)
         .radius(10.0)
@@ -219,7 +225,7 @@ fn theme_card(t: &Theme, chosen: bool, k: &Kit) -> El {
 }
 
 fn section(title: &str, glyph: &'static rune::Icon, k: &Kit) -> El {
-    col().w_full().gap(10.0).child(
+    col().w_full().gap(8.0).child(
         row()
             .gap(8.0)
             .center_y()
@@ -307,5 +313,10 @@ fn about(s: &App, k: &Kit) -> El {
             k,
         ))
         .child(links)
-        .child(super::update::settings(s, k))
+        .children(
+            s.updates
+                .available
+                .is_none()
+                .then(|| super::update::settings(s, k)),
+        )
 }
