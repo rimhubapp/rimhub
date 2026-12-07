@@ -1,0 +1,571 @@
+//! The Logs panel: error groups on the left, the whole log on the right, the selected line in
+//! full underneath.
+//!
+//! Built to stay smooth on a 200,000-line log. Both lists are `virtual_rows` with one fixed row
+//! height (given to Rune up front, so it never measures a row it hasn't shown), keyed by line
+//! number, and re-keyed only when the rows change (`Logs::revision`). A row cuts its line at
+//! `logs::LISTED_CHARS` before it reaches the text shaper; the detail strip wraps it whole.
+
+use std::borrow::Cow;
+
+use rimstack_core::rimworld::logs::Level;
+use rune::{Color, El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextInput};
+
+use super::{act, plural};
+use crate::app::{Action, App};
+use crate::logs::{LISTED_CHARS, Loaded, cut};
+
+/// One log line. Fixed, so a jump lands exactly and nothing is measured ahead.
+pub const LINE: f32 = 20.0;
+/// Lines in one virtual row of the log.
+const BLOCK: usize = 32;
+const GROUP: f32 = 50.0;
+/// How many lines of a group's stack trace the detail strip shows under its first line.
+const TRACE_SHOWN: usize = 12;
+
+/// `n` with a comma between each three digits: 200,000.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, c) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The title bar's count.
+pub fn count(s: &App) -> Option<String> {
+    let loaded = s.logs.loaded.as_ref()?;
+    let n = loaded.groups.len();
+    Some(format!("{n} error group{}", plural(n)))
+}
+
+/// Brings a line asked for (by a group, an action or a key) into view. Runs from `poll`, the one
+/// place outside a handler that has the window's `Tx`.
+pub fn reveal(s: &mut App, tx: &mut Tx) -> bool {
+    let Some(line) = s.logs.reveal.take() else {
+        return false;
+    };
+    // A clicked row is already in view and stays put; a jump to one out of view centres it.
+    if let Some(key) = line_key(s, line) {
+        tx.scroll_center_unless_visible_in_instant("logs-lines", key);
+    }
+    true
+}
+
+pub fn body(s: &App, k: &Kit) -> El {
+    let Some(loaded) = &s.logs.loaded else {
+        return empty(s, k);
+    };
+    let main = row()
+        .key("logs-main")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(groups(s, loaded, k))
+        .child(
+            col()
+                .key("logs-right")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .min_h(0.0)
+                .child(filter_bar(s, loaded, k))
+                .child(lines(s, k))
+                .child(detail(s, loaded, k)),
+        );
+    col()
+        .key("logs")
+        .w_full()
+        .min_h(0.0)
+        .child(header(s, loaded, k))
+        .child(main)
+}
+
+fn buttons(s: &App, k: &Kit) -> El {
+    let game = Button::new("Open game log")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
+        .disabled(s.game.is_none() || s.logs.is_reading())
+        .on_press(|s: &mut App| act(s, Action::LogsOpen { path: None }))
+        .build(k)
+        .key("logs-open")
+        .help(match s.game {
+            Some(_) => "Read the newest log the game wrote",
+            None => "Made-up mods have no game log: start with --installed",
+        });
+    let sample = Button::new("Sample log")
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .disabled(s.logs.is_reading())
+        .on_press(|s: &mut App| act(s, Action::LogsGenerate { lines: 200_000 }))
+        .build(k)
+        .key("logs-sample")
+        .help("A made-up 200,000-line log, to try the panel on");
+    row().gap(6.0).center_y().child(game).child(sample)
+}
+
+fn empty(s: &App, k: &Kit) -> El {
+    let says = if s.logs.is_reading() {
+        "Reading the log…"
+    } else {
+        "No log is open"
+    };
+    col()
+        .key("logs-empty")
+        .w_full()
+        .center()
+        .gap(12.0)
+        .padding(24.0)
+        .child(text(says).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(
+            text("Open the game's newest log, or a sample one.")
+                .font(k.ty.ui)
+                .color(k.c.text_muted),
+        )
+        .child(buttons(s, k))
+}
+
+fn header(s: &App, loaded: &Loaded, k: &Kit) -> El {
+    let reading = s.logs.is_reading().then(|| {
+        text("Reading…")
+            .font(k.ty.small_medium)
+            .color(k.c.text_accent)
+    });
+    row()
+        .key("logs-header")
+        .w_full()
+        .h(40.0)
+        .px(12.0)
+        .gap(12.0)
+        .center_y()
+        .border(1.0, k.c.border_weak)
+        .child(
+            text(format!(
+                "{} lines · {} errors · {} warnings",
+                thousands(loaded.lines()),
+                thousands(loaded.errors),
+                thousands(loaded.warnings)
+            ))
+            .key("logs-summary")
+            .font(k.ty.small_medium)
+            .color(k.c.text_base),
+        )
+        .child(
+            text(loaded.name.clone())
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .shrink()
+                .truncate(),
+        )
+        .child(el().grow(1.0))
+        .children(reading)
+        .child(buttons(s, k))
+}
+
+fn groups(s: &App, loaded: &Loaded, k: &Kit) -> El {
+    let n = loaded.groups.len();
+    let kit = k.clone();
+    let list = col()
+        .key("logs-groups-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(s.logs.revision)
+        .virtual_row_heights(|_: &App, _| GROUP)
+        .virtual_row_heights_version(s.logs.revision)
+        .virtual_rows(
+            n,
+            GROUP,
+            |_: &App, at| Cow::Owned(format!("logs-group-{at}")),
+            move |s: &App, at| group_row(s, at, &kit),
+        );
+    let body = if n == 0 {
+        col().w_full().grow(1.0).center().padding(16.0).child(
+            text("No errors in this log")
+                .font(k.ty.ui)
+                .color(k.c.text_faint),
+        )
+    } else {
+        col()
+            .key("logs-groups")
+            .role("listbox")
+            .label("Error groups")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(list)
+            .scroll_bar(k)
+    };
+    col()
+        .key("logs-groups-side")
+        .w(300.0)
+        .h_full()
+        .min_h(0.0)
+        .border(1.0, k.c.border_weak)
+        .child(
+            row()
+                .h(32.0)
+                .px(12.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("ERROR GROUPS")
+                        .font(k.ty.text_xsmall_medium)
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    text(n.to_string())
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_faint),
+                ),
+        )
+        .child(body)
+}
+
+fn group_row(s: &App, at: usize, k: &Kit) -> El {
+    let Some(g) = s.logs.loaded.as_ref().and_then(|l| l.groups.get(at)) else {
+        return el().h(GROUP);
+    };
+    let selected = s.logs.group == Some(at);
+    let (where_, tone) = match g.mods.first() {
+        Some(name) => (format!("→ {name}"), k.c.text_accent),
+        None => (format!("line {}", g.line + 1), k.c.text_faint),
+    };
+    let mut r = row()
+        .key(format!("logs-group-{at}"))
+        .role("option")
+        .label(format!("{} times: {}", g.count, cut(&g.head, 120)))
+        .a11y_selected(selected)
+        .w_full()
+        .h(GROUP)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .hover(k.c.hover)
+        .child(
+            row()
+                .w(44.0)
+                .h(20.0)
+                .center()
+                .radius(10.0)
+                .fill(k.c.danger.bg)
+                .child(
+                    text(g.count.to_string())
+                        .font(k.ty.text_xsmall_medium)
+                        .color(k.c.danger.fg),
+                ),
+        )
+        .child(
+            col()
+                .gap(2.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(cut(&g.head, LISTED_CHARS).into_owned())
+                        .font(k.ty.small)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(text(where_).font(k.ty.text_xsmall).color(tone).truncate()),
+        )
+        .on_press(move |s: &mut App| act(s, Action::LogsSelectGroup { at }));
+    if selected {
+        r = r.fill(k.c.bg_accent.alpha(0.28));
+    }
+    r
+}
+
+fn filter_bar(s: &App, loaded: &Loaded, k: &Kit) -> El {
+    let input = TextInput::new(&s.logs.filter)
+        .placeholder("Filter the log")
+        .label("Filter the log")
+        .leading_icon(&rune_kit::glyphs::SEARCH)
+        .clear_button()
+        .width(Some(280.0))
+        .on_edit(|s: &mut App| &mut s.logs.filter)
+        .on_change(|s: &mut App, _: &mut Tx| {
+            let text = s.logs.filter.text.clone();
+            act(s, Action::LogsFilter { text });
+        })
+        .build(k)
+        .key("logs-filter");
+    let shown = s.logs.rows();
+    let said = if s.logs.is_filtering() {
+        "Filtering…".to_string()
+    } else if s.logs.filter.text.is_empty() {
+        format!("{} lines", thousands(loaded.lines()))
+    } else {
+        format!(
+            "{} of {} lines",
+            thousands(shown),
+            thousands(loaded.lines())
+        )
+    };
+    row()
+        .key("logs-filter-bar")
+        .w_full()
+        .h(44.0)
+        .px(10.0)
+        .gap(12.0)
+        .center_y()
+        .child(input)
+        .child(
+            text(said)
+                .key("logs-shown")
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        )
+}
+
+fn lines(s: &App, k: &Kit) -> El {
+    let rows = s.logs.rows();
+    let kit = k.clone();
+    // A virtual row is a block of lines: Rune keeps a key per virtual row and walks them all
+    // whenever the rows change, so landing a filter on a 200,000-line log re-keys 6,250 blocks
+    // rather than 200,000 lines (27 ms a filter in release, before).
+    let list = col()
+        .key("logs-lines-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        // Keys change only when the rows do, so a commit never walks the blocks to find out.
+        .virtual_rows_version(s.logs.revision)
+        // Every block but the last is full; a known height lets a jump land exactly.
+        .virtual_row_heights(|s: &App, b| block_lines(s, b).len() as f32 * LINE)
+        .virtual_row_heights_version(s.logs.revision)
+        .virtual_rows(
+            rows.div_ceil(BLOCK),
+            BLOCK as f32 * LINE,
+            |s: &App, b| {
+                #[cfg(test)]
+                work::keyed();
+                Cow::Owned(block_key(s, b))
+            },
+            move |s: &App, b| block(s, b, &kit),
+        );
+    let viewport = col()
+        .key("logs-lines")
+        .role("listbox")
+        .label("Log lines")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .fill(k.c.bg_deep)
+        .scroll(ScrollSpec::default())
+        .child(list)
+        .scroll_bar(k);
+    let none = (rows == 0).then(|| {
+        col().w_full().grow(1.0).center().child(
+            text(format!("No line holds {:?}", s.logs.filter.text))
+                .font(k.ty.ui)
+                .color(k.c.text_faint),
+        )
+    });
+    match none {
+        Some(none) => none,
+        None => viewport,
+    }
+}
+
+fn tone(level: Option<Level>, k: &Kit) -> (Color, Color) {
+    match level {
+        Some(Level::Error) => (k.c.danger.fg, k.c.danger.fg),
+        Some(Level::Warning) => (k.c.warning.fg, k.c.warning.fg),
+        None => (
+            Color {
+                a: 0.0,
+                ..k.c.bg_deep
+            },
+            k.c.text_base,
+        ),
+    }
+}
+
+/// Lines a block of rows holds, by row: `BLOCK` of them, fewer in the last.
+fn block_lines(s: &App, b: usize) -> std::ops::Range<usize> {
+    let rows = s.logs.rows();
+    (b * BLOCK).min(rows)..((b + 1) * BLOCK).min(rows)
+}
+
+/// A block's key holds the rows' revision: after a filter its rows are other lines.
+fn block_key(s: &App, b: usize) -> String {
+    format!("logs-block-{}-{b}", s.logs.revision)
+}
+
+/// Where a revealed line lives: its block, then the line inside it (`row/mark`, which Rune
+/// lands even while the block isn't built).
+pub fn line_key(s: &App, line: usize) -> Option<String> {
+    let row = s.logs.row_of(line)?;
+    Some(format!("{}/log-{line}", block_key(s, row / BLOCK)))
+}
+
+fn block(s: &App, b: usize, k: &Kit) -> El {
+    block_lines(s, b)
+        .filter_map(|row| s.logs.line_at(row))
+        .fold(col().w_full(), |c, line| c.child(line_row(s, line, k)))
+}
+
+fn line_row(s: &App, line: usize, k: &Kit) -> El {
+    #[cfg(test)]
+    work::built();
+    let Some(loaded) = s.logs.loaded.as_ref() else {
+        return el().h(LINE);
+    };
+    let level = loaded.level(line);
+    let (stripe, colour) = tone(level, k);
+    let selected = s.logs.line == Some(line);
+    let mut r = row()
+        .key(format!("log-{line}"))
+        .role("option")
+        .a11y_selected(selected)
+        .w_full()
+        .h(LINE)
+        .pr(10.0)
+        .gap(8.0)
+        .center_y()
+        .hover(k.c.hover)
+        .child(el().w(3.0).h_full().fill(stripe))
+        .child(
+            row().w(56.0).justify_end().child(
+                text((line + 1).to_string())
+                    .font(k.ty.mono)
+                    .color(k.c.text_faint),
+            ),
+        )
+        .child(
+            text(cut(loaded.line(line), LISTED_CHARS).into_owned())
+                .font(k.ty.mono)
+                .color(colour)
+                .shrink()
+                .truncate(),
+        )
+        .on_press(move |s: &mut App| act(s, Action::LogsSelectLine { line: line + 1 }));
+    if selected {
+        r = r.fill(k.c.bg_accent.alpha(0.28));
+    }
+    r
+}
+
+/// The selected line whole and wrapped; under a group's first line, its stack trace too.
+fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
+    let strip = col()
+        .key("logs-detail")
+        .role("region")
+        .label("Selected line")
+        .w_full()
+        .h(120.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(4.0)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_weak)
+        .scroll(ScrollSpec::default());
+    let Some(line) = s.logs.line else {
+        return strip.child(
+            text("Select a line or an error group to read it whole")
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        );
+    };
+    let level = loaded.level(line);
+    let (_, colour) = tone(level, k);
+    let what = match level {
+        Some(Level::Error) => " · error",
+        Some(Level::Warning) => " · warning",
+        None => "",
+    };
+    let group = s
+        .logs
+        .group
+        .and_then(|at| loaded.groups.get(at))
+        .filter(|g| g.line == line);
+    let about = match group {
+        Some(g) if !g.mods.is_empty() => format!(
+            "Line {}{what} · {} time{} · points at {}",
+            line + 1,
+            g.count,
+            plural(g.count),
+            g.mods.join(", ")
+        ),
+        Some(g) => format!(
+            "Line {}{what} · {} time{}",
+            line + 1,
+            g.count,
+            plural(g.count)
+        ),
+        None => format!("Line {}{what}", line + 1),
+    };
+    let trace = group.map(|g| {
+        g.trace
+            .iter()
+            .take(TRACE_SHOWN)
+            .fold(col().gap(0.0), |c, t| {
+                c.child(text(t.clone()).font(k.ty.mono).color(k.c.text_muted).wrap())
+            })
+    });
+    strip
+        .child(
+            text(about)
+                .key("logs-detail-about")
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
+        )
+        .child(
+            text(loaded.line(line).to_string())
+                .key("logs-detail-text")
+                .font(k.ty.mono)
+                .color(colour)
+                .wrap(),
+        )
+        .children(trace)
+}
+
+/// What the log list's callbacks did, counted so a test can show the work a frame does doesn't
+/// grow with the log. Per thread: Rune builds rows on the thread that runs the frame, and tests
+/// run side by side.
+#[cfg(test)]
+#[test]
+fn counts_read_with_thousands_separators() {
+    assert_eq!(thousands(0), "0");
+    assert_eq!(thousands(999), "999");
+    assert_eq!(thousands(200_000), "200,000");
+    assert_eq!(thousands(1_234_567), "1,234,567");
+}
+
+#[cfg(test)]
+pub mod work {
+    use std::cell::Cell;
+
+    thread_local! {
+        static KEYED: Cell<u64> = const { Cell::new(0) };
+        static BUILT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    #[derive(Debug)]
+    pub struct Work {
+        /// Block keys Rune asked for.
+        pub keyed: u64,
+        /// Line rows built.
+        pub built: u64,
+    }
+
+    pub fn keyed() {
+        KEYED.with(|n| n.set(n.get() + 1));
+    }
+
+    pub fn built() {
+        BUILT.with(|n| n.set(n.get() + 1));
+    }
+
+    /// The work since the last call.
+    pub fn take() -> Work {
+        Work {
+            keyed: KEYED.with(Cell::take),
+            built: BUILT.with(Cell::take),
+        }
+    }
+}

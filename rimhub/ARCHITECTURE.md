@@ -39,9 +39,11 @@ ratios while dragging.
 | `src/layout.rs` | `Panel`, `Preset`, the `DockLayout` JSON, the coalescing background layout writer | `rune-kit` dock types |
 | `src/game.rs` | `Game`: the installed library, the `ModsConfig.xml` path, the expected order, `Saving` | `rimstack-core` |
 | `src/sorting.rs` | Sort preview: `ordering::sorted_by_category` and `sort_reasons`, turned into moves | `rimstack-core` |
+| `src/logs.rs` | The Logs panel's state: a log read, split into line offsets and its errors grouped (with the mod each trace points at), off-thread; the filter (searched off-thread, newest edit wins) and the selection. A made-up log for scenes and tests. | `rimstack-core` logs |
 | `src/agent.rs` | Start-up flags (`--installed`, `--layout`, `--actions`, `--fresh`) and `--describe` | app, layout |
 | `src/ui/mod.rs` | The window: toolbar, tray, dock, status bar, `on_key`, the kit/palette | app, panels |
 | `src/ui/panels.rs` | Panel chrome and each panel's body (lists, details, swipe, overview, sort) | app, model |
+| `src/ui/logs.rs` | The Logs panel's body: error groups, the virtualized log (blocks of fixed-height lines), the detail strip, `reveal` from `poll` | app, logs |
 | `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
 | `src/ui_tests.rs` | Headless window tests: real pointer drags through `rune::Runtime` | all |
 
@@ -56,7 +58,14 @@ ratios while dragging.
   mod between categories.
 - **The UI thread never blocks on the disk.** Saves run on a thread and wake the window, and
   `App::poll` lands them. Layout writes go through one coalescing writer. Headless runs have no
-  waker, so saves run in place there; that's deliberate, so tests stay synchronous.
+  waker, so saves run in place there; that's deliberate, so tests stay synchronous. Logs work the
+  same way: a log is read and grouped on a thread, and each filter edit searches on a thread whose
+  result `poll` lands only if it's still for the text in the box.
+- **Nothing on a frame grows with the log.** The log is one string plus line offsets; rows are
+  cut at `LISTED_CHARS` before shaping and never measured ahead. Rune keeps a key per virtual row
+  and walks them all when the rows change, so the log's virtual rows are blocks of 32 lines,
+  keyed by `(revision, block)`. A line inside one is keyed `log-<line>`, and a jump reveals it as
+  `block/log-<line>`, which Rune lands even before the block is built.
 - **Headless means hands off.** `--snap`, `--tree`, `--script`, `--describe` and the rest neither
   read nor write the user's saved layout.
 - **Sort's preview is transient.** `Panel::Sort` opens and closes with a sort, never shows in the

@@ -12,6 +12,7 @@ mod app;
 mod brand;
 mod game;
 mod layout;
+mod logs;
 mod model;
 mod sorting;
 mod ui;
@@ -142,6 +143,37 @@ pub const SCENES: &[Scene] = &[
     ("empty", |s| {
         act_all(s, &Panel::ALL.map(|panel| Action::Close { panel }))
     }),
+    // A 200,000-line log, maximized, its most frequent exception selected: its stack trace and
+    // the mod it points at show in the detail strip.
+    ("logs", |s| {
+        act_all(
+            s,
+            &[
+                Action::Preset {
+                    preset: Preset::Classic,
+                },
+                Action::LogsGenerate { lines: 200_000 },
+                Action::Maximize { panel: Panel::Logs },
+                Action::LogsSelectGroup { at: 1 },
+            ],
+        )
+    }),
+    // The same log beside the load order, filtered to one kind of error, its group selected.
+    ("logs-filtered", |s| {
+        act_all(
+            s,
+            &[
+                Action::Preset {
+                    preset: Preset::Focus,
+                },
+                Action::LogsGenerate { lines: 200_000 },
+                Action::LogsFilter {
+                    text: "cross-reference".into(),
+                },
+                Action::LogsSelectGroup { at: 0 },
+            ],
+        )
+    }),
 ];
 
 fn main() {
@@ -158,7 +190,7 @@ fn main() {
         min_size: Some((900.0, 560.0)),
         on_key: Some(ui::on_key),
         setup: Some(|s: &mut App, waker| s.waker = Some(waker)),
-        poll: Some(|s: &mut App, _, _| s.poll()),
+        poll: Some(|s: &mut App, _, tx| s.poll() | ui::logs::reveal(s, tx)),
         ..AppSpec::new(brand::NAME, (1440.0, 880.0), agent::startup, ui::view)
     });
 }

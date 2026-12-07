@@ -3,6 +3,7 @@
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
 mod icons;
+pub mod logs;
 mod panels;
 
 use rune::{Color, Cursor, Cx, El, KeyEvent, Tx, col, el, icon, row, text};
