@@ -129,6 +129,21 @@ pub enum Action {
     OpenWorkshop {
         name: String,
     },
+    /// Reads pasted Workshop links or ids, collections and Git links, and says what each is.
+    DownloadsPaste {
+        text: String,
+    },
+    /// Queues what the paste understood as new, and starts (or resumes) the queue.
+    DownloadsStart,
+    /// Queues a failed or cancelled download again, by its queue id.
+    DownloadsRetry {
+        id: u32,
+    },
+    /// Stops a queued or running download; removes a finished one from the list.
+    DownloadsCancel {
+        id: u32,
+    },
+    DownloadsClearFinished,
 }
 
 pub struct App {
@@ -156,6 +171,8 @@ pub struct App {
     pub images: crate::images::Images,
     /// Folders and pages to open, handed to the system by the window and never by a headless run.
     pub opening: Vec<crate::info::Opening>,
+    /// The paste box and the download queue.
+    pub downloads: crate::downloads::Downloads,
 }
 
 impl App {
@@ -195,6 +212,9 @@ impl App {
             palette: Default::default(),
             images: Default::default(),
             opening: Vec::new(),
+            downloads: crate::downloads::Downloads::new(std::sync::Arc::new(
+                crate::downloads::Fake::instant(),
+            )),
         }
     }
 
@@ -490,6 +510,11 @@ impl App {
             }
             Action::OpenFolder { name } => return self.open_folder(self.named(name)?),
             Action::OpenWorkshop { name } => return self.open_workshop(self.named(name)?),
+            Action::DownloadsPaste { .. }
+            | Action::DownloadsStart
+            | Action::DownloadsRetry { .. }
+            | Action::DownloadsCancel { .. }
+            | Action::DownloadsClearFinished => return crate::downloads::run(self, action),
         })
     }
 
@@ -547,9 +572,12 @@ impl App {
         if let Some(said) = said {
             self.notice = said;
         }
-        let Some(rx) = &self.saving else { return lists };
+        let changed = crate::downloads::poll(self) | lists;
+        let Some(rx) = &self.saving else {
+            return changed;
+        };
         let Ok(result) = rx.try_recv() else {
-            return lists;
+            return changed;
         };
         self.saving = None;
         self.notice = match result {
@@ -657,7 +685,12 @@ mod tests {
         assert!(!a.layout.contains(&Panel::Overview));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Swipe, Panel::Overview, Panel::Lists]
+            vec![
+                Panel::Swipe,
+                Panel::Overview,
+                Panel::Lists,
+                Panel::Downloads
+            ]
         );
         assert!(
             a.apply(&Action::Select {
@@ -678,7 +711,7 @@ mod tests {
         assert!(a.layout.contains(&Panel::Swipe));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Overview, Panel::Lists]
+            vec![Panel::Overview, Panel::Lists, Panel::Downloads]
         );
     }
 

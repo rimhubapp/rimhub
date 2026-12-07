@@ -59,6 +59,8 @@ Don't report a UI change as done without step 4. Don't report anything as done w
   `<panel>-<thing>`. Tests, `--tree`, scripts and screen readers all rely on them.
 - Colours come from `ui::kit()` tokens and `panels::hue(category)`. Don't hard-code colours in
   panels.
+- `.wrap()` wraps *text*; a row of chips or buttons that should flow onto a second line needs
+  `.flex_wrap()`. Check narrow panels in your snaps: clipped badges are the usual sign.
 - Long lists use `virtual_rows` and change `virtual_rows_version` when their rows change.
 - New panels: add a `Panel` variant (title, key, blurb), a body in `ui/panels.rs`, and a place in
   at least one `Preset` or the tray.

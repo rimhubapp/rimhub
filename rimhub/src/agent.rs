@@ -68,6 +68,7 @@ pub fn startup() -> App {
         let (own, rimstack) = crate::lists::default_dirs();
         app.lists = crate::lists::Lists::at(own, rimstack);
     }
+    crate::downloads::attach(&mut app, headless);
     if let Some(given) = value("--actions") {
         let json = match given.strip_prefix('@') {
             Some(path) => std::fs::read_to_string(path).unwrap_or_else(|e| {
@@ -137,6 +138,11 @@ pub fn describe(app: &App) -> Value {
     let actions = json!([
             {"do": "select", "name": active},
             {"do": "open_folder", "name": active},
+            {"do": "downloads_paste", "text": "https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077 https://github.com/owner/SomeMod"},
+            {"do": "downloads_start"},
+            {"do": "downloads_retry", "id": 1},
+            {"do": "downloads_cancel", "id": 1},
+            {"do": "downloads_clear_finished"},
             {"do": "open_workshop", "name": active},
             {"do": "activate", "name": inactive},
             {"do": "deactivate", "name": active},
@@ -186,6 +192,7 @@ pub fn describe(app: &App) -> Value {
         "lists_missing": app.lists.missing,
         "exported": app.lists.exported,
         "palette": palette,
+        "downloads": crate::downloads::describe(app),
         "actions": actions,
         "edges": ["Left", "Right", "Top", "Bottom", "Center"],
         "element_keys": {

@@ -65,13 +65,23 @@ Your current RimStack shows preview images in rows and a large one in Details.
 - Shipped: `src/palette.rs`, `src/ui/palette.rs`, scene `palette`, toolbar button
   `palette-open`. Actions `palette_open`, `palette_close`, `palette_run { query, at }`.
 
-### 5. ⬜ Downloads
+### 5. 🔨 Downloads
 - Core: `crates/core/src/sources/downloads.rs`, `crates/core/src/sources/` (Steam, SteamCMD,
   Git).
 - gpui reference: `crates/app/src/workspace/downloads.rs`, `crates/app/src/workspace/download_list.rs`.
 - `Panel::Downloads`: paste Workshop, collection or Git links, see the queue with progress, retry
   or cancel. A finished download appears in Inactive.
 - **Done when:** the queue survives a restart and progress shows without blocking the UI.
+- Built (`src/downloads.rs`, `src/downloads/`, `src/ui/downloads.rs`, scene `downloads`): one
+  paste box for any mix of Workshop items, collections and Git links, with what each one is
+  (kind, Steam's title, a collection's size, new / installed / duplicate / queued / not on Steam)
+  before anything starts; a queue with queued, resolving, downloading (with progress), installing,
+  done and failed-with-reason, retry, cancel and clear finished; finished mods join Inactive; the
+  queue is kept in `downloads.json` and waits to be resumed after a restart. Every job runs on a
+  thread and lands in `App::poll`. Tests, headless runs and made-up mode use the fake downloader.
+- Remaining: run the real downloader (`downloads/real.rs`: SteamCMD, Steam subscribe, Git clone,
+  all core's own code) once against a real install, since tests never touch the network; an undo
+  for a download (it writes into the game's Mods folder, as RimStack's does).
 
 ### 6. ⬜ Sort detects rules from files
 RimStack's sort also reads Harmony patches and XML patches inside mods

@@ -10,6 +10,7 @@
 mod agent;
 mod app;
 mod brand;
+mod downloads;
 mod game;
 mod images;
 mod info;
@@ -218,12 +219,25 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("downloads", |s| {
+        act_all(
+            s,
+            &[Action::Preset {
+                preset: Preset::Classic,
+            }],
+        );
+        downloads::scene(s);
+    }),
     ("empty", |s| {
         act_all(s, &Panel::ALL.map(|panel| Action::Close { panel }))
     }),
 ];
 
 fn main() {
+    // A short-lived copy started to ask Steam to subscribe: it does only that.
+    if let Some(code) = downloads::steamworks_request() {
+        std::process::exit(code);
+    }
     if agent::wants_describe() {
         let app = agent::startup();
         println!(

@@ -3,6 +3,7 @@
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
 mod details;
+mod downloads;
 mod icons;
 mod lists;
 mod palette;
