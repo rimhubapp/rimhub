@@ -3,10 +3,10 @@
 use std::borrow::Cow;
 
 use rimstack_core::mods::list::{Category, Mod};
-use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Tx, col, el, icon, oklch, row, text};
+use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
 
-use super::{act, icons, plural};
+use super::{act, empty, icons, lucide, plural};
 use crate::app::{Action, App};
 use crate::layout::{Panel, PanelDrag};
 use crate::model::{Row, Side};
@@ -41,6 +41,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         ),
         Panel::Lists => (Some(super::lists::count(s)), super::lists::body(s, k)),
         Panel::Downloads => (super::downloads::count(s), super::downloads::body(s, k)),
+        Panel::Settings => (None, super::settings::body(s, k)),
     };
     col()
         .key(format!("panel-{}-card", p.key()))
@@ -81,6 +82,7 @@ fn title_bar(s: &App, p: Panel, count: Option<String>, k: &Kit) -> El {
             .center_y()
             .fill(k.c.layer_01)
             .border(1.0, k.c.border_weak)
+            .child(icon(icons::panel(p), 14.0).color(k.c.icon_muted))
             .child(
                 text(p.title())
                     .font(k.ty.ui_medium)
@@ -125,6 +127,7 @@ fn title_bar(s: &App, p: Panel, count: Option<String>, k: &Kit) -> El {
         .cursor(Cursor::Grab)
         .help(p.blurb())
         .child(icon(&icons::GRIP, 14.0).color(k.c.icon_faint))
+        .child(icon(icons::panel(p), 14.0).color(k.c.icon_muted))
         .child(
             text(p.title())
                 .font(k.ty.ui_medium)
@@ -141,10 +144,11 @@ fn title_bar(s: &App, p: Panel, count: Option<String>, k: &Kit) -> El {
         .on_double_press(move |s: &mut App| act(s, Action::Maximize { panel: p }))
 }
 
-/// A category's colour: the same hue wherever the category shows.
+/// A category's colour: the same hue wherever the category shows, at the lightness the theme
+/// in use reads it at.
 pub fn hue(c: Category) -> Color {
-    let at = Category::ALL.iter().position(|x| *x == c).unwrap_or(0) as f32;
-    oklch(0.74, 0.11, 35.0 + at * 39.0)
+    let at = Category::ALL.iter().position(|x| *x == c).unwrap_or(0);
+    crate::theme::hue(at)
 }
 
 fn mod_list(s: &App, side: Side, k: &Kit) -> El {
@@ -175,17 +179,21 @@ fn mod_list(s: &App, side: Side, k: &Kit) -> El {
         .scroll(ScrollSpec::default())
         .child(list)
         .scroll_bar(k);
-    let empty = (rows == 0).then(|| {
-        let says = if s.mods.filter().is_empty() {
-            "Nothing here yet"
-        } else {
-            "No mod matches the filter"
-        };
-        col()
-            .w_full()
-            .grow(1.0)
-            .center()
-            .child(text(says).font(k.ty.ui).color(k.c.text_faint))
+    let empty = (rows == 0).then(|| match s.mods.filter().is_empty() {
+        true => empty::state(
+            &format!("list-{}-empty", side.key()),
+            &lucide::PACKAGE,
+            "Nothing here yet",
+            None,
+            k,
+        ),
+        false => empty::state(
+            &format!("list-{}-empty", side.key()),
+            &lucide::SEARCH,
+            "No mod matches the filter",
+            Some("Clear the filter to see every mod."),
+            k,
+        ),
     });
     // Dropping a mod from the other list onto this one moves it across.
     col()
@@ -259,7 +267,7 @@ fn heading(side: Side, category: Category, count: usize, collapsed: bool, k: &Ki
             )
             .color(k.c.icon_faint),
         )
-        .child(el().size(8.0, 8.0).radius(2.0).fill(hue(category)))
+        .child(icon(icons::category(category), 13.0).color(hue(category)))
         .child(
             text(category.label().to_uppercase())
                 .font(k.ty.text_xsmall_medium)
@@ -406,24 +414,20 @@ pub(super) fn or_dash(s: &str) -> String {
 
 fn swipe(s: &App, k: &Kit) -> El {
     let Some(uid) = s.swipe_next() else {
-        return col()
-            .key("swipe-done")
-            .w_full()
-            .center()
-            .gap(12.0)
-            .padding(24.0)
-            .child(
-                text("You've seen every shown inactive mod")
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base),
-            )
-            .child(
-                Button::new("Start over")
-                    .variant(ButtonVariant::Neutral)
-                    .on_press(|s: &mut App| act(s, Action::SwipeRestart))
-                    .build(k)
-                    .key("swipe-restart"),
-            );
+        return empty::state(
+            "swipe-done",
+            &lucide::CHECK,
+            "You've seen every shown inactive mod",
+            None,
+            k,
+        )
+        .child(
+            Button::new("Start over")
+                .variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut App| act(s, Action::SwipeRestart))
+                .build(k)
+                .key("swipe-restart"),
+        );
     };
     let m = s.mods.get(uid).expect("queued mods exist");
     let card = col()
@@ -579,17 +583,13 @@ fn overview(s: &App, k: &Kit) -> El {
 /// changes until Keep.
 fn sort_preview(s: &App, k: &Kit) -> El {
     let Some(preview) = &s.sort else {
-        return col()
-            .key("sort-idle")
-            .w_full()
-            .center()
-            .gap(12.0)
-            .padding(24.0)
-            .child(
-                text("Press Sort to see what would move, and why")
-                    .font(k.ty.ui)
-                    .color(k.c.text_faint),
-            );
+        return empty::state(
+            "sort-idle",
+            &lucide::SORT,
+            "Press Sort to see what would move, and why",
+            None,
+            k,
+        );
     };
     // The summary above, the buttons below it: both stay whole in a narrow panel.
     let buttons = row()

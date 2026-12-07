@@ -148,6 +148,25 @@ pub enum Action {
         id: u32,
     },
     DownloadsClearFinished,
+    /// Picks a theme by key: `rimhub-dark`, `rimhub-light`, `midnight`, `oled`, `daylight`,
+    /// `contrast`, or `own` (the player's `theme.json`).
+    ThemeSet {
+        theme: crate::theme::ThemeName,
+    },
+    /// Text size, 1 as designed.
+    TextSize {
+        scale: f32,
+    },
+    /// The whole interface's size, as a browser's zoom.
+    UiScale {
+        scale: f32,
+    },
+    ReduceMotion {
+        on: bool,
+    },
+    /// Opens Settings beside the dock (a locked layout too: it's not a rearrangement).
+    SettingsOpen,
+    SettingsClose,
 }
 
 pub struct App {
@@ -171,6 +190,8 @@ pub struct App {
     pub sort: Option<sorting::Preview>,
     /// Wakes the window when a save finishes; `None` headless, where saves run in place.
     pub waker: Option<Waker>,
+    /// Theme, text size and the rest of Settings.
+    pub settings: crate::prefs::Settings,
     saving: Option<Receiver<Result<Vec<String>, String>>>,
     pub lists: crate::lists::Lists,
     pub palette: crate::palette::State,
@@ -216,6 +237,7 @@ impl App {
             game: None,
             sort: None,
             waker: None,
+            settings: Default::default(),
             saving: None,
             lists: Default::default(),
             palette: Default::default(),
@@ -531,6 +553,26 @@ impl App {
             | Action::DownloadsRetry { .. }
             | Action::DownloadsCancel { .. }
             | Action::DownloadsClearFinished => return crate::downloads::run(self, action),
+            Action::ThemeSet { theme } => self.settings.set_theme(*theme)?,
+            Action::TextSize { scale } => self.settings.set_text_scale(*scale)?,
+            Action::UiScale { scale } => self.settings.set_ui_scale(*scale)?,
+            Action::ReduceMotion { on } => self.settings.set_reduce_motion(*on),
+            // Settings is a tab of its own (the gear), so it's a place to go, not a rearrangement.
+            Action::SettingsOpen => {
+                self.show(Screen::Settings);
+                if !self.layout.contains(&Panel::Settings) {
+                    self.layout = Screen::Settings.default_layout();
+                    self.layout_changed();
+                }
+                "Settings: theme, text size and motion".into()
+            }
+            Action::SettingsClose => {
+                if self.screen != Screen::Settings {
+                    return Err("Settings is not open".into());
+                }
+                self.show(Screen::Mods);
+                "Closed Settings".into()
+            }
         })
     }
 
@@ -998,5 +1040,33 @@ mod tests {
         assert_eq!(a.mods.place(second).unwrap().0, Side::Active);
         a.apply(&Action::SwipeRestart).unwrap();
         assert_eq!(a.swipe_next(), Some(first));
+    }
+
+    #[test]
+    fn settings_open_beside_a_locked_layout_and_themes_apply_by_key() {
+        use crate::theme::ThemeName;
+        let mut a = app();
+        a.apply(&Action::Lock { on: true }).unwrap();
+        a.apply(&Action::SettingsOpen).unwrap();
+        assert!(a.layout.contains(&Panel::Settings));
+        assert!(!layout::closed(&a.layout).contains(&Panel::Settings));
+        let json = r#"[{"do":"theme_set","theme":"contrast"},{"do":"text_size","scale":1.1}]"#;
+        let actions: Vec<Action> = serde_json::from_str(json).unwrap();
+        for action in &actions {
+            a.apply(action).unwrap();
+        }
+        assert_eq!(a.settings.theme().name, ThemeName::Contrast);
+        assert_eq!(a.settings.prefs.text_scale, 1.1);
+        assert!(a.apply(&Action::TextSize { scale: 3.0 }).is_err());
+        assert!(
+            a.apply(&Action::ThemeSet {
+                theme: ThemeName::Own
+            })
+            .is_err(),
+            "no theme.json in a test"
+        );
+        a.apply(&Action::SettingsClose).unwrap();
+        assert!(!a.layout.contains(&Panel::Settings));
+        assert!(a.apply(&Action::SettingsClose).is_err());
     }
 }

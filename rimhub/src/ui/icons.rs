@@ -2,6 +2,8 @@
 
 use rune::Icon;
 
+use super::lucide;
+
 const fn stroke(name: &'static str, body: &'static str) -> Icon {
     Icon {
         name,
@@ -60,3 +62,38 @@ pub static COMMAND: Icon = stroke(
     "rs-command",
     r#"<path d="M10 4V12A2 2 0 1 0 12 10H4A2 2 0 1 0 6 12V4A2 2 0 1 0 4 6H12A2 2 0 1 0 10 4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 );
+
+/// Each panel's glyph, beside its title and in the tray.
+pub fn panel(p: crate::layout::Panel) -> &'static Icon {
+    use crate::layout::Panel;
+    #[allow(unreachable_patterns)]
+    match p {
+        Panel::Inactive => &lucide::PACKAGE,
+        Panel::Active => &lucide::LIST,
+        Panel::Details => &lucide::INFO,
+        Panel::Swipe => &lucide::LAYERS,
+        Panel::Overview => &lucide::LAYOUT,
+        Panel::Sort => &lucide::SORT,
+        Panel::Settings => &lucide::SETTINGS,
+        Panel::Lists => &lucide::SAVE,
+        Panel::Downloads => &ARROW_DOWN,
+        // A panel added without a glyph of its own still gets one.
+        _ => &lucide::LAYERS,
+    }
+}
+
+/// Each category's glyph, as RimStack draws it.
+pub fn category(c: rimstack_core::mods::list::Category) -> &'static Icon {
+    use rimstack_core::mods::list::Category;
+    match c {
+        Category::Loaders => &lucide::PLUG,
+        Category::Game => &lucide::GAMEPAD,
+        Category::Libraries => &lucide::LIBRARY,
+        Category::Content => &lucide::PACKAGE,
+        Category::Patches => &lucide::WRENCH,
+        Category::Textures => &lucide::IMAGE,
+        Category::Interface => &lucide::LAYOUT,
+        Category::Tweaks => &lucide::CLOCK,
+        Category::Last => &lucide::TO_LAST,
+    }
+}

@@ -1,0 +1,240 @@
+//! The player's appearance choices (theme, text size, UI scale, reduced motion), kept in
+//! `settings.json` in the app's folder, and the `theme.json` the player may write there, watched
+//! so an edit shows without a restart.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, SystemTime};
+
+use rune::Waker;
+use serde::{Deserialize, Serialize};
+
+use crate::theme::{self, Theme, ThemeName};
+
+pub const TEXT_SCALES: [f32; 4] = [0.9, 1.0, 1.1, 1.25];
+pub const UI_SCALES: [f32; 5] = [0.85, 1.0, 1.15, 1.3, 1.5];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub theme: ThemeName,
+    pub text_scale: f32,
+    pub ui_scale: f32,
+    pub reduce_motion: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            theme: ThemeName::default(),
+            text_scale: 1.0,
+            ui_scale: 1.0,
+            reduce_motion: false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Settings {
+    pub prefs: Prefs,
+    /// The player's `theme.json`, when there is one that reads.
+    pub own: Option<Theme>,
+    /// Where `prefs` is kept; `None` for this run only (headless runs, `--fresh`, tests).
+    pub path: Option<PathBuf>,
+    /// Where `theme.json` is looked for; `None` never looks.
+    pub own_path: Option<PathBuf>,
+    watching: Option<Receiver<Option<Theme>>>,
+}
+
+impl Settings {
+    /// The saved choices and the player's theme, read once at start (before the window opens).
+    pub fn load() -> Settings {
+        let path = theme::own_path().map(|p| p.with_file_name("settings.json"));
+        let prefs = path
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        let own_path = theme::own_path();
+        let own = own_path.as_deref().and_then(theme::read_own);
+        Settings {
+            prefs,
+            own,
+            path,
+            own_path,
+            watching: None,
+        }
+    }
+
+    /// The theme in use: the chosen one, or RimHub Dark when the player's file has gone.
+    pub fn theme(&self) -> Theme {
+        // The choice of `Own` is kept while its file is missing, so the theme comes back when the
+        // file does; meanwhile the picker should show RimHub Dark as the one in use.
+        match (self.prefs.theme, &self.own) {
+            (ThemeName::Own, Some(own)) => own.clone(),
+            (ThemeName::Own, None) => Theme::built_in(ThemeName::RimhubDark),
+            (name, _) => Theme::built_in(name),
+        }
+    }
+
+    /// The themes the picker offers.
+    pub fn choices(&self) -> Vec<Theme> {
+        ThemeName::BUILT_IN
+            .into_iter()
+            .map(Theme::built_in)
+            .chain(self.own.clone())
+            .collect()
+    }
+
+    pub fn set_theme(&mut self, name: ThemeName) -> Result<String, String> {
+        if name == ThemeName::Own && self.own.is_none() {
+            return Err(format!(
+                "There's no theme.json in the {} folder to use",
+                crate::brand::FOLDER
+            ));
+        }
+        self.prefs.theme = name;
+        self.changed();
+        Ok(format!("Theme: {}", self.theme().label))
+    }
+
+    pub fn set_text_scale(&mut self, scale: f32) -> Result<String, String> {
+        if !(0.8..=1.5).contains(&scale) {
+            return Err("Text size goes from 80% to 150%".into());
+        }
+        self.prefs.text_scale = scale;
+        self.changed();
+        Ok(format!("Text size {}%", (scale * 100.0).round()))
+    }
+
+    pub fn set_ui_scale(&mut self, scale: f32) -> Result<String, String> {
+        if !(0.75..=2.0).contains(&scale) {
+            return Err("Interface size goes from 75% to 200%".into());
+        }
+        self.prefs.ui_scale = scale;
+        self.changed();
+        Ok(format!("Interface size {}%", (scale * 100.0).round()))
+    }
+
+    pub fn set_reduce_motion(&mut self, on: bool) -> String {
+        self.prefs.reduce_motion = on;
+        self.changed();
+        if on {
+            "Motion reduced: panels and controls no longer animate".into()
+        } else {
+            "Motion as the system has it".into()
+        }
+    }
+
+    fn changed(&self) {
+        if let Some(path) = &self.path {
+            save_in_background(path.clone(), &self.prefs);
+        }
+    }
+
+    /// Re-reads `theme.json` whenever it changes, off the UI thread, waking the window.
+    pub fn watch(&mut self, waker: Waker) {
+        let Some(path) = self.own_path.clone() else {
+            return;
+        };
+        let (tx, rx) = channel();
+        let mut seen = stamp(&path);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(1500));
+                let now = stamp(&path);
+                if now == seen {
+                    continue;
+                }
+                seen = now;
+                if tx.send(theme::read_own(&path)).is_err() {
+                    return;
+                }
+                waker();
+            }
+        });
+        self.watching = Some(rx);
+    }
+
+    /// Lands an edited `theme.json`; true when the window should redraw.
+    pub fn poll(&mut self) -> bool {
+        let Some(rx) = &self.watching else {
+            return false;
+        };
+        let mut changed = false;
+        while let Ok(own) = rx.try_recv() {
+            self.own = own;
+            changed = true;
+        }
+        changed
+    }
+}
+
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// One writer thread that waits for choices to settle, as `layout::save_in_background` does, so
+/// stepping through themes writes the file once.
+fn save_in_background(path: PathBuf, prefs: &Prefs) {
+    use std::sync::mpsc::Sender;
+    use std::sync::{Mutex, OnceLock};
+    static WRITER: OnceLock<Mutex<Sender<(PathBuf, String)>>> = OnceLock::new();
+    let writer = WRITER.get_or_init(|| {
+        let (tx, rx) = channel::<(PathBuf, String)>();
+        std::thread::spawn(move || {
+            while let Ok(mut latest) = rx.recv() {
+                while let Ok(newer) = rx.recv_timeout(Duration::from_millis(400)) {
+                    latest = newer;
+                }
+                let (path, json) = latest;
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let partial = path.with_extension("json.partial");
+                if std::fs::write(&partial, json).is_ok() {
+                    let _ = std::fs::rename(&partial, &path);
+                }
+            }
+        });
+        Mutex::new(tx)
+    });
+    if let Ok(tx) = writer.lock() {
+        let json = serde_json::to_string_pretty(prefs).unwrap_or_default();
+        let _ = tx.send((path, json));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefs_round_trip_and_old_files_fill_in_defaults() {
+        let prefs = Prefs {
+            theme: ThemeName::Contrast,
+            text_scale: 1.1,
+            ui_scale: 1.3,
+            reduce_motion: true,
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        assert!(json.contains("\"contrast\""));
+        assert_eq!(serde_json::from_str::<Prefs>(&json).unwrap(), prefs);
+        let old: Prefs = serde_json::from_str(r#"{"theme":"midnight"}"#).unwrap();
+        assert_eq!(old.theme, ThemeName::Midnight);
+        assert_eq!(old.text_scale, 1.0);
+    }
+
+    #[test]
+    fn the_players_theme_is_offered_only_when_its_file_reads() {
+        let mut s = Settings::default();
+        assert!(s.set_theme(ThemeName::Own).is_err());
+        assert_eq!(s.choices().len(), ThemeName::BUILT_IN.len());
+        s.own = Theme::own(r#"{"name":"Ember"}"#);
+        assert!(s.set_theme(ThemeName::Own).is_ok());
+        assert_eq!(s.theme().label, "Ember");
+        s.own = None;
+        assert_eq!(s.theme().name, ThemeName::RimhubDark, "falls back");
+    }
+}

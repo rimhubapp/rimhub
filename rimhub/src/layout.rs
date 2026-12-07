@@ -24,10 +24,12 @@ pub enum Panel {
     /// Load orders kept under a name.
     Lists,
     Downloads,
+    /// Theme, text size, motion and About: the Settings tab, opened by the toolbar's gear.
+    Settings,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 8] = [
+    pub const ALL: [Panel; 9] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -36,6 +38,7 @@ impl Panel {
         Panel::Sort,
         Panel::Lists,
         Panel::Downloads,
+        Panel::Settings,
     ];
 
     pub fn title(self) -> &'static str {
@@ -48,6 +51,7 @@ impl Panel {
             Panel::Sort => "Sort preview",
             Panel::Lists => "Lists",
             Panel::Downloads => "Downloads",
+            Panel::Settings => "Settings",
         }
     }
 
@@ -62,6 +66,7 @@ impl Panel {
             Panel::Sort => "sort",
             Panel::Lists => "lists",
             Panel::Downloads => "downloads",
+            Panel::Settings => "settings",
         }
     }
 
@@ -87,6 +92,7 @@ impl Panel {
             Panel::Downloads => {
                 "Paste Workshop links, collections or Git links; see what they are, then download them."
             }
+            Panel::Settings => "Theme, text size, motion, and about RimHub.",
         }
     }
 }
@@ -180,16 +186,26 @@ pub enum Screen {
     Mods,
     Downloads,
     Lists,
+    /// Opened by the toolbar's gear rather than a tab of its own.
+    Settings,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 3] = [Screen::Mods, Screen::Downloads, Screen::Lists];
+    pub const ALL: [Screen; 4] = [
+        Screen::Mods,
+        Screen::Downloads,
+        Screen::Lists,
+        Screen::Settings,
+    ];
+    /// The tabs drawn in the toolbar, in order; Ctrl+Tab steps through these.
+    pub const TABS: [Screen; 3] = [Screen::Mods, Screen::Downloads, Screen::Lists];
 
     pub fn title(self) -> &'static str {
         match self {
             Screen::Mods => "Mods",
             Screen::Downloads => "Downloads",
             Screen::Lists => "Lists",
+            Screen::Settings => "Settings",
         }
     }
 
@@ -199,6 +215,7 @@ impl Screen {
             Screen::Mods => "mods",
             Screen::Downloads => "downloads",
             Screen::Lists => "lists",
+            Screen::Settings => "settings",
         }
     }
 
@@ -211,6 +228,7 @@ impl Screen {
             Screen::Downloads => h(0.62, leaf(Downloads), leaf(Details)),
             // Lists beside the load order they load into.
             Screen::Lists => h(0.36, leaf(Lists), h(0.56, leaf(Active), leaf(Details))),
+            Screen::Settings => return DockLayout::single(Settings),
         };
         DockLayout::from_root(Some(root))
     }
@@ -223,6 +241,7 @@ impl Panel {
         match self {
             Panel::Downloads => Screen::Downloads,
             Panel::Lists => Screen::Lists,
+            Panel::Settings => Screen::Settings,
             _ => Screen::Mods,
         }
     }
@@ -233,7 +252,9 @@ impl Panel {
 pub fn closed_on(layout: &DockLayout<Panel>, screen: Screen) -> Vec<Panel> {
     Panel::ALL
         .into_iter()
-        .filter(|p| *p != Panel::Sort && p.home() == screen && !layout.contains(p))
+        .filter(|p| {
+            !matches!(p, Panel::Sort | Panel::Settings) && p.home() == screen && !layout.contains(p)
+        })
         .collect()
 }
 
@@ -341,8 +362,8 @@ mod tests {
             let open = layout.panes().len();
             assert_eq!(
                 open + closed(&layout).len(),
-                Panel::ALL.len() - 3,
-                "all but Sort's preview and the other tabs' panels"
+                Panel::ALL.len() - 4,
+                "all but Sort's preview, Settings and the other tabs' panels"
             );
         }
         assert_eq!(closed(&Preset::Classic.layout()), vec![Panel::Swipe]);

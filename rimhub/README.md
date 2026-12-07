@@ -41,6 +41,37 @@ Prefer things to stay put? Pick a layout and press **Lock**:
   <img src="screenshots/rearranged.png" alt="A rearranged workspace with Mod Swipe open" width="49%">
 </p>
 
+## Themes
+
+The gear at the right of the toolbar opens **Settings**. Pick a theme and it applies at once, so
+clicking through them is the preview:
+
+| | |
+|---|---|
+| **RimHub Dark** | The warm dark RimHub has always had (the default). |
+| **RimHub Light** | The same warmth on paper. |
+| **Midnight**, **OLED**, **Daylight** | RimStack's cool blue dark, true black, and cool light. |
+| **High contrast** | White on black, a yellow accent, and stronger edges and secondary text. |
+
+Category colours are redrawn for each theme so they stay readable on it. Settings also has text
+size, interface size, reduced motion, and About. Your choices are kept in `settings.json` in
+RimHub's folder (`%APPDATA%\RimHub` on Windows, `~/.config/RimHub` elsewhere).
+
+To make your own, save a `theme.json` in that folder. Every key is optional; what you leave out
+comes from `base`:
+
+```json
+{ "name": "Ember", "base": "rimhub-dark", "bg": "#201a16", "fg": "#f1e8dc",
+  "accent": "#c8643c", "brand": "#e2bb7c", "high_contrast": false }
+```
+
+It joins the list as its own card, and RimHub reads it again whenever you save it.
+
+<p align="center">
+  <img src="screenshots/settings.png" alt="Settings: the theme cards, text and interface size, motion, and About" width="49%">
+  <img src="screenshots/theme-light.png" alt="The Classic layout in RimHub Light" width="49%">
+</p>
+
 ## Manage your load order
 
 - **Drag mods** between the lists to turn them on or off, or onto a load-order row to put them
@@ -114,4 +145,5 @@ cargo test                                         # behaviour, layout, and real
 RimHub is a fork of [RimStack](https://github.com/TheForgotten69/RimStack) by TheForgotten69.
 Reading mods, their rules, sorting and saving all come from RimStack's engine (`rimstack-core`),
 used unchanged. RimHub is licensed under the GPL-3.0, like RimStack. RimWorld is a trademark of
-Ludeon Studios; RimHub is not affiliated with Ludeon.
+Ludeon Studios; RimHub is not affiliated with Ludeon. Icons are from
+[Lucide](https://lucide.dev) (ISC licence; the notice is in `src/ui/lucide.rs`).

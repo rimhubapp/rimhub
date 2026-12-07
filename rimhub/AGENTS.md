@@ -36,7 +36,8 @@ $B --actions @examples/review-session.json --describe
 3. **Reproduce** with `--actions` or a scene. Add a scene to `SCENES` in `src/main.rs` for any new
    state worth seeing.
 4. **Look:** open the PNG. Check text isn't clipped, nothing overlaps, and it reads in RimHub's
-   dark palette. For layout claims, assert on `--tree` rects by key.
+   dark palette (for colour changes, in the `theme-light` and `theme-contrast` scenes too). For
+   layout claims, assert on `--tree` rects by key.
 5. **Test:** behaviour goes in `src/app.rs` tests (through `Action`), list logic in
    `src/model.rs`, anything pointer-driven in `src/ui_tests.rs`.
 6. **Gate:** `cargo fmt && cargo clippy --all-targets && cargo test`, all clean.
