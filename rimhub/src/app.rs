@@ -84,6 +84,43 @@ pub enum Action {
     /// Keeps the sort on show (one step for undo).
     SortApply,
     SortCancel,
+    /// Keeps the load order as a list named `name` (replacing RimHub's list of that name).
+    ListSave {
+        name: String,
+    },
+    /// Puts a list in the editor as one undo step; nothing reaches the game until Save.
+    ListLoad {
+        name: String,
+    },
+    ListDelete {
+        name: String,
+    },
+    ListRename {
+        name: String,
+        to: String,
+    },
+    /// A list (or, without a name, the load order) as text RimStack and RimSort read.
+    ListExport {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Keeps the package IDs found in pasted text as a list.
+    ListImport {
+        name: String,
+        text: String,
+    },
+    /// Opens the command palette, with `query` typed in.
+    PaletteOpen {
+        #[serde(default)]
+        query: Option<String>,
+    },
+    PaletteClose,
+    /// Runs the palette's entry `at` (the first when not given) among those `query` finds.
+    PaletteRun {
+        query: String,
+        #[serde(default)]
+        at: Option<usize>,
+    },
 }
 
 pub struct App {
@@ -105,6 +142,8 @@ pub struct App {
     /// Wakes the window when a save finishes; `None` headless, where saves run in place.
     pub waker: Option<Waker>,
     saving: Option<Receiver<Result<Vec<String>, String>>>,
+    pub lists: crate::lists::Lists,
+    pub palette: crate::palette::State,
 }
 
 impl App {
@@ -140,6 +179,8 @@ impl App {
             sort: None,
             waker: None,
             saving: None,
+            lists: Default::default(),
+            palette: Default::default(),
         }
     }
 
@@ -424,6 +465,15 @@ impl App {
                 self.skipped.clear();
                 "Mod Swipe starts over".into()
             }
+            Action::ListSave { .. }
+            | Action::ListLoad { .. }
+            | Action::ListDelete { .. }
+            | Action::ListRename { .. }
+            | Action::ListExport { .. }
+            | Action::ListImport { .. } => return crate::lists::run(self, action),
+            Action::PaletteOpen { .. } | Action::PaletteClose | Action::PaletteRun { .. } => {
+                return crate::palette::run(self, action);
+            }
         })
     }
 
@@ -477,9 +527,13 @@ impl App {
 
     /// Lands a finished save; true when something changed on screen.
     pub fn poll(&mut self) -> bool {
-        let Some(rx) = &self.saving else { return false };
+        let (lists, said) = self.lists.poll(self.waker.as_ref());
+        if let Some(said) = said {
+            self.notice = said;
+        }
+        let Some(rx) = &self.saving else { return lists };
         let Ok(result) = rx.try_recv() else {
-            return false;
+            return lists;
         };
         self.saving = None;
         self.notice = match result {
@@ -587,7 +641,7 @@ mod tests {
         assert!(!a.layout.contains(&Panel::Overview));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Swipe, Panel::Overview]
+            vec![Panel::Swipe, Panel::Overview, Panel::Lists]
         );
         assert!(
             a.apply(&Action::Select {
@@ -606,7 +660,10 @@ mod tests {
         };
         a.drop_panel(Panel::Swipe, &drop).unwrap();
         assert!(a.layout.contains(&Panel::Swipe));
-        assert_eq!(layout::closed(&a.layout), vec![Panel::Overview]);
+        assert_eq!(
+            layout::closed(&a.layout),
+            vec![Panel::Overview, Panel::Lists]
+        );
     }
 
     #[test]

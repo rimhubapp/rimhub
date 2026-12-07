@@ -38,6 +38,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
                 .map(|p| format!("{} move{}", p.moves.len(), plural(p.moves.len()))),
             sort_preview(s, k),
         ),
+        Panel::Lists => (Some(super::lists::count(s)), super::lists::body(s, k)),
     };
     col()
         .key(format!("panel-{}-card", p.key()))
