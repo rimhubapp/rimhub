@@ -281,7 +281,11 @@ fn main() {
             s.images.run_in_background();
         }),
         poll: Some(|s: &mut App, _, tx| {
-            ui::open_pending(s, tx) | s.poll() | s.settings.poll() | ui::logs::reveal(s, tx)
+            ui::open_pending(s, tx)
+                | s.poll()
+                | s.settings.poll()
+                | ui::logs::reveal(s, tx)
+                | play::poll(s)
         }),
         ..AppSpec::new(brand::NAME, (1440.0, 880.0), agent::startup, ui::view)
     });
