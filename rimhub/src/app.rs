@@ -84,6 +84,21 @@ pub enum Action {
     /// Keeps the sort on show (one step for undo).
     SortApply,
     SortCancel,
+    /// Reads pasted Workshop links or ids, collections and Git links, and says what each is.
+    DownloadsPaste {
+        text: String,
+    },
+    /// Queues what the paste understood as new, and starts (or resumes) the queue.
+    DownloadsStart,
+    /// Queues a failed or cancelled download again, by its queue id.
+    DownloadsRetry {
+        id: u32,
+    },
+    /// Stops a queued or running download; removes a finished one from the list.
+    DownloadsCancel {
+        id: u32,
+    },
+    DownloadsClearFinished,
 }
 
 pub struct App {
@@ -105,6 +120,8 @@ pub struct App {
     /// Wakes the window when a save finishes; `None` headless, where saves run in place.
     pub waker: Option<Waker>,
     saving: Option<Receiver<Result<Vec<String>, String>>>,
+    /// The paste box and the download queue.
+    pub downloads: crate::downloads::Downloads,
 }
 
 impl App {
@@ -140,6 +157,9 @@ impl App {
             sort: None,
             waker: None,
             saving: None,
+            downloads: crate::downloads::Downloads::new(std::sync::Arc::new(
+                crate::downloads::Fake::instant(),
+            )),
         }
     }
 
@@ -424,6 +444,11 @@ impl App {
                 self.skipped.clear();
                 "Mod Swipe starts over".into()
             }
+            Action::DownloadsPaste { .. }
+            | Action::DownloadsStart
+            | Action::DownloadsRetry { .. }
+            | Action::DownloadsCancel { .. }
+            | Action::DownloadsClearFinished => return crate::downloads::run(self, action),
         })
     }
 
@@ -477,9 +502,12 @@ impl App {
 
     /// Lands a finished save; true when something changed on screen.
     pub fn poll(&mut self) -> bool {
-        let Some(rx) = &self.saving else { return false };
+        let downloads = crate::downloads::poll(self);
+        let Some(rx) = &self.saving else {
+            return downloads;
+        };
         let Ok(result) = rx.try_recv() else {
-            return false;
+            return downloads;
         };
         self.saving = None;
         self.notice = match result {
@@ -587,7 +615,7 @@ mod tests {
         assert!(!a.layout.contains(&Panel::Overview));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Swipe, Panel::Overview]
+            vec![Panel::Swipe, Panel::Overview, Panel::Downloads]
         );
         assert!(
             a.apply(&Action::Select {

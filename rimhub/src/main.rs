@@ -10,6 +10,7 @@
 mod agent;
 mod app;
 mod brand;
+mod downloads;
 mod game;
 mod layout;
 mod model;
@@ -145,6 +146,10 @@ pub const SCENES: &[Scene] = &[
 ];
 
 fn main() {
+    // A short-lived copy started to ask Steam to subscribe: it does only that.
+    if let Some(code) = downloads::steamworks_request() {
+        std::process::exit(code);
+    }
     if agent::wants_describe() {
         let app = agent::startup();
         println!(

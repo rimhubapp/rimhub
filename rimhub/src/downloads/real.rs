@@ -1,0 +1,267 @@
+//! The real downloader: `rimstack-core`'s own machinery, nothing new on the network.
+//!
+//! - Workshop items go through SteamCMD when it's installed (RimHub's folder `steamcmd/`, or on
+//!   `PATH`): `redownload::fetch_all` into a scratch folder, then `put_in_local` into the game's
+//!   Mods folder, as RimStack does. Progress is the scratch folder's size against Steam's.
+//! - Without SteamCMD, Steam itself is asked to subscribe (`steamworks::act`, in a short-lived
+//!   copy of this program, as RimStack does, so Steam doesn't think the game is running), and
+//!   the row waits for Steam to put the mod in its Workshop folder.
+//! - Git links go through `git::clone` into the game's Mods folder.
+//!
+//! A finished mod is read with the library's own scan, so it shows as the lists show any mod.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use rimstack_core::mods::library;
+use rimstack_core::rimworld::paths::{self, ModRoot, Paths, Source};
+use rimstack_core::rimworld::{steamworks, workshop};
+use rimstack_core::sources::{git, redownload};
+
+use super::{Downloader, Found, Job, Kind, Landed, Update};
+
+/// How long a subscribed item may take to arrive before the row gives up waiting.
+const STEAM_WAIT: Duration = Duration::from_secs(20 * 60);
+
+pub struct Real {
+    paths: Paths,
+    own: PathBuf,
+}
+
+impl Real {
+    pub fn detect() -> Option<Real> {
+        let home = paths::home(&paths::from_environment);
+        let paths = paths::detect(&home, &paths::Overrides::from_env());
+        Some(Real {
+            paths,
+            own: super::store::own_folder()?,
+        })
+    }
+
+    fn local_mods(&self) -> Result<PathBuf, String> {
+        self.paths
+            .local_mods()
+            .ok_or_else(|| "The game's folder isn't known, so there's nowhere to put mods".into())
+    }
+
+    fn by_steamcmd(
+        &self,
+        steamcmd: &Path,
+        job: &Job,
+        said: &(dyn Fn(Update) + Sync),
+        cancel: &AtomicBool,
+    ) -> Result<PathBuf, String> {
+        let local = self.local_mods()?;
+        let scratch = self.own.join("steamcmd-downloads");
+        let ids = [job.source.clone()];
+        // SteamCMD says nothing until it's done, so a watcher measures what it has written.
+        let done = AtomicBool::new(false);
+        let fetched = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(500));
+                    said(Update::Progress(share(attempts_size(&scratch), job.size)));
+                }
+            });
+            let fetched = redownload::fetch_all(steamcmd, &ids, &scratch);
+            done.store(true, Ordering::Relaxed);
+            fetched
+        });
+        let fresh = fetched.first().map_err(|e| e.to_string())?;
+        // Stopping here leaves nothing behind: the scratch copy goes with `fetched`.
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        said(Update::Installing);
+        redownload::put_in_local(fresh, &job.source, &local).map_err(|e| e.to_string())
+    }
+
+    fn by_steam(
+        &self,
+        job: &Job,
+        said: &(dyn Fn(Update) + Sync),
+        cancel: &AtomicBool,
+    ) -> Result<PathBuf, String> {
+        let workshop = self.paths.workshop.clone().ok_or(
+            "Install SteamCMD, or Steam with RimWorld, to download Workshop mods: neither was found",
+        )?;
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut ask = rimstack_core::base::program::command(program);
+        ask.arg(format!("--steamworks=subscribe:{}", job.source))
+            .envs(steamworks::environment());
+        let ran = rimstack_core::base::program::run(&mut ask, rimstack_core::base::program::NETWORK)
+            .map_err(|e| format!("Steam was not asked: {e}"))?;
+        if !ran.status.success() {
+            let why = String::from_utf8_lossy(&ran.stderr).trim().to_string();
+            return Err(format!("Steam didn't subscribe: {why}"));
+        }
+        // Steam downloads into `workshop/downloads/<game>/<id>`, then moves it to the content
+        // folder the library reads.
+        let arrived = workshop.join(&job.source);
+        let downloading = workshop
+            .parent()
+            .and_then(Path::parent)
+            .map(|w| w.join("downloads").join(paths::APP_ID).join(&job.source));
+        let started = Instant::now();
+        while !arrived.join("About").is_dir() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Stopped waiting; Steam keeps the subscription".into());
+            }
+            if started.elapsed() > STEAM_WAIT {
+                return Err("Subscribed, but Steam hasn't downloaded it yet. Open Steam to see why".into());
+            }
+            let have = downloading.as_deref().map_or(0, folder_size);
+            said(Update::Progress(share(have, job.size)));
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        said(Update::Installing);
+        Ok(arrived)
+    }
+}
+
+impl Downloader for Real {
+    fn look_up(&self, ids: &[String]) -> Result<Vec<Found>, String> {
+        let details = workshop::fetch_details(ids).map_err(|e| e.to_string())?;
+        let mut found = Vec::new();
+        for d in details {
+            if d.collection {
+                let items = workshop::expand_collections(std::slice::from_ref(&d.id))
+                    .map_err(|e| e.to_string())?;
+                let items: Vec<String> = items.into_iter().filter(|id| *id != d.id).collect();
+                let titles = workshop::fetch_details(&items).unwrap_or_default();
+                let title_of = |id: &String| {
+                    let named = titles.iter().find(|t| t.id == *id);
+                    named.map_or_else(|| format!("Workshop #{id}"), |t| t.title.clone())
+                };
+                let children = items.iter().map(|id| (id.clone(), title_of(id))).collect();
+                found.push(Found {
+                    id: d.id.clone(),
+                    title: d.title.clone(),
+                    size: None,
+                    children: Some(children),
+                });
+            } else if d.refusal().is_none() {
+                found.push(Found {
+                    size: (d.size > 0).then_some(d.size),
+                    id: d.id,
+                    title: d.title,
+                    children: None,
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    fn fetch(
+        &self,
+        job: &Job,
+        said: &(dyn Fn(Update) + Sync),
+        cancel: &AtomicBool,
+    ) -> Result<Landed, String> {
+        let (folder, note) = match job.kind {
+            Kind::Git => {
+                let local = self.local_mods()?;
+                let folder = git::clone(&job.source, &local).map_err(|e| e.to_string())?;
+                (folder, "Cloned into the game's Mods folder")
+            }
+            _ => match redownload::steamcmd(&self.own) {
+                Some(steamcmd) => (
+                    self.by_steamcmd(&steamcmd, job, said, cancel)?,
+                    "Downloaded by SteamCMD into the game's Mods folder",
+                ),
+                None => (
+                    self.by_steam(job, said, cancel)?,
+                    "Subscribed: Steam keeps it up to date",
+                ),
+            },
+        };
+        let source = match folder.starts_with(self.local_mods().unwrap_or_default()) {
+            true => Source::Local,
+            false => Source::Workshop,
+        };
+        let m = read_mod(&folder, source, self.paths.game_version.as_deref())?;
+        Ok(Landed {
+            m,
+            note: note.into(),
+        })
+    }
+}
+
+/// The mod in `folder`, as the library shows it: its own scan of the folder's parent, kept to
+/// the one folder.
+fn read_mod(
+    folder: &Path,
+    source: Source,
+    version: Option<&str>,
+) -> Result<rimstack_core::mods::list::Mod, String> {
+    let parent = folder.parent().ok_or("The mod's folder has no parent")?;
+    let root = ModRoot {
+        path: parent.to_path_buf(),
+        source,
+    };
+    let mods: Vec<_> = library::scan(&[root])
+        .into_iter()
+        .filter(|m| m.path == folder)
+        .collect();
+    let library = library::build(mods, &[], version.unwrap_or_default());
+    library
+        .inactive
+        .first()
+        .cloned()
+        .ok_or_else(|| format!("{} isn't a mod the game can read", folder.display()))
+}
+
+fn share(have: u64, of: Option<u64>) -> Option<f32> {
+    let of = of.filter(|n| *n > 0)?;
+    Some((have as f32 / of as f32).min(0.99))
+}
+
+/// What SteamCMD's attempts hold so far.
+fn attempts_size(scratch: &Path) -> u64 {
+    let attempts = std::fs::read_dir(scratch).into_iter().flatten().flatten();
+    attempts
+        .filter(|e| e.file_name().to_string_lossy().starts_with("attempt-"))
+        .map(|e| folder_size(&e.path()))
+        .sum()
+}
+
+fn folder_size(dir: &Path) -> u64 {
+    let mut total = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            match entry.metadata() {
+                Ok(m) if m.is_dir() => stack.push(entry.path()),
+                Ok(m) => total += m.len(),
+                Err(_) => {}
+            }
+        }
+    }
+    total
+}
+
+/// `rimhub --steamworks=subscribe:<id>`: the short-lived copy that asks Steam, started by
+/// `by_steam` with Steam's environment already set. `None` when this run isn't one.
+pub fn steamworks_request() -> Option<i32> {
+    let request = std::env::args().find_map(|a| a.strip_prefix("--steamworks=").map(String::from))?;
+    let home = paths::home(&paths::from_environment);
+    let found = paths::detect(&home, &paths::Overrides::from_env());
+    let done = (|| {
+        let (action, ids) = steamworks::parse(&request).ok_or("not a request")?;
+        let library = found
+            .game
+            .as_deref()
+            .and_then(steamworks::library)
+            .ok_or("the game's Steam library was not found")?;
+        steamworks::act(&library, action, &ids, |_| {}).map_err(|e| e.to_string())?;
+        Ok::<(), String>(())
+    })();
+    Some(match done {
+        Ok(()) => 0,
+        Err(why) => {
+            eprintln!("{why}");
+            1
+        }
+    })
+}
