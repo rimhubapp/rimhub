@@ -171,6 +171,8 @@ pub enum Action {
     Save,
     /// Puts the load order back as it was last saved.
     Revert,
+    UseOutsideOrder,
+    KeepMyOrder,
     /// Works out the sorted order and shows every move with its reason; nothing changes yet.
     Sort,
     /// Keeps the sort on show (one step for undo).
@@ -749,6 +751,7 @@ pub struct App {
     pub clipboard: Option<String>,
     /// The installed game; `None` for made-up mods, which can't be saved.
     pub game: Option<Game>,
+    pub live: crate::live::Live,
     /// A sort on show, waiting to be kept or dropped.
     pub sort: Option<sorting::Preview>,
     sort_scan: Option<sorting::Pending>,
@@ -756,7 +759,7 @@ pub struct App {
     pub waker: Option<Waker>,
     /// Theme, text size and the rest of Settings.
     pub settings: crate::prefs::Settings,
-    saving: Option<Receiver<Result<Vec<String>, String>>>,
+    saving: Option<Receiver<Result<SavedOrder, String>>>,
     pub lists: crate::lists::Lists,
     pub palette: crate::palette::State,
     /// Previews decoded at the size shown, bounded by count and bytes.
@@ -805,6 +808,12 @@ pub struct App {
     pub inactive: crate::inactive::Inactive,
     /// The list Inactive marks as a reference, and the lists being compared.
     pub reference: crate::reference::Reference,
+}
+
+struct SavedOrder {
+    ids: Vec<String>,
+    uids: Vec<u32>,
+    at: std::time::Instant,
 }
 
 impl App {
@@ -867,6 +876,7 @@ impl App {
             menu: None,
             clipboard: None,
             game: None,
+            live: Default::default(),
             sort: None,
             sort_scan: None,
             waker: None,
@@ -1410,6 +1420,8 @@ impl App {
                 )
             }
             Action::Save => return self.save(),
+            Action::UseOutsideOrder => return crate::live::resolve(self, true),
+            Action::KeepMyOrder => return crate::live::resolve(self, false),
             Action::Revert => {
                 if !self.mods.revert() {
                     return Err("Nothing to revert: the load order is as saved".into());
@@ -1686,33 +1698,42 @@ impl App {
         if self.saving.is_some() {
             return Err("Already saving".into());
         }
+        if self.live.outside.is_some() || self.live.unavailable {
+            return Err("Resolve the outside change to ModsConfig.xml before saving.".into());
+        }
         if self.mods.changes() == 0 {
             return Ok("Nothing to save".into());
         }
         let job = game.saving(self.mods.active_ids());
+        let uids = self.mods.list(Side::Active).to_vec();
+        let save = move || {
+            job.run().map(|ids| SavedOrder {
+                ids,
+                uids,
+                at: std::time::Instant::now(),
+            })
+        };
         match &self.waker {
             // A window: the disk is touched off its thread, and `poll` lands the answer.
             Some(waker) => {
                 let (tx, rx) = channel();
                 let waker = waker.clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send(job.run());
+                    let _ = tx.send(save());
                     waker();
                 });
                 self.saving = Some(rx);
                 Ok("Saving…".into())
             }
-            None => {
-                let ids = job.run()?;
-                Ok(self.saved(ids))
-            }
+            None => Ok(self.saved(save()?)),
         }
     }
 
-    fn saved(&mut self, ids: Vec<String>) -> String {
-        self.mods.mark_saved();
+    fn saved(&mut self, saved: SavedOrder) -> String {
+        self.mods.mark_saved(saved.uids);
+        self.live.saved_at = Some(saved.at);
         if let Some(game) = &mut self.game {
-            game.saved_ids = ids;
+            game.saved_ids = saved.ids;
             let backup = crate::game::backup_of(&game.config);
             return format!(
                 "Saved ModsConfig.xml (the previous one is kept as {})",
@@ -1790,7 +1811,7 @@ impl App {
         }
         let changed = crate::downloads::poll(self) | lists | self.poll_logs();
         let changed = changed | crate::update_actions::poll(self);
-        let changed = changed | self.poll_saves();
+        let changed = changed | self.poll_saves() | crate::live::poll(self);
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::textures::poll(self);
         let changed = changed | crate::community::poll(self);

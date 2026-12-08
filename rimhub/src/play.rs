@@ -37,6 +37,11 @@ fn ready_game(app: &App) -> Result<&Game, String> {
     if app.is_saving() {
         return Err("Wait for Save to finish before launching RimWorld.".into());
     }
+    if app.live.outside.is_some() || app.live.unavailable {
+        return Err(
+            "Resolve the outside change to ModsConfig.xml before launching RimWorld.".into(),
+        );
+    }
     if app.mods.changes() != 0 {
         return Err(
             "Use Save first to keep your load order changes before launching RimWorld.".into(),

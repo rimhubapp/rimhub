@@ -434,6 +434,7 @@ fn adopt(s: &mut App, game: Game) -> String {
     mods.set_game(&library.game_version);
     s.selected = mods.list(Side::Active).first().copied();
     s.mods = mods;
+    s.live = Default::default();
     s.game = Some(game);
     s.source = said.clone();
     s.demo_deps = false;

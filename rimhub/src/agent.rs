@@ -226,6 +226,8 @@ pub fn describe(app: &App) -> Value {
     let palette =
         json!({ "open": app.palette.open, "query": app.palette.query.text, "matches": matches });
     let actions = json!([
+            {"do": "use_outside_order"},
+            {"do": "keep_my_order"},
             {"do": "select", "name": active},
             {"do": "activate_with_requirements", "name": inactive},
             {"do": "deactivate_with_dependents", "name": active},
@@ -459,6 +461,7 @@ pub fn describe(app: &App) -> Value {
         })),
         "first_run": crate::first_run::describe(app),
         "saves": crate::saves::describe(app),
+        "mods_config": { "outside_order": app.live.outside.is_some(), "unavailable": app.live.unavailable },
         "find": crate::find::describe(app),
         "workshop": crate::workshop::describe(app),
         "textures": crate::textures::describe(app),
@@ -473,7 +476,7 @@ pub fn describe(app: &App) -> Value {
         "copies": crate::copies::describe(app),
         "edges": ["Left", "Right", "Top", "Bottom", "Center"],
         "element_keys": {
-            "filter": "filter", "undo": "undo", "redo": "redo", "status": "notice",
+            "filter": "filter", "undo": "undo", "redo": "redo", "status": "notice", "outside_order": ["outside-use", "outside-keep"],
             "presets": Preset::ALL.map(|p| format!("preset-{}", p.key())),
             "lists": ["list-inactive", "list-active"], "rows": "mod-<uid>", "headings": "<side>-h-<category>",
             "details": ["details-name", "details-hero", "details-badges", "details-toggle", "details-up",

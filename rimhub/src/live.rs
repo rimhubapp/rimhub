@@ -1,0 +1,398 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use rimstack_core::base::watch::{Stamps, Watcher};
+use rimstack_core::mods::library::Library;
+use rimstack_core::rimworld::{modsconfig, paths::Paths};
+
+use crate::{app::App, game::Game, model::Side};
+
+#[derive(Default)]
+pub struct Live {
+    worker: Option<Worker>,
+    pub outside: Option<Vec<String>>,
+    pub unavailable: bool,
+    pub saved_at: Option<Instant>,
+    saves_pending: bool,
+}
+
+struct Worker {
+    _stop: Sender<()>,
+    updates: Receiver<Update>,
+}
+
+struct Update {
+    at: Instant,
+    mods: Option<Library>,
+    saves: bool,
+    config: Option<Vec<String>>,
+}
+
+fn mark(path: &Path, hash: &mut DefaultHasher) {
+    path.hash(hash);
+    if let Ok(metadata) = std::fs::metadata(path) {
+        metadata.modified().ok().hash(hash);
+        metadata.len().hash(hash);
+    }
+}
+
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort_unstable();
+    paths
+}
+
+pub fn mod_stamp(paths: &Paths) -> u64 {
+    let mut hash = DefaultHasher::new();
+    for root in paths.roots() {
+        mark(&root.path, &mut hash);
+        for path in entries(&root.path) {
+            mark(&path, &mut hash);
+            if let Some(about) = rimstack_core::rimworld::about::locate(&path) {
+                mark(&about, &mut hash);
+            }
+            mark(&path.join(".git/logs/HEAD"), &mut hash);
+        }
+    }
+    if let Some(record) = paths.steam_record() {
+        mark(&record, &mut hash);
+    }
+    hash.finish()
+}
+
+fn save_stamp(settings: &Path) -> u64 {
+    let dir = settings.join("Saves");
+    let mut hash = DefaultHasher::new();
+    mark(&dir, &mut hash);
+    for path in entries(&dir) {
+        mark(&path, &mut hash);
+    }
+    hash.finish()
+}
+
+fn start(game: &Game, waker: rune::Waker) -> Worker {
+    let (stop, alive) = mpsc::channel();
+    let (send, updates) = mpsc::sync_channel(1);
+    let paths = game.paths.clone();
+    let home = game.home.clone();
+    let config = game.config.clone();
+    let settings = game.settings_dir();
+    let mut previous = Some(game.saved_ids.clone());
+    let initial = game.mod_stamp;
+    std::thread::spawn(move || {
+        let mut watcher = Watcher::default();
+        watcher.look(
+            Stamps {
+                mods: initial,
+                saves: save_stamp(&settings),
+                ..Stamps::default()
+            },
+            false,
+            false,
+        );
+        let mut reload = false;
+        let mut last_mods = initial;
+        loop {
+            let mods = mod_stamp(&paths);
+            let quiet = mods == last_mods;
+            last_mods = mods;
+            let noticed = watcher.look(
+                Stamps {
+                    mods,
+                    saves: save_stamp(&settings),
+                    ..Stamps::default()
+                },
+                false,
+                false,
+            );
+            reload |= noticed.mods;
+            let at = Instant::now();
+            let observed = modsconfig::read(&config).ok().map(|read| read.active);
+            let changed = previous != observed;
+            let running = changed
+                && paths.game.as_ref().is_some_and(|dir| {
+                    rimstack_core::sources::maintenance::game_running(dir, &home)
+                });
+            let config = if running { previous.clone() } else { observed };
+            let library = if reload && quiet && !running {
+                Game::load(home.clone(), &paths)
+                    .ok()
+                    .map(|fresh| fresh.library)
+            } else {
+                None
+            };
+            reload &= library.is_none();
+            if previous != config || noticed.saves || library.is_some() {
+                if send
+                    .send(Update {
+                        at,
+                        mods: library,
+                        saves: noticed.saves,
+                        config: config.clone(),
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                waker();
+            }
+            previous = config;
+            if !matches!(
+                alive.recv_timeout(Duration::from_secs(2)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                break;
+            }
+        }
+    });
+    Worker {
+        _stop: stop,
+        updates,
+    }
+}
+
+pub fn poll(app: &mut App) -> bool {
+    if rune::is_headless() {
+        return false;
+    }
+    let Some(game) = &app.game else { return false };
+    let Some(waker) = app.waker.as_ref() else {
+        return false;
+    };
+    if app.live.worker.is_none() {
+        app.live.worker = Some(start(game, waker.clone()));
+    }
+    if app.is_saving() {
+        return false;
+    }
+    let mut changed = false;
+    if let Some(update) = app
+        .live
+        .worker
+        .as_ref()
+        .and_then(|w| w.updates.try_recv().ok())
+    {
+        if app.live.saved_at.is_none_or(|saved| update.at >= saved) {
+            app.live.unavailable = update.config.is_none();
+            app.live.outside = update
+                .config
+                .filter(|ids| !modsconfig::same_order(ids, &game.saved_ids));
+        }
+        app.live.saves_pending |= update.saves;
+        if let Some(fresh) = update.mods {
+            let old = std::mem::replace(&mut app.game.as_mut().unwrap().library, fresh);
+            refresh(app, Some(&old), false);
+            app.images = Default::default();
+            app.images.run_in_background();
+            app.downloads.installed = app
+                .game
+                .as_ref()
+                .unwrap()
+                .library
+                .ids()
+                .map(|(_, m)| m.folder.clone())
+                .collect();
+            crate::downloads::relink(app);
+            app.source = "Installed mods".into();
+            app.notice = "Installed mods refreshed".into();
+        }
+        changed = true;
+    }
+    if app.live.saves_pending && !app.saves.is_reading() {
+        app.live.saves_pending = false;
+        if app.saves.read.is_some() || app.screen == crate::layout::Screen::Saves {
+            let _ = crate::saves::run(app, &crate::app::Action::SavesRead);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn refresh(app: &mut App, old: Option<&Library>, use_disk: bool) {
+    let game = app.game.as_ref().unwrap();
+    app.mods.refresh_installed(
+        old.unwrap_or(&game.library),
+        &game.library,
+        &game.saved_ids,
+        use_disk,
+    );
+    if app.selected.is_none_or(|uid| app.mods.get(uid).is_none()) {
+        app.selected = app.mods.list(Side::Active).first().copied();
+    }
+    app.sort = None;
+    app.dep_prompt = None;
+    app.copies = Default::default();
+    crate::notes::attach(app);
+    crate::inactive::refresh_new(app);
+    crate::inactive::sync(app);
+}
+
+pub fn resolve(app: &mut App, use_disk: bool) -> Result<String, String> {
+    if app.is_saving() {
+        return Err("Wait for the current save to finish.".into());
+    }
+    let ids = app
+        .live
+        .outside
+        .take()
+        .ok_or("No outside load order is available.")?;
+    let game = app.game.as_mut().ok_or("No installed game is open.")?;
+    game.saved_ids = ids;
+    refresh(app, None, use_disk);
+    Ok(if use_disk {
+        "Loaded the order from ModsConfig.xml"
+    } else {
+        "Kept your order. Use Save to write it to ModsConfig.xml"
+    }
+    .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Action;
+    use crate::model::Mods;
+
+    fn write_mod(root: &Path, folder: &str, id: &str, name: &str) {
+        let about = root.join(folder).join("About");
+        std::fs::create_dir_all(&about).unwrap();
+        std::fs::write(
+            about.join("About.xml"),
+            format!("<ModMetaData><name>{name}</name><packageId>{id}</packageId></ModMetaData>"),
+        )
+        .unwrap();
+    }
+
+    fn write_config(config: &Path, ids: &[&str]) {
+        let entries: String = ids.iter().map(|id| format!("<li>{id}</li>")).collect();
+        std::fs::write(
+            config,
+            format!("<ModsConfigData><activeMods>{entries}</activeMods></ModsConfigData>"),
+        )
+        .unwrap();
+    }
+
+    fn fixture() -> (tempfile::TempDir, App) {
+        let temp = tempfile::tempdir().unwrap();
+        let settings = temp.path().join("settings");
+        let local_game = temp.path().join("steamapps/common/RimWorld");
+        std::fs::create_dir_all(settings.join("Config")).unwrap();
+        std::fs::create_dir_all(settings.join("Saves")).unwrap();
+        let paths = Paths {
+            game: Some(local_game.clone()),
+            config: Some(settings),
+            ..Paths::default()
+        };
+        write_mod(&local_game.join("Mods"), "first", "test.first", "First");
+        write_mod(&local_game.join("Mods"), "second", "test.second", "Second");
+        write_config(&paths.mods_config().unwrap(), &["test.first"]);
+        let game = Game::load(temp.path().to_owned(), &paths).unwrap();
+        let mut app = App::with(
+            Mods::new(game.library.active.clone(), game.library.inactive.clone()),
+            "fixture",
+        );
+        app.game = Some(game);
+        (temp, app)
+    }
+
+    #[test]
+    fn outside_order_requires_a_choice_and_adopting_it_can_be_undone() {
+        let (_temp, mut app) = fixture();
+        let config = app.game.as_ref().unwrap().config.clone();
+        app.apply(&Action::Activate {
+            name: "Second".into(),
+        })
+        .unwrap();
+        write_config(&config, &["test.second"]);
+        app.live.outside = Some(modsconfig::read(&config).unwrap().active);
+        assert!(app.apply(&Action::Save).is_err());
+        assert_eq!(app.mods.active_ids(), ["test.first", "test.second"]);
+        app.apply(&Action::UseOutsideOrder).unwrap();
+        assert_eq!(app.mods.active_ids(), ["test.second"]);
+        assert_eq!(app.mods.changes(), 0);
+        app.apply(&Action::Undo).unwrap();
+        assert_eq!(app.mods.active_ids(), ["test.first", "test.second"]);
+
+        write_config(&config, &["test.first"]);
+        app.live.outside = Some(modsconfig::read(&config).unwrap().active);
+        app.apply(&Action::KeepMyOrder).unwrap();
+        assert_eq!(app.mods.active_ids(), ["test.first", "test.second"]);
+        assert_eq!(modsconfig::read(&config).unwrap().active, ["test.first"]);
+        app.apply(&Action::Save).unwrap();
+        assert_eq!(
+            modsconfig::read(&config).unwrap().active,
+            ["test.first", "test.second"]
+        );
+        assert_eq!(
+            modsconfig::read(&crate::game::backup_of(&config))
+                .unwrap()
+                .active,
+            ["test.first"]
+        );
+    }
+
+    #[test]
+    fn watcher_reports_workshop_installs_updates_removals_and_save_changes() {
+        let (_temp, mut app) = fixture();
+        let game = app.game.as_ref().unwrap();
+        let paths = game.paths.clone();
+        let workshop = paths.workshop.as_ref().unwrap();
+        let save = game.settings_dir().join("Saves/Test.rws");
+        write_config(&game.config, &["test.second"]);
+        let worker = start(game, std::sync::Arc::new(|| {}));
+        let next = || {
+            worker
+                .updates
+                .recv_timeout(Duration::from_secs(12))
+                .unwrap()
+        };
+        assert_eq!(next().config.unwrap(), ["test.second"]);
+        let selected = app.find("First").unwrap();
+        app.apply(&Action::Activate {
+            name: "Second".into(),
+        })
+        .unwrap();
+
+        std::fs::write(&save, "<savegame/>").unwrap();
+        write_mod(workshop, "123456789", "test.steam", "Workshop mod");
+        let first = next();
+        assert!(first.saves);
+        let installed = first.mods.unwrap_or_else(|| next().mods.unwrap());
+        let old = std::mem::replace(&mut app.game.as_mut().unwrap().library, installed);
+        refresh(&mut app, Some(&old), false);
+        assert_eq!(app.find("First"), Some(selected));
+        assert_eq!(app.mods.active_ids(), ["test.first", "test.second"]);
+        assert_eq!(app.mods.changes(), 1);
+        app.apply(&Action::Undo).unwrap();
+        assert_eq!(app.mods.active_ids(), ["test.first"]);
+        let steam = app.find("Workshop mod").unwrap();
+        assert!(app.mods.list(Side::Inactive).contains(&steam));
+
+        std::fs::write(
+            paths.steam_record().unwrap(),
+            r#""WorkshopItemsInstalled" { "123456789" { "timeupdated" "123" } }"#,
+        )
+        .unwrap();
+        let updated = next().mods.unwrap();
+        let old = std::mem::replace(&mut app.game.as_mut().unwrap().library, updated);
+        refresh(&mut app, Some(&old), false);
+        assert_eq!(app.find("Workshop mod"), Some(steam));
+        assert_eq!(app.mods.get(steam).unwrap().updated, Some(123));
+
+        std::fs::remove_file(workshop.join("123456789/About/About.xml")).unwrap();
+        std::fs::remove_dir(workshop.join("123456789/About")).unwrap();
+        std::fs::remove_dir(workshop.join("123456789")).unwrap();
+        let removed = next().mods.unwrap();
+        let old = std::mem::replace(&mut app.game.as_mut().unwrap().library, removed);
+        refresh(&mut app, Some(&old), false);
+        assert!(app.mods.get(steam).is_none());
+    }
+}

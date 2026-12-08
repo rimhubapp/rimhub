@@ -577,15 +577,21 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
         )
         .child(changed)
         .child(
-            text(s.notice.clone())
-                .key("notice")
-                .role("status")
-                .font(k.ty.small)
-                .color(k.c.text_base)
-                .grow(1.0)
-                .truncate(),
+            text(if s.live.unavailable {
+                "ModsConfig.xml could not be read".into()
+            } else if s.live.outside.is_some() {
+                "Load order changed outside RimHub".into()
+            } else {
+                s.notice.clone()
+            })
+            .key("notice")
+            .role("status")
+            .font(k.ty.small)
+            .color(k.c.text_base)
+            .grow(1.0)
+            .truncate(),
         )
-        .child(
+        .children(s.live.outside.is_none().then(|| {
             text(if s.game.is_none() {
                 "Demo mode · --installed loads yours".to_owned()
             } else {
@@ -594,8 +600,24 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
             .font(k.ty.small)
             .color(k.c.text_muted)
             .shrink()
-            .truncate(),
-        )
+            .truncate()
+        }))
+        .children(s.live.outside.is_some().then(|| {
+            row().gap(4.0).children(
+                [
+                    ("Use disk order", "outside-use", Action::UseOutsideOrder),
+                    ("Keep my order", "outside-keep", Action::KeepMyOrder),
+                ]
+                .map(|(label, key, action)| {
+                    Button::new(label)
+                        .control_size(ControlSize::Small)
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(move |s: &mut App| act(s, action.clone()))
+                        .build(k)
+                        .key(key)
+                }),
+            )
+        }))
         .children(customize)
 }
 

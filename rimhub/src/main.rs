@@ -34,6 +34,7 @@ mod inactive;
 mod info;
 mod layout;
 mod lists;
+mod live;
 mod logs;
 mod model;
 mod notes;
@@ -109,6 +110,9 @@ type Scene = (&'static str, fn(&mut App));
 pub const SCENES: &[Scene] = &[
     // The default: Inactive | Load order | the inspector, on RimStack's Midnight.
     ("workbench", |_| {}),
+    ("outside-order", |s| {
+        s.live.outside = Some(vec!["example.outside".into()]);
+    }),
     ("focus", |s| {
         act_all(
             s,
@@ -1184,6 +1188,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
             s.hunt_keeper.run_in_background(waker.clone());
             s.find.keep_recent_in_background();
             s.waker = Some(waker);
+            live::poll(s);
             first_run::look_soon(s);
             s.images.run_in_background();
             s.gallery.images.run_in_background();

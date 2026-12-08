@@ -14,6 +14,8 @@ use rimstack_core::sources::maintenance;
 
 pub struct Game {
     pub library: Library,
+    pub paths: paths::Paths,
+    pub mod_stamp: u64,
     pub home: PathBuf,
     pub game_dir: Option<PathBuf>,
     pub config: PathBuf,
@@ -46,16 +48,31 @@ impl Game {
 
     /// The library read from folders already found. Blocks on the disk.
     pub fn load(home: PathBuf, found: &paths::Paths) -> Result<Game, String> {
+        let mut found = found.clone();
+        if found.workshop.is_none() {
+            // Steam may create the content folder only when the first mod is installed.
+            found.workshop = found.game.as_deref().and_then(|game| {
+                game.ancestors()
+                    .find(|dir| {
+                        dir.file_name()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("steamapps"))
+                    })
+                    .map(|dir| dir.join("workshop/content").join(paths::APP_ID))
+            });
+        }
         let config = found
             .mods_config()
             .ok_or("RimWorld's settings folder was not found. Set RIMSTACK_CONFIG to it.")?;
-        let mut library = rimstack_core::mods::library::load(found).map_err(|e| e.to_string())?;
-        crate::inactive::steam_facts(&mut library, found);
+        let mod_stamp = crate::live::mod_stamp(&found);
+        let mut library = rimstack_core::mods::library::load(&found).map_err(|e| e.to_string())?;
+        crate::inactive::steam_facts(&mut library, &found);
         let saved_ids = library.active.iter().map(|m| m.id.clone()).collect();
         Ok(Game {
             library,
-            home,
             game_dir: found.game.clone(),
+            paths: found,
+            mod_stamp,
+            home,
             config,
             saved_ids,
         })
@@ -67,6 +84,8 @@ impl Game {
         let saved_ids = library.active.iter().map(|m| m.id.clone()).collect();
         Game {
             library,
+            paths: Default::default(),
+            mod_stamp: 0,
             home: PathBuf::new(),
             game_dir: None,
             config,

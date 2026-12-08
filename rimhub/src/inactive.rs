@@ -330,6 +330,12 @@ pub fn steam_facts(library: &mut Library, found: &rimstack_core::rimworld::paths
 /// Hands `Mods` the sets its filter words and marks read: the new mods, and whatever the filter
 /// asks for now (`has:note`, `is:missing-deps`, `in:list:<name>`), plus the reference list's
 /// mods. Cheap unless the filter asks; run after every action and filter edit.
+pub fn refresh_new(app: &mut App) {
+    if let Some(seen) = &app.inactive.seen {
+        app.inactive.new = work_out_new(app, seen);
+    }
+}
+
 pub fn sync(app: &mut App) {
     let new = app.inactive.new.clone();
     app.mods.set_marked(filter::NEW, new);

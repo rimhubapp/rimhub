@@ -98,6 +98,7 @@ pub fn rule_key(m: &Mod) -> String {
 
 pub struct Mods {
     all: Vec<Mod>,
+    removed: HashSet<u32>,
     /// `[inactive, active]`; the active list is the load order.
     lists: [Vec<u32>; 2],
     collapsed: [HashSet<Category>; 2],
@@ -147,6 +148,7 @@ impl Mods {
         sort_inactive(&all, &mut inactive);
         let mut mods = Mods {
             all,
+            removed: HashSet::new(),
             saved: active.clone(),
             lists: [inactive, active],
             collapsed: Default::default(),
@@ -258,7 +260,7 @@ impl Mods {
     }
 
     pub fn total(&self) -> usize {
-        self.all.len()
+        self.all.len() - self.removed.len()
     }
 
     pub fn undo_len(&self) -> usize {
@@ -273,7 +275,9 @@ impl Mods {
     }
 
     pub fn get(&self, uid: u32) -> Option<&Mod> {
-        self.all.get(uid as usize)
+        self.all
+            .get(uid as usize)
+            .filter(|_| !self.removed.contains(&uid))
     }
 
     pub fn list(&self, side: Side) -> &[u32] {
@@ -692,8 +696,126 @@ impl Mods {
         }
     }
 
-    pub fn mark_saved(&mut self) {
-        self.saved = self.lists[1].clone();
+    /// Reconcile fresh rows by folder so the UI and undo history can keep using their UIDs.
+    pub fn refresh_installed(
+        &mut self,
+        old: &rimstack_core::mods::library::Library,
+        fresh: &rimstack_core::mods::library::Library,
+        saved_ids: &[String],
+        use_disk: bool,
+    ) {
+        let key = |library: &rimstack_core::mods::library::Library, m: &Mod| match m
+            .installed
+            .and_then(|id| library.get(id))
+        {
+            Some(installed) => Ok(installed.path.clone()),
+            None => Err(rimstack_core::rimworld::id::fold(&m.id)),
+        };
+        let mut previous = HashMap::<_, Vec<u32>>::new();
+        for &uid in self.lists.iter().flatten().rev() {
+            previous
+                .entry(key(old, &self.all[uid as usize]))
+                .or_default()
+                .push(uid);
+        }
+        let current = self.active_ids();
+        let saved = fresh.arrange(saved_ids);
+        let pending = fresh.arrange(&current);
+        let facts: HashMap<_, _> = fresh
+            .active
+            .iter()
+            .chain(&fresh.inactive)
+            .filter_map(|m| Some((m.installed?, (m.updated, m.size))))
+            .collect();
+        let mut by_key = HashMap::<_, Vec<u32>>::new();
+        let mut present = HashSet::new();
+        let mut add =
+            |mut m: Mod, present: &mut HashSet<u32>, by_key: &mut HashMap<_, Vec<u32>>| {
+                let identity = key(fresh, &m);
+                let existing = previous.get_mut(&identity).and_then(Vec::pop).or_else(|| {
+                    // A pending active entry can lose its folder or gain one after a download.
+                    let id = rimstack_core::rimworld::id::fold(&m.id);
+                    let candidates = if m.installed.is_some() {
+                        previous.get_mut(&Err(id))
+                    } else {
+                        previous.values_mut().find(|uids| {
+                            uids.last().is_some_and(|&uid| {
+                                rimstack_core::rimworld::id::fold(&self.all[uid as usize].id) == id
+                            })
+                        })
+                    };
+                    candidates.and_then(Vec::pop)
+                });
+                if let Some(&(updated, size)) = m.installed.and_then(|id| facts.get(&id)) {
+                    m.updated = updated;
+                    m.size = size;
+                }
+                let uid = if let Some(uid) = existing {
+                    let before = &self.all[uid as usize];
+                    m.tags = before.tags.clone();
+                    if before.chosen || !before.held_by.is_empty() {
+                        m.category = before.category;
+                        m.filed = before.filed;
+                        m.chosen = before.chosen;
+                        m.held_by = before.held_by.clone();
+                    }
+                    self.all[uid as usize] = m;
+                    uid
+                } else {
+                    let uid = self.all.len() as u32;
+                    self.all.push(m);
+                    uid
+                };
+                present.insert(uid);
+                by_key.entry(identity).or_default().push(uid);
+                uid
+            };
+        let active: Vec<_> = pending
+            .active
+            .into_iter()
+            .map(|m| add(m, &mut present, &mut by_key))
+            .collect();
+        let mut inactive: Vec<_> = pending
+            .inactive
+            .into_iter()
+            .map(|m| add(m, &mut present, &mut by_key))
+            .collect();
+        let mut occurrences = HashMap::new();
+        let mut baseline = Vec::new();
+        for m in saved.active {
+            let identity = key(fresh, &m);
+            let at = occurrences.entry(identity.clone()).or_insert(0);
+            let uid = match by_key.get(&identity).and_then(|uids| uids.get(*at)) {
+                Some(&uid) => uid,
+                None => {
+                    let uid = add(m, &mut present, &mut by_key);
+                    inactive.push(uid);
+                    uid
+                }
+            };
+            *at += 1;
+            baseline.push(uid);
+        }
+        self.lists = [inactive, active];
+        self.saved = baseline;
+        self.removed.extend(previous.into_values().flatten());
+        for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            snapshot
+                .lists
+                .iter_mut()
+                .for_each(|list| list.retain(|uid| present.contains(uid)));
+            let seen: HashSet<_> = snapshot.lists.iter().flatten().copied().collect();
+            snapshot.lists[0].extend(present.difference(&seen).copied());
+        }
+        if use_disk {
+            self.replace_active(self.saved.clone());
+        }
+        self.set_game(&fresh.game_version);
+        self.refresh();
+    }
+
+    pub fn mark_saved(&mut self, order: Vec<u32>) {
+        self.saved = order;
     }
 
     /// Active mods per category, in category order, for the overview.

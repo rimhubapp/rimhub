@@ -30,7 +30,7 @@ pub use fake::Fake;
 pub use parse::{Pasted, Standing, parse};
 pub use real::{Real, steamworks_request};
 pub use store::default_file;
-pub use wiring::{attach, describe, scene};
+pub use wiring::{attach, describe, relink, scene};
 
 /// What a line of the paste or the queue is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
