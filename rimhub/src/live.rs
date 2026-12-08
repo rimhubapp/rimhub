@@ -201,6 +201,7 @@ pub fn poll(app: &mut App) -> bool {
                 .ids()
                 .map(|(_, m)| m.folder.clone())
                 .collect();
+            app.downloads.set_paste(&app.downloads.paste.text.clone());
             crate::downloads::relink(app);
             app.source = "Installed mods".into();
             app.notice = "Installed mods refreshed".into();
@@ -395,5 +396,6 @@ mod tests {
         let old = std::mem::replace(&mut app.game.as_mut().unwrap().library, removed);
         refresh(&mut app, Some(&old), false);
         assert!(app.mods.get(steam).is_none());
+        crate::deps::DepGraph::build(&app.mods, app.game.as_ref(), false);
     }
 }

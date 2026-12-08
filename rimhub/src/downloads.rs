@@ -29,7 +29,7 @@ use crate::app::{Action, App};
 pub use fake::Fake;
 pub use parse::{Pasted, Standing, parse};
 pub use real::{Real, steamworks_request};
-pub use store::default_file;
+pub use store::{default_file, own_folder};
 pub use wiring::{attach, describe, relink, scene};
 
 /// What a line of the paste or the queue is.

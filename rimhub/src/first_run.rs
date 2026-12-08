@@ -236,9 +236,7 @@ fn look(overrides: &paths::Overrides) -> Found {
         .as_ref()
         .map(|g| (g.library.active.len(), g.library.inactive.len()))
         .map_err(Clone::clone);
-    let own = crate::lists::default_dirs()
-        .0
-        .and_then(|lists| lists.parent().map(PathBuf::from));
+    let own = crate::downloads::own_folder();
     Found {
         version: found.full_game_version.clone(),
         game: found.game.clone(),

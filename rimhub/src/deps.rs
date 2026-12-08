@@ -654,7 +654,7 @@ fn compile(
     let total = mods.total();
     let mut by_id: HashMap<String, Vec<u32>> = HashMap::new();
     for uid in 0..total as u32 {
-        let m = mods.get(uid).unwrap();
+        let Some(m) = mods.get(uid) else { continue };
         if !m.id.is_empty() {
             by_id.entry(id::fold(&m.id)).or_default().push(uid);
         }
