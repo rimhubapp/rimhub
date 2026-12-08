@@ -417,21 +417,42 @@ fn is_outdated_shown(s: &App, m: &Mod) -> bool {
         && s.settings.prefs.ignored_version.as_deref() != Some(&s.mods.current_game())
 }
 
-/// The game version a mod lists, as a small amber pill matching RimStack's outdated chip.
+/// The game version a mod lists, when it's older than the game: amber (RimStack's outdated chip)
+/// when nothing says it works, green when the community's works-on list says it does.
 fn version_pill(s: &App, m: &Mod, k: &Kit) -> Option<El> {
-    is_outdated_shown(s, m).then(|| {
+    let game = s.mods.current_game();
+    let (tone, help) = if is_outdated_shown(s, m) {
+        (
+            k.c.warning.fg,
+            format!(
+                "Lists RimWorld {} at most: not confirmed on {game}",
+                m.latest_game
+            ),
+        )
+    } else if s.mods.works_anyway(m) {
+        (
+            k.c.success.fg,
+            format!(
+                "Lists RimWorld {} at most, but the community's works-on list says it works on {game}",
+                m.latest_game
+            ),
+        )
+    } else {
+        return None;
+    };
+    Some(
         el().px(5.0)
             .py(1.0)
             .radius(4.0)
-            .fill(k.c.warning.fg.alpha(0.15))
-            .border(1.0, k.c.warning.fg.alpha(0.32))
+            .fill(tone.alpha(0.15))
+            .border(1.0, tone.alpha(0.32))
             .child(
                 text(m.latest_game.clone())
                     .font(k.ty.text_xsmall_medium)
-                    .color(k.c.warning.fg),
+                    .color(tone),
             )
-            .help(format!("Lists RimWorld {} at most", m.latest_game))
-    })
+            .help(help),
+    )
 }
 
 fn relation_pip(rel: Relation, k: &Kit) -> (&'static rune::Icon, Color) {

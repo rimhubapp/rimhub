@@ -184,6 +184,12 @@ impl Mods {
         self.is_outdated(&m.latest_game) && !self.works_on.contains(&rule_key(m))
     }
 
+    /// Whether `m` doesn't list the game but the works-on list says it works on it anyway: its
+    /// row shows the version it lists in green instead of amber.
+    pub fn works_anyway(&self, m: &Mod) -> bool {
+        self.is_outdated(&m.latest_game) && self.works_on.contains(&rule_key(m))
+    }
+
     /// The works-on list in use (empty when it's off or never downloaded); rows show it at once.
     /// The mods a search of their files found matches in; the rows change only when the filter
     /// asks for them (`in:search`).
@@ -944,11 +950,13 @@ mod tests {
         let trusted = rule_key(m.get(outdated[0]).unwrap());
         let revision = m.revision();
         m.set_works_on(HashSet::from([trusted]));
-        assert!(m.revision() > revision, "rows rebuild to drop the pill");
+        assert!(m.revision() > revision, "rows rebuild to turn the pill green");
         let after = m.problems().iter().filter(|p| p.is_advisory()).count();
         assert_eq!(after, before - 1);
         assert!(!m.is_advisory(m.get(outdated[0]).unwrap()));
         assert!(m.is_advisory(m.get(outdated[1]).unwrap()));
+        assert!(m.works_anyway(m.get(outdated[0]).unwrap()), "shown green");
+        assert!(!m.works_anyway(m.get(outdated[1]).unwrap()), "still amber");
     }
 
     #[test]

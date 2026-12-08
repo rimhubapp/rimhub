@@ -104,7 +104,7 @@ pub fn details(s: &App, k: &Kit) -> El {
         .scroll(ScrollSpec::default())
         .children(hero(s, m, &info))
         .child(identity(s, m, &info, k))
-        .child(badges(m, &info, s.mods.is_advisory(m), k))
+        .child(badges(m, &info, version_tone(s, m, k), k))
         .children(super::marks::under_badges(s, uid, k))
         .children(super::community::replaced(s, uid, k))
         .child(buttons(s, uid, m, &info, &dep_snap, k))
@@ -368,7 +368,32 @@ fn files(m: &Mod, info: &Info, k: &Kit) -> El {
         .children((!info.source.is_empty()).then(|| field("From", info.source.to_owned(), k)))
 }
 
-fn badges(m: &Mod, info: &Info, outdated: bool, k: &Kit) -> El {
+/// The colour and hover note for the newest game version a mod lists, when it's older than the
+/// game: amber unconfirmed, green when the works-on list says it works (as the rows show it).
+fn version_tone(s: &App, m: &Mod, k: &Kit) -> Option<(rune::Color, String)> {
+    let game = s.mods.current_game();
+    if s.mods.is_advisory(m) {
+        Some((
+            k.c.warning.fg,
+            format!(
+                "Lists RimWorld {} at most: not confirmed on {game}",
+                m.latest_game
+            ),
+        ))
+    } else if s.mods.works_anyway(m) {
+        Some((
+            k.c.success.fg,
+            format!(
+                "Lists RimWorld {} at most, but the community's works-on list says it works on {game}",
+                m.latest_game
+            ),
+        ))
+    } else {
+        None
+    }
+}
+
+fn badges(m: &Mod, info: &Info, tone: Option<(rune::Color, String)>, k: &Kit) -> El {
     let mut badges = row()
         .key("details-badges")
         .w_full()
@@ -386,18 +411,15 @@ fn badges(m: &Mod, info: &Info, outdated: bool, k: &Kit) -> El {
     }
     for v in &info.versions {
         let current = *v == m.latest_game;
-        if current && outdated {
+        if let Some((tone, help)) = tone.as_ref().filter(|_| current) {
             badges = badges.child(
                 el().px(7.0)
                     .py(2.0)
                     .radius(4.0)
-                    .fill(k.c.warning.fg.alpha(0.15))
-                    .border(1.0, k.c.warning.fg.alpha(0.32))
-                    .child(
-                        text(v.clone())
-                            .font(k.ty.text_xsmall_medium)
-                            .color(k.c.warning.fg),
-                    ),
+                    .fill(tone.alpha(0.15))
+                    .border(1.0, tone.alpha(0.32))
+                    .child(text(v.clone()).font(k.ty.text_xsmall_medium).color(*tone))
+                    .help(help.clone()),
             );
         } else {
             badges = badges.child(

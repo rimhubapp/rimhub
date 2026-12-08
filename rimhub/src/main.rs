@@ -917,7 +917,35 @@ fn main() {
     }
     // The window's and taskbar's icon; the Windows program's own comes from build.rs.
     let _ = rune::set_app_icon(include_bytes!("../assets/rimhub-256.png").as_slice());
-    rune::run(AppSpec {
+    // A 1080p-sized window, shrunk to fit a smaller or scaled screen; headless runs get the
+    // same size from their virtual 1920×1080 display.
+    rune::run_windows(|displays| [rune::WindowSpec::new("rimhub", spec(window_size(displays)))]);
+}
+
+/// The size RimHub opens at, in points: 1920×1080, or the primary display's work area when that's
+/// smaller, less room for the window's frame.
+fn window_size(displays: &[rune::Display]) -> (f32, f32) {
+    let (want_w, want_h) = (1920.0_f32, 1080.0_f32);
+    // A headless run's virtual display (no id) stands for no real screen: snaps get the full size.
+    let Some(d) = displays
+        .iter()
+        .find(|d| d.primary)
+        .or(displays.first())
+        .filter(|d| d.id.is_some())
+    else {
+        return (want_w, want_h);
+    };
+    let (_, (w, h)) = d.work_area();
+    let scale = d.scale.max(1.0) as f32;
+    let (room_w, room_h) = (w as f32 / scale, h as f32 / scale - 40.0);
+    if room_w <= 0.0 || room_h <= 0.0 {
+        return (want_w, want_h);
+    }
+    (want_w.min(room_w).max(900.0), want_h.min(room_h).max(560.0))
+}
+
+fn spec(size: (f32, f32)) -> AppSpec<App> {
+    AppSpec {
         scenes: SCENES,
         min_size: Some((900.0, 560.0)),
         on_key: Some(ui::on_key),
@@ -951,6 +979,6 @@ fn main() {
                 | first_run::poll(s)
                 | update_actions::window_effects(s, tx)
         }),
-        ..AppSpec::new(brand::NAME, (1440.0, 880.0), agent::startup, ui::view)
-    });
+        ..AppSpec::new(brand::NAME, size, agent::startup, ui::view)
+    }
 }
