@@ -8,7 +8,17 @@
 //! RimStack's file is never written. Headless runs and made-up mods keep rules for the run only.
 //!
 //! Rules name mods by `model::rule_key`: the package ID, or a made-up mod's name.
+//!
+//! **Broken rules.** A rule of yours whose two mods are both active but the wrong way round is
+//! an Issue (`your_order`, on the mod that should load later), fixed one at a time by
+//! `user_rule_fix` or all at once by Sort, as RimStack lists a broken rule under "In the wrong
+//! order" with Sort as its fix.
+//!
+//! **RimSort's rules.** RimSort keeps a player's own rules in `<data>/RimSort/dbs/userRules.json`,
+//! in the community rules' format. `user_rules_import` adds them to yours, as RimStack's
+//! Settings does; the file is read off the window's thread.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -16,7 +26,102 @@ use rimstack_core::mods::userrules::UserRules;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Action, App};
-use crate::model::rule_key;
+use crate::model::{Mods, Problem, Side, rule_key};
+
+/// RimSort's rules as `(first, then)` pairs, or why they couldn't be read.
+type Imported = Result<Vec<(String, String)>, String>;
+
+/// Where RimSort's own rules come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RimSortRules {
+    /// RimSort's `userRules.json`, found when RimHub started.
+    File(PathBuf),
+    /// Made-up rules about the made-up mods, in the file's format: no disk.
+    MadeUp(String),
+}
+
+/// RimSort's rules file, beside RimHub's data folder (where RimStack finds it beside its own).
+pub fn rimsort_file() -> Option<PathBuf> {
+    let (own, _) = crate::lists::default_dirs();
+    let data = own?.parent()?.parent()?.to_path_buf();
+    Some(data.join("RimSort").join("dbs").join("userRules.json"))
+}
+
+/// Made-up RimSort rules for the made-up mods: one the load order already keeps, and one it
+/// breaks.
+pub fn made_up_rimsort(mods: &Mods) -> String {
+    let active = mods.list(Side::Active);
+    let key = |at: usize| {
+        active
+            .get(at)
+            .and_then(|&u| mods.get(u))
+            .map(rule_key)
+            .unwrap_or_default()
+    };
+    // `a` loads after `b`: kept for (1, 0), broken for (11, 12).
+    let after = |a: usize, b: usize| (key(a), serde_json::json!({ "loadAfter": { key(b): {} } }));
+    let rules: serde_json::Map<String, serde_json::Value> =
+        [after(1, 0), after(11, 12)].into_iter().collect();
+    serde_json::json!({ "timestamp": 1_760_000_000, "rules": rules }).to_string()
+}
+
+/// Reads RimSort's rules as `(first, then)` pairs. Blocks on the disk for a file.
+fn read_rimsort(from: &RimSortRules) -> Imported {
+    let text = match from {
+        RimSortRules::File(path) => std::fs::read_to_string(path)
+            .map_err(|why| format!("RimSort's rules couldn't be read ({why})"))?,
+        RimSortRules::MadeUp(text) => text.clone(),
+    };
+    let rules = rimstack_core::mods::community::parse(&text)
+        .map_err(|why| format!("RimSort's rules couldn't be read ({why})"))?;
+    Ok(rules.pairs())
+}
+
+/// A rule of yours the load order breaks: `then` should load after `first`, but is above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Broken {
+    pub first: u32,
+    pub then: u32,
+}
+
+/// Your rules whose mods are both active and the wrong way round, in the order you made them.
+pub fn broken(s: &App) -> Vec<Broken> {
+    if s.yours.rules.is_empty() {
+        return Vec::new();
+    }
+    let mut at: HashMap<String, (usize, u32)> = HashMap::new();
+    for (place, &uid) in s.mods.list(Side::Active).iter().enumerate() {
+        if let Some(m) = s.mods.get(uid) {
+            at.entry(rule_key(m)).or_insert((place, uid));
+        }
+    }
+    s.yours
+        .rules
+        .pairs()
+        .iter()
+        .filter_map(|(first, then)| {
+            let (&(a, first), &(b, then)) = (at.get(first)?, at.get(then)?);
+            (a > b).then_some(Broken { first, then })
+        })
+        .collect()
+}
+
+/// Your broken rules as Issues, each on the mod that should load later.
+pub fn problems(s: &App) -> Vec<Problem> {
+    let name = |u: u32| s.mods.get(u).map_or("", |m| m.name.as_str());
+    broken(s)
+        .into_iter()
+        .map(|b| Problem {
+            kind: "your_order",
+            uid: b.then,
+            text: format!(
+                "{} should load after {} (your rule)",
+                name(b.then),
+                name(b.first)
+            ),
+        })
+        .collect()
+}
 
 /// Which way the mod being picked for loads, relative to the selected one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +144,10 @@ pub struct Yours {
     pub picking: Option<(u32, Pick)>,
     /// Writes off the window's thread, newest wins; `None` writes in place (tests).
     writer: Option<(Sender<UserRules>, Receiver<String>)>,
+    /// RimSort's own rules, when there are some to import.
+    pub rimsort: Option<RimSortRules>,
+    /// RimSort's rules being read.
+    importing: Option<Receiver<Imported>>,
 }
 
 /// RimHub's rules file and RimStack's, under the system's data folder.
@@ -106,6 +215,10 @@ impl Yours {
     pub fn poll(&mut self) -> Option<String> {
         let (_, heard) = self.writer.as_ref()?;
         heard.try_recv().ok()
+    }
+
+    pub fn is_importing(&self) -> bool {
+        self.importing.is_some()
     }
 
     /// Your rules that name `key`: `(first, then)` pairs, `then` loading after `first`.
@@ -184,8 +297,76 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 Pick::Before => format!("Click the mod {name} should load before (Escape cancels)"),
             })
         }
+        Action::UserRuleFix { name } => {
+            let uid = s
+                .find(name)
+                .ok_or_else(|| format!("no mod is named {name:?}"))?;
+            let place = |u: u32| s.mods.place(u).map_or(0, |(_, at)| at);
+            // The lowest of the mods it should follow: below that, every such rule holds.
+            let after = broken(s)
+                .into_iter()
+                .filter(|b| b.then == uid)
+                .map(|b| b.first)
+                .max_by_key(|&u| place(u));
+            let me = s.mods.get(uid).map_or("", |m| m.name.as_str()).to_owned();
+            let Some(after) = after else {
+                return Err(format!("{me} keeps all your rules already"));
+            };
+            let other = s.mods.get(after).map_or("", |m| m.name.as_str()).to_owned();
+            s.mods.move_after(uid, after);
+            s.selected = Some(uid);
+            s.palette.reveal = s.mods.reveal(uid);
+            Ok(format!("Moved {me} below {other}, as your rule says"))
+        }
+        Action::UserRulesImport => {
+            if s.yours.importing.is_some() {
+                return Err("Already importing RimSort's rules".into());
+            }
+            let from = s.yours.rimsort.clone().ok_or(
+                "RimSort's rules weren't found: RimSort keeps them in its dbs folder as userRules.json",
+            )?;
+            match &s.waker {
+                Some(waker) => {
+                    let (tx, rx) = channel();
+                    let waker = waker.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(read_rimsort(&from));
+                        waker();
+                    });
+                    s.yours.importing = Some(rx);
+                    Ok("Reading RimSort's rules…".into())
+                }
+                None => imported(s, read_rimsort(&from)),
+            }
+        }
         _ => unreachable!("only your rules' actions reach here"),
     }
+}
+
+/// RimSort's rules read: the new ones become yours.
+fn imported(s: &mut App, read: Imported) -> Result<String, String> {
+    let pairs = read?;
+    if pairs.is_empty() {
+        return Ok("RimSort has no rules of your own".into());
+    }
+    let added = s.yours.rules.import(&pairs);
+    if added > 0 {
+        s.yours.changed()?;
+        // A sort on show was worked out without them.
+        s.sort = None;
+    }
+    let n = pairs.len();
+    Ok(format!(
+        "RimSort's {n} rule{}: {added} new, now yours here",
+        crate::ui::plural(n)
+    ))
+}
+
+/// Lands RimSort's rules once read; the sentence for the status bar.
+pub fn poll_import(s: &mut App) -> Option<String> {
+    let read = s.yours.importing.as_ref()?.try_recv().ok()?;
+    s.yours.importing = None;
+    Some(imported(s, read).unwrap_or_else(|why| why))
 }
 
 /// Your rules in `--describe`.
@@ -202,6 +383,12 @@ pub fn describe(s: &App) -> serde_json::Value {
         "from_rimstack": s.yours.from_rimstack,
         "kept_in": s.yours.path,
         "picking": s.yours.picking.map(|(uid, how)| serde_json::json!({ "uid": uid, "how": how })),
+        "broken": broken(s).iter().map(|b| serde_json::json!({ "first": b.first, "then": b.then })).collect::<Vec<_>>(),
+        "rimsort_rules": match &s.yours.rimsort {
+            Some(RimSortRules::File(path)) => serde_json::json!(path),
+            Some(RimSortRules::MadeUp(_)) => serde_json::json!("made up"),
+            None => serde_json::Value::Null,
+        },
     })
 }
 
@@ -269,6 +456,128 @@ mod tests {
         s.apply(&Action::SortApply).unwrap();
         let at = |u| s.mods.place(u).unwrap().1;
         assert!(at(ub) < at(ua));
+    }
+
+    fn your_issues(s: &App) -> Vec<Problem> {
+        s.issues()
+            .0
+            .into_iter()
+            .filter(|p| p.kind == "your_order")
+            .collect()
+    }
+
+    #[test]
+    fn a_broken_rule_of_yours_is_an_issue_that_move_fixes_and_undo_brings_back() {
+        let mut s = App::demo();
+        let (a, b, ua, ub) = two(&s);
+        assert!(your_issues(&s).is_empty());
+        // `a` is above `b`: a rule that `b` loads first is broken; the opposite one isn't.
+        s.apply(&Action::UserRuleAdd {
+            first: a.clone(),
+            then: b.clone(),
+        })
+        .unwrap();
+        assert!(your_issues(&s).is_empty(), "a kept rule is no issue");
+        s.apply(&Action::UserRuleAdd {
+            first: b.clone(),
+            then: a.clone(),
+        })
+        .unwrap();
+        let found = your_issues(&s);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].uid, ua, "on the mod that should load later");
+        assert!(found[0].text.contains("your rule"), "{}", found[0].text);
+        assert_eq!(
+            broken(&s),
+            [Broken {
+                first: ub,
+                then: ua
+            }]
+        );
+
+        // Nothing to fix on the other mod.
+        assert!(s.apply(&Action::UserRuleFix { name: b.clone() }).is_err());
+        s.apply(&Action::UserRuleFix { name: a.clone() }).unwrap();
+        let at = |s: &App, u| s.mods.place(u).unwrap().1;
+        assert_eq!(at(&s, ua), at(&s, ub) + 1, "right below the mod it follows");
+        assert!(your_issues(&s).is_empty());
+        assert_eq!(s.selected, Some(ua));
+        s.apply(&Action::Undo).unwrap();
+        assert_eq!(your_issues(&s).len(), 1);
+        // Sort fixes it too.
+        s.apply(&Action::Sort).unwrap();
+        s.apply(&Action::SortApply).unwrap();
+        assert!(your_issues(&s).is_empty());
+    }
+
+    #[test]
+    fn a_rule_naming_an_inactive_mod_is_no_issue() {
+        let mut s = App::demo();
+        let (a, _, _, _) = two(&s);
+        let inactive = format!("#{}", s.mods.list(Side::Inactive)[0]);
+        s.apply(&Action::UserRuleAdd {
+            first: inactive,
+            then: a,
+        })
+        .unwrap();
+        assert!(your_issues(&s).is_empty());
+    }
+
+    #[test]
+    fn rimsort_s_rules_are_imported_once_and_their_broken_one_shows() {
+        let mut s = App::demo();
+        s.apply(&Action::UserRulesImport).unwrap();
+        assert!(s.notice.contains("2 rules: 2 new"), "{}", s.notice);
+        assert_eq!(s.yours.rules.len(), 2);
+        let active = s.mods.list(Side::Active).to_vec();
+        assert_eq!(
+            broken(&s),
+            [Broken {
+                first: active[12],
+                then: active[11]
+            }]
+        );
+        s.apply(&Action::UserRulesImport).unwrap();
+        assert!(s.notice.contains("0 new"), "{}", s.notice);
+        assert_eq!(s.yours.rules.len(), 2);
+
+        // Without RimSort's file there's nothing to import.
+        s.yours.rimsort = None;
+        assert!(s.apply(&Action::UserRulesImport).is_err());
+    }
+
+    #[test]
+    fn rimsort_s_file_is_read_and_a_broken_one_says_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("userRules.json");
+        std::fs::write(
+            &file,
+            r#"{"timestamp": 1, "rules": {"b.mod": {"loadAfter": {"A.Mod": {}}, "loadBefore": {"c.mod": {}}}}}"#,
+        )
+        .unwrap();
+        let own = tmp.path().join("RimHub/rules.json");
+        let mut s = App::demo();
+        s.yours = Yours::load(own.clone(), None);
+        s.yours.rimsort = Some(RimSortRules::File(file.clone()));
+        s.apply(&Action::UserRulesImport).unwrap();
+        assert_eq!(
+            s.yours.rules.pairs(),
+            [
+                ("a.mod".to_string(), "b.mod".to_string()),
+                ("b.mod".to_string(), "c.mod".to_string())
+            ]
+        );
+        assert_eq!(
+            UserRules::read(&own),
+            s.yours.rules,
+            "kept in RimHub's file"
+        );
+
+        std::fs::write(&file, "not json").unwrap();
+        let why = s.apply(&Action::UserRulesImport).unwrap_err();
+        assert!(why.contains("RimSort's rules couldn't be read"), "{why}");
+        s.yours.rimsort = Some(RimSortRules::File(tmp.path().join("gone.json")));
+        assert!(s.apply(&Action::UserRulesImport).is_err());
     }
 
     #[test]

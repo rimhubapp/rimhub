@@ -451,6 +451,23 @@ pub enum Action {
     CopyUse {
         name: String,
     },
+    /// Puts `name` right after the mods your rules say it loads after, which it's above now:
+    /// the one-mod fix for a broken rule of yours (Sort fixes them all).
+    UserRuleFix {
+        name: String,
+    },
+    /// Adds RimSort's own rules (`<data>/RimSort/dbs/userRules.json`) to yours, as RimStack does.
+    UserRulesImport,
+    /// Opens the Workshop page of the mod suggested to replace `name`.
+    ReplacementOpen {
+        name: String,
+    },
+    /// Stops suggesting a replacement for `name`; without `name`, suggests every ignored one
+    /// again.
+    ReplacementIgnore {
+        #[serde(default)]
+        name: Option<String>,
+    },
 }
 
 pub struct App {
@@ -541,6 +558,10 @@ impl App {
         app.demo_deps = true;
         crate::notes::made_up(&mut app);
         crate::hidden::made_up(&mut app);
+        // Made-up RimSort rules to import, read from no file.
+        app.yours.rimsort = Some(crate::yours::RimSortRules::MadeUp(
+            crate::yours::made_up_rimsort(&app.mods),
+        ));
         app
     }
 
@@ -692,6 +713,7 @@ impl App {
                 | Action::MoveBefore { .. }
                 | Action::MoveAfter { .. }
                 | Action::FixModIssues { .. }
+                | Action::UserRuleFix { .. }
                 | Action::Nudge { .. }
                 | Action::Undo
                 | Action::Redo
@@ -1289,12 +1311,17 @@ impl App {
             | Action::SavesUseList { .. }
             | Action::SavesKeepList { .. }
             | Action::SavesOpenFolder => return crate::saves::run(self, action),
-            Action::CommunityFetch | Action::DatabaseToggle { .. } => {
+            Action::CommunityFetch
+            | Action::DatabaseToggle { .. }
+            | Action::ReplacementOpen { .. }
+            | Action::ReplacementIgnore { .. } => {
                 return crate::community::run(self, action);
             }
             Action::UserRuleAdd { .. }
             | Action::UserRuleRemove { .. }
-            | Action::UserRulePick { .. } => return crate::yours::run(self, action),
+            | Action::UserRulePick { .. }
+            | Action::UserRuleFix { .. }
+            | Action::UserRulesImport => return crate::yours::run(self, action),
             Action::NoteSet { .. } | Action::NoteEdit { .. } | Action::NoteCancel => {
                 return crate::notes::run(self, action);
             }

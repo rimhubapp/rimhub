@@ -578,7 +578,12 @@ impl DepGraph {
                     ReqStatus::NotInstalled => out.push(Problem {
                         kind: "missing",
                         uid,
-                        text: format!("{me} needs {} (not installed)", req.name),
+                        // The Workshop's name, when its database knows the package ID.
+                        text: format!(
+                            "{me} needs {} (not installed)",
+                            mods.workshop_name(&req.package_id)
+                                .map_or(req.name.as_str(), |w| w.name.as_str())
+                        ),
                     }),
                     ReqStatus::Inactive => out.push(Problem {
                         kind: "inactive_req",

@@ -28,6 +28,9 @@ pub struct Prefs {
     pub check_updates: bool,
     /// Community databases switched off (RimStack's `databasesOff`): each is on unless listed.
     pub databases_off: Vec<crate::community::Database>,
+    /// Mods whose replacement isn't suggested again, by the key the replacements list uses (the
+    /// Workshop id; RimStack's `replacementsIgnored`).
+    pub replacements_ignored: Vec<String>,
 }
 
 /// How the screens are navigated.
@@ -63,6 +66,7 @@ impl Default for Prefs {
             ignored_version: None,
             check_updates: true,
             databases_off: Vec::new(),
+            replacements_ignored: Vec::new(),
         }
     }
 }
@@ -266,6 +270,7 @@ mod tests {
             ignored_version: Some("1.6".into()),
             check_updates: false,
             databases_off: vec![crate::community::Database::WorksOn],
+            replacements_ignored: vec!["1076950211".into()],
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));

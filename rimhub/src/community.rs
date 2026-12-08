@@ -1,32 +1,46 @@
-//! Community data: RimSort's `communityRules.json` (load-order rules players wrote, which Sort
-//! follows) and the "works on 1.x" list from NoVersionWarning (mods that run on this game version
-//! without listing it, which get no advisory). Both are downloaded only when the player asks,
-//! never shipped, and each can be switched off in Settings (`Prefs::databases_off`, the ids
-//! RimStack's `databasesOff` uses).
+//! Community data, the four databases RimStack uses:
+//! - RimSort's `communityRules.json`: load-order rules players wrote, which Sort follows.
+//! - NoVersionWarning's "works on 1.x" list: mods that run on this game version without listing
+//!   it, which get no advisory.
+//! - Use This Instead's replacements: maintained versions of abandoned mods, suggested in Issues
+//!   and Details (by the old mod's Workshop id).
+//! - RimSort's Steam Workshop database, kept as names: what a mod that isn't installed is called
+//!   and its Workshop id, so a missing requirement has a name and can be fetched.
 //!
-//! **Where they live.** `<data>/RimHub` (`brand::FOLDER`): `communityRules.json` and
-//! `worksOn-<game>.xml`, the names `rimstack_core::mods::community` gives them, so the files are
-//! RimStack's own format. RimHub writes only its own folder; until it has downloaded a file, the
-//! copy RimStack keeps in `<data>/RimStack` is read instead, so a RimStack player starts with
-//! what they already have.
+//! All are downloaded only when the player asks, never shipped, and each can be switched off in
+//! Settings (`Prefs::databases_off`).
+//!
+//! **Where they live.** `<data>/RimHub` (`brand::FOLDER`): `communityRules.json`,
+//! `worksOn-<game>.xml`, `replacements.json.gz` and `workshopNames.tsv`, the names
+//! `rimstack_core` gives them, so the files are RimStack's own format. RimHub writes only its
+//! own folder; until it has downloaded a file, the copy RimStack keeps in `<data>/RimStack` is
+//! read instead (and RimSort's own replacements list in `<data>/RimSort`, as RimStack reads it),
+//! so a RimStack or RimSort player starts with what they already have.
 //!
 //! **Network.** This is, beside the updater, the only thing RimHub fetches, and only on
 //! `community_fetch`. The fetch runs on a thread that wakes the window; `poll` lands it. Made-up
 //! mods get made-up data (`Fake`, no network); an installed game headless gets none, so a test
 //! or `--snap` never reaches the internet.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rimstack_core::mods::community::{self as core, Community};
+use rimstack_core::rimworld::workshopdb::{self, Names};
+use rimstack_core::sources::replacements::{self, Replacement};
 use rune::Waker;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Action, App};
 use crate::model::{Mods, Side, rule_key};
+
+/// Use This Instead's list, keyed by the replaced mod's Workshop id.
+pub type Replacements = HashMap<String, Replacement>;
+
+const NO_FOLDER: &str = "There's no folder to keep community data in";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,15 +49,26 @@ pub enum Database {
     Rules,
     /// NoVersionWarning's list, for the version advisories.
     WorksOn,
+    /// Use This Instead's replacements for abandoned mods, for Issues and Details.
+    Replacements,
+    /// The Steam Workshop database's names, for mods that aren't installed.
+    Names,
 }
 
 impl Database {
-    pub const ALL: [Database; 2] = [Database::Rules, Database::WorksOn];
+    pub const ALL: [Database; 4] = [
+        Database::Rules,
+        Database::WorksOn,
+        Database::Replacements,
+        Database::Names,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
             Database::Rules => "rules",
             Database::WorksOn => "works-on",
+            Database::Replacements => "replacements",
+            Database::Names => "names",
         }
     }
 
@@ -51,6 +76,8 @@ impl Database {
         match self {
             Database::Rules => "Community rules",
             Database::WorksOn => "Works-on list",
+            Database::Replacements => "Replacements",
+            Database::Names => "Workshop names",
         }
     }
 }
@@ -61,6 +88,10 @@ pub trait Source: Send + Sync {
     fn rules(&self, to: Option<&Path>) -> Result<Community, String>;
     /// The folded package IDs known to work on `game` ("1.6"), kept at `to` when given.
     fn works_on(&self, game: &str, to: Option<&Path>) -> Result<HashSet<String>, String>;
+    /// Use This Instead's replacements, kept at `to` when given.
+    fn replacements(&self, to: Option<&Path>) -> Result<Replacements, String>;
+    /// The Workshop's names by package ID, kept at `to` when given.
+    fn names(&self, to: Option<&Path>) -> Result<Names, String>;
 }
 
 /// GitHub, through core's downloads.
@@ -76,6 +107,16 @@ impl Source for Web {
         let to = to.ok_or("There's no folder to keep community data in")?;
         core::download_works_on(game, to).map_err(|why| why.to_string())
     }
+
+    fn replacements(&self, to: Option<&Path>) -> Result<Replacements, String> {
+        replacements::download(to.ok_or(NO_FOLDER)?).map_err(|why| why.to_string())
+    }
+
+    /// The whole Workshop database (tens of megabytes), boiled down to names; core also keeps
+    /// the search index the same download carries, beside it.
+    fn names(&self, to: Option<&Path>) -> Result<Names, String> {
+        workshopdb::download(to.ok_or(NO_FOLDER)?).map_err(|why| why.to_string())
+    }
 }
 
 /// Says why nothing can be fetched.
@@ -89,17 +130,37 @@ impl Source for Unavailable {
     fn works_on(&self, _: &str, _: Option<&Path>) -> Result<HashSet<String>, String> {
         Err(self.0.clone())
     }
+
+    fn replacements(&self, _: Option<&Path>) -> Result<Replacements, String> {
+        Err(self.0.clone())
+    }
+
+    fn names(&self, _: Option<&Path>) -> Result<Names, String> {
+        Err(self.0.clone())
+    }
 }
 
 /// Made-up data about the made-up mods, in the real files' formats: no network.
 pub struct Fake {
     rules: String,
     works_on: String,
+    /// Use This Instead's JSON (the real file is it gzipped).
+    replacements: String,
+    names: Names,
 }
 
+/// The made-up missing requirement (`deps`' demo), and the made-up Workshop item its name comes
+/// from: package ID, Workshop id, name.
+pub const MADE_UP_MISSING: (&str, &str, &str) = (
+    "madeup.missing_framework",
+    "3500000099",
+    "Missing Framework (Continued)",
+);
+
 impl Fake {
-    /// A rule between two neighbours of one category, the later to load first, and a third of
-    /// the outdated active mods on the works-on list.
+    /// A rule between two neighbours of one category, the later to load first, a third of the
+    /// outdated active mods on the works-on list, replacements for two active mods, and a name
+    /// for the made-up missing requirement.
     pub fn for_mods(mods: &Mods) -> Fake {
         let active = mods.list(Side::Active);
         let get = |u: u32| mods.get(u);
@@ -125,7 +186,39 @@ impl Fake {
             "<ModIdsToFix>{}</ModIdsToFix>",
             outdated.collect::<String>()
         );
-        Fake { rules, works_on }
+        // Made-up mods have no Workshop id: the list names them by `rule_key`, as
+        // `replacement_key` looks them up.
+        let replaced: Vec<serde_json::Value> = active
+            .iter()
+            .filter_map(|&u| get(u))
+            .skip(2)
+            .step_by(5)
+            .take(2)
+            .enumerate()
+            .map(|(i, m)| {
+                serde_json::json!({
+                    "oldWorkshopId": rule_key(m), "oldName": m.name,
+                    "newWorkshopId": format!("350000000{}", i + 1),
+                    "newName": format!("{} (Continued)", m.name),
+                    "newAuthor": "Made-up Maintainer", "newVersions": ["1.5", "1.6"],
+                })
+            })
+            .collect();
+        let replacements = serde_json::json!({ "rules": replaced }).to_string();
+        let (id, workshop_id, name) = MADE_UP_MISSING;
+        let names = Names::from([(
+            id.to_owned(),
+            workshopdb::Item {
+                workshop_id: workshop_id.into(),
+                name: name.into(),
+            },
+        )]);
+        Fake {
+            rules,
+            works_on,
+            replacements,
+            names,
+        }
     }
 }
 
@@ -152,6 +245,18 @@ impl Source for Fake {
         }
         Ok(found)
     }
+
+    /// Never kept: the real file is gzipped, and made-up data lives for the run only anyway.
+    fn replacements(&self, _: Option<&Path>) -> Result<Replacements, String> {
+        replacements::parse(&self.replacements).map_err(|why| why.to_string())
+    }
+
+    fn names(&self, to: Option<&Path>) -> Result<Names, String> {
+        if let Some(to) = to {
+            workshopdb::store(&self.names, to).map_err(|why| why.to_string())?;
+        }
+        Ok(self.names.clone())
+    }
 }
 
 /// One database's data, when there is some.
@@ -160,20 +265,24 @@ pub struct Held<T> {
     pub data: T,
     /// Seconds since 1970: downloaded (or the kept file written).
     pub at: u64,
-    /// Read from RimStack's folder rather than RimHub's.
-    pub from_rimstack: bool,
+    /// Whose copy was read, when it isn't RimHub's own: "RimStack's" or "RimSort's".
+    pub from: Option<&'static str>,
 }
 
 /// A fetch's answer, one per database asked.
 struct Fetched {
     rules: Option<Result<Community, String>>,
     works_on: Option<Result<HashSet<String>, String>>,
+    replacements: Option<Result<Replacements, String>>,
+    names: Option<Result<Names, String>>,
 }
 
 /// The kept files, read at start.
 struct Read {
     rules: Option<Held<Community>>,
     works_on: Option<Held<HashSet<String>>>,
+    replacements: Option<Held<Arc<Replacements>>>,
+    names: Option<Held<Arc<Names>>>,
 }
 
 pub struct CommunityData {
@@ -181,9 +290,14 @@ pub struct CommunityData {
     pub dir: Option<PathBuf>,
     /// RimStack's folder, read only.
     pub rimstack: Option<PathBuf>,
+    /// RimSort's folder (`<data>/RimSort`), read only: its replacements list.
+    pub rimsort: Option<PathBuf>,
     source: Arc<dyn Source>,
     pub rules: Option<Held<Community>>,
     pub works_on: Option<Held<HashSet<String>>>,
+    /// Shared with `Mods` and the views without a copy: both can be large.
+    pub replacements: Option<Held<Arc<Replacements>>>,
+    pub names: Option<Held<Arc<Names>>>,
     /// Why the last fetch failed, until one works.
     pub problem: Option<String>,
     fetching: Option<Receiver<Fetched>>,
@@ -219,10 +333,22 @@ fn written(path: &Path) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Blocks on the disk: RimHub's files first, RimStack's when RimHub has none.
-fn read_all(own: Option<PathBuf>, rimstack: Option<PathBuf>, game: &str) -> Read {
-    let dirs = [(own, false), (rimstack, true)];
-    let dirs: Vec<(PathBuf, bool)> = dirs
+/// RimSort's data folder, beside RimHub's (where RimStack finds it beside its own).
+pub fn rimsort_dir(own: &Path) -> Option<PathBuf> {
+    Some(own.parent()?.join("RimSort"))
+}
+
+/// Where RimSort keeps Use This Instead's list.
+fn rimsort_replacements(rimsort: &Path) -> PathBuf {
+    rimsort.join("dbs/UseThisInstead/replacements.json.gz")
+}
+
+/// Blocks on the disk: RimHub's files first, RimStack's when RimHub has none (and RimSort's
+/// replacements after both). `dirs`: RimHub's, RimStack's, RimSort's.
+fn read_all(dirs: [Option<PathBuf>; 3], game: &str) -> Read {
+    let [own, rimstack, rimsort] = dirs;
+    let dirs = [(own, None), (rimstack, Some("RimStack's"))];
+    let dirs: Vec<(PathBuf, Option<&'static str>)> = dirs
         .into_iter()
         .filter_map(|(d, theirs)| Some((d?, theirs)))
         .collect();
@@ -232,7 +358,7 @@ fn read_all(own: Option<PathBuf>, rimstack: Option<PathBuf>, game: &str) -> Read
         Some(Held {
             data,
             at: written(&file),
-            from_rimstack: *theirs,
+            from: *theirs,
         })
     });
     let works_on = dirs.iter().find_map(|(dir, theirs)| {
@@ -240,10 +366,38 @@ fn read_all(own: Option<PathBuf>, rimstack: Option<PathBuf>, game: &str) -> Read
         file.is_file().then(|| Held {
             data: core::read_works_on(&file),
             at: written(&file),
-            from_rimstack: *theirs,
+            from: *theirs,
         })
     });
-    Read { rules, works_on }
+    let mut lists: Vec<(PathBuf, Option<&'static str>)> = dirs
+        .iter()
+        .map(|(dir, theirs)| (replacements::file_in(dir), *theirs))
+        .collect();
+    lists.extend(rimsort.map(|d| (rimsort_replacements(&d), Some("RimSort's"))));
+    // An unreadable list reads as none, so the next copy is tried.
+    let replacements = lists.into_iter().find_map(|(file, theirs)| {
+        let data = replacements::read(&file);
+        (!data.is_empty()).then(|| Held {
+            data: Arc::new(data),
+            at: written(&file),
+            from: theirs,
+        })
+    });
+    let names = dirs.iter().find_map(|(dir, theirs)| {
+        let file = workshopdb::file_in(dir);
+        let data = workshopdb::read(&file);
+        (!data.is_empty()).then(|| Held {
+            data: Arc::new(data),
+            at: written(&file),
+            from: *theirs,
+        })
+    });
+    Read {
+        rules,
+        works_on,
+        replacements,
+        names,
+    }
 }
 
 impl CommunityData {
@@ -251,9 +405,12 @@ impl CommunityData {
         CommunityData {
             dir: None,
             rimstack: None,
+            rimsort: None,
             source,
             rules: None,
             works_on: None,
+            replacements: None,
+            names: None,
             problem: None,
             fetching: None,
             reading: None,
@@ -271,21 +428,26 @@ impl CommunityData {
 
     /// Reads the kept files: off the window's thread when there is one, in place otherwise.
     pub fn read(&mut self, game: &str, waker: Option<&Waker>) {
-        if self.dir.is_none() && self.rimstack.is_none() {
+        let dirs = [
+            self.dir.clone(),
+            self.rimstack.clone(),
+            self.rimsort.clone(),
+        ];
+        if dirs.iter().all(Option::is_none) {
             return;
         }
-        let (own, rimstack, game) = (self.dir.clone(), self.rimstack.clone(), game.to_owned());
+        let game = game.to_owned();
         match waker {
             Some(waker) => {
                 let (tx, rx) = channel();
                 let waker = waker.clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send(read_all(own, rimstack, &game));
+                    let _ = tx.send(read_all(dirs, &game));
                     waker();
                 });
                 self.reading = Some(rx);
             }
-            None => self.landed_read(read_all(own, rimstack, &game)),
+            None => self.landed_read(read_all(dirs, &game)),
         }
     }
 
@@ -296,6 +458,12 @@ impl CommunityData {
         }
         if self.works_on.is_none() {
             self.works_on = read.works_on;
+        }
+        if self.replacements.is_none() {
+            self.replacements = read.replacements;
+        }
+        if self.names.is_none() {
+            self.names = read.names;
         }
     }
 
@@ -313,36 +481,103 @@ impl CommunityData {
         }
     }
 
+    /// Whether a database has data, downloaded or read.
+    pub fn has(&self, db: Database) -> bool {
+        match db {
+            Database::Rules => self.rules.is_some(),
+            Database::WorksOn => self.works_on.is_some(),
+            Database::Replacements => self.replacements.is_some(),
+            Database::Names => self.names.is_some(),
+        }
+    }
+
     /// What one database holds, for Settings: "1,204 mods · updated 2026-12-01".
     pub fn summary(&self, db: Database) -> Option<String> {
+        type Said = (usize, u64, Option<&'static str>);
+        fn of<T>(held: &Option<Held<T>>, len: impl Fn(&T) -> usize) -> Option<Said> {
+            held.as_ref().map(|h| (len(&h.data), h.at, h.from))
+        }
         let (count, at, theirs) = match db {
-            Database::Rules => self
-                .rules
-                .as_ref()
-                .map(|h| (h.data.len(), h.at, h.from_rimstack)),
-            Database::WorksOn => self
-                .works_on
-                .as_ref()
-                .map(|h| (h.data.len(), h.at, h.from_rimstack)),
+            Database::Rules => of(&self.rules, Community::len),
+            Database::WorksOn => of(&self.works_on, HashSet::len),
+            Database::Replacements => of(&self.replacements, |d| d.len()),
+            Database::Names => of(&self.names, |d| d.len()),
         }?;
-        let from = if theirs { " · RimStack's copy" } else { "" };
-        let what = match db {
-            Database::Rules => "Rules for ",
-            Database::WorksOn => "",
+        let from = theirs.map_or(String::new(), |who| format!(" · {who} copy"));
+        let (what, things) = match db {
+            Database::Rules => ("Rules for ", "mod"),
+            Database::WorksOn => ("", "mod"),
+            Database::Replacements => ("Replacements for ", "mod"),
+            Database::Names => ("", "Workshop name"),
         };
         Some(format!(
-            "{what}{} mod{} · updated {}{from}",
+            "{what}{} {things}{} · updated {}{from}",
             crate::ui::logs::thousands(count),
             crate::ui::plural(count),
             crate::info::date(at)
         ))
     }
+
+    /// The replacements Issues and Details suggest: downloaded and switched on.
+    pub fn replacements_on(&self, off: &[Database]) -> Option<&Replacements> {
+        let on = !off.contains(&Database::Replacements);
+        self.replacements
+            .as_ref()
+            .filter(|_| on)
+            .map(|h| h.data.as_ref())
+    }
 }
 
-/// The works-on list in use reaches the rows and Issues.
+/// The works-on list and the Workshop names in use reach the rows and Issues.
 pub fn apply(s: &mut App) {
-    let trusted = s.community.trusted(&s.settings.prefs.databases_off);
+    let off = &s.settings.prefs.databases_off;
+    let trusted = s.community.trusted(off);
+    let names = match (&s.community.names, off.contains(&Database::Names)) {
+        (Some(held), false) => held.data.clone(),
+        _ => Arc::default(),
+    };
     s.mods.set_works_on(trusted);
+    s.mods.set_workshop_names(names);
+}
+
+/// The id the replacements list knows a mod by: an installed Workshop mod's item id (its
+/// folder), or a made-up mod's `rule_key`. Local and Git mods have none.
+pub fn replacement_key(s: &App, uid: u32) -> Option<String> {
+    let m = s.mods.get(uid)?;
+    match (&s.game, m.installed) {
+        (None, _) => Some(rule_key(m)),
+        (Some(game), Some(at)) if m.workshop => Some(game.library.get(at)?.folder.clone()),
+        _ => None,
+    }
+}
+
+/// The newer mod suggested instead of `uid`, unless the database is off or you ignored it.
+pub fn replacement(s: &App, uid: u32) -> Option<&Replacement> {
+    let list = s
+        .community
+        .replacements_on(&s.settings.prefs.databases_off)?;
+    let key = replacement_key(s, uid)?;
+    if s.settings.prefs.replacements_ignored.contains(&key) {
+        return None;
+    }
+    list.get(&key)
+}
+
+/// Active mods with a replacement suggested, in load order: what Issues lists.
+pub fn replaced(s: &App) -> Vec<u32> {
+    let none = s
+        .community
+        .replacements_on(&s.settings.prefs.databases_off)
+        .is_none_or(|r| r.is_empty());
+    if none {
+        return Vec::new();
+    }
+    s.mods
+        .list(Side::Active)
+        .iter()
+        .copied()
+        .filter(|&u| replacement(s, u).is_some())
+        .collect()
 }
 
 /// Sets the data up for this run, as downloads are set up.
@@ -363,6 +598,7 @@ pub fn attach(s: &mut App, headless: bool) {
     }
     let (own, rimstack) = default_dirs();
     s.community = CommunityData::with(Arc::new(Web));
+    s.community.rimsort = own.as_deref().and_then(rimsort_dir);
     s.community.dir = own;
     s.community.rimstack = rimstack;
 }
@@ -370,6 +606,47 @@ pub fn attach(s: &mut App, headless: bool) {
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::CommunityFetch => fetch(s),
+        Action::ReplacementOpen { name } => {
+            let uid = s
+                .find(name)
+                .ok_or_else(|| format!("no mod is named {name:?}"))?;
+            let new = replacement(s, uid)
+                .ok_or_else(|| format!("No replacement is suggested for {name}"))?
+                .clone();
+            if s.game.is_none() {
+                return Err(format!("{} is made up: it has no Workshop page", new.name));
+            }
+            let page = crate::info::workshop_page(&new.workshop_id);
+            s.opening.push(crate::info::Opening::Page(page));
+            Ok(format!("Opened the Workshop page of {}", new.name))
+        }
+        Action::ReplacementIgnore { name: None } => {
+            let ignored = &mut s.settings.prefs.replacements_ignored;
+            if ignored.is_empty() {
+                return Err("No replacement is ignored".into());
+            }
+            let n = ignored.len();
+            ignored.clear();
+            s.settings.changed();
+            Ok(format!(
+                "Replacements are suggested again for {n} mod{}",
+                crate::ui::plural(n)
+            ))
+        }
+        Action::ReplacementIgnore { name: Some(name) } => {
+            let uid = s
+                .find(name)
+                .ok_or_else(|| format!("no mod is named {name:?}"))?;
+            let new = replacement(s, uid)
+                .ok_or_else(|| format!("No replacement is suggested for {name}"))?
+                .name
+                .clone();
+            let key = replacement_key(s, uid).unwrap_or_default();
+            let old = s.mods.get(uid).map_or("", |m| m.name.as_str()).to_owned();
+            s.settings.prefs.replacements_ignored.push(key);
+            s.settings.changed();
+            Ok(format!("{new} won't be suggested for {old} again"))
+        }
         Action::DatabaseToggle { database, on } => {
             let off = &mut s.settings.prefs.databases_off;
             let was_on = !off.contains(database);
@@ -399,6 +676,19 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 (Database::WorksOn, false) => {
                     "Works-on list off: every mod not listing this game is an advisory".into()
                 }
+                (Database::Replacements, true) => {
+                    "Replacements on: Issues and Details suggest newer versions of abandoned mods"
+                        .into()
+                }
+                (Database::Replacements, false) => {
+                    "Replacements off: no newer versions are suggested".into()
+                }
+                (Database::Names, true) => {
+                    "Workshop names on: mods that aren't installed show their Workshop name".into()
+                }
+                (Database::Names, false) => {
+                    "Workshop names off: mods that aren't installed show their package ID".into()
+                }
             })
         }
         _ => unreachable!("only community actions reach here"),
@@ -415,7 +705,7 @@ fn fetch(s: &mut App) -> Result<String, String> {
         .filter(|d| !off.contains(d))
         .collect();
     if wanted.is_empty() {
-        return Err("Both community databases are off: turn one on to download it".into());
+        return Err("Every community database is off: turn one on to download it".into());
     }
     let source = s.community.source.clone();
     let dir = s.community.dir.clone();
@@ -427,6 +717,14 @@ fn fetch(s: &mut App) -> Result<String, String> {
         works_on: wanted.contains(&Database::WorksOn).then(|| {
             let to = dir.as_deref().map(|d| core::works_on_file(d, &game));
             source.works_on(&game, to.as_deref())
+        }),
+        replacements: wanted.contains(&Database::Replacements).then(|| {
+            let to = dir.as_deref().map(replacements::file_in);
+            source.replacements(to.as_deref())
+        }),
+        names: wanted.contains(&Database::Names).then(|| {
+            let to = dir.as_deref().map(workshopdb::file_in);
+            source.names(to.as_deref())
         }),
     };
     match &s.waker {
@@ -458,7 +756,7 @@ fn landed(s: &mut App, fetched: Fetched) -> String {
                 s.community.rules = Some(Held {
                     data,
                     at,
-                    from_rimstack: false,
+                    from: None,
                 });
                 s.sort = None;
             }
@@ -476,10 +774,42 @@ fn landed(s: &mut App, fetched: Fetched) -> String {
                 s.community.works_on = Some(Held {
                     data,
                     at,
-                    from_rimstack: false,
+                    from: None,
                 });
             }
             Err(why) => failed.push(format!("works-on list: {why}")),
+        }
+    }
+    if let Some(replacements) = fetched.replacements {
+        match replacements {
+            Ok(data) => {
+                got.push(format!(
+                    "replacements for {} mods",
+                    crate::ui::logs::thousands(data.len())
+                ));
+                s.community.replacements = Some(Held {
+                    data: Arc::new(data),
+                    at,
+                    from: None,
+                });
+            }
+            Err(why) => failed.push(format!("replacements: {why}")),
+        }
+    }
+    if let Some(names) = fetched.names {
+        match names {
+            Ok(data) => {
+                got.push(format!(
+                    "{} Workshop names",
+                    crate::ui::logs::thousands(data.len())
+                ));
+                s.community.names = Some(Held {
+                    data: Arc::new(data),
+                    at,
+                    from: None,
+                });
+            }
+            Err(why) => failed.push(format!("Workshop names: {why}")),
         }
     }
     apply(s);
@@ -513,6 +843,10 @@ pub fn poll(s: &mut App) -> bool {
         s.notice = why;
         changed = true;
     }
+    if let Some(said) = crate::yours::poll_import(s) {
+        s.notice = said;
+        changed = true;
+    }
     changed
 }
 
@@ -530,6 +864,12 @@ pub fn describe(s: &App) -> serde_json::Value {
         "problem": s.community.problem,
         "kept_in": s.community.dir,
         "advisories_excused": s.mods.works_on_len(),
+        "workshop_names_in_use": s.mods.workshop_names_len(),
+        "replaced_active": replaced(s).into_iter().filter_map(|u| {
+            let new = replacement(s, u)?;
+            Some(serde_json::json!({ "uid": u, "by": new.name, "workshop_id": new.workshop_id }))
+        }).collect::<Vec<_>>(),
+        "replacements_ignored": s.settings.prefs.replacements_ignored,
     })
 }
 
@@ -608,6 +948,135 @@ mod tests {
     }
 
     #[test]
+    fn replacements_are_suggested_once_fetched_until_ignored_or_off() {
+        let mut s = App::demo();
+        assert!(replaced(&s).is_empty(), "nothing before a fetch");
+        s.apply(&Action::CommunityFetch).unwrap();
+        assert!(s.notice.contains("replacements for 2 mods"), "{}", s.notice);
+        let found = replaced(&s);
+        assert_eq!(found.len(), 2);
+        let (old, new) = (found[0], replacement(&s, found[0]).unwrap().clone());
+        let old_name = s.mods.get(old).unwrap().name.clone();
+        assert_eq!(new.name, format!("{old_name} (Continued)"));
+        assert_eq!(new.versions, ["1.5", "1.6"]);
+
+        // A made-up replacement has no page; one with no suggestion says so.
+        let name = format!("#{old}");
+        let why = s
+            .apply(&Action::ReplacementOpen { name: name.clone() })
+            .unwrap_err();
+        assert!(why.contains("made up"), "{why}");
+        assert!(s.opening.is_empty());
+        let plain = format!("#{}", s.mods.list(Side::Active)[0]);
+        assert!(
+            s.apply(&Action::ReplacementOpen {
+                name: plain.clone()
+            })
+            .is_err()
+        );
+        assert!(
+            s.apply(&Action::ReplacementIgnore { name: Some(plain) })
+                .is_err()
+        );
+
+        s.apply(&Action::ReplacementIgnore {
+            name: Some(name.clone()),
+        })
+        .unwrap();
+        assert_eq!(replaced(&s), [found[1]]);
+        assert!(replacement(&s, old).is_none());
+        assert_eq!(s.settings.prefs.replacements_ignored.len(), 1);
+        s.apply(&Action::ReplacementIgnore { name: None }).unwrap();
+        assert_eq!(replaced(&s), found);
+        assert!(s.apply(&Action::ReplacementIgnore { name: None }).is_err());
+
+        s.apply(&Action::DatabaseToggle {
+            database: Database::Replacements,
+            on: false,
+        })
+        .unwrap();
+        assert!(replaced(&s).is_empty());
+    }
+
+    #[test]
+    fn workshop_names_name_a_missing_requirement_while_on() {
+        let mut s = App::demo();
+        let (id, workshop_id, name) = MADE_UP_MISSING;
+        // The made-up mod that needs a mod that isn't installed, made active.
+        let needy = (0..s.mods.total() as u32)
+            .find(|&u| s.deps().of(u).requires.iter().any(|r| r.package_id == id))
+            .expect("the demo has a missing requirement");
+        s.apply(&Action::Activate {
+            name: format!("#{needy}"),
+        })
+        .unwrap();
+        let said = |s: &App| {
+            s.issues()
+                .0
+                .into_iter()
+                .find(|p| p.kind == "missing" && p.uid == needy)
+                .map(|p| p.text)
+                .unwrap()
+        };
+        assert!(said(&s).contains(id), "{}", said(&s));
+        assert!(s.mods.workshop_name(id).is_none());
+
+        s.apply(&Action::CommunityFetch).unwrap();
+        assert!(said(&s).contains(name), "{}", said(&s));
+        let item = s.mods.workshop_name(&format!("{id}_steam")).unwrap();
+        assert_eq!(item.workshop_id, workshop_id);
+
+        s.apply(&Action::DatabaseToggle {
+            database: Database::Names,
+            on: false,
+        })
+        .unwrap();
+        assert!(said(&s).contains(id), "{}", said(&s));
+        assert_eq!(s.mods.workshop_names_len(), 0);
+    }
+
+    #[test]
+    fn replacements_come_from_rimsort_s_copy_and_names_are_kept_in_rimhub_s() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let (own, rimsort) = (tmp.path().join("RimHub"), tmp.path().join("RimSort"));
+        let list = r#"{"rules": [{"oldWorkshopId": "1", "newWorkshopId": "2", "newName": "New"}]}"#;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(list.as_bytes()).unwrap();
+        let file = rimsort_replacements(&rimsort);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, gz.finish().unwrap()).unwrap();
+
+        let s = App::demo();
+        let mut data = CommunityData::with(Arc::new(Fake::for_mods(&s.mods)));
+        data.dir = Some(own.clone());
+        data.rimsort = Some(rimsort.clone());
+        data.read("1.6", None);
+        let held = data.replacements.as_ref().unwrap();
+        assert_eq!(held.from, Some("RimSort's"));
+        assert_eq!(held.data["1"].name, "New");
+        assert!(data.names.is_none());
+        assert!(
+            data.summary(Database::Replacements)
+                .unwrap()
+                .contains("RimSort's copy")
+        );
+
+        let mut s = App::demo();
+        s.community = data;
+        s.apply(&Action::CommunityFetch).unwrap();
+        assert!(workshopdb::file_in(&own).is_file());
+        let mut again = CommunityData::with(Arc::new(Unavailable(String::new())));
+        again.dir = Some(own);
+        again.read("1.6", None);
+        assert_eq!(again.names.map(|h| h.data.len()), Some(1));
+        assert!(
+            file.is_file() && !replacements::file_in(&tmp.path().join("RimHub")).exists(),
+            "RimSort's copy is read, never written; made-up data isn't kept"
+        );
+    }
+
+    #[test]
     fn a_fetch_needs_a_database_on_and_says_why_it_failed() {
         let mut s = App::demo();
         for database in Database::ALL {
@@ -639,7 +1108,11 @@ mod tests {
         data.dir = Some(own.clone());
         data.rimstack = Some(theirs.clone());
         data.read("1.6", None);
-        assert!(data.rules.as_ref().is_some_and(|h| h.from_rimstack));
+        assert!(
+            data.rules
+                .as_ref()
+                .is_some_and(|h| h.from == Some("RimStack's"))
+        );
         assert!(data.works_on.is_none());
 
         let mut s = App::demo();
@@ -655,7 +1128,7 @@ mod tests {
         again.dir = Some(own);
         again.rimstack = Some(theirs);
         again.read("1.6", None);
-        assert!(again.rules.as_ref().is_some_and(|h| !h.from_rimstack));
+        assert!(again.rules.as_ref().is_some_and(|h| h.from.is_none()));
         assert_eq!(
             again.works_on.map(|h| h.data),
             s.community.works_on.map(|h| h.data)

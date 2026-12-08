@@ -21,6 +21,8 @@ pub fn settings(s: &App, k: &Kit) -> El {
             Database::WorksOn => format!(
                 "Mods known to work on RimWorld {game} without listing it. They get no version advisory."
             ),
+            Database::Replacements => "Maintained versions of abandoned mods (Use This Instead). Issues and Details suggest them.".to_owned(),
+            Database::Names => "Names of Workshop mods you don't have, so a missing requirement shows its name and can be fetched. A large download.".to_owned(),
         };
         let held = s
             .community
@@ -42,7 +44,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
         )
     });
     let fetching = s.community.is_fetching();
-    let any = s.community.rules.is_some() || s.community.works_on.is_some();
+    let any = Database::ALL.iter().any(|&d| s.community.has(d));
     let label = match (fetching, any) {
         (true, _) => "Downloading…",
         (false, true) => "Download again",
@@ -84,6 +86,41 @@ pub fn settings(s: &App, k: &Kit) -> El {
             super::plural(n)
         ),
     };
+    // RimSort's own rules, offered only when RimSort keeps some (found once, at start).
+    let import = s.yours.rimsort.as_ref().map(|_| {
+        let importing = s.yours.is_importing();
+        setting_row(
+            "RimSort's own rules".into(),
+            "Rules you made in RimSort. Importing adds the ones you don't have here; yours stay.",
+            Button::new(if importing { "Importing…" } else { "Import" })
+                .icon(&lucide::DOWNLOAD)
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(importing)
+                .on_press(|s: &mut App| act(s, Action::UserRulesImport))
+                .build(k)
+                .key("settings-yours-import")
+                .label("Import RimSort's own rules"),
+            k,
+        )
+    });
+    let ignored = s.settings.prefs.replacements_ignored.len();
+    let unignore = (ignored > 0).then(|| {
+        setting_row(
+            "Ignored replacements".into(),
+            &format!(
+                "{ignored} mod{} won't get a replacement suggested.",
+                super::plural(ignored)
+            ),
+            Button::new("Suggest again")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::ReplacementIgnore { name: None }))
+                .build(k)
+                .key("settings-replacements-unignore"),
+            k,
+        )
+    });
     section("Community data", &lucide::LIBRARY, k)
         .key("settings-community")
         .child(hint(
@@ -93,7 +130,198 @@ pub fn settings(s: &App, k: &Kit) -> El {
         .children(switches)
         .child(row().gap(10.0).center_y().child(fetch))
         .children(problem)
+        .children(unignore)
         .child(hint(yours, k))
+        .children(import)
+}
+
+/// The mod suggested instead of `uid`: its name, the versions it's for, and the buttons that
+/// get it, open its page, or stop suggesting it. Shown in Details under the badges.
+pub fn replaced(s: &App, uid: u32, k: &Kit) -> Option<El> {
+    let new = crate::community::replacement(s, uid)?;
+    let versions = match new.versions.is_empty() {
+        true => String::new(),
+        false => format!(" · for {}", new.versions.join(", ")),
+    };
+    let by = match new.author.is_empty() {
+        true => String::new(),
+        false => format!(" by {}", new.author),
+    };
+    let (id, name) = (new.workshop_id.clone(), new.name.clone());
+    let mut buttons = row().gap(4.0).flex_wrap().child(
+        Button::new("Get it")
+            .icon(&lucide::DOWNLOAD)
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| {
+                act(
+                    s,
+                    Action::FindDependency {
+                        package_id: id.clone(),
+                    },
+                )
+            })
+            .build(k)
+            .key("details-replaced-get")
+            .label(format!("Get {name} in Downloads")),
+    );
+    // A made-up replacement has no page to open.
+    if s.game.is_some() {
+        buttons = buttons.child(
+            Button::new("Workshop page")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
+                    act(
+                        s,
+                        Action::ReplacementOpen {
+                            name: format!("#{uid}"),
+                        },
+                    );
+                    super::open_pending(s, tx);
+                })
+                .build(k)
+                .key("details-replaced-open"),
+        );
+    }
+    buttons = buttons.child(
+        Button::new("Ignore")
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| {
+                act(
+                    s,
+                    Action::ReplacementIgnore {
+                        name: Some(format!("#{uid}")),
+                    },
+                )
+            })
+            .build(k)
+            .key("details-replaced-ignore")
+            .label("Don't suggest a replacement for this mod again"),
+    );
+    Some(
+        col()
+            .key("details-replaced")
+            .w_full()
+            .px(8.0)
+            .py(6.0)
+            .gap(6.0)
+            .radius(5.0)
+            .fill(k.c.info.bg)
+            .border_sides([0.0, 0.0, 0.0, 2.0], k.c.info.fg)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(icon(&lucide::INFO, 13.0).color(k.c.info.fg))
+                    .child(
+                        text(format!("Replaced by {}{by}{versions}", new.name))
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
+            )
+            .child(buttons),
+    )
+}
+
+/// Issues' "Have a replacement" group: each active mod with a newer version suggested, with
+/// buttons to get it or stop suggesting it.
+pub fn issues_replacements(s: &App, k: &Kit) -> Option<El> {
+    let uids = crate::community::replaced(s);
+    if uids.is_empty() {
+        return None;
+    }
+    let rows = uids.iter().filter_map(|&uid| {
+        let old = s.mods.get(uid)?;
+        let new = crate::community::replacement(s, uid)?;
+        let said = format!("{} → {}", old.name, new.name);
+        let id = new.workshop_id.clone();
+        let selected = s.selected == Some(uid);
+        let mut r = row()
+            .key(format!("issues-replacement-{uid}"))
+            .role("button")
+            .label(format!("{} has a replacement: {}", old.name, new.name))
+            .w_full()
+            .px(8.0)
+            .py(5.0)
+            .gap(8.0)
+            .radius(5.0)
+            .center_y()
+            .hover(k.c.hover)
+            .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.info.fg))
+            .child(
+                text(said)
+                    .font(k.ty.small)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            )
+            .child(
+                Button::new("Get")
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::FindDependency {
+                                package_id: id.clone(),
+                            },
+                        )
+                    })
+                    .build(k)
+                    .key(format!("issues-replacement-{uid}-get"))
+                    .label(format!("Get {} in Downloads", new.name)),
+            )
+            .child(
+                IconButton::new(&lucide::EYE_OFF)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .label(format!(
+                        "Don't suggest a replacement for {} again",
+                        old.name
+                    ))
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::ReplacementIgnore {
+                                name: Some(format!("#{uid}")),
+                            },
+                        )
+                    })
+                    .build(k)
+                    .key(format!("issues-replacement-{uid}-ignore")),
+            )
+            .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
+                super::go(
+                    s,
+                    Action::Select {
+                        name: format!("#{uid}"),
+                    },
+                    tx,
+                );
+            });
+        if selected {
+            r = r.fill(super::rows::selected_fill(k));
+        }
+        Some(r)
+    });
+    Some(
+        col()
+            .key("issues-replacements")
+            .w_full()
+            .gap(6.0)
+            .child(
+                text(format!("Have a replacement · {}", uids.len()))
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted),
+            )
+            .child(rows.fold(col().gap(2.0), |c, r| c.child(r))),
+    )
 }
 
 /// The selected mod's rules of your own, each with its remove button, and the buttons that add
@@ -133,6 +361,26 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
             (_, None) => "not installed".into(),
             (None, Some(at)) => format!("#{}", at + 1),
         };
+        // The mod that has to go lower: this one when it should load after, else the other.
+        let fix = broken
+            .then_some(if after { Some(uid) } else { other })
+            .flatten()
+            .map(|lower| {
+                Button::new("Move")
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::UserRuleFix {
+                                name: format!("#{lower}"),
+                            },
+                        )
+                    })
+                    .build(k)
+                    .key(format!("details-yours-{i}-fix"))
+                    .label(format!("Move to keep your rule with {other_name}"))
+            });
         let (first, then) = (first.clone(), then.clone());
         let what = if after { "After" } else { "Before" };
         row()
@@ -158,6 +406,7 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
                     .truncate(),
             )
             .child(text(state).font(k.ty.text_xsmall).color(k.c.text_faint))
+            .children(fix)
             .child(
                 IconButton::new(&icons::CLOSE)
                     .variant(IconButtonVariant::GhostMuted)

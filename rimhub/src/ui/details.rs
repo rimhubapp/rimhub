@@ -106,6 +106,7 @@ pub fn details(s: &App, k: &Kit) -> El {
         .child(identity(s, m, &info, k))
         .child(badges(m, &info, s.mods.is_advisory(m), k))
         .children(super::marks::under_badges(s, uid, k))
+        .children(super::community::replaced(s, uid, k))
         .child(buttons(s, uid, m, &info, &dep_snap, k))
         .child(tabs)
         .child(body)
@@ -597,9 +598,15 @@ fn requires_block(s: &App, sel_uid: u32, d: &ModDeps, k: &Kit) -> El {
                 (k.c.success.fg, format!("#{pos} ✓"))
             }
         };
+        // A mod that isn't installed: its Workshop name and item, when that database knows it,
+        // and Find pastes the item id, which Downloads can fetch, rather than the package ID.
+        let workshop = (req.status == ReqStatus::NotInstalled)
+            .then(|| s.mods.workshop_name(&req.package_id))
+            .flatten();
+        let req_name = workshop.map_or(req.name.clone(), |w| w.name.clone());
         let fix = match (req.status, req.uid) {
             (ReqStatus::NotInstalled, _) => {
-                let pkg = req.package_id.clone();
+                let pkg = workshop.map_or(req.package_id.clone(), |w| w.workshop_id.clone());
                 Some(
                     Button::new("Find")
                         .variant(ButtonVariant::Neutral)
@@ -614,7 +621,7 @@ fn requires_block(s: &App, sel_uid: u32, d: &ModDeps, k: &Kit) -> El {
                         })
                         .build(k)
                         .key(format!("dep-req-{i}-fix"))
-                        .label(format!("Find {}", req.name)),
+                        .label(format!("Find {}", req_name)),
                 )
             }
             (ReqStatus::Inactive, Some(ru)) => {
@@ -672,7 +679,7 @@ fn requires_block(s: &App, sel_uid: u32, d: &ModDeps, k: &Kit) -> El {
             _ => None,
         };
         let mut title = col().gap(1.0).grow(1.0).min_w(0.0).child(
-            text(req.name.clone())
+            text(req_name.clone())
                 .font(k.ty.ui)
                 .color(if req.uid.is_some() {
                     k.c.text_base
@@ -684,6 +691,15 @@ fn requires_block(s: &App, sel_uid: u32, d: &ModDeps, k: &Kit) -> El {
         if let Some(alt) = &req.satisfied_by {
             title = title.child(
                 text(format!("satisfies {} (alt: {alt})", req.package_id))
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_faint)
+                    .truncate(),
+            );
+        }
+        if let Some(w) = workshop {
+            title = title.child(
+                text(format!("Workshop {} · {}", w.workshop_id, req.package_id))
+                    .key(format!("dep-req-{i}-workshop"))
                     .font(k.ty.text_xsmall)
                     .color(k.c.text_faint)
                     .truncate(),
@@ -716,7 +732,7 @@ fn requires_block(s: &App, sel_uid: u32, d: &ModDeps, k: &Kit) -> El {
                 }),
             None => line
                 .role("listitem")
-                .label(format!("{} ({note})", req.name)),
+                .label(format!("{} ({note})", req_name)),
         };
         rows_col = rows_col.child(line);
         if !req.transitive_needed.is_empty() {

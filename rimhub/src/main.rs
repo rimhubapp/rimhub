@@ -620,6 +620,56 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    // RimSort's rules imported (one broken by the load order) and the replacements fetched:
+    // Issues lists the broken rule with Move, and the mods that have a replacement.
+    ("issues-community", |s| {
+        act_all(
+            s,
+            &[
+                Action::CommunityFetch,
+                Action::UserRulesImport,
+                Action::Inspect {
+                    view: workbench::Inspector::Issues,
+                },
+            ],
+        )
+    }),
+    // A mod with a replacement suggested, in Details.
+    ("details-replaced", |s| {
+        act_all(s, &[Action::CommunityFetch]);
+        if let Some(&uid) = community::replaced(s).first() {
+            act_all(
+                s,
+                &[Action::Select {
+                    name: format!("#{uid}"),
+                }],
+            );
+        }
+    }),
+    // A requirement that isn't installed, named by the Workshop names database.
+    ("details-workshop-name", |s| {
+        act_all(s, &[Action::CommunityFetch]);
+        let needy = (0..s.mods.total() as u32).find(|&u| {
+            s.deps()
+                .of(u)
+                .requires
+                .iter()
+                .any(|r| r.package_id == community::MADE_UP_MISSING.0)
+        });
+        if let Some(uid) = needy {
+            act_all(
+                s,
+                &[
+                    Action::Select {
+                        name: format!("#{uid}"),
+                    },
+                    Action::DetailsTab {
+                        tab: workbench::DetailsTab::Order,
+                    },
+                ],
+            );
+        }
+    }),
     ("update-notice", crate::update_actions::demo),
     ("settings-update", |s| {
         crate::update_actions::demo(s);
