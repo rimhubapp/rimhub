@@ -1,11 +1,17 @@
 //! RimHub: a RimWorld mod manager on Rune, built on RimStack's engine.
 //!
-//! `cargo run` opens the window on 2,300 made-up mods (`-- --installed` reads yours). Headless,
-//! for agents and CI: `-- --snap out.png --scene review`, `-- --tree tree.json`,
-//! `-- --describe`, and `-- --actions '[{"do":"preset","preset":"focus"}]' --snap out.png`.
+//! `cargo run` opens the window on 2,300 made-up mods (`-- --installed` reads yours; a release
+//! window reads the installed game unless given `--made-up`). Headless, for agents and CI:
+//! `-- --snap out.png --scene review`, `-- --tree tree.json`, `-- --describe`, and `-- --actions '[{"do":"preset","preset":"focus"}]' --snap out.png`.
 //! See AGENTS.md.
 
 #![forbid(unsafe_code)]
+// Release builds are a windowed app, so Windows opens no console beside them. Debug and
+// `tooling` builds keep the console: the headless flags print to it.
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(feature = "tooling")),
+    windows_subsystem = "windows"
+)]
 // `--describe` builds one large `serde_json::json!` object.
 #![recursion_limit = "256"]
 

@@ -6,7 +6,8 @@
 //! - `--actions '<json>'` (or `--actions @file.json`) applies actions by name before the first
 //!   frame, so `--actions ... --snap out.png` renders the result of an intent.
 //! - `--layout file.json` starts from a layout written by hand or by `--describe`.
-//! - `--installed` reads the real mods with `rimstack-core`; the default is 2,300 made-up ones.
+//! - `--installed` reads the real mods with `rimstack-core`; `--made-up` uses 2,300 made-up ones.
+//!   Release windows default to the installed game; debug builds and headless runs to made-up.
 //! - `--fresh` neither reads nor keeps the user's saved layout (headless runs never do).
 
 use serde_json::{Value, json};
@@ -37,15 +38,22 @@ pub fn startup() -> App {
         };
         find(args).or_else(|| find(&all))
     };
-    let mut app = if has("--installed") {
+    let headless = rune::is_headless() || HEADLESS.iter().any(|f| has(f));
+    // A released build opened from the Start menu is for playing, so it reads the installed
+    // game. Debug builds and headless runs stay on the made-up mods unless asked.
+    let installed =
+        has("--installed") || (!has("--made-up") && !headless && !cfg!(debug_assertions));
+    let mut app = if installed {
         App::installed().unwrap_or_else(|why| {
             eprintln!("rimhub: couldn't read the installed mods ({why}); showing made-up ones");
-            App::demo()
+            // A windowed release has no console, so the status bar says why.
+            let mut app = App::demo();
+            app.source = format!("Made-up mods: {why}");
+            app
         })
     } else {
         App::demo()
     };
-    let headless = rune::is_headless() || HEADLESS.iter().any(|f| has(f));
     if headless {
         app.images.stay_in_place();
     }

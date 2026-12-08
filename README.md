@@ -119,12 +119,13 @@ On macOS, use `Cmd` for `Ctrl`.
 
 ## Try it
 
-RimHub isn't packaged yet. Build it from source with Rust (stable):
+Download the installer from the [latest release](https://github.com/rimhubapp/rimhub/releases/latest)
+(Windows x64). It opens on your installed game. Or build it from source with Rust (stable):
 
 ```sh
 cd rimhub
-cargo run --release                  # 2,300 made-up mods, to look around safely
-cargo run --release -- --installed   # your own mods
+cargo run --release                  # your own mods
+cargo run --release -- --made-up     # 2,300 made-up mods, to look around safely
 ```
 
 RimHub finds RimWorld the way RimStack does. If it can't, set `RIMSTACK_GAME` to the game's
