@@ -676,7 +676,16 @@ fn add_workshop(s: &mut App) -> Result<String, String> {
             });
         let _ = tx.send(Msg::Workshop { generation, found });
     });
-    Ok(format!("Asking the Workshop for {title}'s pictures…"))
+    if s.gallery
+        .open
+        .as_ref()
+        .is_some_and(|open| matches!(open.extra, Extra::Asking))
+    {
+        Ok(format!("Asking the Workshop for {title}'s pictures…"))
+    } else {
+        // Startup actions can finish the request before the window has a waker.
+        Ok(s.notice.clone())
+    }
 }
 
 /// Handles the viewer's actions for `App::run`.
