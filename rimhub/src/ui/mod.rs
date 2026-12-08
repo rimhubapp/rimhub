@@ -20,6 +20,7 @@ pub mod panels;
 pub mod rows;
 pub mod saves;
 mod settings;
+pub mod textures;
 pub mod update;
 
 use rune::{Color, Cx, El, KeyEvent, Tx, col, el, row};
@@ -314,6 +315,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.screen == Screen::Find && !s.palette.open && s.menu.is_none() {
         return find::on_key(s, ev, tx);
+    }
+    if s.screen == Screen::Textures && !s.palette.open && s.menu.is_none() {
+        return textures::on_key(s, ev, tx);
     }
     let mods = s.screen == Screen::Mods && !s.palette.open && s.menu.is_none();
     if !mods {

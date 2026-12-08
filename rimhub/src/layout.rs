@@ -32,10 +32,12 @@ pub enum Panel {
     Saves,
     /// Find in files: text searched for across mods' files.
     Find,
+    /// Textures: conflicts between mods side by side, and DDS files.
+    Textures,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 12] = [
+    pub const ALL: [Panel; 13] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -48,6 +50,7 @@ impl Panel {
         Panel::Logs,
         Panel::Saves,
         Panel::Find,
+        Panel::Textures,
     ];
 
     pub fn title(self) -> &'static str {
@@ -64,6 +67,7 @@ impl Panel {
             Panel::Logs => "Logs",
             Panel::Saves => "Saves",
             Panel::Find => "Find in files",
+            Panel::Textures => "Textures",
         }
     }
 
@@ -82,6 +86,7 @@ impl Panel {
             Panel::Logs => "logs",
             Panel::Saves => "saves",
             Panel::Find => "find",
+            Panel::Textures => "textures",
         }
     }
 
@@ -116,6 +121,9 @@ impl Panel {
             }
             Panel::Find => {
                 "Text searched for in mods' files: every match by mod and file, with the lines around it."
+            }
+            Panel::Textures => {
+                "Textures two mods both ship, side by side, and each mod's DDS files."
             }
         }
     }
@@ -203,28 +211,32 @@ pub enum Screen {
     Saves,
     /// Find in files: not the top bar's Search (Ctrl+K), which finds commands and mods by name.
     Find,
+    /// Conflicting textures side by side, and DDS files.
+    Textures,
     /// Opened by the toolbar's gear rather than a tab of its own.
     Settings,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 7] = [
+    pub const ALL: [Screen; 8] = [
         Screen::Mods,
         Screen::Downloads,
         Screen::Lists,
         Screen::Logs,
         Screen::Saves,
         Screen::Find,
+        Screen::Textures,
         Screen::Settings,
     ];
     /// The tabs drawn in the toolbar, in order; Ctrl+Tab steps through these.
-    pub const TABS: [Screen; 6] = [
+    pub const TABS: [Screen; 7] = [
         Screen::Mods,
         Screen::Downloads,
         Screen::Lists,
         Screen::Logs,
         Screen::Saves,
         Screen::Find,
+        Screen::Textures,
     ];
 
     pub fn title(self) -> &'static str {
@@ -235,6 +247,7 @@ impl Screen {
             Screen::Logs => "Logs",
             Screen::Saves => "Saves",
             Screen::Find => "Find in files",
+            Screen::Textures => "Textures",
             Screen::Settings => "Settings",
         }
     }
@@ -248,6 +261,7 @@ impl Screen {
             Screen::Logs => "logs",
             Screen::Saves => "saves",
             Screen::Find => "find",
+            Screen::Textures => "textures",
             Screen::Settings => "settings",
         }
     }
@@ -266,6 +280,7 @@ impl Screen {
             // The list of saves and the selected one's comparison, side by side in one panel.
             Screen::Saves => return DockLayout::single(Saves),
             Screen::Find => return DockLayout::single(Find),
+            Screen::Textures => return DockLayout::single(Textures),
             Screen::Settings => return DockLayout::single(Settings),
         };
         DockLayout::from_root(Some(root))
@@ -283,6 +298,7 @@ impl Panel {
             Panel::Logs => Screen::Logs,
             Panel::Saves => Screen::Saves,
             Panel::Find => Screen::Find,
+            Panel::Textures => Screen::Textures,
             _ => Screen::Mods,
         }
     }

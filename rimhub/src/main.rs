@@ -36,6 +36,7 @@ mod prefs;
 mod saves;
 mod setups;
 mod sorting;
+mod textures;
 mod theme;
 mod ui;
 mod update;
@@ -382,6 +383,100 @@ pub const SCENES: &[Scene] = &[
             }],
         )
     }),
+    // Two active mods' versions of one texture side by side, the later one used.
+    ("textures", |s| {
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Textures,
+                },
+                Action::TexturesStep { by: 1 },
+            ],
+        )
+    }),
+    ("textures-light", |s| {
+        act_all(
+            s,
+            &[
+                Action::ThemeSet {
+                    theme: theme::ThemeName::RimhubLight,
+                },
+                Action::Screen {
+                    screen: layout::Screen::Textures,
+                },
+                Action::TexturesStep { by: 1 },
+                Action::TexturesKeep {
+                    from: textures::Keep::Earlier,
+                    all: false,
+                },
+            ],
+        )
+    }),
+    ("textures-difference", |s| {
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Textures,
+                },
+                Action::TexturesLook {
+                    look: textures::Look::Difference,
+                },
+            ],
+        )
+    }),
+    // From 1.7 (made-up mods are on 1.6): nothing is converted; spare DDS files found.
+    ("textures-dds", |s| {
+        s.mods.set_game("1.7");
+        act_all(
+            s,
+            &[
+                Action::TexturesPart {
+                    part: textures::Part::Dds,
+                },
+                Action::TexturesFindSpare,
+                Action::TexturesFold { group: 0 },
+            ],
+        )
+    }),
+    // Up to 1.6, where a DDS loads faster: converting, a mod picked, removing all asked.
+    ("textures-dds-convert", |s| {
+        s.mods.set_game("1.6");
+        act_all(
+            s,
+            &[Action::TexturesPart {
+                part: textures::Part::Dds,
+            }],
+        );
+        let third = s.textures.rows().get(2).map(|r| format!("#{}", r.uid));
+        act_all(
+            s,
+            &[
+                Action::TexturesPick { name: third },
+                Action::TexturesAsk {
+                    ask: textures::Ask::RemoveAll,
+                },
+            ],
+        )
+    }),
+    // The DDS files the game refuses, one mod opened, setting them aside asked.
+    ("textures-audit", |s| {
+        s.mods.set_game("1.7");
+        act_all(
+            s,
+            &[
+                Action::TexturesPart {
+                    part: textures::Part::Dds,
+                },
+                Action::TexturesAudit,
+                Action::TexturesFold { group: 1 },
+                Action::TexturesAsk {
+                    ask: textures::Ask::SetAside,
+                },
+            ],
+        )
+    }),
     ("settings", |s| act_all(s, &[Action::SettingsOpen])),
     // A mod hunt two rounds in, and one that found its mod.
     ("hunt", |s| {
@@ -485,6 +580,9 @@ fn main() {
             if s.screen == layout::Screen::Saves {
                 saves::wanted(s);
             }
+            if s.screen == layout::Screen::Textures {
+                textures::wanted(s);
+            }
         }),
         poll: Some(|s: &mut App, _, tx| {
             ui::open_pending(s, tx)
@@ -492,6 +590,7 @@ fn main() {
                 | s.settings.poll()
                 | ui::logs::reveal(s, tx)
                 | ui::find::reveal(s, tx)
+                | ui::textures::reveal(s, tx)
                 | ui::reveal_pending(s, tx)
                 | play::poll(s)
                 | update_actions::window_effects(s, tx)

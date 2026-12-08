@@ -23,6 +23,7 @@ fn screen_glyph(screen: Screen) -> &'static Icon {
         Screen::Logs => &lucide::SCROLL,
         Screen::Saves => &lucide::SAVE,
         Screen::Find => &lucide::TYPE,
+        Screen::Textures => &lucide::IMAGE,
         Screen::Settings => &lucide::SETTINGS,
     }
 }
@@ -48,6 +49,7 @@ fn note(s: &App, screen: Screen, compact: bool) -> Option<String> {
             }
         }),
         Screen::Find => s.find.is_running().then(|| "…".to_string()),
+        Screen::Textures => s.textures.is_running().then(|| "…".to_string()),
         Screen::Lists | Screen::Saves | Screen::Settings => None,
     }
 }
