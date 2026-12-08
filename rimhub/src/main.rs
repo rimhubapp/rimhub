@@ -24,6 +24,7 @@ mod deps;
 mod downloads;
 mod find;
 mod first_run;
+mod gallery;
 mod game;
 mod hidden;
 mod hunt;
@@ -885,12 +886,57 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    // The picture viewer over the Workshop browser: a made-up key's item, its first screenshot.
+    ("gallery-workshop", |s| gallery_workshop(s, false)),
+    ("gallery-workshop-light", |s| gallery_workshop(s, true)),
+    // An installed (made-up) mod's pictures, with its Workshop pictures added.
+    ("gallery-mod", |s| {
+        act_all(
+            s,
+            &[
+                Action::Select { name: "#5".into() },
+                Action::GalleryOpen {
+                    source: gallery::Source::Mod,
+                    index: 0,
+                    name: None,
+                },
+                Action::GalleryWorkshop,
+            ],
+        )
+    }),
     ("update-notice", crate::update_actions::demo),
     ("settings-update", |s| {
         crate::update_actions::demo(s);
         act_all(s, &[Action::SettingsOpen]);
     }),
 ];
+
+fn gallery_workshop(s: &mut App, light: bool) {
+    if light {
+        act_all(
+            s,
+            &[Action::ThemeSet {
+                theme: theme::ThemeName::RimhubLight,
+            }],
+        );
+    }
+    act_all(
+        s,
+        &[
+            Action::WorkshopKeyKeep {
+                key: Some(workshop::Secret("made-up".into())),
+            },
+            Action::WorkshopSelect {
+                id: Some("2009463077".into()),
+            },
+            Action::GalleryOpen {
+                source: gallery::Source::Workshop,
+                index: 1,
+                name: None,
+            },
+        ],
+    )
+}
 
 /// Shows the hunt's save as copied, the way an installed game's hunt says it.
 fn hunt_copied(s: &mut App) {
@@ -959,6 +1005,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
             s.waker = Some(waker);
             first_run::look_soon(s);
             s.images.run_in_background();
+            s.gallery.images.run_in_background();
             // A layout kept on the Saves screen opens there: read them now, off this thread.
             if s.screen == layout::Screen::Saves {
                 saves::wanted(s);

@@ -9,6 +9,7 @@ mod downloads;
 mod empty;
 pub mod find;
 mod first_run;
+mod gallery;
 mod hunt;
 mod icons;
 mod inspector;
@@ -111,6 +112,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mut overlays = Vec::new();
     menus::overlays(s, &k, &mut overlays);
     palette::overlay(s, &k, &mut overlays);
+    gallery::overlay(s, &k, &mut overlays);
     let work = col()
         .key("workspace")
         .grow(1.0)
@@ -252,6 +254,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The setup has the whole window: the workbench's keys wait until Start.
     if s.first_run.is_some() {
         return false;
+    }
+    // The picture viewer is over everything: its keys, and nothing beneath it moves.
+    if s.gallery.is_open() {
+        return gallery::on_key(s, ev, tx);
     }
     if ev.is_command('k') {
         let open = !s.palette.open;

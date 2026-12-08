@@ -122,8 +122,20 @@ fn hero(s: &App, m: &Mod, info: &Info) -> Option<El> {
         .and_then(|p| s.images.get(p, HERO))?;
     Some(
         el().key("details-hero")
-            .role("img")
-            .label(format!("{} preview", m.name))
+            .role("button")
+            .label(format!("{} preview: show it large", m.name))
+            .focusable(true)
+            .help("Show its pictures large")
+            .on_press(|s: &mut App| {
+                act(
+                    s,
+                    Action::GalleryOpen {
+                        source: crate::gallery::Source::Mod,
+                        index: 0,
+                        name: None,
+                    },
+                )
+            })
             .w_full()
             .h(190.0)
             .radius(6.0)

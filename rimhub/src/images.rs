@@ -52,6 +52,9 @@ struct Inner {
     /// Pictures that could not be read: not tried again this run.
     unreadable: HashSet<Key>,
     workers: usize,
+    /// Count and bytes kept at most, when not `MOST_COUNT` and `MOST_BYTES`: the picture
+    /// viewer keeps a few big pictures rather than thousands of thumbnails.
+    bounds: Option<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -70,6 +73,13 @@ pub struct Images {
 }
 
 impl Images {
+    /// A cache of its own, kept to `count` pictures and `bytes` decoded bytes.
+    pub fn bounded(count: usize, bytes: usize) -> Images {
+        let images = Images::default();
+        lock(&images.shared).bounds = Some((count.max(1), bytes));
+        images
+    }
+
     /// Decode on worker threads from now on: there is a window to wake.
     pub fn run_in_background(&mut self) {
         self.background = !self.in_place;
@@ -189,7 +199,8 @@ fn forget(inner: &mut Inner, key: &Key) {
 /// Lets go of the least recently asked pictures until under both bounds, keeping `newest`.
 /// A row still showing one keeps its own handle until it is built again.
 fn trim(inner: &mut Inner, newest: &Key) {
-    while inner.kept.len() > MOST_COUNT || inner.bytes > MOST_BYTES {
+    let (most_count, most_bytes) = inner.bounds.unwrap_or((MOST_COUNT, MOST_BYTES));
+    while inner.kept.len() > most_count || inner.bytes > most_bytes {
         let Some((_, oldest)) = inner.by_use.pop_first() else {
             break;
         };

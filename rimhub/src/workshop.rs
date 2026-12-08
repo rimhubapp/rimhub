@@ -203,7 +203,8 @@ enum Msg {
     Hero {
         id: String,
         hero: Option<Picture>,
-        shots: Vec<Picture>,
+        /// Each with the address it came from, so the picture viewer can find it again.
+        shots: Vec<(String, Picture)>,
     },
     Database(Option<Database>),
     Downloaded(Result<(), String>),
@@ -247,6 +248,8 @@ pub struct Workshop {
     pub opening: bool,
     pub hero: Option<Picture>,
     pub shots: Vec<Picture>,
+    /// The address each of `shots` came from, in the same order.
+    pub shot_urls: Vec<String>,
     pub pictures: HashMap<String, Picture>,
     pub stars: HashMap<String, Vec<bool>>,
     asked_pictures: HashSet<String>,
@@ -307,6 +310,7 @@ impl Workshop {
             opening: false,
             hero: None,
             shots: Vec::new(),
+            shot_urls: Vec::new(),
             pictures: HashMap::new(),
             stars: HashMap::new(),
             asked_pictures: HashSet::new(),
@@ -415,7 +419,7 @@ impl Workshop {
         }
     }
 
-    fn previews_dir(&self) -> Option<PathBuf> {
+    pub(crate) fn previews_dir(&self) -> Option<PathBuf> {
         Some(self.own()?.join("previews"))
     }
 
@@ -758,36 +762,9 @@ fn related(s: &mut App, which: Related, id: String) -> Result<String, String> {
     })
 }
 
-/// A made-up picture for a made-up item: a soft two-tone gradient whose hue the id picks.
+/// A made-up picture for a made-up item, painted from its id: the viewer paints the same.
 fn painted(id: &str) -> Pixels {
-    let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-    });
-    let hue = (hash % 360) as f32;
-    let (w, h) = (64u32, 36u32);
-    let rgb = |hue: f32, light: f32| {
-        let c = (1.0 - (2.0 * light - 1.0).abs()) * 0.45;
-        let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
-        let (r, g, b) = match (hue / 60.0) as u32 {
-            0 => (c, x, 0.0),
-            1 => (x, c, 0.0),
-            2 => (0.0, c, x),
-            3 => (0.0, x, c),
-            4 => (x, 0.0, c),
-            _ => (c, 0.0, x),
-        };
-        let m = light - c / 2.0;
-        [r + m, g + m, b + m].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8)
-    };
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        for x in 0..w {
-            let t = (x as f32 / w as f32 + y as f32 / h as f32) / 2.0;
-            let [r, g, b] = rgb((hue + t * 40.0) % 360.0, 0.32 + t * 0.22);
-            rgba.extend([r, g, b, 255]);
-        }
-    }
-    Pixels::from_rgba(w, h, rgba)
+    crate::gallery::painted(id)
 }
 
 /// Each card's picture and stars: from Steam (or the database's source) for real, made up for
@@ -844,6 +821,7 @@ fn select(s: &mut App, id: String) -> Result<String, String> {
     if w.selected.as_deref() != Some(&id) {
         w.hero = None;
         w.shots.clear();
+        w.shot_urls.clear();
         w.shown = None;
     }
     w.selected = Some(id.clone());
@@ -910,7 +888,7 @@ fn fetch_hero(s: &mut App, shown: &Shown) {
         let shots = shots
             .iter()
             .take(SCREENSHOTS)
-            .filter_map(|u| take(u))
+            .filter_map(|u| Some((u.clone(), take(u)?)))
             .collect();
         let _ = tx.send(Msg::Hero { id, hero, shots });
     });
@@ -1235,7 +1213,7 @@ fn land(s: &mut App, msg: Msg) {
             let w = &mut s.workshop;
             if w.selected.as_deref() == Some(&id) {
                 w.hero = hero;
-                w.shots = shots;
+                (w.shot_urls, w.shots) = shots.into_iter().unzip();
             }
         }
         Msg::Database(found) => {
@@ -1445,6 +1423,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 w.shown = None;
                 w.hero = None;
                 w.shots.clear();
+                w.shot_urls.clear();
                 w.opening = false;
                 Ok("Closed the details".into())
             }

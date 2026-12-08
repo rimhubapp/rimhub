@@ -78,6 +78,8 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/workshop.rs` | The Workshop browser: core's browse sources (`Fixture` made up, `Cache` over the downloaded Workshop database, `Steam` with a key), searches, related lists, details and pictures on threads landed in `poll`, the database download, the hand-off to the Downloads queue (`Downloads::queue_workshop`), the `workshop_*` actions | app, downloads, `rimstack-core` browse |
 | `src/workshop/` | `facets` (RimStack's sidebar filters and sorts), `shown` (cards and the opened item), `key` (the Steam Web API key in the system's credential store, `Watch` for refusals), tests | `rimstack-core`, `keyring-core` |
 | `src/ui/workshop.rs` | The Workshop screen: search bar, filters at the side (behind a button when narrow), result cards, the details column, the sort menu's items | app, workshop |
+| `src/gallery.rs` | The picture viewer: a Workshop item's pictures (preview, screenshots, description pictures) or an installed mod's (`Preview.png`, its `About` folder's other pictures listed on a thread, a Workshop mod's Workshop pictures asked on `gallery_workshop`); only the picture stepped to is fetched, on a thread landed in `poll`, kept in `<data>/RimHub/previews` under core's cap; big pictures decoded by an `Images` of its own (6 pictures, 48 MB); painted pictures for made-up mods and items; the `gallery_*` actions | app, workshop, images, `rimstack-core` previews, markup |
+| `src/ui/gallery.rs` | The viewer's overlay: title, "n of m", arrows, the picture, thumbnails to jump to; Left/Right/Home/End/Escape, the wheel and a swipe | app, gallery |
 | `src/textures.rs` | The Textures screen's state: one job at a time on a thread (read every mod's textures: `textures::summarize` per mod and `conflicts::files_with_hidden` per active mod, paired by name; convert/remove, `ddsaudit`, `spare`, keep a pair's texture through core's `hidden`), landed in `poll`, Stop; confirmation (`Ask`) before removing all, setting aside or deleting spare files; made-up rows, pairs and pictures for made-up mods | app, `rimstack-core` textures, conflicts, hidden, spare, ddsaudit, texdiff |
 | `src/ui/textures.rs` | The Textures screen: Conflicts (pairs and their textures, both versions side by side or their difference, use either) and DDS files (RimStack's table, its actions, the picked mod and found files beside it), the confirm bar, its keys | app, textures, images |
 | `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
@@ -183,6 +185,10 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   cap. The key lives only in the credential store (a `steam_key_kept` flag in `settings.json`
   says to look); it's never in state, `--describe`, logs or an action's `Debug`. Made-up mods get
   made-up items and pictures painted in memory; an installed game headless gets no source.
+- **Big pictures wait for the player.** The picture viewer fetches only the picture stepped to
+  (Workshop pictures and description pictures over the network, on a thread landed in `poll`),
+  into the Workshop browser's previews folder under core's cap; what the details column already
+  fetched shows at once. Its big pictures have their own bounded `Images`, so thumbnails stay.
 - **Settings is a screen, not a tab.** `Panel::Settings` lives on `Screen::Settings`, opened by
   the toolbar's gear; it never shows in the tray, and Ctrl+Tab steps only `Screen::TABS`.
 - **Inspectors share the right-hand slot.** `Panel::Details` renders `Details`, `Issues`, `Sort` preview or the Mod hunt in place so the load order never narrows; if `Details` is closed, `Panel::Sort` docks beside the load order transiently and closes when kept or cancelled.

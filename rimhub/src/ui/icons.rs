@@ -40,6 +40,10 @@ pub static CHEVRON: Icon = stroke(
     "rs-chevron",
     r#"<path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 );
+pub static CHEVRON_LEFT: Icon = stroke(
+    "rs-chevron-left",
+    r#"<path d="M10 4L6 8L10 12" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+);
 pub static CHEVRON_DOWN: Icon = stroke(
     "rs-chevron-down",
     r#"<path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,

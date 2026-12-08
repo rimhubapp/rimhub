@@ -668,6 +668,26 @@ pub enum Action {
     TexturesConfirm,
     /// Leaves what was asked undone.
     TexturesCancelAsk,
+    /// Opens the picture viewer on picture `index` (from 0): the Workshop browser's opened item
+    /// (`workshop`), or an installed mod's (`mod`: the selected one, or `name`).
+    GalleryOpen {
+        source: crate::gallery::Source,
+        #[serde(default)]
+        index: usize,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// The next picture (`by` 1) or the one before (-1), round the end.
+    GalleryStep {
+        by: i32,
+    },
+    /// Picture `index` (from 0); one that failed to load is tried again.
+    GalleryGo {
+        index: usize,
+    },
+    /// Adds an installed Workshop mod's Workshop pictures, asked of Steam now.
+    GalleryWorkshop,
+    GalleryClose,
 }
 
 pub struct App {
@@ -747,6 +767,8 @@ pub struct App {
     pub copies: crate::copies::Copies,
     /// The Workshop browser: searches, the opened item, the database and the key's state.
     pub workshop: crate::workshop::Workshop,
+    /// The picture viewer, over the window while it's open.
+    pub gallery: crate::gallery::Gallery,
 }
 
 impl App {
@@ -785,6 +807,7 @@ impl App {
             hidden: Default::default(),
             copies: Default::default(),
             workshop: Default::default(),
+            gallery: Default::default(),
             mods,
             selected,
             filter: TextEdit::new(""),
@@ -1608,6 +1631,11 @@ impl App {
             | Action::TexturesAsk { .. }
             | Action::TexturesConfirm
             | Action::TexturesCancelAsk => return crate::textures::run(self, action),
+            Action::GalleryOpen { .. }
+            | Action::GalleryStep { .. }
+            | Action::GalleryGo { .. }
+            | Action::GalleryWorkshop
+            | Action::GalleryClose => return crate::gallery::run(self, action),
         })
     }
 
@@ -1682,6 +1710,7 @@ impl App {
                 None => false,
             };
         let changed = changed | crate::workshop::poll(self);
+        let changed = changed | crate::gallery::poll(self);
         let Some(rx) = &self.saving else {
             return changed;
         };

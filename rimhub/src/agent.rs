@@ -66,6 +66,7 @@ pub fn startup() -> App {
     app.wants_game = installed;
     if headless {
         app.images.stay_in_place();
+        app.gallery.images.stay_in_place();
     }
     if let Some(path) = value("--layout") {
         match std::fs::read_to_string(&path)
@@ -391,6 +392,12 @@ pub fn describe(app: &App) -> Value {
             {"do": "textures_fold", "group": 0}, {"do": "textures_close_found"},
             {"do": "textures_ask", "ask": "delete_spare"},
             {"do": "textures_confirm"}, {"do": "textures_cancel_ask"},
+            {"do": "gallery_open", "source": "workshop", "index": 0},
+            {"do": "gallery_open", "source": "mod"}, {"do": "gallery_open", "source": "mod", "name": active, "index": 1},
+            {"do": "gallery_step", "by": 1}, {"do": "gallery_step", "by": -1},
+            {"do": "gallery_go", "index": 2},
+            {"do": "gallery_workshop"},
+            {"do": "gallery_close"},
     ]);
     json!({
         "app": crate::brand::NAME,
@@ -444,6 +451,7 @@ pub fn describe(app: &App) -> Value {
         "find": crate::find::describe(app),
         "workshop": crate::workshop::describe(app),
         "textures": crate::textures::describe(app),
+        "gallery": crate::gallery::describe(app),
         "actions": actions,
         "community": crate::community::describe(app),
         "your_rules": crate::yours::describe(app),
@@ -496,6 +504,10 @@ pub fn describe(app: &App) -> Value {
                          "workshop-notes", "workshop-requires", "workshop-needed-by", "workshop-same-author", "workshop-in-collection",
                          "workshop-shots", "workshop-requires-list", "workshop-need-<id>", "workshop-need-add-<id>", "workshop-description",
                          "workshop-facts", "workshop-dlc"],
+            "gallery": ["gallery", "gallery-title", "gallery-count", "gallery-close", "gallery-prev", "gallery-next",
+                        "gallery-stage", "gallery-picture", "gallery-loading", "gallery-failed", "gallery-retry",
+                        "gallery-thumbs", "gallery-thumb-<n>", "gallery-workshop", "workshop-hero (opens it)",
+                        "workshop-shot-<n> (opens it)", "details-hero (opens it)"],
             "your_rules": ["details-yours", "details-yours-after", "details-yours-before", "details-yours-cancel", "details-yours-<n>", "details-yours-<n>-remove", "details-yours-<n>-fix", "issues-item-<n>-fix (your_order: move)"],
         },
         "shortcuts": {
@@ -513,6 +525,7 @@ pub fn describe(app: &App) -> Value {
             "Up/Down": "move the selection (Mods screen)", "Return": "add or remove the selected mod (Mods screen)",
             "Alt+Up/Down": "move the selected mod earlier or later",
             "Left/Right": "Mod Swipe skip/add (while it is open)",
+            "Left/Right, Home/End, Escape (pictures open)": "the picture before or after, the first or last, close; the wheel or a swipe steps too",
             "Escape": "close menu, cancel customizing, or return inspector to Details",
             "drag a title bar (in Customize mode)": "move a panel", "double-click a title bar (in Customize mode)": "fill the window / restore",
             "drag a mod": "reorder the load order, or drop it on the other list",

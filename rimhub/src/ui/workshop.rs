@@ -1142,6 +1142,18 @@ fn small_button(
     b.build(k).key(key.to_owned()).help(help.to_owned())
 }
 
+/// Where screenshot `n` of the details column is among the viewer's pictures: after the
+/// preview, when the item has one.
+fn gallery_index(w: &crate::workshop::Workshop, shown: &Shown, n: usize) -> usize {
+    let at = w
+        .shot_urls
+        .get(n)
+        .and_then(|url| shown.screenshot_urls.iter().position(|u| u == url))
+        .unwrap_or(n);
+    let preview = !shown.preview_url.is_empty() || w.is_made_up();
+    at + usize::from(preview)
+}
+
 fn section(title: &str, k: &Kit) -> El {
     text(title.to_owned())
         .font(k.ty.text_xsmall_medium)
@@ -1161,8 +1173,20 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
     )
     .map(|p| {
         p.key("workshop-hero")
-            .role("img")
-            .label(format!("{} preview", shown.title))
+            .role("button")
+            .label(format!("{} preview: show it large", shown.title))
+            .focusable(true)
+            .help("Show its pictures large")
+            .on_press(|s: &mut App| {
+                act(
+                    s,
+                    Action::GalleryOpen {
+                        source: crate::gallery::Source::Workshop,
+                        index: 0,
+                        name: None,
+                    },
+                )
+            })
     });
     let mut badges = row().w_full().gap(6.0).flex_wrap();
     if let Some(b) = standing_badge(st, k) {
@@ -1311,9 +1335,21 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                         SurfaceFit::Fill,
                     )
                     .map(|e| {
+                        let at = gallery_index(w, shown, n);
                         e.key(format!("workshop-shot-{n}"))
-                            .role("img")
-                            .label("Screenshot")
+                            .role("button")
+                            .label(format!("Screenshot {}: show it large", n + 1))
+                            .focusable(true)
+                            .on_press(move |s: &mut App| {
+                                act(
+                                    s,
+                                    Action::GalleryOpen {
+                                        source: crate::gallery::Source::Workshop,
+                                        index: at,
+                                        name: None,
+                                    },
+                                )
+                            })
                     }),
                 )
             },

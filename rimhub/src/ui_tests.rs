@@ -538,3 +538,79 @@ fn a_200k_line_log_scrolls_end_to_end_and_filters_without_work_proportional_to_i
         work.keyed
     );
 }
+
+/// The picture viewer as a person uses it: a click on the Workshop item's preview, Right, a
+/// thumbnail, a swipe across the picture, the wheel, then Escape.
+#[test]
+fn the_workshops_preview_opens_large_and_steps_by_key_thumbnail_swipe_and_wheel() {
+    use crate::app::Action;
+    use rune::{Key, KeyEvent};
+    let mut a = App::demo();
+    a.images.stay_in_place();
+    a.gallery.images.stay_in_place();
+    for action in [
+        Action::WorkshopKeyKeep {
+            key: Some(crate::workshop::Secret("made-up".into())),
+        },
+        Action::WorkshopSelect {
+            id: Some("2009463077".into()),
+        },
+    ] {
+        a.apply(&action).unwrap();
+    }
+    let mut rt = runtime(a);
+    let at = |rt: &Runtime<App>| rt.state.gallery.open.as_ref().map(|o| o.at);
+    let mut t = 2.0;
+    let mut tick = |rt: &mut Runtime<App>| {
+        rt.frame(t / 60.0);
+        t += 1.0;
+        rt.settle_all();
+    };
+    rt.click("workshop-hero");
+    tick(&mut rt);
+    assert_eq!(at(&rt), Some(0), "the preview, large");
+    assert!(rt.find("gallery-picture").is_some());
+    rt.key(KeyEvent {
+        key: Key::Right,
+        mods: Default::default(),
+    });
+    tick(&mut rt);
+    assert_eq!(at(&rt), Some(1));
+    rt.click("gallery-thumb-3");
+    tick(&mut rt);
+    assert_eq!(at(&rt), Some(3));
+
+    let stage = rect(&rt, "gallery-stage");
+    let (x, y) = (stage[0] + stage[2] / 2.0, stage[1] + stage[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 40.0, y);
+    tick(&mut rt);
+    rt.pointer_move(x + 160.0, y + 5.0);
+    tick(&mut rt);
+    rt.pointer_up(x + 160.0, y + 5.0);
+    tick(&mut rt);
+    assert_eq!(
+        at(&rt),
+        Some(2),
+        "a swipe to the right shows the one before"
+    );
+    rt.pointer_move(x, y);
+    tick(&mut rt);
+    rt.wheel_event(rune::WheelEvent::new(0.0, -120.0).at(x, y).notch(true));
+    tick(&mut rt);
+    assert_eq!(at(&rt), Some(3), "a notch down shows the one after");
+    // A trackpad's small deltas add up before a step.
+    rt.wheel_event(rune::WheelEvent::new(0.0, 40.0).at(x, y).precise(true));
+    tick(&mut rt);
+    assert_eq!(at(&rt), Some(3));
+    rt.wheel_event(rune::WheelEvent::new(0.0, 40.0).at(x, y).precise(true));
+    tick(&mut rt);
+    assert_eq!(at(&rt), Some(2), "a trackpad swipe up shows the one before");
+
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Default::default(),
+    });
+    tick(&mut rt);
+    assert!(!rt.state.gallery.is_open(), "Escape closes it");
+}
