@@ -288,6 +288,7 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("settings", |s| act_all(s, &[Action::SettingsOpen])),
+    ("update-notice", crate::update_actions::demo),
     ("settings-update", |s| {
         crate::update_actions::demo(s);
         act_all(s, &[Action::SettingsOpen]);

@@ -16,43 +16,104 @@ fn button(key: &str, label: &str, enabled: bool, action: Action, k: &Kit) -> El 
         .key(key.to_owned())
 }
 
+/// A tinted strip under the top bar while an update is on offer or installing, with the
+/// install one press away (as KeyKeeper does). It stays until Later or the installer starts.
 pub fn notice(s: &App, k: &Kit) -> Option<El> {
+    // Settings has the full update card, notes included.
     if s.screen == Screen::Settings {
         return None;
     }
-    let release = s.updates.notice()?;
-    Some(
+    let updates = &s.updates;
+    let busy = matches!(
+        updates.phase,
+        Phase::Downloading | Phase::Launching | Phase::Started
+    );
+    let release = if busy {
+        updates.available.as_ref()?
+    } else {
+        updates.notice()?
+    };
+    let name = crate::brand::NAME;
+    let failed = !busy && !updates.status.is_empty();
+    let (title, detail) = match updates.phase {
+        Phase::Downloading => (
+            format!("Downloading {name} {}…", release.version),
+            "The installer is checked against RimHub's signature before it runs.".to_string(),
+        ),
+        Phase::Launching | Phase::Started => (
+            format!("Installing {name} {}…", release.version),
+            format!("{name} closes while the installer runs."),
+        ),
+        _ if failed => (
+            "The update didn't install".to_string(),
+            updates.status.clone(),
+        ),
+        _ => (
+            format!("{name} {} is available", release.version),
+            format!("You have {}.", crate::update::current_version()),
+        ),
+    };
+    let tone = if failed { k.c.danger.fg } else { k.c.info.fg };
+    let words = col()
+        .gap(1.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .child(
+            text(title)
+                .key("update-title")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong),
+        )
+        .child(
+            text(detail)
+                .key("update-detail")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        );
+    let actions = (!busy).then(|| {
         row()
-            .key("update-notice")
-            .role("region")
-            .label("Update available")
-            .w_full()
-            .px(12.0)
-            .py(4.0)
-            .gap(8.0)
-            .flex_wrap()
+            .gap(6.0)
             .center_y()
-            .fill(super::surfaces().panel)
-            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-            .child(
-                text(format!("Update available · {}", release.version))
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_strong),
-            )
-            .child(button(
-                "update-details",
-                "View update",
-                true,
-                Action::SettingsOpen,
-                k,
-            ))
             .child(button(
                 "update-dismiss",
                 "Later",
                 true,
                 Action::UpdateDismiss,
                 k,
-            )),
+            ))
+            .child(button(
+                "update-details",
+                "What's new",
+                true,
+                Action::SettingsOpen,
+                k,
+            ))
+            .child(
+                Button::new(if failed { "Try again" } else { "Update" })
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::UpdateInstall))
+                    .build(k)
+                    .key("update-install"),
+            )
+    });
+    Some(
+        row()
+            .key("update-notice")
+            .role("region")
+            .label("Update available")
+            .w_full()
+            .px(16.0)
+            .py(8.0)
+            .gap(16.0)
+            .flex_wrap()
+            .center_y()
+            .fill(tone.alpha(0.12))
+            .border_sides([0.0, 0.0, 1.0, 0.0], tone.alpha(0.45))
+            .child(rune::el().w(3.0).h(28.0).radius(2.0).fill(tone))
+            .child(words)
+            .children(actions),
     )
 }
 
