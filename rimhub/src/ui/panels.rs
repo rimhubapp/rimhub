@@ -177,7 +177,7 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
             let n = errors.len();
             let order_n = errors
                 .iter()
-                .filter(|p| matches!(p.kind, "order" | "dep_order"))
+                .filter(|p| matches!(p.kind, "order" | "dep_order" | "your_order"))
                 .count();
             let blocker_n = n - order_n;
             let label = match (blocker_n, order_n) {

@@ -91,12 +91,12 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         let issues = s.issues().0;
         let errs: HashSet<u32> = issues
             .iter()
-            .filter(|p| !matches!(p.kind, "order" | "dep_order"))
+            .filter(|p| !matches!(p.kind, "order" | "dep_order" | "your_order"))
             .map(|p| p.uid)
             .collect();
         let ord: HashSet<u32> = issues
             .iter()
-            .filter(|p| matches!(p.kind, "order" | "dep_order"))
+            .filter(|p| matches!(p.kind, "order" | "dep_order" | "your_order"))
             .map(|p| p.uid)
             .collect();
         (Rc::new(errs), Rc::new(ord))

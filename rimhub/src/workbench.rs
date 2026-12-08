@@ -80,6 +80,7 @@ impl App {
             .into_iter()
             .partition(model::Problem::is_advisory);
         errors.extend(self.deps().dep_problems(&self.mods));
+        errors.extend(crate::yours::problems(self));
         let hidden =
             self.settings.prefs.ignored_version.as_deref() == Some(&self.mods.current_game());
         (errors, if hidden { Vec::new() } else { advisories })

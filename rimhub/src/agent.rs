@@ -86,6 +86,10 @@ pub fn startup() -> App {
         if let Some(own) = own {
             app.yours = crate::yours::Yours::load(own, rimstack.as_deref());
             app.yours.write_in_background();
+            // Checked once, as the rules file is read: Settings offers the import only then.
+            app.yours.rimsort = crate::yours::rimsort_file()
+                .filter(|f| f.is_file())
+                .map(crate::yours::RimSortRules::File);
         }
     }
     if let Some(given) = value("--actions") {
@@ -162,7 +166,7 @@ pub fn describe(app: &App) -> Value {
         "missing": errors.iter().filter(|p| p.kind == "missing").count(),
         "inactive_req": errors.iter().filter(|p| p.kind == "inactive_req").count(),
         "incompatible": errors.iter().filter(|p| p.kind == "incompatible").count(),
-        "order": errors.iter().filter(|p| matches!(p.kind, "order" | "dep_order")).count(),
+        "order": errors.iter().filter(|p| matches!(p.kind, "order" | "dep_order" | "your_order")).count(),
         "version": advisories.len(),
     });
     let selected_relations = app.selected.map(|uid| {
@@ -285,6 +289,13 @@ pub fn describe(app: &App) -> Value {
             {"do": "user_rule_pick", "how": "after"},
             {"do": "user_rule_pick", "how": "before"},
             {"do": "user_rule_pick", "how": null},
+            {"do": "user_rule_fix", "name": active},
+            {"do": "user_rules_import"},
+            {"do": "database_toggle", "database": "replacements", "on": true},
+            {"do": "database_toggle", "database": "names", "on": false},
+            {"do": "replacement_open", "name": active},
+            {"do": "replacement_ignore", "name": active},
+            {"do": "replacement_ignore", "name": null},
     ]);
     json!({
         "app": crate::brand::NAME,
@@ -358,8 +369,10 @@ pub fn describe(app: &App) -> Value {
             "saves": ["saves-summary", "saves-filter", "saves-read", "saves-open-folder", "saves-folder-all", "saves-folder-<folder>",
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],
-            "community": ["settings-community", "settings-community-fetch", "settings-db-rules", "settings-db-works-on", "settings-community-problem"],
-            "your_rules": ["details-yours", "details-yours-after", "details-yours-before", "details-yours-cancel", "details-yours-<n>", "details-yours-<n>-remove"],
+            "community": ["settings-community", "settings-community-fetch", "settings-db-rules", "settings-db-works-on", "settings-db-replacements", "settings-db-names", "settings-community-problem", "settings-yours-import"],
+            "replacements": ["issues-replacements", "issues-replacement-<uid>", "issues-replacement-<uid>-get", "issues-replacement-<uid>-ignore",
+                             "details-replaced", "details-replaced-get", "details-replaced-open", "details-replaced-ignore"],
+            "your_rules": ["details-yours", "details-yours-after", "details-yours-before", "details-yours-cancel", "details-yours-<n>", "details-yours-<n>-remove", "details-yours-<n>-fix", "issues-item-<n>-fix (your_order: move)"],
         },
         "shortcuts": {
             "Ctrl/Cmd+K": "command palette (Up/Down move, Return runs, Escape closes)",

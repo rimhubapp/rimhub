@@ -114,6 +114,9 @@ pub struct Mods {
     /// Mods the community's works-on list says run on this game version without listing it
     /// (`rule_key`s): no advisory for them, as RimStack counts them.
     works_on: HashSet<String>,
+    /// The Steam Workshop database's names, by folded package ID: what a mod that isn't
+    /// installed is called and where it is, when the database is downloaded and on.
+    workshop_names: std::sync::Arc<rimstack_core::rimworld::workshopdb::Names>,
 }
 
 impl Mods {
@@ -143,6 +146,7 @@ impl Mods {
             revision: 0,
             game: MADE_UP_GAME,
             works_on: HashSet::new(),
+            workshop_names: Default::default(),
         };
         mods.refresh();
         mods
@@ -179,6 +183,31 @@ impl Mods {
             self.works_on = keys;
             self.refresh();
         }
+    }
+
+    /// The Workshop names in use (empty when the database is off or not downloaded).
+    pub fn set_workshop_names(
+        &mut self,
+        names: std::sync::Arc<rimstack_core::rimworld::workshopdb::Names>,
+    ) {
+        if !std::sync::Arc::ptr_eq(&names, &self.workshop_names) {
+            self.workshop_names = names;
+            self.refresh();
+        }
+    }
+
+    /// The Workshop's name and item id for a package ID, as RimStack names a mod that isn't
+    /// installed (`describe::missing`).
+    pub fn workshop_name(
+        &self,
+        package_id: &str,
+    ) -> Option<&rimstack_core::rimworld::workshopdb::Item> {
+        let (key, _) = rimstack_core::rimworld::id::split_steam(package_id);
+        self.workshop_names.get(&key)
+    }
+
+    pub fn workshop_names_len(&self) -> usize {
+        self.workshop_names.len()
     }
 
     pub fn works_on_len(&self) -> usize {

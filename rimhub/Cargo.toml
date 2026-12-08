@@ -38,6 +38,10 @@ semver = "1"
 tempfile = "3"
 ureq = "3"
 
+[dev-dependencies]
+# Tests write a gzipped replacements list, as Use This Instead ships it (core reads it with flate2).
+flate2 = "1"
+
 [build-dependencies]
 # The Windows program's icon (build.rs).
 embed-resource = "3"

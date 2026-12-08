@@ -176,7 +176,8 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
 /// one selects its mod in the list, and the issue list stays, so the next is one click away.
 pub fn issues(s: &App, k: &Kit) -> El {
     let (errors, advisories) = s.issues();
-    if errors.is_empty() && advisories.is_empty() {
+    let replacements = super::community::issues_replacements(s, k);
+    if errors.is_empty() && advisories.is_empty() && replacements.is_none() {
         return empty::state(
             "issues-none",
             &lucide::CHECK,
@@ -257,10 +258,27 @@ pub fn issues(s: &App, k: &Kit) -> El {
                             .build(k)
                             .key(format!("issues-item-{idx}-fix")),
                     ),
+                    // A rule of yours: move this mod below the ones it should follow.
+                    "your_order" => Some(
+                        Button::new("Move")
+                            .variant(ButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |s: &mut App| {
+                                act(
+                                    s,
+                                    Action::UserRuleFix {
+                                        name: format!("#{uid}"),
+                                    },
+                                )
+                            })
+                            .build(k)
+                            .key(format!("issues-item-{idx}-fix"))
+                            .label("Move it below the mod your rule names"),
+                    ),
                     _ => None,
                 })
                 .flatten();
-            let row_tone = if p.kind == "order" || p.kind == "dep_order" {
+            let row_tone = if matches!(p.kind, "order" | "dep_order" | "your_order") {
                 k.c.warning.fg
             } else {
                 tone
@@ -303,7 +321,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
     };
     let has_order_error = errors
         .iter()
-        .any(|p| p.kind == "order" || p.kind == "dep_order");
+        .any(|p| matches!(p.kind, "order" | "dep_order" | "your_order"));
     let needed_count = deps_snap.all_needed_inactive(&s.mods).len();
     let show_launch_anyway = matches!(s.dep_prompt, Some(DepPrompt::PlayBlocked { .. }))
         || (s.game.is_some() && !errors.is_empty());
@@ -363,6 +381,8 @@ pub fn issues(s: &App, k: &Kit) -> El {
                     )
                     .child(issue_rows(&errors, k.c.danger.fg, true))
             }))
+            // Above the advisories, which can run long: a replacement is worth seeing.
+            .children(replacements)
             .children((!advisories.is_empty()).then(|| {
                 col()
                     .key("issues-advisories")
