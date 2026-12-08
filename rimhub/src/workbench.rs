@@ -244,28 +244,61 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .selected_group()
                 .and_then(|g| g.mods.first().cloned())
                 .ok_or("Select an error group that points at a mod")?;
-            let uid = s
-                .find(&name)
-                .ok_or_else(|| format!("{name} isn't installed"))?;
-            s.show(Screen::Mods);
-            s.inspector = Inspector::Details;
-            crate::palette::go_to(s, uid)?;
-            format!("Selected {name}, which the error's stack trace points at")
+            go_to_blamed(s, &name)?;
+            format!("Selected {name}, which the error points at")
+        }
+        Action::LogsGoToMod { name } => {
+            go_to_blamed(s, name)?;
+            format!("Selected {name}")
         }
         Action::LogsCopyTrace => {
             let g = s
                 .logs
                 .selected_group()
                 .ok_or("Select an error group to copy its trace")?;
-            let text = std::iter::once(g.head.clone())
-                .chain(g.trace.iter().cloned())
-                .collect::<Vec<_>>()
-                .join("\n");
+            // RimStack's report: the error, its trace, the game and the likely mod, so it can be
+            // pasted to a mod's author as it is.
+            let game = format!(
+                "RimWorld {}
+",
+                s.mods.current_game()
+            );
+            let from = g.mods.first().map_or(String::new(), |m| {
+                format!(
+                    "Likely mod: {m}
+"
+                )
+            });
+            let text = format!(
+                "{}
+{}
+
+{game}{from}Logged {} time{}, first at line {} of the log.",
+                g.head,
+                g.trace.join(
+                    "
+"
+                ),
+                g.count,
+                crate::ui::plural(g.count),
+                g.line + 1
+            );
             s.clipboard = Some(text);
-            "Copied the error and its stack trace".into()
+            "Copied the error, its stack trace and the mod it points at".into()
         }
         _ => return Err("Not a workbench action".into()),
     })
+}
+
+/// Selects `name` on the Mods screen, in Details.
+fn go_to_blamed(s: &mut App, name: &str) -> Result<(), String> {
+    let uid = s
+        .find(name)
+        .ok_or_else(|| format!("{name} isn't installed"))?;
+    s.show(Screen::Mods);
+    s.inspector = Inspector::Details;
+    crate::palette::go_to(s, uid)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -372,6 +405,91 @@ mod tests {
         a.apply(&Action::LogsShowInMods).unwrap();
         assert_eq!(a.screen, Screen::Mods);
         assert_eq!(a.selected, a.find(&name));
+    }
+
+    #[test]
+    fn errors_are_blamed_on_mods_counted_by_mod_and_narrowed_to_one() {
+        use crate::logs::View;
+        let mut a = app();
+        assert!(
+            a.apply(&Action::LogsView { view: View::Mods }).is_err(),
+            "no log yet"
+        );
+        a.apply(&Action::LogsGenerate { lines: 5_000 }).unwrap();
+        let loaded = a.logs.loaded.clone().unwrap();
+        // A trace's code first, else the package ID the first line names; never the name.
+        let by_id = loaded
+            .groups
+            .iter()
+            .find(|g| g.head.contains("madeup.") && g.trace.is_empty())
+            .expect("the sample names a mod by its package ID");
+        assert_eq!(by_id.mods.len(), 1, "{by_id:?}");
+        assert!(
+            loaded
+                .groups
+                .iter()
+                .filter(|g| g.head.starts_with("Could not resolve"))
+                .all(|g| g.mods.is_empty())
+        );
+        // Counted by mod: the ones pointing nowhere first, the rest by how often.
+        a.apply(&Action::LogsView { view: View::Mods }).unwrap();
+        assert_eq!(a.logs.view, View::Mods);
+        let culprits = a.logs.culprits().to_vec();
+        assert_eq!(culprits[0].name, None);
+        assert!(culprits[1..].windows(2).all(|w| w[0].times >= w[1].times));
+        let total: usize = culprits.iter().map(|c| c.times).sum();
+        assert_eq!(total, loaded.groups.iter().map(|g| g.count).sum::<usize>());
+
+        let top = culprits[1].clone();
+        let name = top.name.clone().unwrap();
+        a.apply(&Action::LogsOnlyMod {
+            name: Some(name.clone()),
+        })
+        .unwrap();
+        assert_eq!(a.logs.view, View::Errors, "picking a mod shows its errors");
+        assert_eq!(a.logs.listed().len(), top.kinds);
+        assert!(
+            a.logs
+                .listed()
+                .iter()
+                .all(|&at| loaded.groups[at].mods.first() == Some(&name))
+        );
+        a.apply(&Action::LogsOnlyMod { name: None }).unwrap();
+        assert!(
+            a.logs
+                .listed()
+                .iter()
+                .all(|&at| loaded.groups[at].mods.is_empty())
+        );
+        assert!(
+            a.apply(&Action::LogsOnlyMod {
+                name: Some("Nobody At All".into())
+            })
+            .is_err()
+        );
+        a.apply(&Action::LogsEveryMod).unwrap();
+        assert_eq!(a.logs.listed().len(), loaded.groups.len());
+
+        // The copied report names the mod, and the way to the mod lands on it.
+        let at = loaded
+            .groups
+            .iter()
+            .position(|g| g.mods.first() == Some(&name))
+            .unwrap();
+        a.apply(&Action::LogsSelectGroup { at }).unwrap();
+        a.apply(&Action::LogsCopyTrace).unwrap();
+        let copied = a.clipboard.take().unwrap();
+        assert!(copied.contains(&format!("Likely mod: {name}")), "{copied}");
+        a.apply(&Action::LogsGoToMod { name: name.clone() })
+            .unwrap();
+        assert_eq!(a.screen, Screen::Mods);
+        assert_eq!(a.selected, a.find(&name));
+        assert!(
+            a.apply(&Action::LogsGoToMod {
+                name: "Nobody At All".into()
+            })
+            .is_err()
+        );
     }
 
     #[test]

@@ -31,6 +31,10 @@ pub struct Prefs {
     /// Mods whose replacement isn't suggested again, by the key the replacements list uses (the
     /// Workshop id; RimStack's `replacementsIgnored`).
     pub replacements_ignored: Vec<String>,
+    /// The first run's steps were finished (RimStack's `setupDone`): they don't show again.
+    pub setup_done: bool,
+    /// Game folders the player chose in the first run, in place of the ones found.
+    pub folders: crate::first_run::Folders,
 }
 
 /// How the screens are navigated.
@@ -67,6 +71,8 @@ impl Default for Prefs {
             check_updates: true,
             databases_off: Vec::new(),
             replacements_ignored: Vec::new(),
+            setup_done: false,
+            folders: Default::default(),
         }
     }
 }
@@ -271,6 +277,11 @@ mod tests {
             check_updates: false,
             databases_off: vec![crate::community::Database::WorksOn],
             replacements_ignored: vec!["1076950211".into()],
+            setup_done: true,
+            folders: crate::first_run::Folders {
+                config: Some("D:/RimWorld config".into()),
+                ..Default::default()
+            },
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));

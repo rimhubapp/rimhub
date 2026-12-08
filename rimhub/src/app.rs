@@ -278,6 +278,43 @@ pub enum Action {
     LogsSelectLine {
         line: usize,
     },
+    /// What the Logs panel's left side lists: `errors` (the error groups) or `mods` (the errors
+    /// counted by the mod they point at).
+    LogsView {
+        view: crate::logs::View,
+    },
+    /// Lists only the error groups that point at the mod `name` (as the log's Mods view names
+    /// it); without a name, the ones that point at no mod.
+    LogsOnlyMod {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Lists every error group again.
+    LogsEveryMod,
+    /// Goes to a mod an error points at, on the Mods screen.
+    LogsGoToMod {
+        name: String,
+    },
+    /// Shows the first run's steps (at `step`, 0-based, when given): what was found, community
+    /// data, sorting, appearance, Start.
+    FirstRunShow {
+        #[serde(default)]
+        step: Option<usize>,
+    },
+    /// Shows step `step` (0-based) of the first run.
+    FirstRunStep {
+        step: usize,
+    },
+    /// Uses `path` as one of the game's folders (`game`, `workshop` or `config`) and looks for the
+    /// game again; without a path, goes back to the folder found.
+    FirstRunFolder {
+        folder: crate::first_run::Folder,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// Ends the first run for good: the game it found is read in, and the community data fetched
+    /// when it's wanted.
+    FirstRunStart,
     /// Starts a mod hunt: about half of the load order's suspects are switched off (in RimHub's
     /// list only; Save writes it), to find the mod that breaks the game by halves.
     HuntStart,
@@ -515,6 +552,11 @@ pub struct App {
     pub downloads: crate::downloads::Downloads,
     /// The Logs panel: a log read and grouped off the window's thread.
     pub logs: crate::logs::Logs,
+    /// The first run's steps while they show, in place of the whole window.
+    pub first_run: Option<crate::first_run::FirstRun>,
+    /// The run was asked for the installed game (a release window, `--installed`), found or not:
+    /// the setup then looks on the disk rather than making folders up.
+    pub wants_game: bool,
     /// The Saves screen: the game's saves read off the window's thread, compared with the list.
     pub saves: crate::saves::Saves,
     /// Find in files: a search of mods' files off the window's thread, and its results.
@@ -605,6 +647,8 @@ impl App {
                 crate::downloads::Fake::instant(),
             )),
             logs: Default::default(),
+            first_run: None,
+            wants_game: false,
             saves: Default::default(),
             find: Default::default(),
             updates: Default::default(),
@@ -627,8 +671,15 @@ impl App {
 
     /// The installed mods, read by `rimstack-core` exactly as the gpui app reads them.
     pub fn installed() -> Result<App, String> {
+        App::installed_with(&rimstack_core::rimworld::paths::Overrides::from_env())
+    }
+
+    /// The installed game, found with `overrides` (the player's chosen folders) first.
+    pub fn installed_with(
+        overrides: &rimstack_core::rimworld::paths::Overrides,
+    ) -> Result<App, String> {
         let started = std::time::Instant::now();
-        let game = Game::read()?;
+        let game = Game::read_with(overrides)?;
         let library = &game.library;
         let source = format!(
             "{} active, {} inactive, read in {} ms",
@@ -1207,6 +1258,7 @@ impl App {
             | Action::IssuesAdvisoriesToggle
             | Action::CollapseAll { .. }
             | Action::LogsShowInMods
+            | Action::LogsGoToMod { .. }
             | Action::LogsCopyTrace => return crate::workbench::run(self, action),
             Action::SwipeRestart => {
                 self.skipped.clear();
@@ -1269,6 +1321,15 @@ impl App {
             Action::LogsFilter { text } => self.logs.filter_by(text, self.waker.as_ref()),
             Action::LogsSelectGroup { at } => self.logs.select_group(*at)?,
             Action::LogsSelectLine { line } => self.logs.select_line(*line)?,
+            Action::LogsView { view } => self.logs.set_view(*view)?,
+            Action::LogsOnlyMod { name } => self.logs.only_mod(name.clone())?,
+            Action::LogsEveryMod => self.logs.every_mod(),
+            Action::FirstRunShow { step } => crate::first_run::show(self, *step),
+            Action::FirstRunStep { step } => crate::first_run::step(self, *step)?,
+            Action::FirstRunFolder { folder, path } => {
+                crate::first_run::folder(self, *folder, path.clone())?
+            }
+            Action::FirstRunStart => crate::first_run::start(self)?,
             Action::SettingsClose => {
                 if self.screen != Screen::Settings {
                     return Err("Settings is not open".into());
@@ -1440,23 +1501,23 @@ impl App {
         if self.logs.is_reading() {
             return Err("Already reading a log".into());
         }
-        let owners = match &self.game {
-            Some(game) => crate::logs::Owners::Installed(
-                game.library
-                    .active
-                    .iter()
-                    .filter_map(|m| Some((game.library.get(m.installed?)?.clone(), m.name.clone())))
-                    .collect(),
-            ),
-            None => crate::logs::Owners::Named(
-                Side::ALL
-                    .into_iter()
-                    .flat_map(|side| self.mods.list(side).iter())
-                    .filter_map(|&u| self.mods.get(u))
-                    .map(|m| m.name.clone())
-                    .collect(),
-            ),
-        };
+        // Every mod, the load order's with their code: an error can name an inactive mod by its
+        // package ID, but only a loaded mod's code can be in a trace.
+        let owners: crate::logs::Owners = Side::ALL
+            .into_iter()
+            .flat_map(|side| self.mods.list(side).iter().map(move |&u| (side, u)))
+            .filter_map(|(side, u)| {
+                let m = self.mods.get(u)?;
+                let active = side == Side::Active;
+                Some(match &self.game {
+                    Some(game) => {
+                        let installed = game.library.get(m.installed?)?.clone();
+                        crate::logs::Owner::installed(installed, m.name.clone(), active)
+                    }
+                    None => crate::logs::Owner::made_up(m.name.clone()),
+                })
+            })
+            .collect();
         let said = self.logs.open(source, owners, self.waker.as_ref())?;
         self.show(Screen::Logs);
         if !self.layout.contains(&Panel::Logs) {

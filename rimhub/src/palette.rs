@@ -302,6 +302,13 @@ pub fn commands(s: &App) -> Vec<Entry> {
     if s.screen != crate::layout::Screen::Settings {
         out.push(entry("Go to", "Settings", &[], Action::SettingsOpen));
     }
+    // The first run's steps again, to choose the game's folders or look again.
+    out.push(entry(
+        "Go to",
+        "Setup: game folders and first-run choices",
+        &[],
+        Action::FirstRunShow { step: Some(0) },
+    ));
     let layout = "Layout";
     if s.is_customizing() {
         out.push(entry(

@@ -9,12 +9,15 @@
 use std::borrow::Cow;
 
 use rimstack_core::rimworld::logs::Level;
-use rune::{Color, El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextInput};
+use rune::{Color, El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar,
+    SegmentedControl, TextInput,
+};
 
 use super::{act, plural};
 use crate::app::{Action, App};
-use crate::logs::{LISTED_CHARS, Loaded, cut};
+use crate::logs::{LISTED_CHARS, Loaded, View, cut};
 
 /// One log line. Fixed, so a jump lands exactly and nothing is measured ahead.
 pub const LINE: f32 = 20.0;
@@ -168,38 +171,42 @@ fn header(s: &App, loaded: &Loaded, k: &Kit) -> El {
 }
 
 fn groups(s: &App, loaded: &Loaded, k: &Kit) -> El {
-    let n = loaded.groups.len();
-    let kit = k.clone();
-    let list = col()
-        .key("logs-groups-rows")
+    let view = s.logs.view;
+    let mods = loaded.culprits.iter().filter(|c| c.name.is_some()).count();
+    let picker = SegmentedControl::new(
+        &[
+            format!("Errors {}", loaded.groups.len()),
+            format!("Mods {mods}"),
+        ],
+        Some(match view {
+            View::Errors => 0,
+            View::Mods => 1,
+        }),
+    )
+    .label("List the errors by")
+    .fit()
+    .on_pick(|s: &mut App, at, _: &mut Tx| {
+        let view = [View::Errors, View::Mods][at.min(1)];
+        act(s, Action::LogsView { view })
+    })
+    .build(k)
+    .key("logs-view")
+    .help("Each error group, or the errors counted by the mod they point at");
+    let head = row()
+        .key("logs-groups-head")
         .w_full()
-        .growth(GrowthSpec::default())
-        .virtual_rows_version(s.logs.revision)
-        .virtual_row_heights(|_: &App, _| GROUP)
-        .virtual_row_heights_version(s.logs.revision)
-        .virtual_rows(
-            n,
-            GROUP,
-            |_: &App, at| Cow::Owned(format!("logs-group-{at}")),
-            move |s: &App, at| group_row(s, at, &kit),
-        );
-    let body = if n == 0 {
-        col().w_full().grow(1.0).center().padding(16.0).child(
-            text("No errors in this log")
-                .font(k.ty.ui)
-                .color(k.c.text_faint),
-        )
-    } else {
-        col()
-            .key("logs-groups")
-            .role("listbox")
-            .label("Error groups")
+        .h(40.0)
+        .px(10.0)
+        .center_y()
+        .child(picker);
+    let body = match view {
+        View::Errors => col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(list)
-            .scroll_bar(k)
+            .children(narrowed(s, k))
+            .child(group_list(s, loaded, k)),
+        View::Mods => culprit_list(s, loaded, k),
     };
     col()
         .key("logs-groups-side")
@@ -207,24 +214,195 @@ fn groups(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .h_full()
         .min_h(0.0)
         .border(1.0, k.c.border_weak)
+        .child(head)
+        .child(body)
+}
+
+fn group_list(s: &App, loaded: &Loaded, k: &Kit) -> El {
+    let n = s.logs.listed().len();
+    if loaded.groups.is_empty() {
+        return col().w_full().grow(1.0).center().padding(16.0).child(
+            text("No errors in this log")
+                .font(k.ty.ui)
+                .color(k.c.text_faint),
+        );
+    }
+    let kit = k.clone();
+    let list = col()
+        .key("logs-groups-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(s.logs.groups_revision)
+        .virtual_row_heights(|_: &App, _| GROUP)
+        .virtual_row_heights_version(s.logs.groups_revision)
+        .virtual_rows(
+            n,
+            GROUP,
+            |s: &App, row| {
+                let at = s.logs.listed().get(row).copied().unwrap_or(usize::MAX);
+                Cow::Owned(format!("logs-group-{at}"))
+            },
+            move |s: &App, row| match s.logs.listed().get(row) {
+                Some(&at) => group_row(s, at, &kit),
+                None => el().h(GROUP),
+            },
+        );
+    col()
+        .key("logs-groups")
+        .role("listbox")
+        .label("Error groups")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(list)
+        .scroll_bar(k)
+}
+
+/// The mod the error groups are narrowed to, with the way to it and the way back to them all.
+fn narrowed(s: &App, k: &Kit) -> Option<El> {
+    let only = s.logs.only.as_ref()?;
+    let (name, tone) = match only {
+        Some(name) => (name.clone(), k.c.text_base),
+        None => ("No mod recognised".to_string(), k.c.text_muted),
+    };
+    let go = only
+        .clone()
+        .filter(|name| s.find(name).is_some())
+        .map(|name| {
+            Button::new("Go to mod")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                    super::go(s, Action::LogsGoToMod { name: name.clone() }, tx)
+                })
+                .build(k)
+                .key("logs-only-go")
+        });
+    let clear = IconButton::new(&super::icons::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("Show every error")
+        .on_press(|s: &mut App| act(s, Action::LogsEveryMod))
+        .build(k)
+        .key("logs-only-clear");
+    Some(
+        row()
+            .key("logs-only")
+            .role("status")
+            .label(format!("Only the errors of {name}"))
+            .w_full()
+            .h(34.0)
+            .pl(12.0)
+            .pr(6.0)
+            .gap(6.0)
+            .center_y()
+            .fill(k.c.layer_01)
+            .child(icon(&super::lucide::PACKAGE, 13.0).color(k.c.icon_muted))
+            .child(
+                text(name)
+                    .font(k.ty.small_medium)
+                    .color(tone)
+                    .shrink()
+                    .truncate(),
+            )
+            .child(el().grow(1.0))
+            .children(go)
+            .child(clear),
+    )
+}
+
+/// The errors counted by the mod they point at; picking one lists its errors.
+fn culprit_list(s: &App, loaded: &Loaded, k: &Kit) -> El {
+    let n = loaded.culprits.len();
+    if n == 0 {
+        return col().w_full().grow(1.0).center().padding(16.0).child(
+            text("No errors in this log")
+                .font(k.ty.ui)
+                .color(k.c.text_faint),
+        );
+    }
+    let kit = k.clone();
+    let list = col()
+        .key("logs-culprits-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(s.logs.groups_revision)
+        .virtual_row_heights(|_: &App, _| GROUP)
+        .virtual_row_heights_version(s.logs.groups_revision)
+        .virtual_rows(
+            n,
+            GROUP,
+            |_: &App, at| Cow::Owned(format!("logs-culprit-{at}")),
+            move |s: &App, at| culprit_row(s, at, &kit),
+        );
+    col()
+        .key("logs-culprits")
+        .role("listbox")
+        .label("Mods the errors point at")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(list)
+        .scroll_bar(k)
+}
+
+fn culprit_row(s: &App, at: usize, k: &Kit) -> El {
+    let Some(c) = s.logs.culprits().get(at) else {
+        return el().h(GROUP);
+    };
+    let (name, tone) = match &c.name {
+        Some(name) => (name.clone(), k.c.text_base),
+        None => ("No mod recognised".to_string(), k.c.text_muted),
+    };
+    let said = format!(
+        "{} error{}, logged {} time{}",
+        c.kinds,
+        plural(c.kinds),
+        thousands(c.times),
+        plural(c.times)
+    );
+    let pick = c.name.clone();
+    row()
+        .key(format!("logs-culprit-{at}"))
+        .role("option")
+        .label(format!("{name}: {said}"))
+        .help("Show its errors")
+        .w_full()
+        .h(GROUP)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .hover(k.c.hover)
         .child(
-            row()
-                .h(32.0)
-                .px(12.0)
-                .gap(8.0)
-                .center_y()
+            col()
+                .gap(2.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(text(name).font(k.ty.small_medium).color(tone).truncate())
                 .child(
-                    text("ERROR GROUPS")
-                        .font(k.ty.text_xsmall_medium)
-                        .color(k.c.text_muted),
-                )
-                .child(
-                    text(n.to_string())
+                    text(said)
                         .font(k.ty.text_xsmall)
-                        .color(k.c.text_faint),
+                        .color(k.c.text_faint)
+                        .truncate(),
                 ),
         )
-        .child(body)
+        .child(
+            row()
+                .min_w(44.0)
+                .h(20.0)
+                .px(6.0)
+                .center()
+                .radius(10.0)
+                .fill(k.c.danger.bg)
+                .child(
+                    text(thousands(c.times))
+                        .font(k.ty.text_xsmall_medium)
+                        .color(k.c.danger.fg),
+                ),
+        )
+        .on_press(move |s: &mut App| act(s, Action::LogsOnlyMod { name: pick.clone() }))
 }
 
 fn group_row(s: &App, at: usize, k: &Kit) -> El {
@@ -232,9 +410,10 @@ fn group_row(s: &App, at: usize, k: &Kit) -> El {
         return el().h(GROUP);
     };
     let selected = s.logs.group == Some(at);
-    let (where_, tone) = match g.mods.first() {
-        Some(name) => (format!("→ {name}"), k.c.text_accent),
-        None => (format!("line {}", g.line + 1), k.c.text_faint),
+    let (where_, tone) = match (g.mods.first(), g.mods.len()) {
+        (Some(name), 1) => (format!("→ {name}"), k.c.text_accent),
+        (Some(name), n) => (format!("→ {name} +{}", n - 1), k.c.text_accent),
+        (None, _) => (format!("line {}", g.line + 1), k.c.text_faint),
     };
     let mut r = row()
         .key(format!("logs-group-{at}"))
@@ -510,11 +689,12 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
     });
     // The selected group's way out: to the mod its trace points at, or the trace to paste.
     let actions = group.map(|g| {
-        let to = g.mods.first().cloned();
+        // Every mod it points at, the surest first; a trace rarely names more than two.
+        let others: Vec<String> = g.mods.iter().skip(1).take(2).cloned().collect();
         row()
             .key("logs-detail-actions")
             .gap(6.0)
-            .children(to.map(|name| {
+            .children(g.mods.first().map(|name| {
                 Button::new(format!("Show {name} in Mods"))
                     .icon(&super::lucide::PACKAGE)
                     .variant(ButtonVariant::Neutral)
@@ -525,8 +705,19 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
                     .build(k)
                     .key("logs-show-in-mods")
             }))
+            .children(others.into_iter().enumerate().map(|(at, name)| {
+                Button::new(name.clone())
+                    .icon(&super::lucide::PACKAGE)
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                        super::go(s, Action::LogsGoToMod { name: name.clone() }, tx)
+                    })
+                    .build(k)
+                    .key(format!("logs-go-mod-{}", at + 1))
+            }))
             .child(
-                Button::new("Copy trace")
+                Button::new("Copy report")
                     .icon(&super::lucide::COPY)
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)

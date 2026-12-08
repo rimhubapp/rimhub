@@ -67,12 +67,14 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/downloads.rs` | `Downloads`: the paste, the queue, the `Downloader` trait, the downloads actions, landing jobs in `poll` | app, model |
 | `src/downloads/` | `parse` (core's link readers), `real` (core's SteamCMD, Steam subscribe, Git), `fake` (made-up, no network), `store` (`downloads.json`), `wiring` (which downloader a run gets, `--describe`, the scene) | `rimstack-core` |
 | `src/ui/downloads.rs` | The Downloads panel: paste box, what it understood, the virtualized queue | app, downloads |
-| `src/logs.rs` | The Logs panel's state: a log read, split into line offsets and its errors grouped (with the mod each trace points at), off-thread; the filter (searched off-thread, newest edit wins) and the selection. A made-up log for scenes and tests. | `rimstack-core` logs |
-| `src/ui/logs.rs` | The Logs panel's body: error groups, the virtualized log (blocks of fixed-height lines), the detail strip, `reveal` from `poll` | app, logs |
+| `src/logs.rs` | The Logs panel's state: a log read, split into line offsets and its errors grouped and blamed (core's `mods::blame`: a mod's code in the trace, else its package ID in the first line), off-thread; the errors counted by mod (`View::Mods`) and narrowed to one (`only`); the filter (searched off-thread, newest edit wins) and the selection. A made-up log for scenes and tests. | `rimstack-core` logs |
+| `src/ui/logs.rs` | The Logs panel's body: error groups or errors by mod (`logs-view`), the narrowed-to bar, the virtualized log (blocks of fixed-height lines), the detail strip, `reveal` from `poll` | app, logs |
 | `src/saves.rs` | `Saves`: the game's saves read off-thread (`rimworld::saves` headers, RimSaves folders, facts and pictures), each compared with the load order (`Compared::of`, cached by `Mods::revision`), made-up saves for made-up mods, the saves actions | app, lists, `rimstack-core` saves |
 | `src/ui/saves.rs` | The Saves screen: the virtualized list of saves, the selected save against the load order, its keys | app, saves |
 | `src/find.rs` | Find in files: the options, core's `mods::find` search run on a thread (streamed batches, Stop), made-up files for made-up mods, the results grouped by mod and file (RimStack's `Results`, keyed by `uid`), the preview read, the `find_*` actions; recent searches (`kept::searches` in `<data>/RimHub/searches.json`, RimStack's read until RimHub has its own) and `find_recent`; `find_show_mods` hands the mods with matches to the Mods filter's `in:search` (`Mods::set_searched`) | app, model, `rimstack-core` find, searches |
 | `src/ui/find.rs` | The Find in files screen: query bar, where/match/types/leave-out side with the mods with matches, virtualized results in blocks, the file preview strip, its keys | app, find |
+| `src/first_run.rs` | The first run's steps (Found, Community data, Sorting, Appearance, Start): the game looked for on a thread with the player's chosen folders (`Prefs::folders`), made-up folders for made-up runs, `setup_done`, and Start putting a newly found game in place | app, game, prefs, `rimstack-core` paths |
+| `src/ui/first_run.rs` | The first run's window: brand and step marks, the step's blocks, Back / Skip to Start / Next / Start | app, first_run, settings |
 | `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
 | `src/theme.rs` | `Theme` (built-ins and the player's `theme.json`), the kit built from it, `install`/`kit()`/`hue()` | `rune-kit` palette |
 | `src/prefs.rs` | `Settings`: theme, navigation style (`Tabs`/`Rail`), ignored advisory version, text/interface size, motion; `settings.json` writer; `theme.json` watcher | theme |
@@ -155,6 +157,11 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   saves and nothing is read. The comparison with the load order isn't read: it's worked out from
   the headers whenever the load order changes. "Use this save's mods" is one undo step
   (`Mods::replace_active`) and reaches the game only on Save, as loading a list does.
+- **The first run shows once, and only to the player.** It begins in `agent::startup` when the
+  player's own window (not headless, `--fresh` or `--layout`) has `setup_done` unset, or with
+  `--first-run`; scenes and `first_run_show` ask for it. While it shows it takes the whole window
+  and the workbench's keys. Settings are read before the game, so folders chosen there are where
+  the game is looked for next time.
 - **Settings is a screen, not a tab.** `Panel::Settings` lives on `Screen::Settings`, opened by
   the toolbar's gear; it never shows in the tray, and Ctrl+Tab steps only `Screen::TABS`.
 - **Inspectors share the right-hand slot.** `Panel::Details` renders `Details`, `Issues`, `Sort` preview or the Mod hunt in place so the load order never narrows; if `Details` is closed, `Panel::Sort` docks beside the load order transiently and closes when kept or cancelled.

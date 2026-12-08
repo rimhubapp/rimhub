@@ -8,6 +8,7 @@ mod details;
 mod downloads;
 mod empty;
 pub mod find;
+mod first_run;
 mod hunt;
 mod icons;
 mod inspector;
@@ -100,6 +101,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         cx.reduced_motion(true);
     }
     let k = kit();
+    // The first run's steps take the whole window until Start.
+    if let Some(f) = &s.first_run {
+        return rune_kit::root(first_run::body(s, f, &k), Vec::new());
+    }
     let mut overlays = Vec::new();
     menus::overlays(s, &k, &mut overlays);
     palette::overlay(s, &k, &mut overlays);
@@ -241,6 +246,10 @@ pub fn plural(n: usize) -> &'static str {
 /// mod list showing, never from Logs, Settings or a text field.
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     use rune::Key;
+    // The setup has the whole window: the workbench's keys wait until Start.
+    if s.first_run.is_some() {
+        return false;
+    }
     if ev.is_command('k') {
         let open = !s.palette.open;
         act(
