@@ -80,6 +80,7 @@ pub fn startup() -> App {
     }
     crate::downloads::attach(&mut app, headless);
     crate::community::attach(&mut app, headless);
+    crate::workshop::attach(&mut app, headless);
     // Your rules are the player's too: read and kept only for the installed game in a window.
     if app.game.is_some() && !headless {
         let (own, rimstack) = crate::yours::default_files();
@@ -285,6 +286,28 @@ pub fn describe(app: &App) -> Value {
             {"do": "user_rule_pick", "how": "after"},
             {"do": "user_rule_pick", "how": "before"},
             {"do": "user_rule_pick", "how": null},
+            {"do": "workshop_query", "text": "storage"},
+            {"do": "workshop_search", "text": "storage"}, {"do": "workshop_search"},
+            {"do": "workshop_search", "text": "w:2009463077"}, {"do": "workshop_search", "text": "a:smith t:1.6"},
+            {"do": "workshop_sort", "sort": "subscribed"},
+            {"do": "workshop_tag", "tag": "1.6", "include": true}, {"do": "workshop_tag", "tag": "Translation", "include": false},
+            {"do": "workshop_dlc", "app": "1149640", "include": false},
+            {"do": "workshop_clear", "chip": "tag:1.6"}, {"do": "workshop_clear"},
+            {"do": "workshop_switch", "switch": "hide_unowned", "on": true},
+            {"do": "workshop_switch", "switch": "show_incompatible"},
+            {"do": "workshop_switch", "switch": "collections", "on": true},
+            {"do": "workshop_switch", "switch": "mature", "on": false},
+            {"do": "workshop_more"},
+            {"do": "workshop_select", "id": "3100000002"}, {"do": "workshop_select", "id": null},
+            {"do": "workshop_related", "which": "requires"}, {"do": "workshop_related", "which": "needed_by", "id": "2009463077"},
+            {"do": "workshop_related", "which": "same_author"}, {"do": "workshop_related", "which": "collection", "id": "3000000001"},
+            {"do": "workshop_back"},
+            {"do": "workshop_add", "id": "3100000002", "with_requirements": true}, {"do": "workshop_add"},
+            {"do": "workshop_open_page", "id": "3100000002"}, {"do": "workshop_open_page", "change_notes": true},
+            {"do": "workshop_filters", "open": true},
+            {"do": "workshop_database_download"},
+            {"do": "workshop_key_keep", "key": "<your Steam Web API key>"}, {"do": "workshop_key_keep"},
+            {"do": "workshop_key_forget"},
     ]);
     json!({
         "app": crate::brand::NAME,
@@ -331,6 +354,7 @@ pub fn describe(app: &App) -> Value {
         })),
         "saves": crate::saves::describe(app),
         "find": crate::find::describe(app),
+        "workshop": crate::workshop::describe(app),
         "actions": actions,
         "community": crate::community::describe(app),
         "your_rules": crate::yours::describe(app),
@@ -359,6 +383,17 @@ pub fn describe(app: &App) -> Value {
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],
             "community": ["settings-community", "settings-community-fetch", "settings-db-rules", "settings-db-works-on", "settings-community-problem"],
+            "workshop": ["workshop-query", "workshop-search", "workshop-filters-toggle", "workshop-downloads", "workshop-related", "workshop-back",
+                         "workshop-side", "workshop-facet-<tag|dlc>-<id>", "workshop-keep-<tag|dlc>-<id>", "workshop-hide-<tag|dlc>-<id>",
+                         "workshop-hide-unowned", "workshop-show-incompatible", "workshop-mature", "workshop-key", "workshop-key-keep",
+                         "workshop-key-forget", "workshop-key-note", "workshop-database-download", "workshop-database-again",
+                         "workshop-results", "workshop-found", "workshop-sort", "menu-workshop-sort-<sort>", "workshop-chips",
+                         "workshop-chip-<chip>", "workshop-clear-filters", "workshop-collections", "workshop-grid", "workshop-card-<id>",
+                         "workshop-card-add-<id>", "workshop-more", "workshop-newest", "workshop-retry", "workshop-details",
+                         "workshop-details-close", "workshop-hero", "workshop-title", "workshop-add", "workshop-add-all", "workshop-page",
+                         "workshop-notes", "workshop-requires", "workshop-needed-by", "workshop-same-author", "workshop-in-collection",
+                         "workshop-shots", "workshop-requires-list", "workshop-need-<id>", "workshop-need-add-<id>", "workshop-description",
+                         "workshop-facts", "workshop-dlc"],
             "your_rules": ["details-yours", "details-yours-after", "details-yours-before", "details-yours-cancel", "details-yours-<n>", "details-yours-<n>-remove"],
         },
         "shortcuts": {
@@ -370,6 +405,7 @@ pub fn describe(app: &App) -> Value {
             "Up/Down/Home/End (Saves screen)": "pick a save", "Return (Saves screen)": "use the selected save's mods",
             "Ctrl/Cmd+1..5": "switch screens (Mods, Downloads, Lists, Logs, Find in files)",
             "Ctrl/Cmd+Shift+F": "Find in files: the caret in its box (Return searches)",
+            "Ctrl/Cmd+7": "the Workshop browser (Return in its box searches; Escape closes the details, then a related list)",
             "Up/Down, Left/Right, Return, Ctrl+C (Find in files)": "step through matches, fold or unfold the file, open it, copy the line",
             "F8 / Shift+F8": "next or previous issue in the load order",
             "Up/Down": "move the selection (Mods screen)", "Return": "add or remove the selected mod (Mods screen)",

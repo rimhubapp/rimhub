@@ -41,6 +41,7 @@ mod ui;
 mod update;
 mod update_actions;
 mod workbench;
+mod workshop;
 mod yours;
 
 #[cfg(test)]
@@ -444,6 +445,86 @@ pub const SCENES: &[Scene] = &[
                 },
                 Action::UserRulePick {
                     how: Some(yours::Pick::Before),
+                },
+            ],
+        )
+    }),
+    // The Workshop browser on made-up items: one opened, one queued with what it requires.
+    ("workshop", |s| {
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Workshop,
+                },
+                Action::WorkshopAdd {
+                    id: Some("3100000003".into()),
+                    with_requirements: false,
+                },
+                Action::WorkshopSelect {
+                    id: Some("3100000002".into()),
+                },
+            ],
+        )
+    }),
+    ("workshop-light", |s| {
+        act_all(
+            s,
+            &[
+                Action::ThemeSet {
+                    theme: theme::ThemeName::RimhubLight,
+                },
+                Action::Screen {
+                    screen: layout::Screen::Workshop,
+                },
+                Action::WorkshopSelect {
+                    id: Some("3100000002".into()),
+                },
+            ],
+        )
+    }),
+    // A search with filters in use, with a made-up key: Steam's sorts, stars, collections.
+    ("workshop-key", |s| {
+        act_all(
+            s,
+            &[
+                Action::WorkshopKeyKeep {
+                    key: Some(workshop::Secret("made-up".into())),
+                },
+                Action::WorkshopTag {
+                    tag: "1.6".into(),
+                    include: true,
+                },
+                Action::WorkshopTag {
+                    tag: "Translation".into(),
+                    include: false,
+                },
+                Action::WorkshopSelect {
+                    id: Some("2009463077".into()),
+                },
+            ],
+        )
+    }),
+    // A related list: what an item requires.
+    ("workshop-related", |s| {
+        act_all(
+            s,
+            &[Action::WorkshopRelated {
+                which: workshop::Related::Requires,
+                id: Some("3100000002".into()),
+            }],
+        )
+    }),
+    ("workshop-none", |s| {
+        act_all(
+            s,
+            &[
+                Action::WorkshopTag {
+                    tag: "Scenario".into(),
+                    include: true,
+                },
+                Action::WorkshopSearch {
+                    text: Some("harmony".into()),
                 },
             ],
         )

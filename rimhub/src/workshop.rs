@@ -1,0 +1,1532 @@
+//! The Workshop browser: search the Steam Workshop, look at an item, and hand it (with what it
+//! requires, if asked) to the Downloads queue. RimStack's Browse screen
+//! (`crates/app/src/workspace/browse*`, `ui/workshop/`) is the behaviour it follows.
+//!
+//! Results come from one of `rimstack-core`'s browse sources:
+//!
+//! - **The Workshop database** (`Cache`): RimSort's Steam Workshop Database, downloaded only when
+//!   the player asks, kept as RimStack keeps it (`workshopIndex`, `workshopNames.tsv`) in RimHub's
+//!   folder. RimStack's copy is read, never written, until RimHub has its own.
+//! - **Steam itself** (`Steam`), with the player's Steam Web API key: live sorts (trending, most
+//!   subscribed), collections, votes and screenshots. The key is kept in the system's credential
+//!   store ([`key`]); a refused or unreachable key falls back to the database and says so.
+//! - **Made-up items** (`Fixture`, or `Steam::fixture` with a made-up key) for made-up mods, so
+//!   the screen can be seen, snapped and tested without a network.
+//!
+//! The network is used only when the player asks: a search (and the pictures of its results), an
+//! item opened, the database downloaded, a key checked. Every one of those runs on a thread that
+//! wakes the window, landed by `App::poll`; headless runs do them in place (made-up only: an
+//! installed game headless gets no source at all, so a test or `--snap` never reaches Steam).
+
+mod facets;
+mod key;
+mod shown;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use rimstack_core::kept::download_list::{DownloadList, Row as ListRow, Why};
+use rimstack_core::rimworld::workshopindex::{self, Index};
+use rimstack_core::rimworld::workshopsearch::Query;
+use rimstack_core::rimworld::{id as ids, workshopdb, workshopsweep};
+use rimstack_core::sources::browse::{
+    Browse, Cache, Fixture, KeyCheck, Request, Sort, Steam, Transport, Web, add_with_requirements,
+    check_key,
+};
+use rimstack_core::sources::previews;
+use rune::{Pixels, TextEdit};
+use serde::{Deserialize, Serialize};
+
+use crate::app::{Action, App};
+use crate::layout::Screen;
+use crate::model::Side;
+
+pub use facets::{Facet, Picked, Sidebar, SortOffer};
+pub use key::{Memory, System, Vault};
+pub use shown::{Row, Shown};
+
+/// Results asked for at a time; Show more asks for the next.
+pub const PAGE: usize = 24;
+/// Screenshots fetched for an opened item.
+const SCREENSHOTS: usize = 8;
+/// Card pictures kept in memory before the oldest search's are let go.
+const MOST_PICTURES: usize = 600;
+
+/// A related list shown in place of the search's results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Related {
+    Requires,
+    NeededBy,
+    SameAuthor,
+    Collection,
+}
+
+impl Related {
+    pub fn said(self, name: &str) -> String {
+        match self {
+            Related::Requires => format!("Requirements of {name}"),
+            Related::NeededBy => format!("Mods that need {name}"),
+            Related::SameAuthor => format!("More by the author of {name}"),
+            Related::Collection => format!("In the collection {name}"),
+        }
+    }
+}
+
+/// The switches at the side and in the results' bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Switch {
+    /// Hides mods that need an expansion the player doesn't own.
+    HideUnowned,
+    /// Shows items Steam has banned or removed.
+    ShowIncompatible,
+    /// Searches collections rather than items (Steam with the key only).
+    Collections,
+    /// Lets Steam answer with adult content (with the key only); off as in RimStack.
+    Mature,
+}
+
+/// A key typed in: never printed, not even by `{:?}` of the action that carries it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
+    }
+}
+
+/// Where the results come from now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    MadeUp,
+    Database,
+    Steam,
+    /// Nothing to search yet: the database isn't downloaded and no key is kept.
+    Nothing,
+    /// Headless on an installed game: never the network.
+    Off,
+}
+
+/// What this run may do.
+#[derive(Clone, Debug)]
+pub enum Mode {
+    MadeUp,
+    /// A window on an installed game: RimHub's folder and RimStack's (read only).
+    Window {
+        own: Option<PathBuf>,
+        rimstack: Option<PathBuf>,
+    },
+    Off(String),
+}
+
+/// A result's picture: a file decoded by `Images`, or made up in memory.
+#[derive(Clone)]
+pub enum Picture {
+    File(PathBuf),
+    Painted(Pixels),
+}
+
+/// The Workshop database as read.
+#[derive(Clone)]
+pub struct Database {
+    pub index: Arc<Index>,
+    pub items: usize,
+    /// Seconds since 1970.
+    pub at: u64,
+    pub from_rimstack: bool,
+    /// The expansions installed, as Steam app ids: "only expansions I own" needs it.
+    pub owned: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reading {
+    #[default]
+    Unread,
+    Busy,
+    Missing,
+    Ready,
+}
+
+/// What the search asks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    pub text: String,
+    pub picked: Picked,
+    pub sort: Sort,
+    pub collections: bool,
+}
+
+impl Default for Asked {
+    fn default() -> Self {
+        Asked {
+            text: String::new(),
+            picked: Picked::default(),
+            sort: Sort::MostRecent,
+            collections: false,
+        }
+    }
+}
+
+/// A search's (or a related list's) answer.
+struct Found {
+    rows: Vec<Row>,
+    total: usize,
+    sidebar: Option<Sidebar>,
+    notice: Option<String>,
+}
+
+enum Msg {
+    Found {
+        generation: u64,
+        append: bool,
+        reached: usize,
+        answer: Result<Found, String>,
+    },
+    Picture {
+        id: String,
+        picture: Option<Picture>,
+        stars: Vec<bool>,
+    },
+    Details {
+        generation: u64,
+        answer: Result<Option<Shown>, String>,
+    },
+    Hero {
+        id: String,
+        hero: Option<Picture>,
+        shots: Vec<Picture>,
+    },
+    Database(Option<Database>),
+    Downloaded(Result<(), String>),
+    Keyed(Result<Option<Arc<dyn Browse>>, String>),
+    KeyKept(Result<Arc<dyn Browse>, String>),
+    KeyForgotten(Result<(), String>),
+}
+
+/// The key as the screen shows it: never the key itself.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct KeyState {
+    /// Steam is being searched with a key.
+    pub in_use: bool,
+    pub checking: bool,
+    pub refused: bool,
+    /// Why the key isn't in use, or what happened to it last.
+    pub note: Option<String>,
+}
+
+pub struct Workshop {
+    pub mode: Mode,
+    pub query: TextEdit,
+    pub asked: Asked,
+    /// The sort the player chose, by id; the one in use is `asked.sort`.
+    pub wanted_sort: String,
+    pub rows: Vec<Row>,
+    pub total: usize,
+    pub more: bool,
+    reached: usize,
+    pub sidebar: Sidebar,
+    /// A search has landed (or is running) since the screen opened.
+    pub searched: bool,
+    pub searching: bool,
+    pub notice: Option<String>,
+    pub problem: Option<String>,
+    /// `(which, id, the item's name)`: a related list in place of the search's results.
+    pub related: Option<(Related, String, String)>,
+    search_rows: usize,
+    pub selected: Option<String>,
+    pub shown: Option<Shown>,
+    pub opening: bool,
+    pub hero: Option<Picture>,
+    pub shots: Vec<Picture>,
+    pub pictures: HashMap<String, Picture>,
+    pub stars: HashMap<String, Vec<bool>>,
+    asked_pictures: HashSet<String>,
+    /// Narrow windows: the filters shown in place of the results.
+    pub filters_open: bool,
+    pub database: Option<Database>,
+    pub reading: Reading,
+    pub downloading: bool,
+    pub database_problem: Option<String>,
+    pub key: KeyState,
+    pub key_input: TextEdit,
+    vault: Arc<dyn Vault>,
+    watch: Arc<key::Watch>,
+    keyed: Option<Arc<dyn Browse>>,
+    made_up: Option<Arc<dyn Browse>>,
+    /// Made-up items counted as installed, as a real library would have some.
+    pub made_up_installed: HashSet<String>,
+    pub page: usize,
+    generation: u64,
+    details_generation: u64,
+    pub revision: u64,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+}
+
+impl Default for Workshop {
+    fn default() -> Self {
+        Workshop::new(Mode::MadeUp)
+    }
+}
+
+impl Workshop {
+    pub fn new(mode: Mode) -> Workshop {
+        let (tx, rx) = channel();
+        let made_up = matches!(mode, Mode::MadeUp);
+        let (vault, transport): (Arc<dyn Vault>, Arc<dyn Transport>) = match made_up {
+            true => (Arc::new(Memory::default()), Arc::new(Refusing)),
+            false => (Arc::new(System), Arc::new(Web::default())),
+        };
+        Workshop {
+            mode,
+            query: TextEdit::new(""),
+            asked: Asked::default(),
+            wanted_sort: String::new(),
+            rows: Vec::new(),
+            total: 0,
+            more: false,
+            reached: 0,
+            sidebar: Sidebar::default(),
+            searched: false,
+            searching: false,
+            notice: None,
+            problem: None,
+            related: None,
+            search_rows: 0,
+            selected: None,
+            shown: None,
+            opening: false,
+            hero: None,
+            shots: Vec::new(),
+            pictures: HashMap::new(),
+            stars: HashMap::new(),
+            asked_pictures: HashSet::new(),
+            filters_open: false,
+            database: None,
+            reading: Reading::Unread,
+            downloading: false,
+            database_problem: None,
+            key: KeyState::default(),
+            key_input: TextEdit::new(""),
+            vault,
+            watch: Arc::new(key::Watch::new(transport)),
+            keyed: None,
+            made_up: made_up.then(|| Arc::new(Fixture::new()) as Arc<dyn Browse>),
+            made_up_installed: match made_up {
+                true => HashSet::from([rimstack_core::sources::browse::HARMONY.to_string()]),
+                false => HashSet::new(),
+            },
+            page: PAGE,
+            generation: 0,
+            details_generation: 0,
+            revision: 0,
+            tx,
+            rx,
+        }
+    }
+
+    /// The source searches go to now: the key's while Steam takes it, else the database.
+    pub fn source(&self) -> Option<Arc<dyn Browse>> {
+        if let Some(keyed) = self.keyed.as_ref().filter(|_| !self.watch.refused()) {
+            return Some(keyed.clone());
+        }
+        self.kept_source()
+    }
+
+    /// The source without the key: what a refused key falls back to.
+    fn kept_source(&self) -> Option<Arc<dyn Browse>> {
+        if let Some(made_up) = &self.made_up {
+            return Some(made_up.clone());
+        }
+        let db = self.database.as_ref()?;
+        Some(Arc::new(Cache::new(db.index.clone())))
+    }
+
+    pub fn origin(&self) -> Origin {
+        match (&self.mode, self.key_mode()) {
+            (Mode::Off(_), _) => Origin::Off,
+            (_, true) => Origin::Steam,
+            (Mode::MadeUp, false) => Origin::MadeUp,
+            _ if self.database.is_some() => Origin::Database,
+            _ => Origin::Nothing,
+        }
+    }
+
+    pub fn key_mode(&self) -> bool {
+        self.keyed.is_some() && !self.watch.refused()
+    }
+
+    pub fn is_made_up(&self) -> bool {
+        matches!(self.mode, Mode::MadeUp)
+    }
+
+    /// The sorts the source in use offers, labelled for the words asked.
+    pub fn sort_offers(&self) -> Vec<SortOffer> {
+        let offered = self.source().map_or_else(Vec::new, |s| s.sorts());
+        facets::offers(&offered, self.words(), self.key_mode())
+    }
+
+    fn words(&self) -> bool {
+        !Query::parse(&self.asked.text).words.is_empty()
+    }
+
+    /// The sort in use, by id.
+    pub fn sort_id(&self) -> &'static str {
+        facets::id_of(self.asked.sort)
+    }
+
+    pub fn sort_label(&self) -> &'static str {
+        let id = self.sort_id();
+        self.sort_offers()
+            .into_iter()
+            .find(|o| o.id == id)
+            .map_or("Sort", |o| o.label)
+    }
+
+    fn settle_sort(&mut self) {
+        let words = self.words();
+        let offers = self.sort_offers();
+        let id = facets::effective(&self.wanted_sort, &offers, words);
+        self.asked.sort = facets::sort_of(id).unwrap_or(Sort::Relevance);
+        if !self.key_mode() {
+            self.asked.collections = false;
+        }
+    }
+
+    /// The picture a card shows, when it has one.
+    pub fn picture(&self, id: &str) -> Option<&Picture> {
+        self.pictures.get(id)
+    }
+
+    /// The installed game's folder, the database and the previews: RimHub's own.
+    fn own(&self) -> Option<&Path> {
+        match &self.mode {
+            Mode::Window { own, .. } => own.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn previews_dir(&self) -> Option<PathBuf> {
+        Some(self.own()?.join("previews"))
+    }
+
+    /// Lands what the jobs sent. True when anything changed on screen.
+    fn drain(s: &mut App) -> bool {
+        let mut any = false;
+        while let Ok(msg) = s.workshop.rx.try_recv() {
+            land(s, msg);
+            any = true;
+        }
+        if any {
+            s.workshop.revision += 1;
+        }
+        any
+    }
+}
+
+/// The key's stand-in transport in made-up mode: there's no network to reach.
+struct Refusing;
+
+impl Transport for Refusing {
+    fn call(
+        &self,
+        _: rimstack_core::rimworld::steamapi::Call,
+        _: &serde_json::Value,
+        _: &rimstack_core::rimworld::steamapi::ApiKey,
+    ) -> Result<String, rimstack_core::sources::browse::Failure> {
+        Err(rimstack_core::sources::browse::Failure::Unreachable)
+    }
+}
+
+/// Sets the browser up for this run, as downloads are set up.
+pub fn attach(s: &mut App, headless: bool) {
+    if s.game.is_none() {
+        return;
+    }
+    s.workshop = Workshop::new(match headless {
+        true => Mode::Off(
+            "The Workshop browser works only in the window: headless runs never use the network"
+                .into(),
+        ),
+        false => {
+            let (own, rimstack) = crate::community::default_dirs();
+            Mode::Window { own, rimstack }
+        }
+    });
+}
+
+/// On a thread that wakes the window, or in place headless (made-up only), landed at once.
+fn run_job(s: &mut App, job: impl FnOnce(Sender<Msg>) + Send + 'static) {
+    let tx = s.workshop.tx.clone();
+    match s.waker.clone() {
+        Some(waker) => {
+            std::thread::spawn(move || {
+                job(tx);
+                waker();
+            });
+        }
+        None => {
+            job(tx);
+            Workshop::drain(s);
+        }
+    }
+}
+
+/// Called from `App::poll`.
+pub fn poll(s: &mut App) -> bool {
+    Workshop::drain(s)
+}
+
+fn now() -> u64 {
+    crate::saves::now()
+}
+
+/// What showing the screen starts: the database and the key read (a window), or the made-up
+/// items listed. Nothing here reaches the network.
+pub fn wanted(s: &mut App) {
+    match s.workshop.mode.clone() {
+        Mode::Off(_) => {}
+        Mode::MadeUp => {
+            if !s.workshop.searched {
+                let _ = search(s, 0, false);
+            }
+        }
+        Mode::Window { own, rimstack } => {
+            if s.workshop.reading == Reading::Unread {
+                read_database(s, own, rimstack);
+            }
+            if s.settings.prefs.steam_key_kept
+                && s.workshop.keyed.is_none()
+                && !s.workshop.key.checking
+            {
+                read_key(s);
+            }
+        }
+    }
+}
+
+/// The expansions installed, by package ID: what "only expansions I own" is told.
+fn official_ids(s: &App) -> Vec<String> {
+    Side::ALL
+        .into_iter()
+        .flat_map(|side| s.mods.list(side).iter().copied())
+        .filter_map(|uid| s.mods.get(uid))
+        .map(|m| ids::fold(&m.id))
+        .filter(|id| id.starts_with("ludeon.rimworld."))
+        .collect()
+}
+
+/// Blocks on the disk: RimHub's copy first, RimStack's when RimHub has none.
+fn read_from(dirs: &[(PathBuf, bool)], official: &[String]) -> Option<Database> {
+    dirs.iter().find_map(|(dir, theirs)| {
+        let file = workshopindex::file_in(dir);
+        let meta = std::fs::metadata(&file).ok().filter(|m| m.len() > 0)?;
+        let sweep = workshopsweep::Sweep::read(&workshopsweep::file_in(dir));
+        let index = Index::read(&file).with_sweep(&sweep);
+        let names = workshopdb::read(&workshopdb::file_in(dir));
+        let mut owned: Vec<String> = official
+            .iter()
+            .filter_map(|id| names.get(id))
+            .map(|item| item.workshop_id.clone())
+            .collect();
+        owned.sort();
+        let at = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        Some(Database {
+            items: index.len(),
+            index: Arc::new(index),
+            at,
+            from_rimstack: *theirs,
+            owned,
+        })
+    })
+}
+
+fn dirs_of(own: Option<PathBuf>, rimstack: Option<PathBuf>) -> Vec<(PathBuf, bool)> {
+    [(own, false), (rimstack, true)]
+        .into_iter()
+        .filter_map(|(d, theirs)| Some((d?, theirs)))
+        .collect()
+}
+
+fn read_database(s: &mut App, own: Option<PathBuf>, rimstack: Option<PathBuf>) {
+    s.workshop.reading = Reading::Busy;
+    let official = official_ids(s);
+    run_job(s, move |tx| {
+        let found = read_from(&dirs_of(own, rimstack), &official);
+        let _ = tx.send(Msg::Database(found));
+    });
+}
+
+/// Asks the credential store for the key and builds Steam's source with it, off this thread.
+fn read_key(s: &mut App) {
+    s.workshop.key.checking = true;
+    let vault = s.workshop.vault.clone();
+    let watch: Arc<dyn Transport> = s.workshop.watch.clone();
+    let index = s.workshop.database.as_ref().map(|d| d.index.clone());
+    let mature = s.settings.prefs.show_mature;
+    run_job(s, move |tx| {
+        let answer = vault.get().map(|held| {
+            let key = rimstack_core::rimworld::steamapi::ApiKey::new(&held?)?;
+            Some(Arc::new(Steam::new(key, watch, index, mature)) as Arc<dyn Browse>)
+        });
+        let _ = tx.send(Msg::Keyed(answer));
+    });
+}
+
+/// Runs the search asked (`offset` 0 starts again; more appends), off the window's thread.
+fn search(s: &mut App, offset: usize, append: bool) -> Result<String, String> {
+    let w = &mut s.workshop;
+    if let Mode::Off(why) = &w.mode {
+        return Err(why.clone());
+    }
+    let Some(source) = w.source() else {
+        return Err(match w.reading {
+            Reading::Busy | Reading::Unread => {
+                "The Workshop database is still being read: search again in a moment".into()
+            }
+            _ => "Download the Workshop database first, or search Steam with a key".into(),
+        });
+    };
+    w.settle_sort();
+    if !append {
+        w.related = None;
+    }
+    w.generation += 1;
+    w.searching = true;
+    w.searched = true;
+    w.problem = None;
+    let generation = w.generation;
+    let count = if append {
+        w.page
+    } else {
+        // Back from a related list asks again for as many rows as were showing.
+        w.page
+            .max(std::mem::take(&mut w.search_rows).min(w.page * 4))
+    };
+    let keyed = w.key_mode();
+    let fallback = if keyed { w.kept_source() } else { None };
+    let owned = w.asked.picked.hide_unowned.then(|| match &w.database {
+        Some(db) => db.owned.clone(),
+        // Made-up: the made-up game owns the second made-up expansion.
+        None => vec!["1826140".to_string()],
+    });
+    let asked = w.asked.clone();
+    let watch = w.watch.clone();
+    let game = s.mods.current_game();
+    let text = asked.text.clone();
+    run_job(s, move |tx| {
+        let request = Request {
+            query: Query::parse(&asked.text),
+            filters: asked.picked.filters(owned),
+            sort: asked.sort,
+            collections: asked.collections,
+            offset,
+            count,
+        };
+        watch.forget();
+        let answer = match search_in(&*source, &request, &asked, &game) {
+            Err(problem) if keyed => match (watch.take(), fallback) {
+                (Some(failure), Some(cache)) => {
+                    let notice = match failure {
+                        rimstack_core::sources::browse::Failure::Status(401 | 403) => {
+                            "Steam refused the key: searching the downloaded database instead"
+                        }
+                        _ => "Steam couldn't be reached: searching the downloaded database instead",
+                    };
+                    search_in(&*cache, &request, &asked, &game).map(|mut found| {
+                        found.notice = Some(notice.to_string());
+                        found
+                    })
+                }
+                _ => Err(problem),
+            },
+            answer => answer,
+        };
+        let _ = tx.send(Msg::Found {
+            generation,
+            append,
+            reached: offset + count,
+            answer,
+        });
+    });
+    Ok(match (s.workshop.searching, text.trim()) {
+        (true, "") => "Searching the Workshop…".into(),
+        (true, t) => format!("Searching the Workshop for {t:?}…"),
+        (false, _) => found_said(&s.workshop),
+    })
+}
+
+fn search_in(
+    source: &dyn Browse,
+    request: &Request,
+    asked: &Asked,
+    game: &str,
+) -> Result<Found, String> {
+    let page = source.search(request).map_err(|e| e.to_string())?;
+    let sidebar = (request.offset == 0).then(|| {
+        Sidebar::of(
+            source.counts(request).as_ref(),
+            &source.catalog(),
+            &asked.picked,
+            Some(game).filter(|g| !g.is_empty()),
+            !asked.text.trim().is_empty(),
+            page.total,
+        )
+    });
+    Ok(Found {
+        rows: shown::rows_of(source, &page.ids),
+        total: page.total,
+        sidebar,
+        notice: None,
+    })
+}
+
+fn found_said(w: &Workshop) -> String {
+    match (&w.problem, &w.related) {
+        (Some(why), _) => why.clone(),
+        (None, Some((which, _, name))) => {
+            format!("{}: {}", which.said(name), w.sidebar_found(w.rows.len()))
+        }
+        (None, None) => w.sidebar.found.clone(),
+    }
+}
+
+impl Workshop {
+    fn sidebar_found(&self, n: usize) -> String {
+        format!("{n} item{}", crate::ui::plural(n))
+    }
+}
+
+/// A related list: what an item requires, what needs it, its author's others, a collection's.
+fn related(s: &mut App, which: Related, id: String) -> Result<String, String> {
+    let w = &mut s.workshop;
+    let source = w.source().ok_or("There's nothing to search yet")?;
+    if w.related.is_none() {
+        w.search_rows = w.rows.len();
+    }
+    let name = w
+        .shown
+        .as_ref()
+        .filter(|sh| sh.id == id)
+        .map(|sh| sh.title.clone())
+        .or_else(|| source.entry(&id).map(|e| e.title))
+        .unwrap_or_else(|| id.clone());
+    w.related = Some((which, id.clone(), name.clone()));
+    w.generation += 1;
+    w.searching = true;
+    w.problem = None;
+    let generation = w.generation;
+    run_job(s, move |tx| {
+        let ids = match which {
+            Related::Requires => source.requires(&id),
+            Related::NeededBy => source.needed_by(&id),
+            Related::SameAuthor => source.same_author(&id),
+            Related::Collection => source.collection_items(std::slice::from_ref(&id)),
+        };
+        let answer = ids.map_err(|e| e.to_string()).map(|ids| {
+            let rows = shown::rows_of(&*source, &ids);
+            Found {
+                total: rows.len(),
+                rows,
+                sidebar: None,
+                notice: None,
+            }
+        });
+        let _ = tx.send(Msg::Found {
+            generation,
+            append: false,
+            reached: 0,
+            answer,
+        });
+    });
+    Ok(match s.workshop.searching {
+        true => format!("{}…", which.said(&name)),
+        false => found_said(&s.workshop),
+    })
+}
+
+/// A made-up picture for a made-up item: a soft two-tone gradient whose hue the id picks.
+fn painted(id: &str) -> Pixels {
+    let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    let hue = (hash % 360) as f32;
+    let (w, h) = (64u32, 36u32);
+    let rgb = |hue: f32, light: f32| {
+        let c = (1.0 - (2.0 * light - 1.0).abs()) * 0.45;
+        let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+        let (r, g, b) = match (hue / 60.0) as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = light - c / 2.0;
+        [r + m, g + m, b + m].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8)
+    };
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let t = (x as f32 / w as f32 + y as f32 / h as f32) / 2.0;
+            let [r, g, b] = rgb((hue + t * 40.0) % 360.0, 0.32 + t * 0.22);
+            rgba.extend([r, g, b, 255]);
+        }
+    }
+    Pixels::from_rgba(w, h, rgba)
+}
+
+/// Each card's picture and stars: from Steam (or the database's source) for real, made up for
+/// made-up items. Only ids not asked before.
+fn fetch_pictures(s: &mut App) {
+    let w = &mut s.workshop;
+    let Some(source) = w.source() else { return };
+    let ids: Vec<String> = w
+        .rows
+        .iter()
+        .map(|r| r.id.clone())
+        .filter(|id| !w.asked_pictures.contains(id))
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    if w.pictures.len() > MOST_PICTURES {
+        let keep: HashSet<&String> = w.rows.iter().map(|r| &r.id).collect();
+        w.pictures.retain(|id, _| keep.contains(id));
+        w.asked_pictures.retain(|id| keep.contains(id));
+    }
+    w.asked_pictures.extend(ids.iter().cloned());
+    let made_up = w.is_made_up();
+    let dir = w.previews_dir();
+    run_job(s, move |tx| {
+        let details = source.details(&ids).unwrap_or_default();
+        for id in &ids {
+            let found = details.iter().find(|d| d.id == *id);
+            let stars = shown::stars_of(found.and_then(|d| d.votes));
+            let url = found.map(|d| d.preview_url.as_str()).unwrap_or_default();
+            let picture = match (&dir, made_up) {
+                (_, true) => Some(Picture::Painted(painted(id))),
+                (Some(dir), false) if !url.is_empty() => {
+                    previews::fetch(url, dir).ok().map(Picture::File)
+                }
+                _ => None,
+            };
+            let _ = tx.send(Msg::Picture {
+                id: id.clone(),
+                picture,
+                stars,
+            });
+        }
+        if let Some(dir) = &dir {
+            previews::trim(dir, previews::CACHE_CAP);
+        }
+    });
+}
+
+/// Opens an item in the details column: what the source knows at once, Steam's answer after.
+fn select(s: &mut App, id: String) -> Result<String, String> {
+    let w = &mut s.workshop;
+    let source = w.source().ok_or("There's nothing to search yet")?;
+    if w.selected.as_deref() != Some(&id) {
+        w.hero = None;
+        w.shots.clear();
+        w.shown = None;
+    }
+    w.selected = Some(id.clone());
+    w.opening = true;
+    w.details_generation += 1;
+    let generation = w.details_generation;
+    let title = w
+        .rows
+        .iter()
+        .find(|r| r.id == id)
+        .map(|r| r.title.clone())
+        .or_else(|| source.entry(&id).map(|e| e.title))
+        .unwrap_or_else(|| id.clone());
+    run_job(s, move |tx| {
+        let (details, problem) = match source.details(std::slice::from_ref(&id)) {
+            Ok(found) => (found.into_iter().find(|d| d.id == id), None),
+            Err(why) => (None, Some(why.to_string())),
+        };
+        let entry = source.entry(&id).or_else(|| {
+            details.as_ref().map(|d| workshopindex::Entry {
+                id: d.id.clone(),
+                title: d.title.clone(),
+                author: None,
+                package_id: None,
+                tags: d.tags.clone(),
+                requires: Vec::new(),
+                dlc: Vec::new(),
+            })
+        });
+        let answer = Ok(entry.map(|e| Shown::of(&e, &*source, details.as_ref(), problem, now())));
+        let _ = tx.send(Msg::Details { generation, answer });
+    });
+    Ok(match &s.workshop.shown {
+        Some(sh) if !s.workshop.opening => sh.title.clone(),
+        _ => format!("Opening {title}…"),
+    })
+}
+
+/// The opened item's preview and screenshots.
+fn fetch_hero(s: &mut App, shown: &Shown) {
+    let made_up = s.workshop.is_made_up();
+    let dir = s.workshop.previews_dir();
+    let (id, url, shots) = (
+        shown.id.clone(),
+        shown.preview_url.clone(),
+        shown.screenshot_urls.clone(),
+    );
+    if !made_up && (dir.is_none() || (url.is_empty() && shots.is_empty())) {
+        return;
+    }
+    run_job(s, move |tx| {
+        let take = |url: &str| -> Option<Picture> {
+            match (&dir, made_up) {
+                (_, true) => Some(Picture::Painted(painted(url))),
+                (Some(dir), false) => previews::fetch(url, dir).ok().map(Picture::File),
+                _ => None,
+            }
+        };
+        let hero = match made_up {
+            true => Some(Picture::Painted(painted(&id))),
+            false if url.is_empty() => None,
+            false => take(&url),
+        };
+        let shots = shots
+            .iter()
+            .take(SCREENSHOTS)
+            .filter_map(|u| take(u))
+            .collect();
+        let _ = tx.send(Msg::Hero { id, hero, shots });
+    });
+}
+
+/// Is this Workshop id installed: in the library, made up as installed, or downloaded this run.
+pub fn installed(s: &App, id: &str) -> bool {
+    s.downloads.installed.contains(id)
+        || s.workshop.made_up_installed.contains(id)
+        || s.downloads
+            .entries
+            .iter()
+            .any(|e| e.source == id && e.state == crate::downloads::State::Done && e.uid.is_some())
+}
+
+/// Is it waiting or running in the Downloads queue.
+pub fn queued(s: &App, id: &str) -> bool {
+    s.downloads.is_queued(id)
+}
+
+/// What a card or the details say of an item: installed, queued, or nothing (it can be added).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    Installed,
+    Queued,
+    New,
+}
+
+pub fn standing(s: &App, id: &str) -> Standing {
+    if installed(s, id) {
+        Standing::Installed
+    } else if queued(s, id) {
+        Standing::Queued
+    } else {
+        Standing::New
+    }
+}
+
+/// Hands an item (and, asked, what it requires and isn't installed) to the Downloads queue,
+/// waiting for Download there. A collection is queued whole: Downloads opens it into its items.
+fn add(s: &mut App, id: String, with_requirements: bool) -> Result<String, String> {
+    let source = s.workshop.source().ok_or("There's nothing to search yet")?;
+    let collection = s
+        .workshop
+        .shown
+        .as_ref()
+        .is_some_and(|sh| sh.id == id && sh.collection);
+    let title = source
+        .entry(&id)
+        .map(|e| e.title)
+        .or_else(|| {
+            s.workshop
+                .rows
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.title.clone())
+        })
+        .unwrap_or_else(|| id.clone());
+    if installed(s, &id) && !with_requirements {
+        return Err(format!("{title} is already installed"));
+    }
+    if queued(s, &id) && !with_requirements {
+        return Err(format!("{title} is already in the Downloads queue"));
+    }
+    let mut items: Vec<(String, String)> = Vec::new();
+    let mut unknown = 0;
+    if with_requirements {
+        // Core's walk, run against a list holding what's queued already.
+        let mut list = DownloadList::default();
+        for e in &s.downloads.entries {
+            if !e.state.finished() {
+                list.add(ListRow::new(e.source.clone(), e.title.clone(), Why::Added));
+            }
+        }
+        let is_installed = |at: &str| installed(s, at);
+        let done = add_with_requirements(&mut list, &*source, &is_installed, &id);
+        unknown = done.unknown.len();
+        for added in done.added {
+            let title = list
+                .rows()
+                .iter()
+                .find(|r| r.id == added)
+                .map_or_else(|| added.clone(), |r| r.title.clone());
+            items.push((added, title));
+        }
+    } else {
+        items.push((id.clone(), title.clone()));
+    }
+    if items.is_empty() {
+        return Err(format!(
+            "{title} and what it requires are installed or queued already"
+        ));
+    }
+    let n = s.downloads.queue_workshop(&items, collection);
+    let more = n.saturating_sub(1);
+    let mut said = match (items.first().is_some_and(|(at, _)| *at == id), more) {
+        (true, 0) => format!("Queued {title} on Downloads"),
+        (true, m) => format!(
+            "Queued {title} and {m} mod{} it requires on Downloads",
+            crate::ui::plural(m)
+        ),
+        (false, _) => format!(
+            "Queued {n} mod{} {title} requires on Downloads",
+            crate::ui::plural(n)
+        ),
+    };
+    if unknown > 0 {
+        said += &format!(
+            "; {unknown} requirement{} isn't in the database",
+            crate::ui::plural(unknown)
+        );
+    }
+    Ok(said)
+}
+
+/// Downloads RimSort's Steam Workshop Database into RimHub's folder (a big file: a few minutes
+/// on a slow line), then reads it.
+fn download_database(s: &mut App) -> Result<String, String> {
+    let w = &mut s.workshop;
+    match &w.mode {
+        Mode::Off(why) => return Err(why.clone()),
+        Mode::MadeUp => {
+            return Err(
+                "Made-up mods search made-up items: start with --installed to download the Workshop database"
+                    .into(),
+            );
+        }
+        Mode::Window { .. } => {}
+    }
+    if w.downloading {
+        return Err("Already downloading the Workshop database".into());
+    }
+    let own = w
+        .own()
+        .map(Path::to_path_buf)
+        .ok_or("There's no folder to keep the database in: the system's data folder isn't known")?;
+    w.downloading = true;
+    w.database_problem = None;
+    let official = official_ids(s);
+    run_job(s, move |tx| {
+        let got = std::fs::create_dir_all(&own)
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                workshopdb::download(&workshopdb::file_in(&own))
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            });
+        let read = got
+            .is_ok()
+            .then(|| read_from(&[(own, false)], &official))
+            .flatten();
+        let _ = tx.send(Msg::Downloaded(got));
+        if read.is_some() {
+            let _ = tx.send(Msg::Database(read));
+        }
+    });
+    Ok("Downloading the Workshop database…".into())
+}
+
+/// Checks the key with one cheap call to Steam, then keeps it in the credential store.
+fn keep_key(s: &mut App, typed: String) -> Result<String, String> {
+    let w = &mut s.workshop;
+    if let Mode::Off(why) = &w.mode {
+        return Err(why.clone());
+    }
+    let Some(key) = rimstack_core::rimworld::steamapi::ApiKey::new(&typed) else {
+        return Err("Type the key first".into());
+    };
+    if w.key.checking {
+        return Err("Already checking a key".into());
+    }
+    w.key_input = TextEdit::new("");
+    w.key.checking = true;
+    w.key.note = None;
+    w.watch.forgive();
+    let vault = w.vault.clone();
+    let made_up = w.is_made_up();
+    let watch: Arc<dyn Transport> = w.watch.clone();
+    let index = w.database.as_ref().map(|d| d.index.clone());
+    let mature = s.settings.prefs.show_mature;
+    run_job(s, move |tx| {
+        let answer = if made_up {
+            vault
+                .set(key.reveal())
+                .map(|()| Arc::new(Steam::fixture()) as Arc<dyn Browse>)
+        } else {
+            match check_key(&Web::default(), &key) {
+                KeyCheck::Valid => vault
+                    .set(key.reveal())
+                    .map(|()| Arc::new(Steam::new(key, watch, index, mature)) as Arc<dyn Browse>),
+                KeyCheck::Invalid => Err("Steam refused this key".into()),
+                KeyCheck::Unreachable => {
+                    Err("Steam couldn't be reached to check the key, so it wasn't kept".into())
+                }
+            }
+        };
+        let _ = tx.send(Msg::KeyKept(answer));
+    });
+    Ok(match s.workshop.key.checking {
+        true => "Checking the key with Steam…".into(),
+        false => key_said(&s.workshop),
+    })
+}
+
+fn key_said(w: &Workshop) -> String {
+    match (&w.key.note, w.key_mode()) {
+        (Some(note), _) => note.clone(),
+        (None, true) => "Searching Steam with your key".into(),
+        (None, false) => "The key is forgotten".into(),
+    }
+}
+
+fn forget_key(s: &mut App) -> Result<String, String> {
+    if !s.settings.prefs.steam_key_kept && s.workshop.keyed.is_none() {
+        return Err("No key is kept".into());
+    }
+    let vault = s.workshop.vault.clone();
+    s.workshop.keyed = None;
+    s.workshop.key = KeyState::default();
+    s.workshop.watch.forgive();
+    s.settings.prefs.steam_key_kept = false;
+    s.settings.changed();
+    run_job(s, move |tx| {
+        let _ = tx.send(Msg::KeyForgotten(vault.delete()));
+    });
+    after_source_change(s);
+    Ok("Forgot the Steam key: searching the database".into())
+}
+
+/// The source changed (a key kept or forgotten, the database read): the results go again.
+fn after_source_change(s: &mut App) {
+    s.workshop.settle_sort();
+    // Another source knows other pictures and votes: ask for them again.
+    s.workshop.asked_pictures.clear();
+    s.workshop.stars.clear();
+    if s.workshop.searched {
+        let _ = search(s, 0, false);
+    }
+}
+
+fn land(s: &mut App, msg: Msg) {
+    match msg {
+        Msg::Found {
+            generation,
+            append,
+            reached,
+            answer,
+        } => {
+            let w = &mut s.workshop;
+            if generation != w.generation {
+                return;
+            }
+            w.searching = false;
+            match answer {
+                Ok(found) => {
+                    if let Some(sidebar) = found.sidebar {
+                        w.sidebar = sidebar;
+                    }
+                    if let Some(notice) = found.notice {
+                        w.notice = Some(notice);
+                    }
+                    if w.watch.refused() {
+                        w.key.refused = true;
+                        w.key.note = Some(
+                            "Steam refused the key: searching the downloaded database instead"
+                                .into(),
+                        );
+                    }
+                    if append {
+                        let present: HashSet<String> =
+                            w.rows.iter().map(|r| r.id.clone()).collect();
+                        w.rows
+                            .extend(found.rows.into_iter().filter(|r| !present.contains(&r.id)));
+                    } else {
+                        w.rows = found.rows;
+                    }
+                    w.total = found.total;
+                    w.reached = reached;
+                    w.more = w.related.is_none() && reached < found.total;
+                    w.problem = None;
+                }
+                Err(why) => {
+                    w.rows.clear();
+                    (w.total, w.more) = (0, false);
+                    w.problem = Some(why);
+                }
+            }
+            s.notice = found_said(&s.workshop);
+            fetch_pictures(s);
+        }
+        Msg::Picture { id, picture, stars } => {
+            let w = &mut s.workshop;
+            if let Some(p) = picture {
+                w.pictures.insert(id.clone(), p);
+            }
+            if !stars.is_empty() {
+                w.stars.insert(id, stars);
+            }
+        }
+        Msg::Details { generation, answer } => {
+            if generation != s.workshop.details_generation {
+                return;
+            }
+            s.workshop.opening = false;
+            match answer {
+                Ok(Some(shown)) => {
+                    fetch_hero(s, &shown);
+                    s.workshop.shown = Some(shown);
+                }
+                Ok(None) => {
+                    s.workshop.shown = None;
+                    s.notice = "Neither the database nor Steam knows that item".into();
+                }
+                Err(why) => s.notice = why,
+            }
+        }
+        Msg::Hero { id, hero, shots } => {
+            let w = &mut s.workshop;
+            if w.selected.as_deref() == Some(&id) {
+                w.hero = hero;
+                w.shots = shots;
+            }
+        }
+        Msg::Database(found) => {
+            let w = &mut s.workshop;
+            w.reading = match found {
+                Some(_) => Reading::Ready,
+                None => Reading::Missing,
+            };
+            let had = w.database.is_some();
+            w.database = found.or(w.database.take());
+            // The key's source carries the database for what Steam can't answer: build it again.
+            if w.keyed.is_some() && !had {
+                w.keyed = None;
+                read_key(s);
+            }
+            after_source_change(s);
+        }
+        Msg::Downloaded(got) => {
+            let w = &mut s.workshop;
+            w.downloading = false;
+            match got {
+                Ok(()) => s.notice = "Downloaded the Workshop database".into(),
+                Err(why) => {
+                    let said = format!("The Workshop database didn't download: {why}");
+                    w.database_problem = Some(said.clone());
+                    s.notice = said;
+                }
+            }
+        }
+        Msg::Keyed(answer) => {
+            let w = &mut s.workshop;
+            w.key.checking = false;
+            match answer {
+                Ok(Some(source)) => {
+                    w.keyed = Some(source);
+                    w.key = KeyState {
+                        in_use: true,
+                        ..KeyState::default()
+                    };
+                }
+                Ok(None) => {
+                    // The store holds no key: the flag was wrong.
+                    s.settings.prefs.steam_key_kept = false;
+                    s.settings.changed();
+                }
+                Err(why) => w.key.note = Some(why),
+            }
+            after_source_change(s);
+        }
+        Msg::KeyKept(answer) => {
+            let w = &mut s.workshop;
+            w.key.checking = false;
+            match answer {
+                Ok(source) => {
+                    w.keyed = Some(source);
+                    w.key = KeyState {
+                        in_use: true,
+                        ..KeyState::default()
+                    };
+                    s.settings.prefs.steam_key_kept = true;
+                    s.settings.changed();
+                    s.notice = "Kept the key: searching Steam with it".into();
+                }
+                Err(why) => {
+                    w.key.note = Some(why.clone());
+                    s.notice = why;
+                }
+            }
+            after_source_change(s);
+        }
+        Msg::KeyForgotten(done) => {
+            if let Err(why) = done {
+                s.notice = format!("The key couldn't be removed from the credential store: {why}");
+            }
+        }
+    }
+}
+
+/// The id an action names, or the opened item's.
+fn chosen(s: &App, id: &Option<String>) -> Result<String, String> {
+    match id.as_deref().map(str::trim).filter(|i| !i.is_empty()) {
+        Some(id) => Ok(id.to_string()),
+        None => s
+            .workshop
+            .selected
+            .clone()
+            .ok_or_else(|| "Open an item first".into()),
+    }
+}
+
+/// Handles the Workshop actions for `App::run`.
+pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
+    if s.screen != Screen::Workshop {
+        s.show(Screen::Workshop);
+        if !matches!(action, Action::WorkshopSearch { .. }) {
+            wanted(s);
+        }
+    }
+    match action {
+        Action::WorkshopQuery { text } => {
+            if s.workshop.query.text != *text {
+                s.workshop.query = TextEdit::new(text.as_str());
+            }
+            Ok(String::new())
+        }
+        Action::WorkshopSearch { text } => {
+            if let Some(text) = text
+                && s.workshop.query.text != *text
+            {
+                s.workshop.query = TextEdit::new(text.as_str());
+            }
+            s.workshop.asked.text = s.workshop.query.text.trim().to_string();
+            s.workshop.notice = None;
+            if s.workshop.selected.is_some() && text.is_some() {
+                s.workshop.selected = None;
+                s.workshop.shown = None;
+            }
+            search(s, 0, false)
+        }
+        Action::WorkshopSort { sort } => {
+            let offers = s.workshop.sort_offers();
+            let offer = offers
+                .iter()
+                .find(|o| o.id == sort.as_str())
+                .ok_or_else(|| match facets::sort_of(sort) {
+                    Some(_) => format!("This source can't sort by {sort}"),
+                    None => format!(
+                        "No sort is called {sort:?}: {}",
+                        facets::sort_ids().join(", ")
+                    ),
+                })?;
+            s.workshop.wanted_sort = offer.id.to_string();
+            let label = offer.label;
+            search(s, 0, false).map(|_| format!("Sorted by {}", label.to_lowercase()))
+        }
+        Action::WorkshopTag { tag, include } => {
+            s.workshop.asked.picked.tag(tag, *include);
+            search(s, 0, false)
+        }
+        Action::WorkshopDlc { app, include } => {
+            s.workshop.asked.picked.dlc(app, *include);
+            search(s, 0, false)
+        }
+        Action::WorkshopClear { chip } => {
+            match chip {
+                Some(chip) => {
+                    if !s.workshop.asked.picked.clear(chip) {
+                        return Err(format!("No filter {chip:?} is in use"));
+                    }
+                }
+                None => {
+                    if s.workshop.asked.picked == Picked::default() {
+                        return Err("No filter is in use".into());
+                    }
+                    s.workshop.asked.picked = Picked::default();
+                }
+            }
+            search(s, 0, false)
+        }
+        Action::WorkshopSwitch { switch, on } => {
+            let w = &mut s.workshop;
+            let flip = |now: bool| on.unwrap_or(!now);
+            match switch {
+                Switch::HideUnowned => {
+                    w.asked.picked.hide_unowned = flip(w.asked.picked.hide_unowned)
+                }
+                Switch::ShowIncompatible => {
+                    w.asked.picked.show_incompatible = flip(w.asked.picked.show_incompatible)
+                }
+                Switch::Collections => {
+                    if !w.key_mode() {
+                        return Err("Collections are searched with a Steam key".into());
+                    }
+                    w.asked.collections = flip(w.asked.collections);
+                }
+                Switch::Mature => {
+                    let mature = flip(s.settings.prefs.show_mature);
+                    s.settings.prefs.show_mature = mature;
+                    s.settings.changed();
+                    // The key's source asks Steam with the choice built in.
+                    if s.workshop.keyed.is_some() && !s.workshop.is_made_up() {
+                        s.workshop.keyed = None;
+                        read_key(s);
+                    }
+                    return Ok(match mature {
+                        true => "Steam's adult content is shown".into(),
+                        false => "Steam's adult content is left out".into(),
+                    });
+                }
+            }
+            search(s, 0, false)
+        }
+        Action::WorkshopMore => {
+            let w = &s.workshop;
+            if !w.more || w.searching || w.related.is_some() {
+                return Err("There are no more results".into());
+            }
+            let at = w.reached;
+            search(s, at, true)
+        }
+        Action::WorkshopSelect { id } => match id.as_deref().map(str::trim) {
+            None | Some("") => {
+                let w = &mut s.workshop;
+                w.selected = None;
+                w.shown = None;
+                w.hero = None;
+                w.shots.clear();
+                w.opening = false;
+                Ok("Closed the details".into())
+            }
+            Some(id) => select(s, id.to_string()),
+        },
+        Action::WorkshopRelated { which, id } => {
+            let id = chosen(s, id)?;
+            related(s, *which, id)
+        }
+        Action::WorkshopBack => {
+            if s.workshop.related.take().is_none() {
+                return Err("The search's results are showing already".into());
+            }
+            search(s, 0, false)
+        }
+        Action::WorkshopAdd {
+            id,
+            with_requirements,
+        } => {
+            let id = chosen(s, id)?;
+            add(s, id, *with_requirements)
+        }
+        Action::WorkshopOpenPage { id, change_notes } => {
+            let id = chosen(s, id)?;
+            let url = match change_notes {
+                true => {
+                    format!("https://steamcommunity.com/sharedfiles/filedetails/changelog/{id}")
+                }
+                false => crate::info::workshop_page(&id),
+            };
+            s.opening.push(crate::info::Opening::Page(url));
+            Ok(match change_notes {
+                true => "Opened the change notes on Steam".into(),
+                false => "Opened the Workshop page".into(),
+            })
+        }
+        Action::WorkshopFilters { open } => {
+            s.workshop.filters_open = *open;
+            Ok(match open {
+                true => "Filters shown".into(),
+                false => "Filters hidden".into(),
+            })
+        }
+        Action::WorkshopDatabaseDownload => download_database(s),
+        Action::WorkshopKeyKeep { key } => {
+            let typed = match key {
+                Some(Secret(k)) => k.clone(),
+                None => s.workshop.key_input.text.clone(),
+            };
+            keep_key(s, typed)
+        }
+        Action::WorkshopKeyForget => forget_key(s),
+        _ => Err("Not a Workshop action".into()),
+    }
+}
+
+/// The browser in `--describe`: never the key.
+pub fn describe(s: &App) -> serde_json::Value {
+    let w = &s.workshop;
+    serde_json::json!({
+        "origin": w.origin(),
+        "query": w.query.text,
+        "asked": w.asked.text,
+        "sort": w.sort_id(),
+        "sorts": w.sort_offers(),
+        "picked": w.asked.picked,
+        "collections": w.asked.collections,
+        "searching": w.searching,
+        "total": w.total,
+        "more": w.more,
+        "problem": w.problem,
+        "notice": w.notice,
+        "related": w.related.as_ref().map(|(which, id, name)| serde_json::json!({"which": which, "id": id, "name": name})),
+        "rows": w.rows.iter().take(30).map(|r| serde_json::json!({
+            "id": r.id, "title": r.title, "author": r.author, "standing": standing(s, &r.id),
+        })).collect::<Vec<_>>(),
+        "selected": w.selected,
+        "shown": w.shown.as_ref().map(|sh| serde_json::json!({
+            "id": sh.id, "title": sh.title, "loaded": sh.loaded, "requires": sh.requires.len(),
+            "facts": sh.facts, "problem": sh.problem, "standing": standing(s, &sh.id),
+        })),
+        "database": {
+            "reading": w.reading, "downloading": w.downloading, "problem": w.database_problem,
+            "items": w.database.as_ref().map(|d| d.items),
+            "from_rimstack": w.database.as_ref().map(|d| d.from_rimstack),
+        },
+        "key": w.key,
+        "show_mature": s.settings.prefs.show_mature,
+    })
+}

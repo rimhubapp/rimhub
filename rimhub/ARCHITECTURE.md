@@ -69,6 +69,9 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/ui/saves.rs` | The Saves screen: the virtualized list of saves, the selected save against the load order, its keys | app, saves |
 | `src/find.rs` | Find in files: the options, core's `mods::find` search run on a thread (streamed batches, Stop), made-up files for made-up mods, the results grouped by mod and file (RimStack's `Results`, keyed by `uid`), the preview read, the `find_*` actions | app, `rimstack-core` find |
 | `src/ui/find.rs` | The Find in files screen: query bar, where/match/types/leave-out side with the mods with matches, virtualized results in blocks, the file preview strip, its keys | app, find |
+| `src/workshop.rs` | The Workshop browser: core's browse sources (`Fixture` made up, `Cache` over the downloaded Workshop database, `Steam` with a key), searches, related lists, details and pictures on threads landed in `poll`, the database download, the hand-off to the Downloads queue (`Downloads::queue_workshop`), the `workshop_*` actions | app, downloads, `rimstack-core` browse |
+| `src/workshop/` | `facets` (RimStack's sidebar filters and sorts), `shown` (cards and the opened item), `key` (the Steam Web API key in the system's credential store, `Watch` for refusals), tests | `rimstack-core`, `keyring-core` |
+| `src/ui/workshop.rs` | The Workshop screen: search bar, filters at the side (behind a button when narrow), result cards, the details column, the sort menu's items | app, workshop |
 | `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
 | `src/theme.rs` | `Theme` (built-ins and the player's `theme.json`), the kit built from it, `install`/`kit()`/`hue()` | `rune-kit` palette |
 | `src/prefs.rs` | `Settings`: theme, navigation style (`Tabs`/`Rail`), ignored advisory version, text/interface size, motion; `settings.json` writer; `theme.json` watcher | theme |
@@ -146,6 +149,13 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   saves and nothing is read. The comparison with the load order isn't read: it's worked out from
   the headers whenever the load order changes. "Use this save's mods" is one undo step
   (`Mods::replace_active`) and reaches the game only on Save, as loading a list does.
+- **The Workshop browser asks the network only when the player does.** A search (and its cards'
+  pictures), an opened item, the database download and a key check each run on a thread landed
+  in `poll`. The database (`workshopIndex`, `workshopNames.tsv`) is RimHub's in `<data>/RimHub`,
+  RimStack's read until then; previews are cached in `<data>/RimHub/previews`, trimmed to core's
+  cap. The key lives only in the credential store (a `steam_key_kept` flag in `settings.json`
+  says to look); it's never in state, `--describe`, logs or an action's `Debug`. Made-up mods get
+  made-up items and pictures painted in memory; an installed game headless gets no source.
 - **Settings is a screen, not a tab.** `Panel::Settings` lives on `Screen::Settings`, opened by
   the toolbar's gear; it never shows in the tray, and Ctrl+Tab steps only `Screen::TABS`.
 - **Inspectors share the right-hand slot.** `Panel::Details` renders `Details`, `Issues`, `Sort` preview or the Mod hunt in place so the load order never narrows; if `Details` is closed, `Panel::Sort` docks beside the load order transiently and closes when kept or cancelled.

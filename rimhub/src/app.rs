@@ -407,6 +407,88 @@ pub enum Action {
         #[serde(default)]
         how: Option<crate::yours::Pick>,
     },
+    /// Types into the Workshop browser's box; Return (or `workshop_search`) searches.
+    WorkshopQuery {
+        text: String,
+    },
+    /// Searches the Workshop for `text` (or what's in the box): words, `w:<id>`, `t:<tag>`,
+    /// `d:<expansion app id>`, `m:<id>` (mods needing it), `a:<author>`, or a pasted link.
+    WorkshopSearch {
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// Sorts the results: `relevance`, `trending1`, `trending7`, `subscribed`, `recent`,
+    /// `updated` (as far as the source in use offers them).
+    WorkshopSort {
+        sort: String,
+    },
+    /// Ticks a type or game version tag (`Mod`, `1.6`): `include` shows only those, otherwise
+    /// hides them. Ticked again, clears it.
+    WorkshopTag {
+        tag: String,
+        include: bool,
+    },
+    /// The same for a required expansion, by its Steam app id.
+    WorkshopDlc {
+        app: String,
+        include: bool,
+    },
+    /// Clears one filter by its chip id (`tag:1.6`, `dlc:1826140`, `owned`, `incompatible`), or
+    /// every filter without one.
+    WorkshopClear {
+        #[serde(default)]
+        chip: Option<String>,
+    },
+    /// `hide_unowned`, `show_incompatible`, `collections` (with a key) or `mature`; flips it
+    /// without `on`.
+    WorkshopSwitch {
+        switch: crate::workshop::Switch,
+        #[serde(default)]
+        on: Option<bool>,
+    },
+    /// The next page of results.
+    WorkshopMore,
+    /// Opens an item's details by its Workshop id; without one, closes them.
+    WorkshopSelect {
+        #[serde(default)]
+        id: Option<String>,
+    },
+    /// Shows what an item requires, what needs it, its author's other items, or a collection's.
+    WorkshopRelated {
+        which: crate::workshop::Related,
+        #[serde(default)]
+        id: Option<String>,
+    },
+    /// Back from a related list to the search's results.
+    WorkshopBack,
+    /// Queues an item (the opened one without `id`) on Downloads, with what it requires that
+    /// isn't installed when `with_requirements`.
+    WorkshopAdd {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        with_requirements: bool,
+    },
+    /// Opens an item's Workshop page, or its change notes (a window only).
+    WorkshopOpenPage {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        change_notes: bool,
+    },
+    /// Narrow windows: shows the filters in place of the results, or hides them.
+    WorkshopFilters {
+        open: bool,
+    },
+    /// Downloads the Workshop database (RimSort's) that searching without a key uses.
+    WorkshopDatabaseDownload,
+    /// Checks a Steam Web API key with Steam and keeps it in the system's credential store
+    /// (the key box's without `key`). Never printed.
+    WorkshopKeyKeep {
+        #[serde(default)]
+        key: Option<crate::workshop::Secret>,
+    },
+    WorkshopKeyForget,
 }
 
 pub struct App {
@@ -469,6 +551,8 @@ pub struct App {
     pub community: crate::community::CommunityData,
     /// Your own load rules.
     pub yours: crate::yours::Yours,
+    /// The Workshop browser: searches, the opened item, the database and the key's state.
+    pub workshop: crate::workshop::Workshop,
 }
 
 impl App {
@@ -496,6 +580,7 @@ impl App {
         App {
             community,
             yours: Default::default(),
+            workshop: Default::default(),
             mods,
             selected,
             filter: TextEdit::new(""),
@@ -563,6 +648,10 @@ impl App {
         app.game = Some(game);
         // Real mods never get made-up community data; `community::attach` picks the source.
         app.community = Default::default();
+        // Nor made-up Workshop items; `workshop::attach` gives a window the real sources.
+        app.workshop = crate::workshop::Workshop::new(crate::workshop::Mode::Off(
+            "The Workshop browser works only in the window".into(),
+        ));
         Ok(app)
     }
 
@@ -967,6 +1056,9 @@ impl App {
                 if *screen == Screen::Saves {
                     crate::saves::wanted(self);
                 }
+                if *screen == Screen::Workshop {
+                    crate::workshop::wanted(self);
+                }
                 format!("{} tab", screen.title())
             }
             Action::Open { panel } => {
@@ -1234,6 +1326,23 @@ impl App {
             Action::UserRuleAdd { .. }
             | Action::UserRuleRemove { .. }
             | Action::UserRulePick { .. } => return crate::yours::run(self, action),
+            Action::WorkshopQuery { .. }
+            | Action::WorkshopSearch { .. }
+            | Action::WorkshopSort { .. }
+            | Action::WorkshopTag { .. }
+            | Action::WorkshopDlc { .. }
+            | Action::WorkshopClear { .. }
+            | Action::WorkshopSwitch { .. }
+            | Action::WorkshopMore
+            | Action::WorkshopSelect { .. }
+            | Action::WorkshopRelated { .. }
+            | Action::WorkshopBack
+            | Action::WorkshopAdd { .. }
+            | Action::WorkshopOpenPage { .. }
+            | Action::WorkshopFilters { .. }
+            | Action::WorkshopDatabaseDownload
+            | Action::WorkshopKeyKeep { .. }
+            | Action::WorkshopKeyForget => return crate::workshop::run(self, action),
         })
     }
 
@@ -1296,6 +1405,7 @@ impl App {
         let changed = changed | self.poll_saves();
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::community::poll(self);
+        let changed = changed | crate::workshop::poll(self);
         let Some(rx) = &self.saving else {
             return changed;
         };

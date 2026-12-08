@@ -28,6 +28,11 @@ pub struct Prefs {
     pub check_updates: bool,
     /// Community databases switched off (RimStack's `databasesOff`): each is on unless listed.
     pub databases_off: Vec<crate::community::Database>,
+    /// A Steam Web API key is kept in the credential store (RimStack's `steamKeyKept`): the store
+    /// is asked only when this says there's something to find. Never the key itself.
+    pub steam_key_kept: bool,
+    /// Steam's adult content is left out of the Workshop browser unless this is on.
+    pub show_mature: bool,
 }
 
 /// How the screens are navigated.
@@ -63,6 +68,8 @@ impl Default for Prefs {
             ignored_version: None,
             check_updates: true,
             databases_off: Vec::new(),
+            steam_key_kept: false,
+            show_mature: false,
         }
     }
 }
@@ -266,6 +273,8 @@ mod tests {
             ignored_version: Some("1.6".into()),
             check_updates: false,
             databases_off: vec![crate::community::Database::WorksOn],
+            steam_key_kept: true,
+            show_mature: true,
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));

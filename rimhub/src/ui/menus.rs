@@ -14,7 +14,8 @@ use crate::model::Side;
 pub const LIST: &str = "list-menu";
 pub const MORE: &str = "active-more";
 pub const CATEGORIES: &str = "inactive-categories";
-const ALL: [&str; 3] = [LIST, MORE, CATEGORIES];
+pub const WORKSHOP_SORT: &str = "workshop-sort";
+const ALL: [&str; 4] = [LIST, MORE, CATEGORIES, WORKSHOP_SORT];
 
 /// Opens `key`'s menu (or closes it, pressed again): for a trigger's `on_press`.
 pub fn toggle(s: &mut App, key: &'static str) {
@@ -39,6 +40,7 @@ fn menu(s: &App, key: &'static str) -> Menu {
     match key {
         LIST => list_menu(s, m),
         MORE => more_menu(s, m),
+        WORKSHOP_SORT => super::workshop::sort_menu(s, m),
         _ => categories_menu(s, m),
     }
 }

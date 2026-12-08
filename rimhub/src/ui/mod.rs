@@ -21,6 +21,7 @@ pub mod rows;
 pub mod saves;
 mod settings;
 pub mod update;
+pub mod workshop;
 
 use rune::{Color, Cx, El, KeyEvent, Tx, col, el, row};
 use rune_kit::shell::Dock;
@@ -99,6 +100,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         cx.reduced_motion(true);
     }
     let k = kit();
+    workshop::note_width(cx.window_size().0);
     let mut overlays = Vec::new();
     menus::overlays(s, &k, &mut overlays);
     palette::overlay(s, &k, &mut overlays);
@@ -311,6 +313,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == Screen::Saves && !s.palette.open && s.menu.is_none() && saves::on_key(s, ev, tx)
     {
         return true;
+    }
+    if s.screen == Screen::Workshop && !s.palette.open && s.menu.is_none() {
+        return workshop::on_key(s, ev, tx);
     }
     if s.screen == Screen::Find && !s.palette.open && s.menu.is_none() {
         return find::on_key(s, ev, tx);
