@@ -30,6 +30,7 @@ mod model;
 mod palette;
 mod play;
 mod prefs;
+mod saves;
 mod setups;
 mod sorting;
 mod theme;
@@ -248,6 +249,35 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("saves", |s| {
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Saves,
+                },
+                Action::SavesSelect {
+                    name: "Ashfall Outpost".into(),
+                },
+            ],
+        )
+    }),
+    ("saves-light", |s| {
+        act_all(
+            s,
+            &[
+                Action::ThemeSet {
+                    theme: theme::ThemeName::RimhubLight,
+                },
+                Action::Screen {
+                    screen: layout::Screen::Saves,
+                },
+                Action::SavesSelect {
+                    name: "Iron Valley".into(),
+                },
+            ],
+        )
+    }),
     ("empty", |s| {
         act_all(s, &[Action::Customize]);
         act_all(s, &Panel::ALL.map(|panel| Action::Close { panel }));
@@ -319,6 +349,10 @@ fn main() {
             s.settings.watch(waker.clone());
             s.waker = Some(waker);
             s.images.run_in_background();
+            // A layout kept on the Saves screen opens there: read them now, off this thread.
+            if s.screen == layout::Screen::Saves {
+                saves::wanted(s);
+            }
         }),
         poll: Some(|s: &mut App, _, tx| {
             ui::open_pending(s, tx)

@@ -60,6 +60,8 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/ui/downloads.rs` | The Downloads panel: paste box, what it understood, the virtualized queue | app, downloads |
 | `src/logs.rs` | The Logs panel's state: a log read, split into line offsets and its errors grouped (with the mod each trace points at), off-thread; the filter (searched off-thread, newest edit wins) and the selection. A made-up log for scenes and tests. | `rimstack-core` logs |
 | `src/ui/logs.rs` | The Logs panel's body: error groups, the virtualized log (blocks of fixed-height lines), the detail strip, `reveal` from `poll` | app, logs |
+| `src/saves.rs` | `Saves`: the game's saves read off-thread (`rimworld::saves` headers, RimSaves folders, facts and pictures), each compared with the load order (`Compared::of`, cached by `Mods::revision`), made-up saves for made-up mods, the saves actions | app, lists, `rimstack-core` saves |
+| `src/ui/saves.rs` | The Saves screen: the virtualized list of saves, the selected save against the load order, its keys | app, saves |
 | `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
 | `src/theme.rs` | `Theme` (built-ins and the player's `theme.json`), the kit built from it, `install`/`kit()`/`hue()` | `rune-kit` palette |
 | `src/prefs.rs` | `Settings`: theme, navigation style (`Tabs`/`Rail`), ignored advisory version, text/interface size, motion; `settings.json` writer; `theme.json` watcher | theme |
@@ -127,6 +129,11 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   Lucide SVGs and redraws `assets/rimhub.{svg,ico}` and `rimhub-256.png` from numbers, byte for
   byte the same each run. `build.rs` puts the .ico in the Windows program; `main` gives the PNG to
   the window.
+- **Saves are read, never written.** Showing the Saves screen reads the installed game's
+  `Saves` folder on a thread (`App::poll` lands it; headless in place); made-up mods get made-up
+  saves and nothing is read. The comparison with the load order isn't read: it's worked out from
+  the headers whenever the load order changes. "Use this save's mods" is one undo step
+  (`Mods::replace_active`) and reaches the game only on Save, as loading a list does.
 - **Settings is a screen, not a tab.** `Panel::Settings` lives on `Screen::Settings`, opened by
   the toolbar's gear; it never shows in the tray, and Ctrl+Tab steps only `Screen::TABS`.
 - **Inspectors share the right-hand slot.** `Panel::Details` renders `Details`, `Issues`, or `Sort` preview in place so the load order never narrows; if `Details` is closed, `Panel::Sort` docks beside the load order transiently and closes when kept or cancelled.

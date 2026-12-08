@@ -21,6 +21,7 @@ fn screen_glyph(screen: Screen) -> &'static Icon {
         Screen::Downloads => &lucide::DOWNLOAD,
         Screen::Lists => &lucide::LIST,
         Screen::Logs => &lucide::SCROLL,
+        Screen::Saves => &lucide::SAVE,
         Screen::Settings => &lucide::SETTINGS,
     }
 }
@@ -45,7 +46,7 @@ fn note(s: &App, screen: Screen, compact: bool) -> Option<String> {
                 super::logs::thousands(l.errors)
             }
         }),
-        Screen::Lists | Screen::Settings => None,
+        Screen::Lists | Screen::Saves | Screen::Settings => None,
     }
 }
 
