@@ -399,7 +399,7 @@ fn heading(
 }
 
 fn is_outdated_shown(s: &App, m: &Mod) -> bool {
-    s.mods.is_outdated(&m.latest_game)
+    s.mods.is_advisory(m)
         && s.settings.prefs.ignored_version.as_deref() != Some(&s.mods.current_game())
 }
 
@@ -469,7 +469,12 @@ fn mod_frame(s: &App, uid: u32, m: &Mod, frame: FrameStyle<'_>) -> El {
                 .fill(frame.rail_color),
         )
         .child(pip)
-        .on_press(move |s: &mut App| s.selected = Some(uid))
+        .on_press(move |s: &mut App| {
+            // Picking the other mod of a rule of your own: the click makes the rule.
+            if !crate::yours::picked(s, uid) {
+                s.selected = Some(uid);
+            }
+        })
         .on_double_press(move |s: &mut App| act(s, Action::Toggle { name: name.clone() }))
         .drag_payload(ModDrag(uid))
         .drag_preview_label(m.name.clone())

@@ -13,11 +13,12 @@
     windows_subsystem = "windows"
 )]
 // `--describe` builds one large `serde_json::json!` object.
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 mod agent;
 mod app;
 mod brand;
+mod community;
 mod deps;
 mod downloads;
 mod find;
@@ -40,6 +41,7 @@ mod ui;
 mod update;
 mod update_actions;
 mod workbench;
+mod yours;
 
 #[cfg(test)]
 mod design_tests;
@@ -403,6 +405,49 @@ pub const SCENES: &[Scene] = &[
             act_all(s, &[Action::HuntAnswer { works: !on }]);
         }
     }),
+    // Made-up community data downloaded, the works-on list switched off again.
+    ("settings-community", |s| {
+        act_all(
+            s,
+            &[
+                Action::CommunityFetch,
+                Action::DatabaseToggle {
+                    database: community::Database::WorksOn,
+                    on: false,
+                },
+                Action::SettingsOpen,
+            ],
+        )
+    }),
+    // Two rules of your own on the selected mod, one broken, and a third waiting for its mod.
+    ("your-rules", |s| {
+        let active = s.mods.list(model::Side::Active).to_vec();
+        let (one, two, three) = (
+            format!("#{}", active[3]),
+            format!("#{}", active[4]),
+            format!("#{}", active[9]),
+        );
+        act_all(
+            s,
+            &[
+                Action::Select { name: two.clone() },
+                Action::UserRuleAdd {
+                    first: one.clone(),
+                    then: two.clone(),
+                },
+                Action::UserRuleAdd {
+                    first: three,
+                    then: two,
+                },
+                Action::DetailsTab {
+                    tab: workbench::DetailsTab::Order,
+                },
+                Action::UserRulePick {
+                    how: Some(yours::Pick::Before),
+                },
+            ],
+        )
+    }),
     ("update-notice", crate::update_actions::demo),
     ("settings-update", |s| {
         crate::update_actions::demo(s);
@@ -431,6 +476,8 @@ fn main() {
         on_key: Some(ui::on_key),
         setup: Some(|s: &mut App, waker| {
             s.lists.read(Some(&waker));
+            let game = s.mods.current_game();
+            s.community.read(&game, Some(&waker));
             s.settings.watch(waker.clone());
             s.waker = Some(waker);
             s.images.run_in_background();

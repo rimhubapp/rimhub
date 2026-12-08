@@ -64,6 +64,11 @@ impl UserRules {
         self.pairs.len() != before
     }
 
+    /// `(first, then)`: `then` loads after `first`, as folded package ids, oldest first.
+    pub fn pairs(&self) -> &[(String, String)] {
+        &self.pairs
+    }
+
     pub fn len(&self) -> usize {
         self.pairs.len()
     }

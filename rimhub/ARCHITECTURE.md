@@ -38,7 +38,10 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/model.rs` | `Mods`: both lists by `uid`, rows, filter, undo/redo snapshots, change count, problems | `rimstack-core` types only |
 | `src/layout.rs` | `Panel`, `Screen` (the tabs, each panel's home tab, each tab's default), `Preset`, the `Workspace` JSON (every tab's `DockLayout`), the coalescing background layout writer | `rune-kit` dock types |
 | `src/game.rs` | `Game`: the installed library, the `ModsConfig.xml` path, the expected order, `Saving` | `rimstack-core` |
-| `src/sorting.rs` | Sort preview: `ordering::sorted_by_category` and `sort_reasons`, turned into moves | `rimstack-core` |
+| `src/sorting.rs` | Sort preview: `ordering::sorted_by_category` and `sort_reasons`, turned into moves; your rules and the community's go in as `Extra`; made-up mods are sorted against a stand-in library keyed by `model::rule_key` | `rimstack-core` |
+| `src/community.rs` | `CommunityData`: RimSort's community rules and the works-on list, fetched only on `community_fetch` (a thread, landed in `poll`) through a `Source` (`Web`, `Fake`, `Unavailable`); per-database on/off (`Prefs::databases_off`); pushes the works-on list into `Mods` | app, model, `rimstack-core` community |
+| `src/yours.rs` | `Yours`: your own load rules (`userrules::UserRules`), add/remove/pick actions, the click that completes a pick, a newest-wins writer thread | app, model, `rimstack-core` userrules |
+| `src/ui/community.rs` | Settings' Community data section and the Details Load order tab's "Your rules" block | app, community, yours |
 | `src/lists.rs` | `Lists`: kept load orders (`kept::lists` JSON), the list actions, share-format text; one background reader and one ordered writer | app, model, `rimstack-core` |
 | `src/palette.rs` | Command palette: `commands` (entries built from `Action`s that make sense now), `matches` (fuzzy, plus "go to mod"), the palette actions | app, layout, model |
 | `src/workbench.rs` | Customize mode, inspector views (`Details`, `Issues`, `Sort`), issue stepping, Play, navigation style, Logs jump-back | app, model, layout, play |
@@ -109,6 +112,11 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   headless, so a test or `--snap` never reaches Steam or the network.
 - **Headless means hands off.** `--snap`, `--tree`, `--script`, `--describe` and the rest neither
   read nor write the user's saved layout.
+- **Community data and your rules live beside the lists.** `communityRules.json`,
+  `worksOn-<game>.xml` and `rules.json` (RimStack's names and formats) in `<data>/RimHub`. Until
+  RimHub has its own copy, RimStack's in `<data>/RimStack` is read, never written. Nothing is
+  downloaded until the player asks; made-up mods get made-up data and headless runs on an
+  installed game get none, so tests and `--snap` never touch the network.
 - **Lists: RimHub writes only its own folder.** Lists are `kept::lists` files in
   `<data>/RimHub/lists` (`<data>` = `%LOCALAPPDATA%`, `~/.local/share` or
   `~/Library/Application Support`). RimStack's `<data>/RimStack/lists` is read and shown with a

@@ -383,6 +383,30 @@ pub enum Action {
     UpdateCheck,
     UpdateInstall,
     UpdateDismiss,
+    /// Downloads the community databases that are on (RimSort's rules, the works-on list for
+    /// this game version). The only fetch RimHub makes besides the updater's, and only when asked.
+    CommunityFetch,
+    /// Switches a community database on or off: `rules` (Sort follows them) or `works_on` (mods
+    /// it names get no version advisory).
+    DatabaseToggle {
+        database: crate::community::Database,
+        on: bool,
+    },
+    /// A rule of your own: `first` loads before `then`. Outranks the community's and the mods'.
+    UserRuleAdd {
+        first: String,
+        then: String,
+    },
+    UserRuleRemove {
+        first: String,
+        then: String,
+    },
+    /// Waits for a click on the mod the selected one should load `after` or `before`; without
+    /// `how`, stops waiting.
+    UserRulePick {
+        #[serde(default)]
+        how: Option<crate::yours::Pick>,
+    },
 }
 
 pub struct App {
@@ -441,6 +465,10 @@ pub struct App {
     pub demo_deps: bool,
     /// A mod hunt under way.
     pub hunt: Option<crate::hunt::Hunt>,
+    /// The community's rules and works-on list, fetched when asked.
+    pub community: crate::community::CommunityData,
+    /// Your own load rules.
+    pub yours: crate::yours::Yours,
 }
 
 impl App {
@@ -464,7 +492,10 @@ impl App {
 
     pub fn with(mods: Mods, source: impl Into<String>) -> App {
         let selected = mods.list(Side::Active).first().copied();
+        let community = crate::community::CommunityData::made_up(&mods);
         App {
+            community,
+            yours: Default::default(),
             mods,
             selected,
             filter: TextEdit::new(""),
@@ -530,6 +561,8 @@ impl App {
         mods.set_game(&library.game_version);
         let mut app = App::with(mods, source);
         app.game = Some(game);
+        // Real mods never get made-up community data; `community::attach` picks the source.
+        app.community = Default::default();
         Ok(app)
     }
 
@@ -1012,7 +1045,11 @@ impl App {
                 self.show(Screen::Mods);
                 let fallback = Library::default();
                 let library = self.game.as_ref().map_or(&fallback, |g| &g.library);
-                let preview = sorting::preview(&self.mods, library);
+                let extra = sorting::Extra {
+                    yours: &self.yours.rules,
+                    community: self.community.for_sort(&self.settings.prefs.databases_off),
+                };
+                let preview = sorting::preview(&self.mods, library, extra);
                 let n = preview.moves.len();
                 if n == 0 {
                     self.sort = None;
@@ -1191,6 +1228,12 @@ impl App {
             | Action::SavesUseList { .. }
             | Action::SavesKeepList { .. }
             | Action::SavesOpenFolder => return crate::saves::run(self, action),
+            Action::CommunityFetch | Action::DatabaseToggle { .. } => {
+                return crate::community::run(self, action);
+            }
+            Action::UserRuleAdd { .. }
+            | Action::UserRuleRemove { .. }
+            | Action::UserRulePick { .. } => return crate::yours::run(self, action),
         })
     }
 
@@ -1252,6 +1295,7 @@ impl App {
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves();
         let changed = changed | crate::find::poll(self);
+        let changed = changed | crate::community::poll(self);
         let Some(rx) = &self.saving else {
             return changed;
         };

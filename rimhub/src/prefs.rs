@@ -26,6 +26,8 @@ pub struct Prefs {
     /// a version, so the next game version's advisories show again.
     pub ignored_version: Option<String>,
     pub check_updates: bool,
+    /// Community databases switched off (RimStack's `databasesOff`): each is on unless listed.
+    pub databases_off: Vec<crate::community::Database>,
 }
 
 /// How the screens are navigated.
@@ -60,6 +62,7 @@ impl Default for Prefs {
             nav: Nav::Tabs,
             ignored_version: None,
             check_updates: true,
+            databases_off: Vec::new(),
         }
     }
 }
@@ -262,6 +265,7 @@ mod tests {
             nav: Nav::Rail,
             ignored_version: Some("1.6".into()),
             check_updates: false,
+            databases_off: vec![crate::community::Database::WorksOn],
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));

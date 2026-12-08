@@ -82,6 +82,17 @@ fn major_minor(version: &str) -> Option<(u32, u32)> {
 }
 const UNDO_DEPTH: usize = 100;
 
+/// The id rules and the works-on list name a mod by: its package ID folded (a Workshop copy's
+/// `_steam` dropped, as the community's files drop it), or for a made-up mod, which has none,
+/// its name folded.
+pub fn rule_key(m: &Mod) -> String {
+    if m.id.trim().is_empty() {
+        rimstack_core::rimworld::id::fold(&m.name)
+    } else {
+        rimstack_core::rimworld::id::split_steam(&m.id).0
+    }
+}
+
 pub struct Mods {
     all: Vec<Mod>,
     /// `[inactive, active]`; the active list is the load order.
@@ -100,6 +111,9 @@ pub struct Mods {
     /// The game version advisories are about: a mod whose newest listed version is older is
     /// outdated.
     game: (u32, u32),
+    /// Mods the community's works-on list says run on this game version without listing it
+    /// (`rule_key`s): no advisory for them, as RimStack counts them.
+    works_on: HashSet<String>,
 }
 
 impl Mods {
@@ -128,6 +142,7 @@ impl Mods {
             redo: Vec::new(),
             revision: 0,
             game: MADE_UP_GAME,
+            works_on: HashSet::new(),
         };
         mods.refresh();
         mods
@@ -150,6 +165,24 @@ impl Mods {
     /// version as a pill.
     pub fn is_outdated(&self, version: &str) -> bool {
         major_minor(version).is_some_and(|v| v < self.game)
+    }
+
+    /// Whether `m` gets the "doesn't list this game" advisory: outdated, and not on the
+    /// works-on list in use.
+    pub fn is_advisory(&self, m: &Mod) -> bool {
+        self.is_outdated(&m.latest_game) && !self.works_on.contains(&rule_key(m))
+    }
+
+    /// The works-on list in use (empty when it's off or never downloaded); rows show it at once.
+    pub fn set_works_on(&mut self, keys: HashSet<String>) {
+        if keys != self.works_on {
+            self.works_on = keys;
+            self.refresh();
+        }
+    }
+
+    pub fn works_on_len(&self) -> usize {
+        self.works_on.len()
     }
 
     pub fn total(&self) -> usize {
@@ -597,7 +630,7 @@ impl Mods {
         let mut names: HashSet<String> = HashSet::new();
         for &uid in active {
             let m = &self.all[uid as usize];
-            if self.is_outdated(&m.latest_game) {
+            if self.is_advisory(m) {
                 out.push(Problem {
                     kind: "outdated",
                     uid,
@@ -823,6 +856,36 @@ mod tests {
         assert!(m.is_outdated("1.6") && !m.is_outdated("1.7"));
         m.set_game("not a version");
         assert_eq!(m.current_game(), "1.7");
+    }
+
+    #[test]
+    fn a_mod_the_works_on_list_names_is_no_advisory() {
+        let mut m = mods();
+        let outdated: Vec<u32> = m
+            .list(Side::Active)
+            .iter()
+            .copied()
+            .filter(|&u| m.is_outdated(&m.get(u).unwrap().latest_game))
+            .collect();
+        let before = m.problems().iter().filter(|p| p.is_advisory()).count();
+        assert_eq!(before, outdated.len());
+        let trusted = rule_key(m.get(outdated[0]).unwrap());
+        let revision = m.revision();
+        m.set_works_on(HashSet::from([trusted]));
+        assert!(m.revision() > revision, "rows rebuild to drop the pill");
+        let after = m.problems().iter().filter(|p| p.is_advisory()).count();
+        assert_eq!(after, before - 1);
+        assert!(!m.is_advisory(m.get(outdated[0]).unwrap()));
+        assert!(m.is_advisory(m.get(outdated[1]).unwrap()));
+    }
+
+    #[test]
+    fn a_rule_key_is_the_folded_package_id_or_a_made_up_mod_s_name() {
+        let mut one = rimstack_core::mods::demo::generate(1).pop().unwrap();
+        one.name = "Big Mod".into();
+        assert_eq!(rule_key(&one), "big mod");
+        one.id = "Ann.Roads_steam".into();
+        assert_eq!(rule_key(&one), "ann.roads");
     }
 
     #[test]
