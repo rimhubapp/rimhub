@@ -289,6 +289,38 @@ pub enum Action {
     HuntCancel,
     /// Ends a hunt that found its mod: the load order it began with, less that mod.
     HuntDropFound,
+    /// Reads the installed game's saves again (made-up mods get made-up saves).
+    SavesRead,
+    /// Selects a save by its file name or shown name.
+    SavesSelect {
+        name: String,
+    },
+    /// Shows only the saves whose name holds `text` (case-blind); empty shows them all.
+    SavesFilter {
+        text: String,
+    },
+    /// Shows one RimSaves folder's saves; empty shows every folder.
+    SavesFolder {
+        folder: String,
+    },
+    /// Lists every missing and added mod of the selected save, not just the first few.
+    SavesShowAll {
+        on: bool,
+    },
+    /// Puts a save's mods (the selected save's without a name) in the load order as one undo
+    /// step; the game gets it only on Save.
+    SavesUseList {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Keeps a save's mods (the selected save's without `save`) as a list named `name`.
+    SavesKeepList {
+        name: String,
+        #[serde(default)]
+        save: Option<String>,
+    },
+    /// Opens the game's saves folder (a window only; headless runs queue it).
+    SavesOpenFolder,
     UpdateAuto {
         on: bool,
     },
@@ -342,6 +374,8 @@ pub struct App {
     pub downloads: crate::downloads::Downloads,
     /// The Logs panel: a log read and grouped off the window's thread.
     pub logs: crate::logs::Logs,
+    /// The Saves screen: the game's saves read off the window's thread, compared with the list.
+    pub saves: crate::saves::Saves,
     pub updates: crate::update_actions::Updates,
     deps_cache: std::cell::RefCell<crate::deps::DepCache>,
     pub dep_prompt: Option<crate::deps::DepPrompt>,
@@ -403,6 +437,7 @@ impl App {
                 crate::downloads::Fake::instant(),
             )),
             logs: Default::default(),
+            saves: Default::default(),
             updates: Default::default(),
             deps_cache: Default::default(),
             dep_prompt: None,
@@ -837,6 +872,9 @@ impl App {
             }
             Action::Screen { screen } => {
                 self.show(*screen);
+                if *screen == Screen::Saves {
+                    crate::saves::wanted(self);
+                }
                 format!("{} tab", screen.title())
             }
             Action::Open { panel } => {
@@ -1070,6 +1108,14 @@ impl App {
             | Action::UpdateCheck
             | Action::UpdateInstall
             | Action::UpdateDismiss => return crate::update_actions::run(self, action),
+            Action::SavesRead
+            | Action::SavesSelect { .. }
+            | Action::SavesFilter { .. }
+            | Action::SavesFolder { .. }
+            | Action::SavesShowAll { .. }
+            | Action::SavesUseList { .. }
+            | Action::SavesKeepList { .. }
+            | Action::SavesOpenFolder => return crate::saves::run(self, action),
         })
     }
 
@@ -1129,6 +1175,7 @@ impl App {
         }
         let changed = crate::downloads::poll(self) | lists | self.poll_logs();
         let changed = changed | crate::update_actions::poll(self);
+        let changed = changed | self.poll_saves();
         let Some(rx) = &self.saving else {
             return changed;
         };
@@ -1141,6 +1188,16 @@ impl App {
             Err(why) => format!("Not saved: {why}"),
         };
         true
+    }
+
+    fn poll_saves(&mut self) -> bool {
+        match self.saves.poll() {
+            Some(said) => {
+                self.notice = said;
+                true
+            }
+            None => false,
+        }
     }
 
     fn poll_logs(&mut self) -> bool {

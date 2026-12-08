@@ -259,7 +259,12 @@ impl Lists {
     }
 
     /// Keeps `ids` as `name`, replacing RimHub's list of that name.
-    fn keep(&mut self, name: &str, ids: Vec<String>, waker: Option<&Waker>) -> Result<(), String> {
+    pub fn keep(
+        &mut self,
+        name: &str,
+        ids: Vec<String>,
+        waker: Option<&Waker>,
+    ) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("Give the list a name".into());

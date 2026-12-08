@@ -118,7 +118,8 @@ fn toolbar_and_panel_headers_fit_at_1280_and_1440() {
             if !rail {
                 siblings.push(("tabs", rect(&rt, "tabs")));
                 siblings.push(("settings-open", rect(&rt, "settings-open")));
-                for key in ["tab-mods", "tab-downloads", "tab-lists", "tab-logs"] {
+                for screen in Screen::TABS {
+                    let key = &format!("tab-{}", screen.key());
                     assert!(
                         inside(rect(&rt, key), tb),
                         "{name} at {w}x{h}: {key} clipped out of toolbar"
@@ -127,13 +128,8 @@ fn toolbar_and_panel_headers_fit_at_1280_and_1440() {
             } else {
                 let rail_rect = rect(&rt, "rail");
                 assert!(inside(rail_rect, win));
-                for key in [
-                    "tab-mods",
-                    "tab-downloads",
-                    "tab-lists",
-                    "tab-logs",
-                    "settings-open",
-                ] {
+                let tabs = Screen::TABS.map(|s| format!("tab-{}", s.key()));
+                for key in tabs.iter().map(String::as_str).chain(["settings-open"]) {
                     assert!(
                         inside(rect(&rt, key), rail_rect),
                         "{name} at {w}x{h}: {key} outside rail"
@@ -592,4 +588,71 @@ fn dependencies_density_lens_minimap_guard_and_inline_fixes() {
         rt_fix.state.deps().of(r.inact_chain_top).inactive_req_count,
         0
     );
+}
+
+/// The Saves screen at the smallest window: every tab still in the toolbar, the list and the
+/// comparison side by side, and "use this save's mods" on screen.
+#[test]
+fn saves_fit_the_smallest_window() {
+    let (w, h) = (900.0_f32, 560.0_f32);
+    let mut a = App::demo();
+    a.apply(&Action::SavesSelect {
+        name: "Ashfall Outpost".into(),
+    })
+    .unwrap();
+    let rt = runtime(a, (w, h));
+    let win = [0.0, 0.0, w, h];
+    let tb = rect(&rt, "toolbar");
+    let mut siblings = vec![
+        ("brand", rect(&rt, "brand")),
+        ("list-select", rect(&rt, "list-select")),
+        ("tabs", rect(&rt, "tabs")),
+        ("palette-open", rect(&rt, "palette-open")),
+        ("play", rect(&rt, "play")),
+    ];
+    for screen in Screen::TABS {
+        let key = format!("tab-{}", screen.key());
+        assert!(inside(rect(&rt, &key), tb), "{key} clipped out of toolbar");
+    }
+    siblings.retain(|(_, r)| r[2] > 0.0);
+    assert_no_horizontal_overlap(&siblings, "saves toolbar at 900x560");
+    let list = rect(&rt, "saves-list-side");
+    let compare = rect(&rt, "saves-compare");
+    assert!(inside(list, win) && inside(compare, win));
+    assert!(
+        list[0] + list[2] <= compare[0] + 0.5,
+        "list {list:?} overlaps {compare:?}"
+    );
+    assert!(inside(rect(&rt, "saves-use-list"), compare));
+    assert!(inside(rect(&rt, "saves-item-2"), list));
+}
+
+/// Down picks the next save and Enter uses its mods; nothing else on the Saves screen edits
+/// the load order.
+#[test]
+fn saves_keys_pick_a_save_and_use_its_mods() {
+    let mut a = App::demo();
+    a.apply(&Action::Screen {
+        screen: Screen::Saves,
+    })
+    .unwrap();
+    let mut rt = runtime(a, (1440.0, 880.0));
+    rt.on_key = Some(ui::on_key);
+    assert_eq!(rt.state.saves.chosen().unwrap().name, "Hollow Creek");
+    for _ in 0..2 {
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Default::default(),
+        });
+        rt.frame(2.0 / 60.0);
+    }
+    assert_eq!(rt.state.saves.chosen().unwrap().name, "Ashfall Outpost");
+    assert_eq!(rt.state.mods.changes(), 0);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Default::default(),
+    });
+    rt.frame(2.0 / 60.0);
+    assert!(rt.state.mods.changes() > 0, "{}", rt.state.notice);
+    assert_eq!(rt.state.screen, Screen::Mods);
 }

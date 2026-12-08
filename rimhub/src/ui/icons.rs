@@ -80,6 +80,7 @@ pub fn panel(p: crate::layout::Panel) -> &'static Icon {
         Panel::Lists => &lucide::SAVE,
         Panel::Downloads => &lucide::DOWNLOAD,
         Panel::Logs => &lucide::SCROLL,
+        Panel::Saves => &lucide::SAVE,
         // A panel added without a glyph of its own still gets one.
         _ => &lucide::LAYERS,
     }

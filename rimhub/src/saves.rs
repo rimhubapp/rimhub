@@ -1,0 +1,966 @@
+//! The Saves screen's state: the game's saves read off the window's thread (only the start of
+//! each file, where the game lists the mods it was played with), then each compared with the
+//! load order as it stands in RimHub.
+//!
+//! Reading touches the disk, so a window reads on a thread and `App::poll` lands it; headless
+//! runs read in place, as saves and logs do. Comparing is cheap and follows every edit of the
+//! load order, so it isn't read at all: it's worked out from the headers when the load order
+//! changes (`Saves::compared`, keyed by `Mods::revision`).
+//!
+//! Made-up mods get made-up saves, built from the mods on show, so the screen can be seen and
+//! snapped without a game. Only an installed game's saves are ever read, and RimHub never writes
+//! to them: "use this save's mods" changes the load order in RimHub, one undo step, and the game
+//! gets it only on Save.
+
+use std::cell::{Ref, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+
+use rimstack_core::rimworld::saves::{self as core, Compared, Header, Verdict};
+use rimstack_core::rimworld::{id, rimsaves};
+use rune::TextEdit;
+
+use crate::app::{Action, App};
+use crate::layout::Screen;
+use crate::model::Side;
+
+/// From this many saves on, the list gets a filter box (as in RimStack).
+pub const FILTER_FROM: usize = 12;
+/// Missing and added mods listed before "N more".
+pub const LISTED: usize = 8;
+
+/// One save as read: the mods it was played with and, with the RimSaves mod, its facts and
+/// picture.
+#[derive(Clone, Debug)]
+pub struct Save {
+    /// The file's name without `.rws`, as the game shows it (RimSaves' folder prefix included).
+    pub file: String,
+    /// RimSaves' folder (`Default` without it) and the name within it.
+    pub folder: String,
+    pub name: String,
+    /// `None` for a made-up save.
+    pub path: Option<PathBuf>,
+    /// Seconds since 1970.
+    pub modified: u64,
+    pub bytes: u64,
+    pub header: Result<Header, String>,
+    pub facts: Vec<(&'static str, String)>,
+    pub preview: Option<PathBuf>,
+}
+
+/// What one read found.
+#[derive(Debug, Default)]
+pub struct Read {
+    /// Newest first.
+    pub saves: Vec<Save>,
+    /// RimSaves' folders, in its order, then any other a save names.
+    pub folders: Vec<String>,
+    /// The folder RimSaves saves into now.
+    pub current_folder: Option<String>,
+    /// The RimSaves mod has been used: folders are worth showing.
+    pub rimsaves: bool,
+    /// The folder the saves are in; `None` for made-up saves.
+    pub dir: Option<PathBuf>,
+}
+
+impl Read {
+    /// Blocks on the disk: the game's `Saves` folder under its settings folder.
+    pub fn of_game(settings: &Path) -> Read {
+        let dir = settings.join("Saves");
+        let saves: Vec<Save> = core::list(&dir)
+            .into_iter()
+            .map(|save| {
+                let (folder, name) = rimsaves::split(&save.name);
+                Save {
+                    folder: folder.to_string(),
+                    name: name.to_string(),
+                    facts: rimsaves::facts(&rimsaves::meta(settings, &save.name)),
+                    preview: rimsaves::preview(settings, &save.name),
+                    header: save.header.map_err(|e| e.to_string()),
+                    path: Some(save.path),
+                    modified: save.modified,
+                    bytes: save.bytes,
+                    file: save.name,
+                }
+            })
+            .collect();
+        let kept = rimsaves::settings(settings);
+        let mut folders = kept.as_ref().map_or(Vec::new(), |s| s.folders.clone());
+        for save in &saves {
+            if !folders.contains(&save.folder) {
+                folders.push(save.folder.clone());
+            }
+        }
+        Read {
+            saves,
+            folders,
+            rimsaves: kept.is_some(),
+            current_folder: kept.map(|s| s.current),
+            dir: Some(dir),
+        }
+    }
+}
+
+/// What a save is said to be, on its row and at the top of the comparison.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Said {
+    pub verdict: Option<Verdict>,
+    pub not_installed: usize,
+    pub not_active: usize,
+    pub added: usize,
+    pub reordered: bool,
+    pub other_game: bool,
+}
+
+impl Said {
+    pub fn of(compared: Option<&Compared>) -> Said {
+        let Some(c) = compared else {
+            return Said {
+                verdict: Some(Verdict::Unreadable),
+                ..Said::default()
+            };
+        };
+        let not_installed = c.missing.iter().filter(|m| !m.installed).count();
+        Said {
+            verdict: Some(c.verdict()),
+            not_installed,
+            not_active: c.missing.len() - not_installed,
+            added: c.added.len(),
+            reordered: c.reordered,
+            other_game: c.other_game,
+        }
+    }
+
+    /// "Use this save's mods" changes something: the save can be read and differs.
+    pub fn usable(&self) -> bool {
+        matches!(self.verdict, Some(Verdict::Breaks | Verdict::Differs))
+    }
+
+    /// One sentence, as RimStack says it.
+    pub fn sentence(&self) -> String {
+        match self.verdict {
+            None | Some(Verdict::Unreadable) => "Can't be read".into(),
+            Some(Verdict::Same) => "Same mods, same order as the load order".into(),
+            Some(Verdict::Differs) => "Loads with the current load order".into(),
+            Some(Verdict::Breaks) => {
+                let missing = self.not_installed + self.not_active;
+                let mut parts = Vec::new();
+                if missing > 0 {
+                    parts.push(missing_said(missing, self.not_installed));
+                }
+                if self.other_game {
+                    parts.push("saved with another game version".into());
+                }
+                let said = parts.join("; ");
+                let mut chars = said.chars();
+                chars
+                    .next()
+                    .map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
+            }
+        }
+    }
+}
+
+/// Each mod the save lacks counted once, with why it's lacking.
+pub fn missing_said(missing: usize, not_installed: usize) -> String {
+    let head = format!(
+        "{missing} mod{} missing",
+        crate::ui::plural(missing).to_owned()
+    );
+    match (not_installed, missing - not_installed) {
+        (_, 0) => format!("{head}, not installed"),
+        (0, _) => format!("{head}, not active"),
+        (absent, inactive) => format!("{head}: {absent} not installed, {inactive} not active"),
+    }
+}
+
+/// `(Mods::revision, Saves::revision)`: what a comparison was worked out for.
+type Revisions = (u64, u64);
+
+/// The screen's state.
+#[derive(Default)]
+pub struct Saves {
+    pub read: Option<Read>,
+    /// Bumped when what's read or shown changes, so the list re-keys only then.
+    pub revision: u64,
+    /// Indices into `read.saves` that the folder and the filter let through.
+    pub shown: Vec<usize>,
+    /// Index into `read.saves`.
+    pub selected: Option<usize>,
+    pub filter: TextEdit,
+    /// RimSaves' folder on show; empty shows every one.
+    pub folder: String,
+    /// Lists every missing and added mod rather than the first few.
+    pub show_all: bool,
+    /// The name to keep the selected save's mods under, as a list.
+    pub list_name: TextEdit,
+    /// Mods the last used save names that aren't installed.
+    pub left_out: Vec<String>,
+    reading: Option<Receiver<Read>>,
+    /// Each save compared with the load order, for `(Mods::revision, Saves::revision)`.
+    compared: RefCell<Option<(Revisions, Vec<Option<Compared>>)>>,
+}
+
+impl Saves {
+    pub fn is_reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    pub fn get(&self, at: usize) -> Option<&Save> {
+        self.read.as_ref()?.saves.get(at)
+    }
+
+    pub fn chosen(&self) -> Option<&Save> {
+        self.get(self.selected?)
+    }
+
+    pub fn len(&self) -> usize {
+        self.read.as_ref().map_or(0, |r| r.saves.len())
+    }
+
+    /// Saves in the folder on show, before the filter: the filter box shows from `FILTER_FROM`.
+    pub fn in_folder(&self) -> usize {
+        self.read.as_ref().map_or(0, |r| {
+            r.saves
+                .iter()
+                .filter(|s| self.folder.is_empty() || s.folder == self.folder)
+                .count()
+        })
+    }
+
+    /// Lands a read, keeping the selection on the same file.
+    fn landed(&mut self, read: Read) -> String {
+        let was = self.chosen().map(|s| s.file.clone());
+        let n = read.saves.len();
+        if !self.folder.is_empty() && !read.folders.contains(&self.folder) {
+            self.folder.clear();
+        }
+        self.read = Some(read);
+        self.revision += 1;
+        self.refilter();
+        self.selected = was
+            .and_then(|file| self.find_file(&file))
+            .or_else(|| self.shown.first().copied());
+        format!("{n} save{} read", crate::ui::plural(n))
+    }
+
+    fn find_file(&self, file: &str) -> Option<usize> {
+        let read = self.read.as_ref()?;
+        read.saves.iter().position(|s| s.file == file)
+    }
+
+    /// A save by its file name or its shown name, case-blind; the selected one without a name.
+    fn find(&self, name: Option<&str>) -> Result<usize, String> {
+        let read = self.read.as_ref().ok_or("No saves are read yet")?;
+        let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+            return self.selected.ok_or_else(|| "Pick a save first".into());
+        };
+        let lower = name.to_lowercase();
+        read.saves
+            .iter()
+            .position(|s| s.file.to_lowercase() == lower)
+            .or_else(|| {
+                read.saves
+                    .iter()
+                    .position(|s| s.name.to_lowercase() == lower)
+            })
+            .ok_or_else(|| format!("No save is named {name:?}"))
+    }
+
+    fn refilter(&mut self) {
+        let wanted = self.filter.text.trim().to_lowercase();
+        self.shown = self.read.as_ref().map_or(Vec::new(), |r| {
+            r.saves
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| self.folder.is_empty() || s.folder == self.folder)
+                .filter(|(_, s)| wanted.is_empty() || s.name.to_lowercase().contains(&wanted))
+                .map(|(at, _)| at)
+                .collect()
+        });
+        self.revision += 1;
+    }
+
+    /// Lands a finished read; the sentence for the status bar when one landed.
+    pub fn poll(&mut self) -> Option<String> {
+        let rx = self.reading.as_ref()?;
+        let read = rx.try_recv().ok()?;
+        self.reading = None;
+        Some(self.landed(read))
+    }
+}
+
+/// Every mod by the ID a save names it by: its package ID folded, the load order first.
+fn by_id(app: &App) -> HashMap<String, u32> {
+    let mut found = HashMap::new();
+    for side in [Side::Active, Side::Inactive] {
+        for &uid in app.mods.list(side) {
+            if let Some(m) = app.mods.get(uid) {
+                found.entry(crate::lists::id_of(m)).or_insert(uid);
+            }
+        }
+    }
+    found
+}
+
+/// The uid a save's mod ID names, `_steam` copies included.
+fn uid_of(found: &HashMap<String, u32>, saved: &str) -> Option<u32> {
+    found
+        .get(&id::fold(saved))
+        .or_else(|| found.get(&id::split_steam(saved).0))
+        .copied()
+}
+
+/// Each save compared with the load order as it is now, worked out again only when the load
+/// order or the saves change.
+pub fn compared(app: &App) -> Ref<'_, Vec<Option<Compared>>> {
+    let key = (app.mods.revision(), app.saves.revision);
+    let stale = !matches!(&*app.saves.compared.borrow(), Some((k, _)) if *k == key);
+    if stale {
+        let all = work_out(app);
+        *app.saves.compared.borrow_mut() = Some((key, all));
+    }
+    Ref::map(app.saves.compared.borrow(), |c| {
+        &c.as_ref().expect("worked out above").1
+    })
+}
+
+fn work_out(app: &App) -> Vec<Option<Compared>> {
+    let Some(read) = &app.saves.read else {
+        return Vec::new();
+    };
+    let list: Vec<String> = app
+        .mods
+        .list(Side::Active)
+        .iter()
+        .filter_map(|&u| app.mods.get(u))
+        .map(crate::lists::id_of)
+        .collect();
+    let names: HashMap<String, String> = by_id(app)
+        .into_iter()
+        .filter_map(|(key, uid)| Some((key, app.mods.get(uid)?.name.clone())))
+        .collect();
+    let name_of = |key: &str| names.get(key).cloned();
+    let game = app.mods.current_game();
+    read.saves
+        .iter()
+        .map(|save| {
+            let header = save.header.as_ref().ok()?;
+            Some(Compared::of(header, &list, &game, &name_of))
+        })
+        .collect()
+}
+
+/// What the selected (or `at`) save is said to be.
+pub fn said(app: &App, at: usize) -> Said {
+    Said::of(compared(app).get(at).and_then(Option::as_ref))
+}
+
+/// Starts reading the saves if nothing is read or reading: when the Saves screen shows.
+pub fn wanted(app: &mut App) {
+    if app.saves.read.is_none() && !app.saves.is_reading() {
+        let _ = read(app);
+    }
+}
+
+/// Reads the installed game's saves (on a thread with a window), or makes up some for made-up
+/// mods.
+fn read(app: &mut App) -> Result<String, String> {
+    if app.saves.is_reading() {
+        return Err("Already reading the saves".into());
+    }
+    let Some(game) = &app.game else {
+        let made_up = made_up(app);
+        return Ok(app.saves.landed(made_up));
+    };
+    let settings = game.settings_dir();
+    match &app.waker {
+        Some(waker) => {
+            let (tx, rx) = channel();
+            let waker = waker.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(Read::of_game(&settings));
+                waker();
+            });
+            app.saves.reading = Some(rx);
+            Ok("Reading the saves…".into())
+        }
+        None => {
+            let read = Read::of_game(&settings);
+            Ok(app.saves.landed(read))
+        }
+    }
+}
+
+/// Handles the saves actions for `App::run`.
+pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
+    if !matches!(action, Action::SavesRead) {
+        wanted(app);
+    }
+    Ok(match action {
+        Action::SavesRead => {
+            app.show(Screen::Saves);
+            return read(app);
+        }
+        Action::SavesSelect { name } => {
+            let at = app.saves.find(Some(name))?;
+            app.show(Screen::Saves);
+            // A save hidden by the filter or the folder is shown again.
+            if !app.saves.shown.contains(&at) {
+                app.saves.filter = TextEdit::new("");
+                app.saves.folder.clear();
+                app.saves.refilter();
+            }
+            app.saves.selected = Some(at);
+            app.saves.show_all = false;
+            let save = &app.saves.read.as_ref().map(|r| &r.saves[at]);
+            let name = save.map_or(String::new(), |s| s.name.clone());
+            format!("{name}: {}", said(app, at).sentence())
+        }
+        Action::SavesFilter { text } => {
+            if app.saves.filter.text != *text {
+                app.saves.filter = TextEdit::new(text.as_str());
+            }
+            app.saves.refilter();
+            let selected_shown = app
+                .saves
+                .selected
+                .is_some_and(|at| app.saves.shown.contains(&at));
+            if !selected_shown {
+                app.saves.selected = app.saves.shown.first().copied();
+            }
+            let n = app.saves.shown.len();
+            format!("{n} save{} shown", crate::ui::plural(n))
+        }
+        Action::SavesFolder { folder } => {
+            let folder = folder.trim();
+            let known = app
+                .saves
+                .read
+                .as_ref()
+                .is_some_and(|r| r.folders.iter().any(|f| f == folder));
+            if !folder.is_empty() && !known {
+                return Err(format!("There's no save folder named {folder:?}"));
+            }
+            app.saves.folder = folder.to_string();
+            app.saves.refilter();
+            app.saves.selected = app.saves.shown.first().copied();
+            match folder {
+                "" => "Saves in every folder".into(),
+                f => format!("Saves in {f}"),
+            }
+        }
+        Action::SavesShowAll { on } => {
+            app.saves.show_all = *on;
+            match on {
+                true => "Every missing and added mod listed".into(),
+                false => format!("The first {LISTED} missing and added mods listed"),
+            }
+        }
+        Action::SavesUseList { name } => return use_list(app, name.as_deref()),
+        Action::SavesKeepList { name, save } => {
+            let at = app.saves.find(save.as_deref())?;
+            let save = app.saves.get(at).cloned().ok_or("No such save")?;
+            let header = save
+                .header
+                .as_ref()
+                .map_err(|why| format!("{} can't be read: {why}", save.name))?;
+            let ids: Vec<String> = header
+                .mod_ids
+                .iter()
+                .map(|id| id::split_steam(id).0)
+                .collect();
+            let n = ids.len();
+            let waker = app.waker.clone();
+            app.lists.keep(name, ids, waker.as_ref())?;
+            app.saves.list_name = TextEdit::new("");
+            format!(
+                "Kept {}'s {n} mod{} as the list {:?}",
+                save.name,
+                crate::ui::plural(n),
+                name.trim()
+            )
+        }
+        Action::SavesOpenFolder => {
+            let dir = app.saves.read.as_ref().and_then(|r| r.dir.clone()).ok_or(
+                "These are made-up saves: there's no folder to open (start with --installed)",
+            )?;
+            app.opening.push(crate::info::Opening::Folder(dir));
+            "Opened the saves folder".into()
+        }
+        _ => return Err("Not a saves action".into()),
+    })
+}
+
+/// Puts the save's mods in the load order, in its order, as one undo step. Nothing reaches the
+/// game until Save.
+fn use_list(app: &mut App, name: Option<&str>) -> Result<String, String> {
+    let at = app.saves.find(name)?;
+    let save = app.saves.get(at).cloned().ok_or("No such save")?;
+    let header = save
+        .header
+        .as_ref()
+        .map_err(|why| format!("{} can't be read: {why}", save.name))?;
+    let found = by_id(app);
+    let (mut order, mut left_out) = (Vec::new(), Vec::new());
+    for (n, saved) in header.mod_ids.iter().enumerate() {
+        match uid_of(&found, saved) {
+            Some(uid) if !order.contains(&uid) => order.push(uid),
+            Some(_) => {}
+            None => left_out.push(
+                header
+                    .mod_names
+                    .get(n)
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| saved.clone()),
+            ),
+        }
+    }
+    app.saves.selected = Some(at);
+    if order.is_empty() {
+        return Err(format!(
+            "None of the {} mods {} was played with is installed",
+            header.mod_ids.len(),
+            save.name
+        ));
+    }
+    app.saves.left_out = left_out.clone();
+    if !app.mods.replace_active(order.clone()) {
+        return Ok(format!(
+            "The load order already has {}'s mods, in its order",
+            save.name
+        ));
+    }
+    app.sort = None;
+    app.dep_prompt = None;
+    // The load order, its Save and its undo are on the Mods screen, as in RimStack.
+    app.show(Screen::Mods);
+    app.selected = order.first().copied();
+    let n = order.len();
+    let mut said = format!(
+        "Load order set to {}'s {n} mod{} (undo takes it back; Save writes it)",
+        save.name,
+        crate::ui::plural(n)
+    );
+    if !left_out.is_empty() {
+        let shown: Vec<&str> = left_out.iter().take(3).map(String::as_str).collect();
+        let more = left_out.len().saturating_sub(3);
+        said += &format!(
+            ". {} {} not installed: {}{}",
+            left_out.len(),
+            if left_out.len() == 1 { "is" } else { "are" },
+            shown.join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        );
+    }
+    Ok(said)
+}
+
+/// Seconds since 1970, now.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Made-up saves for made-up mods, each showing one thing the screen tells apart: the same
+/// mods, mods not active, mods not installed, another order, another game version, and a file
+/// that can't be read. Built from the mods on show, so names and counts match the lists.
+fn made_up(app: &App) -> Read {
+    let names = |side: Side| -> Vec<(String, String)> {
+        app.mods
+            .list(side)
+            .iter()
+            .filter_map(|&u| app.mods.get(u))
+            .map(|m| (crate::lists::id_of(m), m.name.clone()))
+            .collect()
+    };
+    let active = names(Side::Active);
+    let spare = names(Side::Inactive);
+    let game = app.mods.current_game();
+    let older = match game.split_once('.') {
+        Some((major, minor)) => {
+            let minor: u32 = minor.parse().unwrap_or(1);
+            format!("{major}.{}", minor.saturating_sub(1))
+        }
+        None => game.clone(),
+    };
+    let header = |mods: &[(String, String)], version: &str| -> Result<Header, String> {
+        Ok(Header {
+            game_version: Some(format!("{version}.4633 rev1260")),
+            mod_ids: mods.iter().map(|(id, _)| id.clone()).collect(),
+            mod_names: mods.iter().map(|(_, n)| n.clone()).collect(),
+        })
+    };
+    let now = now();
+    let hours = |h: u64| now.saturating_sub(h * 3_600);
+    let swap = |mods: &mut Vec<(String, String)>, a: usize, b: usize| {
+        if a < mods.len() && b < mods.len() {
+            mods.swap(a, b);
+        }
+    };
+
+    // Two mods dropped since, three now inactive added.
+    let mut valley = active.clone();
+    for at in [7, 3] {
+        if at < valley.len() {
+            valley.remove(at);
+        }
+    }
+    for (n, m) in spare.iter().skip(40).take(3).enumerate() {
+        let at = (5 + n * 9).min(valley.len());
+        valley.insert(at, m.clone());
+    }
+    // Two mods that were never installed, one now inactive, and an order changed since.
+    let mut ashfall = active.clone();
+    let gone = [
+        ("madeup.rimfeller", "Rimfeller"),
+        ("madeup.glitter_tech", "Glitter Tech"),
+    ];
+    for (n, (id, name)) in gone.iter().enumerate() {
+        let at = (10 + n * 14).min(ashfall.len());
+        ashfall.insert(at, (id.to_string(), name.to_string()));
+    }
+    if let Some(m) = spare.get(90) {
+        ashfall.push(m.clone());
+    }
+    swap(&mut ashfall, 2, 6);
+    // The same mods in another order.
+    let mut tundra = active.clone();
+    swap(&mut tundra, 1, 4);
+    swap(&mut tundra, 12, 20);
+    // An older game, with fewer mods than now.
+    let homestead: Vec<_> = active.iter().take(active.len() * 3 / 5).cloned().collect();
+
+    let fact = |pairs: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
+        pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
+    };
+    let save = |name: &str, at: u64, bytes: u64, header, facts| Save {
+        file: name.to_string(),
+        folder: rimsaves::DEFAULT_FOLDER.to_string(),
+        name: name.to_string(),
+        path: None,
+        modified: at,
+        bytes,
+        header,
+        facts,
+        preview: None,
+    };
+    let saves = vec![
+        save(
+            "Hollow Creek",
+            hours(2),
+            19_293_798,
+            header(&active, &game),
+            fact(&[
+                ("Colony", "Hollow Creek"),
+                ("Colonists", "7"),
+                ("Storyteller", "Cassandra Classic"),
+                ("Difficulty", "Strive to survive"),
+                ("Scenario", "Crashlanded"),
+            ]),
+        ),
+        save(
+            "Iron Valley",
+            hours(27),
+            24_117_248,
+            header(&valley, &game),
+            fact(&[
+                ("Colony", "Iron Valley"),
+                ("Colonists", "12"),
+                ("Storyteller", "Randy Random"),
+            ]),
+        ),
+        save(
+            "Ashfall Outpost",
+            hours(4 * 24 + 3),
+            31_876_710,
+            header(&ashfall, &game),
+            Vec::new(),
+        ),
+        save(
+            "Tundra Run",
+            hours(12 * 24),
+            15_938_355,
+            header(&tundra, &game),
+            Vec::new(),
+        ),
+        save(
+            "Old Homestead",
+            hours(95 * 24),
+            41_418_752,
+            header(&homestead, &older),
+            Vec::new(),
+        ),
+        save(
+            "Autosave-3",
+            hours(96 * 24),
+            2_097_152,
+            Err("no mod list at the start of the file".into()),
+            Vec::new(),
+        ),
+    ];
+    Read {
+        saves,
+        folders: vec![rimsaves::DEFAULT_FOLDER.to_string()],
+        current_folder: None,
+        rimsaves: false,
+        dir: None,
+    }
+}
+
+/// `--describe`'s view of the screen.
+pub fn describe(app: &App) -> serde_json::Value {
+    use serde_json::json;
+    let Some(read) = &app.saves.read else {
+        return json!({ "read": false, "reading": app.saves.is_reading() });
+    };
+    let compared = compared(app);
+    let saves: Vec<_> = app
+        .saves
+        .shown
+        .iter()
+        .take(40)
+        .filter_map(|&at| {
+            let s = read.saves.get(at)?;
+            let c = compared.get(at).and_then(Option::as_ref);
+            let said = Said::of(c);
+            Some(json!({
+                "file": s.file, "name": s.name, "folder": s.folder, "modified": s.modified,
+                "megabytes": (s.bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0,
+                "game_version": c.map(|c| c.game_version.clone()),
+                "mods": c.map(|c| c.mods),
+                "said": said.sentence(),
+                "not_installed": said.not_installed, "not_active": said.not_active,
+                "added": said.added, "reordered": said.reordered, "other_game": said.other_game,
+                "usable": said.usable(),
+                "problem": s.header.as_ref().err(),
+            }))
+        })
+        .collect();
+    json!({
+        "read": true,
+        "made_up": read.dir.is_none(),
+        "count": read.saves.len(),
+        "shown": app.saves.shown.len(),
+        "filter": app.saves.filter.text,
+        "folder": app.saves.folder,
+        "folders": if read.rimsaves { read.folders.clone() } else { Vec::new() },
+        "selected": app.saves.chosen().map(|s| s.file.clone()),
+        "left_out": app.saves.left_out,
+        "saves": saves,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Game;
+    use crate::model::Mods;
+    use rimstack_core::mods::demo;
+    use rimstack_core::mods::library::Library;
+
+    /// 50 active and 350 inactive made-up mods.
+    fn app() -> App {
+        let (mut active, mut inactive) = (Vec::new(), Vec::new());
+        for (i, m) in demo::generate(400).into_iter().enumerate() {
+            if i % 8 < 1 {
+                active.push(m)
+            } else {
+                inactive.push(m)
+            }
+        }
+        App::with(Mods::new(active, inactive), "test")
+    }
+
+    fn said_of(a: &App, name: &str) -> Said {
+        let at = a.saves.find(Some(name)).unwrap();
+        said(a, at)
+    }
+
+    #[test]
+    fn made_up_saves_show_each_verdict_and_follow_the_load_order() {
+        let mut a = app();
+        a.apply(&Action::Screen {
+            screen: Screen::Saves,
+        })
+        .unwrap();
+        assert_eq!(a.saves.len(), 6, "showing the screen reads the saves");
+        assert_eq!(a.saves.chosen().unwrap().name, "Hollow Creek");
+        assert_eq!(said_of(&a, "Hollow Creek").verdict, Some(Verdict::Same));
+        let valley = said_of(&a, "iron valley");
+        assert_eq!((valley.not_active, valley.added), (3, 2));
+        assert_eq!(valley.verdict, Some(Verdict::Breaks));
+        let ashfall = said_of(&a, "Ashfall Outpost");
+        assert_eq!((ashfall.not_installed, ashfall.not_active), (2, 1));
+        assert!(ashfall.reordered);
+        assert_eq!(
+            ashfall.sentence(),
+            "3 mods missing: 2 not installed, 1 not active"
+        );
+        let tundra = said_of(&a, "Tundra Run");
+        assert_eq!(tundra.verdict, Some(Verdict::Differs));
+        assert!(tundra.reordered && tundra.usable());
+        assert!(said_of(&a, "Old Homestead").other_game);
+        let broken = said_of(&a, "Autosave-3");
+        assert_eq!(broken.verdict, Some(Verdict::Unreadable));
+        assert!(!broken.usable());
+
+        // An edit of the load order is compared again at once.
+        let first = a.mods.list(Side::Active)[0];
+        a.apply(&Action::Deactivate {
+            name: format!("#{first}"),
+        })
+        .unwrap();
+        let now = said_of(&a, "Hollow Creek");
+        assert_eq!((now.verdict, now.not_active), (Some(Verdict::Breaks), 1));
+    }
+
+    #[test]
+    fn using_a_saves_list_is_one_undo_step_and_says_what_is_not_installed() {
+        let mut a = app();
+        a.apply(&Action::SavesRead).unwrap();
+        let before = a.mods.list(Side::Active).to_vec();
+        a.apply(&Action::SavesUseList {
+            name: Some("Ashfall Outpost".into()),
+        })
+        .unwrap();
+        assert_eq!(a.screen, Screen::Mods, "the load order is where Save is");
+        assert!(
+            a.notice
+                .contains("2 are not installed: Rimfeller, Glitter Tech")
+        );
+        assert_eq!(a.saves.left_out, ["Rimfeller", "Glitter Tech"]);
+        assert_eq!(a.mods.list(Side::Active).len(), before.len() + 1);
+        assert_eq!(
+            said_of(&a, "Ashfall Outpost").not_active,
+            0,
+            "the inactive mod it used is active now"
+        );
+        assert!(a.mods.changes() > 0, "nothing is saved to the game");
+        a.apply(&Action::Undo).unwrap();
+        assert_eq!(a.mods.list(Side::Active), before.as_slice());
+
+        // Unreadable and already-same saves are refused or said, never half done.
+        let err = a
+            .apply(&Action::SavesUseList {
+                name: Some("Autosave-3".into()),
+            })
+            .unwrap_err();
+        assert!(err.contains("can't be read"), "{err}");
+        a.apply(&Action::SavesUseList {
+            name: Some("Hollow Creek".into()),
+        })
+        .unwrap();
+        assert!(a.notice.contains("already has"), "{}", a.notice);
+        assert!(
+            a.apply(&Action::SavesSelect {
+                name: "Nowhere".into()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn filter_select_show_all_and_keep_as_a_list() {
+        let mut a = app();
+        a.apply(&Action::SavesFilter { text: "run".into() })
+            .unwrap();
+        assert_eq!(a.saves.shown.len(), 1);
+        assert_eq!(a.saves.chosen().unwrap().name, "Tundra Run");
+        // Selecting a save the filter hides shows it again.
+        a.apply(&Action::SavesSelect {
+            name: "iron valley".into(),
+        })
+        .unwrap();
+        assert_eq!(a.saves.shown.len(), 6);
+        assert!(a.notice.starts_with("Iron Valley: 3 mods missing"));
+        a.apply(&Action::SavesShowAll { on: true }).unwrap();
+        assert!(a.saves.show_all);
+        a.apply(&Action::SavesKeepList {
+            name: "Valley run".into(),
+            save: None,
+        })
+        .unwrap();
+        let kept = a.lists.find("Valley run").unwrap();
+        assert_eq!(
+            kept.ids.len(),
+            51,
+            "50 now, less 2 dropped, plus 3 inactive"
+        );
+        a.apply(&Action::ListLoad {
+            name: "Valley run".into(),
+        })
+        .unwrap();
+        assert_eq!(said_of(&a, "Iron Valley").verdict, Some(Verdict::Same));
+        assert!(
+            a.apply(&Action::SavesFolder {
+                folder: "Nowhere".into()
+            })
+            .is_err()
+        );
+        let open = a.apply(&Action::SavesOpenFolder).unwrap_err();
+        assert!(open.contains("made-up"), "{open}");
+    }
+
+    const SAVE: &str = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>
+<savegame><meta><gameVersion>1.6.4633 rev1260</gameVersion>
+<modIds><li>test.mod1</li><li>test.mod0_steam</li><li>gone.mod</li></modIds>
+<modNames><li>One</li><li>Zero</li><li>Gone</li></modNames></meta><game/></savegame>";
+
+    /// A game whose settings folder is a temp dir: saves in `Saves`, one in a RimSaves folder.
+    #[test]
+    fn an_installed_games_saves_are_read_from_its_folder_with_rimsaves_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("Saves");
+        std::fs::create_dir_all(&saves).unwrap();
+        std::fs::create_dir_all(dir.path().join("Config")).unwrap();
+        std::fs::write(saves.join("Colony.rws"), SAVE).unwrap();
+        std::fs::write(saves.join("Raids#§#Second.rws"), SAVE).unwrap();
+        std::fs::write(saves.join("notes.txt"), "not a save").unwrap();
+        std::fs::write(
+            dir.path().join("Config").join("Mod_123_RimSaves.xml"),
+            "<SettingsBlock><ModSettings><folders><li>Default</li><li>Raids</li></folders>\
+             <curFolder>Raids</curFolder></ModSettings></SettingsBlock>",
+        )
+        .unwrap();
+        let mut active = demo::generate(3);
+        for (i, m) in active.iter_mut().enumerate() {
+            m.id = format!("test.mod{i}");
+        }
+        let mut library = Library::default();
+        library.active = active.clone();
+        let mut a = App::with(Mods::new(active, Vec::new()), "test");
+        a.game = Some(Game::at(dir.path().join("Config/ModsConfig.xml"), library));
+        a.apply(&Action::SavesRead).unwrap();
+        assert_eq!(a.saves.len(), 2);
+        let read = a.saves.read.as_ref().unwrap();
+        assert!(read.rimsaves);
+        assert_eq!(read.folders, ["Default", "Raids"]);
+        assert_eq!(read.current_folder.as_deref(), Some("Raids"));
+        let colony = said_of(&a, "Colony");
+        // `_steam` is the same mod; `gone.mod` isn't installed; test.mod2 was added since.
+        assert_eq!((colony.not_installed, colony.not_active), (1, 0));
+        assert_eq!((colony.added, colony.reordered), (1, true));
+        a.apply(&Action::SavesFolder {
+            folder: "Raids".into(),
+        })
+        .unwrap();
+        assert_eq!(a.saves.shown.len(), 1);
+        assert_eq!(a.saves.chosen().unwrap().name, "Second");
+        a.apply(&Action::SavesUseList { name: None }).unwrap();
+        assert_eq!(a.mods.list(Side::Active).len(), 2);
+        assert_eq!(a.saves.left_out, ["Gone"]);
+        a.apply(&Action::SavesOpenFolder).unwrap();
+        assert!(
+            matches!(&a.opening[..], [crate::info::Opening::Folder(f)] if *f == saves),
+            "the folder is queued for the window, never opened by a test"
+        );
+    }
+}
