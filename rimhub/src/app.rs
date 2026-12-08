@@ -751,6 +751,7 @@ pub struct App {
     pub game: Option<Game>,
     /// A sort on show, waiting to be kept or dropped.
     pub sort: Option<sorting::Preview>,
+    sort_scan: Option<sorting::Pending>,
     /// Wakes the window when a save finishes; `None` headless, where saves run in place.
     pub waker: Option<Waker>,
     /// Theme, text size and the rest of Settings.
@@ -867,6 +868,7 @@ impl App {
             clipboard: None,
             game: None,
             sort: None,
+            sort_scan: None,
             waker: None,
             settings: Default::default(),
             saving: None,
@@ -1418,37 +1420,24 @@ impl App {
             Action::Sort => {
                 // The preview docks beside the load order, which is on the Mods tab.
                 self.show(Screen::Mods);
-                let fallback = Library::default();
-                let library = self.game.as_ref().map_or(&fallback, |g| &g.library);
-                let extra = sorting::Extra {
-                    yours: &self.yours.rules,
-                    community: self.community.for_sort(&self.settings.prefs.databases_off),
-                };
-                let preview = sorting::preview(&self.mods, library, extra);
-                let n = preview.moves.len();
-                if n == 0 {
-                    self.sort = None;
-                    return Ok("Already sorted: nothing would move".into());
+                if self.sort_scan.is_some() {
+                    return Ok("Checking mod files for load rules…".into());
                 }
-                self.sort = Some(preview);
-                // The inspector shows the preview in place, so the load order keeps its width.
-                // Without one on this layout, the preview docks beside the load order.
-                if !self.layout.contains(&Panel::Details) && !self.layout.contains(&Panel::Sort) {
-                    if self.layout.contains(&Panel::Active) {
-                        self.layout.dock_at_leaf(
-                            Panel::Sort,
-                            &Panel::Active,
-                            DockEdge::Right,
-                            0.42,
-                        );
-                    } else {
-                        self.layout.dock_at_root(Panel::Sort, DockEdge::Right, 0.35);
+                let scan = self
+                    .game
+                    .as_ref()
+                    .and_then(|g| sorting::Scan::of(&self.mods, g));
+                match (scan, &self.waker) {
+                    (Some(scan), Some(waker)) => {
+                        self.sort = None;
+                        self.sort_scan = Some(sorting::Pending::start(scan, waker.clone())?);
+                        "Checking mod files for load rules…".into()
+                    }
+                    (scan, _) => {
+                        let rules = scan.map_or_else(Vec::new, |scan| scan.read());
+                        self.show_sort(&rules)
                     }
                 }
-                format!(
-                    "Sort would move {n} mod{}: keep it or cancel",
-                    crate::ui::plural(n)
-                )
             }
             Action::SortApply => {
                 let preview = self.sort.take().ok_or("No sort on show")?;
@@ -1737,7 +1726,63 @@ impl App {
         self.saving.is_some()
     }
 
-    /// Lands a finished save, log read or log filter; true when something changed on screen.
+    fn show_sort(&mut self, rules: &[rimstack_core::mods::infer::Inferred]) -> String {
+        let fallback = Library::default();
+        let library = self.game.as_ref().map_or(&fallback, |g| &g.library);
+        let extra = sorting::Extra {
+            yours: &self.yours.rules,
+            community: self.community.for_sort(&self.settings.prefs.databases_off),
+        };
+        let preview = sorting::preview(&self.mods, library, extra, rules);
+        let n = preview.moves.len();
+        if n == 0 {
+            self.sort = None;
+            return "Already sorted: nothing would move".into();
+        }
+        self.sort = Some(preview);
+        // The inspector shows the preview in place, so the load order keeps its width.
+        // Without one on this layout, the preview docks beside the load order.
+        if !self.layout.contains(&Panel::Details) && !self.layout.contains(&Panel::Sort) {
+            if self.layout.contains(&Panel::Active) {
+                self.layout
+                    .dock_at_leaf(Panel::Sort, &Panel::Active, DockEdge::Right, 0.42);
+            } else {
+                self.layout.dock_at_root(Panel::Sort, DockEdge::Right, 0.35);
+            }
+        }
+        format!(
+            "Sort would move {n} mod{}: keep it or cancel",
+            crate::ui::plural(n)
+        )
+    }
+
+    fn poll_sort(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+
+        let Some(pending) = self.sort_scan.as_ref() else {
+            return false;
+        };
+        let result = pending.result.try_recv();
+        if matches!(result, Err(TryRecvError::Empty)) {
+            return false;
+        }
+        let pending = self.sort_scan.take().expect("pending sort");
+        let current = self
+            .game
+            .as_ref()
+            .and_then(|g| sorting::Scan::of(&self.mods, g));
+        self.notice = match result {
+            Ok(rules) if current.as_ref() == Some(pending.scan.as_ref()) => self.show_sort(&rules),
+            Ok(_) => {
+                "The active mods changed while checking files. Sort again to check the new order."
+                    .into()
+            }
+            Err(_) => "Could not check mod files. Sort again to retry.".into(),
+        };
+        true
+    }
+
+    /// Lands finished background work and reports whether the screen changed.
     pub fn poll(&mut self) -> bool {
         let (lists, said) = self.lists.poll(self.waker.as_ref());
         if let Some(said) = said {
@@ -1760,7 +1805,7 @@ impl App {
                 None => false,
             };
         let changed = changed | crate::workshop::poll(self);
-        let changed = changed | crate::gallery::poll(self);
+        let changed = changed | crate::gallery::poll(self) | self.poll_sort();
         let Some(rx) = &self.saving else {
             return changed;
         };
