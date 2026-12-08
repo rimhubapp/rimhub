@@ -29,8 +29,8 @@ mod gallery;
 mod game;
 mod hidden;
 mod hunt;
-mod inactive;
 mod images;
+mod inactive;
 mod info;
 mod layout;
 mod lists;
@@ -325,6 +325,41 @@ pub const SCENES: &[Scene] = &[
             ],
         );
     }),
+    // A list with mods that aren't installed, named by the Workshop names database.
+    ("lists-workshop-names", |s| {
+        act_all(
+            s,
+            &[
+                Action::CommunityFetch,
+                Action::ListSave {
+                    name: "Medieval run".into(),
+                },
+                Action::ListExport {
+                    name: Some("Medieval run".into()),
+                },
+            ],
+        );
+        let text = s.lists.exported.take().unwrap_or_default()
+            + &format!(
+                "[{}]\n[madeup.glitter_tech]\n",
+                community::MADE_UP_MISSING.0
+            );
+        act_all(
+            s,
+            &[
+                Action::ListImport {
+                    name: "From a friend".into(),
+                    text,
+                },
+                Action::ListLoad {
+                    name: "From a friend".into(),
+                },
+                Action::Screen {
+                    screen: layout::Screen::Lists,
+                },
+            ],
+        );
+    }),
     ("palette", |s| {
         act_all(
             s,
@@ -559,6 +594,28 @@ pub const SCENES: &[Scene] = &[
                 },
             ],
         )
+    }),
+    // The texture on show, set aside from the Details panel's Files tab: Textures follows.
+    ("textures-set-aside-elsewhere", |s| {
+        act_all(
+            s,
+            &[Action::Screen {
+                screen: layout::Screen::Textures,
+            }],
+        );
+        let picked = s.textures.chosen_pair().and_then(|pair| {
+            let shared = s.textures.chosen()?;
+            Some((pair.later, format!("Textures/{}.png", shared.name)))
+        });
+        if let Some((later, file)) = picked {
+            act_all(
+                s,
+                &[Action::HideFile {
+                    name: format!("#{later}"),
+                    file,
+                }],
+            );
+        }
     }),
     ("textures-difference", |s| {
         act_all(

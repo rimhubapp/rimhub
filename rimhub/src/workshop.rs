@@ -184,6 +184,8 @@ struct Found {
     notice: Option<String>,
 }
 
+type ImportedKey = Option<(Arc<dyn Browse>, bool)>;
+
 enum Msg {
     Found {
         generation: u64,
@@ -211,6 +213,8 @@ enum Msg {
     Keyed(Result<Option<Arc<dyn Browse>>, String>),
     KeyKept(Result<Arc<dyn Browse>, String>),
     KeyForgotten(Result<(), String>),
+    /// RimStack's key, read: the source built with it, and whether RimHub kept its own copy.
+    KeyFromRimStack(Result<ImportedKey, String>),
 }
 
 /// The key as the screen shows it: never the key itself.
@@ -271,6 +275,9 @@ pub struct Workshop {
     generation: u64,
     details_generation: u64,
     pub revision: u64,
+    /// RimStack kept a Steam key and RimHub hasn't asked for it yet: the first time the screen
+    /// opens with no key of RimHub's own, RimStack's is read and kept as RimHub's.
+    pub rimstacks_key: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -333,9 +340,17 @@ impl Workshop {
             generation: 0,
             details_generation: 0,
             revision: 0,
+            rimstacks_key: false,
             tx,
             rx,
         }
+    }
+
+    /// A store standing in for the system's, for tests.
+    #[cfg(test)]
+    pub fn with_vault(mut self, vault: Arc<dyn Vault>) -> Workshop {
+        self.vault = vault;
+        self
     }
 
     /// The source searches go to now: the key's while Steam takes it, else the database.
@@ -466,6 +481,10 @@ pub fn attach(s: &mut App, headless: bool) {
             Mode::Window { own, rimstack }
         }
     });
+    // Moving from RimStack: its key is looked for once, when RimHub has none of its own.
+    let prefs = &s.settings.prefs;
+    s.workshop.rimstacks_key =
+        !headless && !prefs.steam_key_kept && !prefs.rimstack_key_checked && key::rimstack_kept();
 }
 
 /// On a thread that wakes the window, or in place headless (made-up only), landed at once.
@@ -513,6 +532,12 @@ pub fn wanted(s: &mut App) {
                 && !s.workshop.key.checking
             {
                 read_key(s);
+            } else if s.workshop.rimstacks_key
+                && !s.settings.prefs.steam_key_kept
+                && s.workshop.keyed.is_none()
+                && !s.workshop.key.checking
+            {
+                read_rimstacks_key(s);
             }
         }
     }
@@ -587,6 +612,29 @@ fn read_key(s: &mut App) {
             Some(Arc::new(Steam::new(key, watch, index, mature)) as Arc<dyn Browse>)
         });
         let _ = tx.send(Msg::Keyed(answer));
+    });
+}
+
+/// Reads the key RimStack kept (never writing its entry), keeps a copy as RimHub's own and
+/// builds Steam's source with it, off this thread. Asked once: the player can forget the copy
+/// without RimStack's coming back.
+fn read_rimstacks_key(s: &mut App) {
+    s.workshop.rimstacks_key = false;
+    s.workshop.key.checking = true;
+    s.settings.prefs.rimstack_key_checked = true;
+    s.settings.changed();
+    let vault = s.workshop.vault.clone();
+    let watch: Arc<dyn Transport> = s.workshop.watch.clone();
+    let index = s.workshop.database.as_ref().map(|d| d.index.clone());
+    let mature = s.settings.prefs.show_mature;
+    run_job(s, move |tx| {
+        let answer = vault.rimstacks().map(|held| {
+            let key = rimstack_core::rimworld::steamapi::ApiKey::new(&held?)?;
+            let kept = vault.set(key.reveal()).is_ok();
+            let source = Arc::new(Steam::new(key, watch, index, mature)) as Arc<dyn Browse>;
+            Some((source, kept))
+        });
+        let _ = tx.send(Msg::KeyFromRimStack(answer));
     });
 }
 
@@ -1283,6 +1331,28 @@ fn land(s: &mut App, msg: Msg) {
                     w.key.note = Some(why.clone());
                     s.notice = why;
                 }
+            }
+            after_source_change(s);
+        }
+        Msg::KeyFromRimStack(answer) => {
+            let w = &mut s.workshop;
+            w.key.checking = false;
+            match answer {
+                Ok(Some((source, kept))) => {
+                    w.keyed = Some(source);
+                    w.key = KeyState {
+                        in_use: true,
+                        ..KeyState::default()
+                    };
+                    if kept {
+                        s.settings.prefs.steam_key_kept = true;
+                        s.settings.changed();
+                    }
+                    s.notice = "Searching Steam with the key RimStack kept".into();
+                }
+                // RimStack's entry is gone: the database is searched, as without a key.
+                Ok(None) => {}
+                Err(why) => w.key.note = Some(why),
             }
             after_source_change(s);
         }

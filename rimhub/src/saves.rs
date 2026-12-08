@@ -176,7 +176,9 @@ pub fn missing_said(missing: usize, not_installed: usize) -> String {
 }
 
 /// `(Mods::revision, Saves::revision)`: what a comparison was worked out for.
-type Revisions = (u64, u64);
+/// The load order's, the saves', and how many Workshop names are in use (they name mods that
+/// aren't installed).
+type Revisions = (u64, u64, usize);
 
 /// The screen's state.
 #[derive(Default)]
@@ -315,7 +317,11 @@ fn uid_of(found: &HashMap<String, u32>, saved: &str) -> Option<u32> {
 /// Each save compared with the load order as it is now, worked out again only when the load
 /// order or the saves change.
 pub fn compared(app: &App) -> Ref<'_, Vec<Option<Compared>>> {
-    let key = (app.mods.revision(), app.saves.revision);
+    let key = (
+        app.mods.revision(),
+        app.saves.revision,
+        app.mods.workshop_names_len(),
+    );
     let stale = !matches!(&*app.saves.compared.borrow(), Some((k, _)) if *k == key);
     if stale {
         let all = work_out(app);
@@ -347,7 +353,20 @@ fn work_out(app: &App) -> Vec<Option<Compared>> {
         .iter()
         .map(|save| {
             let header = save.header.as_ref().ok()?;
-            Some(Compared::of(header, &list, &game, &name_of))
+            let mut compared = Compared::of(header, &list, &game, &name_of);
+            // A mod that isn't installed and that the save kept no name for: the Workshop's
+            // name for it, when its database knows the ID (`missing` is in `compare`'s order).
+            let at = rimstack_core::rimworld::saves::compare(&header.mod_ids, &list).missing;
+            for (lacking, &i) in compared.missing.iter_mut().zip(&at) {
+                let kept = header
+                    .mod_names
+                    .get(i)
+                    .is_some_and(|n| !n.trim().is_empty());
+                if !lacking.installed && !kept {
+                    lacking.name = app.mods.missing_name(&header.mod_ids[i]);
+                }
+            }
+            Some(compared)
         })
         .collect()
 }
@@ -514,7 +533,7 @@ fn use_list(app: &mut App, name: Option<&str>) -> Result<String, String> {
                     .get(n)
                     .filter(|s| !s.is_empty())
                     .cloned()
-                    .unwrap_or_else(|| saved.clone()),
+                    .unwrap_or_else(|| app.mods.missing_name(saved)),
             ),
         }
     }
@@ -820,6 +839,52 @@ mod tests {
         .unwrap();
         let now = said_of(&a, "Hollow Creek");
         assert_eq!((now.verdict, now.not_active), (Some(Verdict::Breaks), 1));
+    }
+
+    #[test]
+    fn a_mod_not_installed_that_the_save_kept_no_name_for_gets_its_workshop_name() {
+        let mut a = app();
+        a.apply(&Action::SavesRead).unwrap();
+        let at = a.saves.find(Some("Ashfall Outpost")).unwrap();
+        // The save names Glitter Tech by its package ID only.
+        let header = a.saves.read.as_mut().unwrap().saves[at]
+            .header
+            .as_mut()
+            .unwrap();
+        let i = header
+            .mod_ids
+            .iter()
+            .position(|id| id == "madeup.glitter_tech")
+            .unwrap();
+        header.mod_names[i] = String::new();
+        a.saves.revision += 1;
+        let missing = |a: &App| -> Vec<String> {
+            compared(a)[at]
+                .as_ref()
+                .unwrap()
+                .missing
+                .iter()
+                .filter(|l| !l.installed)
+                .map(|l| l.name.clone())
+                .collect()
+        };
+        assert_eq!(missing(&a), ["Rimfeller", "madeup.glitter_tech"]);
+        let item = rimstack_core::rimworld::workshopdb::Item {
+            workshop_id: "3500000123".into(),
+            name: "Glitter Tech (Continued)".into(),
+        };
+        let names = HashMap::from([("madeup.glitter_tech".to_string(), item)]);
+        a.mods.set_workshop_names(std::sync::Arc::new(names));
+        assert_eq!(
+            missing(&a),
+            ["Rimfeller", "Glitter Tech (Continued)"],
+            "the save's own name first, then the Workshop's"
+        );
+        a.apply(&Action::SavesUseList {
+            name: Some("Ashfall Outpost".into()),
+        })
+        .unwrap();
+        assert_eq!(a.saves.left_out, ["Rimfeller", "Glitter Tech (Continued)"]);
     }
 
     #[test]

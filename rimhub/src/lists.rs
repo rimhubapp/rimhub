@@ -440,11 +440,14 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 format!("{:?} is already the load order", list.name)
             };
             if !missing.is_empty() {
+                // Named as the Workshop names them, when its database knows them.
+                let named: Vec<String> =
+                    missing.iter().map(|id| app.mods.missing_name(id)).collect();
                 said += &format!(
                     ". {} {} not installed: {}",
                     missing.len(),
                     if missing.len() == 1 { "is" } else { "are" },
-                    some(&missing, 3)
+                    some(&named, 3)
                 );
             }
             said

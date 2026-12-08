@@ -266,10 +266,16 @@ fn missing(s: &App, k: &Kit) -> Option<El> {
                 .wrap(),
             )
             .child(
-                text(gone.join(", "))
-                    .font(k.ty.small)
-                    .color(k.c.text_base)
-                    .wrap(),
+                // The Workshop's names, when its database knows the package IDs.
+                text(
+                    gone.iter()
+                        .map(|id| s.mods.missing_name(id))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .wrap(),
             ),
     )
 }

@@ -15,7 +15,7 @@ use rune_kit::{
     SegmentedControl, TextInput,
 };
 
-use super::{act, plural};
+use super::{act, lucide, plural};
 use crate::app::{Action, App};
 use crate::logs::{LISTED_CHARS, Loaded, View, cut};
 
@@ -167,7 +167,23 @@ fn header(s: &App, loaded: &Loaded, k: &Kit) -> El {
         )
         .child(el().grow(1.0))
         .children(reading)
+        .children(hunt(s, k))
         .child(buttons(s, k))
+}
+
+/// RimStack's "Find the broken mod" beside the log: a log full of errors is where the hunt
+/// starts. Not offered while one runs.
+fn hunt(s: &App, k: &Kit) -> Option<El> {
+    s.hunt.is_none().then(|| {
+        Button::new("Find the broken mod")
+            .icon(&lucide::SEARCH)
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut App| act(s, Action::HuntStart))
+            .build(k)
+            .key("logs-hunt")
+            .help("Find the broken mod. Switches half of the mods off; you play and say whether it still breaks, until one mod is left. Your list comes back at the end.")
+    })
 }
 
 fn groups(s: &App, loaded: &Loaded, k: &Kit) -> El {

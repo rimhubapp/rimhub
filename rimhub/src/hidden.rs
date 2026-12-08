@@ -41,6 +41,19 @@ struct Done {
     ours: Hidden,
     theirs: Hidden,
     said: Result<String, String>,
+    /// Each texture whose state changed: `true` set aside, `false` put back. The Textures
+    /// screen follows these without reading the disk again.
+    changed: Vec<(PathBuf, bool)>,
+}
+
+/// The PNGs set aside in the mod at `folder`, by either record.
+fn aside_in(ours: &Hidden, theirs: &Hidden, folder: &Path) -> BTreeSet<PathBuf> {
+    ours.in_mod(folder)
+        .into_iter()
+        .chain(theirs.in_mod(folder))
+        .filter(|p| is_png(p))
+        .map(Path::to_path_buf)
+        .collect()
 }
 
 /// RimHub's record and RimStack's, under the system's data folder.
@@ -160,6 +173,12 @@ fn work(mut ours: Hidden, mut theirs: Hidden, path: PathBuf, op: Op, shown: Stri
     if path.is_file() {
         ours = Hidden::read(&path);
     }
+    // What the job can change: one file, or every file in one mod.
+    let scope = match &op {
+        Op::Hide(file) | Op::Unhide(file) => file.clone(),
+        Op::UnhideAll(folder) => folder.clone(),
+    };
+    let before = aside_in(&ours, &theirs, &scope);
     let said = (|| -> Result<String, String> {
         let e = |why: rimstack_core::base::error::Error| why.to_string();
         let said = match op {
@@ -191,7 +210,18 @@ fn work(mut ours: Hidden, mut theirs: Hidden, path: PathBuf, op: Op, shown: Stri
             .map_err(|why| format!("The record of set-aside files wasn't kept: {why}"))?;
         Ok(said)
     })();
-    Done { ours, theirs, said }
+    let after = aside_in(&ours, &theirs, &scope);
+    let changed = before
+        .difference(&after)
+        .map(|p| (p.clone(), false))
+        .chain(after.difference(&before).map(|p| (p.clone(), true)))
+        .collect();
+    Done {
+        ours,
+        theirs,
+        said,
+        changed,
+    }
 }
 
 fn name_of(file: &Path) -> String {
@@ -275,6 +305,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
 fn land(s: &mut App, done: Done) -> Result<String, String> {
     s.hidden.ours = done.ours;
     s.hidden.theirs = done.theirs;
+    crate::textures::set_aside_changed(s, &done.changed);
     done.said
 }
 
@@ -295,6 +326,7 @@ pub fn poll(s: &mut App) -> bool {
 
 fn made_up_run(s: &mut App, uid: u32, shown: &str, action: &Action) -> Result<String, String> {
     let files = s.hidden.made_up.entry(uid).or_default();
+    let mut changed = Vec::new();
     let said = match action {
         Action::HideFile { file, .. } => {
             let file = file.trim().replace('\\', "/");
@@ -305,6 +337,7 @@ fn made_up_run(s: &mut App, uid: u32, shown: &str, action: &Action) -> Result<St
             if !files.insert(file.clone()) {
                 return Err(format!("{file} is already set aside"));
             }
+            changed.push((file.clone(), true));
             format!("Set aside {file} in {shown} (made up: nothing on disk changed)")
         }
         Action::UnhideFile { file, .. } => {
@@ -312,6 +345,7 @@ fn made_up_run(s: &mut App, uid: u32, shown: &str, action: &Action) -> Result<St
             if !files.remove(&file) {
                 return Err(format!("{file} isn't set aside"));
             }
+            changed.push((file.clone(), false));
             format!("Put back {file} in {shown}")
         }
         _ => {
@@ -320,13 +354,14 @@ fn made_up_run(s: &mut App, uid: u32, shown: &str, action: &Action) -> Result<St
                 s.hidden.made_up.remove(&uid);
                 return Err(format!("Nothing in {shown} is set aside"));
             }
-            files.clear();
+            changed.extend(std::mem::take(files).into_iter().map(|f| (f, false)));
             format!("Put back {n} texture{} in {shown}", crate::ui::plural(n))
         }
     };
     if s.hidden.made_up.get(&uid).is_some_and(BTreeSet::is_empty) {
         s.hidden.made_up.remove(&uid);
     }
+    crate::textures::made_up_set_aside_changed(s, uid, &changed);
     Ok(said)
 }
 
@@ -424,6 +459,42 @@ mod tests {
         assert_eq!(fs::read_to_string(things.join("Wall.dds")).unwrap(), "dds");
         assert!(s.set_aside(0).is_empty());
         assert_eq!(Hidden::read(&record), Hidden::default());
+    }
+
+    #[test]
+    fn the_textures_screen_follows_what_the_files_tab_sets_aside_and_puts_back() {
+        use crate::textures::{Pair, Scan, Shared};
+        let (tmp, mut s, dir) = installed();
+        s.hidden = SetAside::at(tmp.path().join("data/RimHub/hidden.json"), None);
+        let wall = dir.join("Textures/Things/Wall.png");
+        let shared = Shared {
+            name: "things/wall".into(),
+            earlier: tmp.path().join("other/Textures/Things/Wall.png"),
+            later: wall.clone(),
+            earlier_hidden: false,
+            later_hidden: false,
+            earlier_bytes: 0,
+            later_bytes: 0,
+            earlier_size: None,
+            later_size: None,
+        };
+        s.textures.scan = Some(Scan {
+            pairs: vec![Pair {
+                earlier: 7,
+                later: 0,
+                textures: vec![shared],
+            }],
+            ..Scan::default()
+        });
+        let later_hidden = |s: &App| s.textures.pairs()[0].textures[0].later_hidden;
+        s.apply(&hide("Textures/Things/Wall.png")).unwrap();
+        assert!(later_hidden(&s), "set aside shows on Textures at once");
+        s.apply(&Action::UnhideAll {
+            name: "Walls".into(),
+        })
+        .unwrap();
+        assert!(!later_hidden(&s), "and put back");
+        assert!(wall.exists());
     }
 
     #[test]

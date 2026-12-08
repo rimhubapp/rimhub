@@ -158,21 +158,19 @@ pub fn filter_menu(s: &App, mut m: Menu) -> Menu {
 fn categories(s: &App) -> Vec<MenuEntry> {
     use rimstack_core::mods::list::Category;
     let all = |label: &str, key: &str, collapsed: bool| {
-        MenuEntry::item(
-            MenuItem::new(label)
-                .key(format!("menu-{key}"))
-                .on_select(move |s: &mut App| {
-                    s.menu = None;
-                    s.inactive.categories_open = false;
-                    act(
-                        s,
-                        Action::CollapseAll {
-                            side: Side::Inactive,
-                            collapsed,
-                        },
-                    );
-                }),
-        )
+        MenuEntry::item(MenuItem::new(label).key(format!("menu-{key}")).on_select(
+            move |s: &mut App| {
+                s.menu = None;
+                s.inactive.categories_open = false;
+                act(
+                    s,
+                    Action::CollapseAll {
+                        side: Side::Inactive,
+                        collapsed,
+                    },
+                );
+            },
+        ))
     };
     let mut out = vec![
         all("Open every category", "inactive-expand", false),
@@ -263,7 +261,10 @@ pub fn reference_chip(s: &App, k: &Kit) -> Option<El> {
     Some(word_chip(
         "inactive-reference",
         format!("{n} in {name}"),
-        format!("{n} inactive mod{} {name} has: show only them ({word})", super::plural(n)),
+        format!(
+            "{n} inactive mod{} {name} has: show only them ({word})",
+            super::plural(n)
+        ),
         word,
         on,
         k,
@@ -281,7 +282,10 @@ pub fn row_marks(s: &App, uid: u32, k: &Kit) -> Option<El> {
     if !new && referenced.is_none() {
         return None;
     }
-    let mut out = row().key(format!("mod-{uid}-inactive-marks")).gap(5.0).center_y();
+    let mut out = row()
+        .key(format!("mod-{uid}-inactive-marks"))
+        .gap(5.0)
+        .center_y();
     if new {
         out = out.child(
             row()

@@ -317,6 +317,21 @@ fn visible_lines(rt: &Runtime<App>) -> Vec<usize> {
 }
 
 #[test]
+fn find_the_broken_mod_in_the_logs_header_starts_a_hunt() {
+    let mut rt = logs_runtime(2_000);
+    assert!(rt.find("logs-hunt").is_some());
+    rt.click("logs-hunt");
+    rt.frame(3.0 / 60.0);
+    assert!(rt.state.hunt.is_some(), "{}", rt.state.notice);
+    assert_eq!(rt.state.screen, crate::layout::Screen::Mods);
+    rt.update(|s, _| {
+        s.show(crate::layout::Screen::Logs);
+    });
+    rt.frame(4.0 / 60.0);
+    assert!(rt.find("logs-hunt").is_none(), "not offered while one runs");
+}
+
+#[test]
 fn clicking_an_error_group_jumps_the_log_to_its_first_line() {
     let mut rt = logs_runtime(20_000);
     let last = rt.state.logs.loaded.as_ref().unwrap().groups.len() - 1;

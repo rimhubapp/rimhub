@@ -961,6 +961,62 @@ fn apply_hidden(t: &mut Textures, changed: &[(PathBuf, bool)]) {
     }
 }
 
+/// Textures set aside or put back elsewhere (the Details panel's Files tab): the conflicts
+/// follow at once, from memory, rather than showing Used and Set aside as they were. A reading
+/// under way could land what it saw before, so it's read again once it ends.
+pub fn set_aside_changed(app: &mut App, changed: &[(PathBuf, bool)]) {
+    if changed.is_empty() || app.textures.scan.is_none() {
+        return;
+    }
+    if app.textures.is_running() {
+        app.textures.stale = true;
+    }
+    apply_hidden(&mut app.textures, changed);
+    after_hidden(app);
+}
+
+/// The same for made-up mods, whose textures have no files: `changed` holds paths inside mod
+/// `uid` (`Textures/Things/Wall.png`), matched to the conflicts by the game's name for them.
+pub fn made_up_set_aside_changed(app: &mut App, uid: u32, changed: &[(String, bool)]) {
+    let Some(scan) = &mut app.textures.scan else {
+        return;
+    };
+    if !scan.made_up || changed.is_empty() {
+        return;
+    }
+    let named: HashMap<String, bool> = changed
+        .iter()
+        .filter_map(|(file, h)| Some((game_name(file)?, *h)))
+        .collect();
+    for pair in &mut scan.pairs {
+        for shared in &mut pair.textures {
+            let Some(&h) = named.get(&shared.name) else {
+                continue;
+            };
+            if pair.earlier == uid {
+                shared.earlier_hidden = h;
+            }
+            if pair.later == uid {
+                shared.later_hidden = h;
+            }
+        }
+    }
+    after_hidden(app);
+}
+
+/// A texture's name as the game knows it: its path under `Textures`, lower case, without `.png`.
+fn game_name(inside_mod: &str) -> Option<String> {
+    let lower = inside_mod.replace('\\', "/").to_lowercase();
+    let under = lower.split_once("textures/")?.1;
+    Some(under.strip_suffix(".png")?.to_string())
+}
+
+fn after_hidden(app: &mut App) {
+    app.textures.difference = None;
+    relines(app);
+    want_difference(app);
+}
+
 /// Lands what the job running sent, and a difference being made; true when the screen changed.
 pub fn poll(app: &mut App) -> bool {
     let mut changed = false;

@@ -277,6 +277,74 @@ fn headless_on_a_game_never_searches() {
 }
 
 #[test]
+fn a_key_rimstack_kept_is_used_and_kept_as_rimhubs_once() {
+    // A stand-in store: RimStack's entry holds a key, RimHub's none. Nothing reaches Steam,
+    // since nothing is searched.
+    let dir = tempfile::tempdir().unwrap();
+    let secret = "RIMSTACKSECRET42";
+    let vault = Arc::new(Memory::with_rimstacks(secret));
+    let mut s = App::demo();
+    s.workshop = Workshop::new(Mode::Window {
+        own: Some(dir.path().join("own")),
+        rimstack: Some(dir.path().join("theirs")),
+    })
+    .with_vault(vault.clone());
+    s.workshop.rimstacks_key = true;
+    s.apply(&Action::Screen {
+        screen: Screen::Workshop,
+    })
+    .unwrap();
+    assert!(s.workshop.key.in_use, "{:?}", s.workshop.key);
+    assert_eq!(s.workshop.origin(), Origin::Steam);
+    assert!(s.settings.prefs.steam_key_kept);
+    assert!(s.settings.prefs.rimstack_key_checked);
+    assert_eq!(vault.get(), Ok(Some(secret.into())), "kept as RimHub's own");
+    assert_eq!(
+        vault.rimstacks(),
+        Ok(Some(secret.into())),
+        "RimStack's untouched"
+    );
+    let described = serde_json::to_string(&describe(&s)).unwrap();
+    for shown in [described, s.notice.clone()] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+    // Forgotten in RimHub, it stays forgotten: RimStack's isn't read again.
+    s.apply(&Action::WorkshopKeyForget).unwrap();
+    s.apply(&Action::Screen {
+        screen: Screen::Mods,
+    })
+    .unwrap();
+    s.apply(&Action::Screen {
+        screen: Screen::Workshop,
+    })
+    .unwrap();
+    assert!(!s.workshop.key.in_use);
+    assert_eq!(vault.get(), Ok(None));
+}
+
+#[test]
+fn rimstacks_key_is_not_asked_for_when_rimhub_keeps_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(Memory::with_rimstacks("THEIRS"));
+    vault.set("OURS").unwrap();
+    let mut s = App::demo();
+    s.settings.prefs.steam_key_kept = true;
+    s.workshop = Workshop::new(Mode::Window {
+        own: Some(dir.path().join("own")),
+        rimstack: None,
+    })
+    .with_vault(vault.clone());
+    s.workshop.rimstacks_key = true;
+    s.apply(&Action::Screen {
+        screen: Screen::Workshop,
+    })
+    .unwrap();
+    assert!(s.workshop.key.in_use);
+    assert!(!s.settings.prefs.rimstack_key_checked, "never needed");
+    assert_eq!(vault.get(), Ok(Some("OURS".into())));
+}
+
+#[test]
 fn a_window_without_the_database_or_a_key_asks_for_one() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = App::demo();

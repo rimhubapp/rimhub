@@ -57,7 +57,11 @@ pub fn attach(s: &mut App, headless: bool) {
         }
         return;
     };
-    let backend: Arc<dyn Downloader> = match (headless, Real::detect()) {
+    // Only a window builds the real one, so headless runs never look on the disk for it.
+    let real = (!headless)
+        .then(|| Real::detect(&s.settings.prefs.folders.overrides()))
+        .flatten();
+    let backend: Arc<dyn Downloader> = match (headless, real) {
         (false, Some(real)) => Arc::new(real),
         (true, _) => Arc::new(Unavailable(
             "Downloads run only in the window: headless runs never use the network".into(),

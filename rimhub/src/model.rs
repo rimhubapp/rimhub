@@ -242,6 +242,13 @@ impl Mods {
         self.workshop_names.get(&key)
     }
 
+    /// What a mod that isn't installed is called: its Workshop name when that database knows
+    /// the package ID, else the ID itself (RimStack's `describe::missing`).
+    pub fn missing_name(&self, package_id: &str) -> String {
+        self.workshop_name(package_id)
+            .map_or_else(|| package_id.to_string(), |item| item.name.clone())
+    }
+
     pub fn workshop_names_len(&self) -> usize {
         self.workshop_names.len()
     }
@@ -838,7 +845,12 @@ impl Mods {
             let list = &self.lists[side.index()];
             // Ordered by a key, Inactive is one flat run, as RimStack shows it.
             if side == Side::Inactive && self.inactive_by.is_some() {
-                rows.extend(list.iter().copied().filter(|&u| admits(side, u)).map(Row::Mod));
+                rows.extend(
+                    list.iter()
+                        .copied()
+                        .filter(|&u| admits(side, u))
+                        .map(Row::Mod),
+                );
                 matched = rows.len();
                 built[side.index()] = (rows, matched);
                 continue;

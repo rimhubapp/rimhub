@@ -27,17 +27,54 @@ pub trait Vault: Send + Sync {
     fn get(&self) -> Result<Option<String>, String>;
     fn set(&self, secret: &str) -> Result<(), String>;
     fn delete(&self) -> Result<(), String>;
+    /// The key RimStack kept under its own name, read and never written: what a player moving
+    /// from RimStack already gave it. `Ok(None)` when there's none.
+    fn rimstacks(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
 }
 
 /// Held for this run only: made-up mode and tests.
 #[derive(Default)]
 pub struct Memory {
     held: Mutex<Option<String>>,
+    /// Stands for RimStack's entry: read only.
+    theirs: Option<String>,
+}
+
+impl Memory {
+    /// A store where RimStack kept `secret` and RimHub nothing yet.
+    #[cfg(test)]
+    pub fn with_rimstacks(secret: &str) -> Memory {
+        Memory {
+            theirs: Some(secret.to_string()),
+            ..Memory::default()
+        }
+    }
+}
+
+/// RimStack's `settings.json` says it kept a key (`steamKeyKept`), so its entry is worth asking
+/// for. Small, and read once before the window opens, as RimHub's own settings are.
+pub fn rimstack_kept() -> bool {
+    use rimstack_core::kept::settings::{Settings, Switch};
+    use rimstack_core::rimworld::paths;
+    let env = &paths::from_environment;
+    let home = paths::home(env);
+    if home.as_os_str().is_empty() {
+        return false;
+    }
+    let (config, _) = paths::app_dirs(paths::Os::running(), &home, env);
+    let file = config.join("RimStack").join("settings.json");
+    file.is_file() && Settings::read(&file).switch(Switch::SteamKeyKept)
 }
 
 impl Vault for Memory {
     fn get(&self) -> Result<Option<String>, String> {
         Ok(self.held.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    fn rimstacks(&self) -> Result<Option<String>, String> {
+        Ok(self.theirs.clone())
     }
 
     fn set(&self, secret: &str) -> Result<(), String> {
@@ -81,6 +118,11 @@ fn entry() -> keyring_core::Result<keyring_core::Entry> {
     open()?.build(crate::brand::NAME, NAME, None)
 }
 
+/// RimStack's entry: its own name as the service, the same key name. Only ever read.
+fn rimstacks_entry() -> keyring_core::Result<keyring_core::Entry> {
+    open()?.build("RimStack", NAME, None)
+}
+
 /// The system's store. Callers are already off the window's thread; each ask still runs on a
 /// thread of its own so a store that never answers can be given up on.
 pub struct System;
@@ -121,6 +163,14 @@ impl Vault for System {
             entry()
                 .and_then(|e| e.set_password(&secret))
                 .map_err(|p| failed(&p))
+        })
+    }
+
+    fn rimstacks(&self) -> Result<Option<String>, String> {
+        within(|| match rimstacks_entry().and_then(|e| e.get_password()) {
+            Ok(secret) => Ok(Some(secret)),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(problem) => Err(failed(&problem)),
         })
     }
 

@@ -118,8 +118,16 @@ fn work_out(app: &App, left: (String, Vec<String>), right: (String, Vec<String>)
             },
         }
     };
-    let only_left: Vec<Line> = difference.missing.iter().map(|&i| line(&left.1[i])).collect();
-    let only_right: Vec<Line> = difference.added.iter().map(|&i| line(&right.1[i])).collect();
+    let only_left: Vec<Line> = difference
+        .missing
+        .iter()
+        .map(|&i| line(&left.1[i]))
+        .collect();
+    let only_right: Vec<Line> = difference
+        .added
+        .iter()
+        .map(|&i| line(&right.1[i]))
+        .collect();
     let key = |s: &String| id::split_steam(s).0;
     let right_at: HashMap<String, usize> = right
         .1

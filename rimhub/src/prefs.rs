@@ -38,6 +38,9 @@ pub struct Prefs {
     /// A Steam Web API key is kept in the credential store (RimStack's `steamKeyKept`): the store
     /// is asked only when this says there's something to find. Never the key itself.
     pub steam_key_kept: bool,
+    /// RimStack's kept key was looked for (and, if found, copied as RimHub's): it isn't again,
+    /// so a key forgotten in RimHub stays forgotten.
+    pub rimstack_key_checked: bool,
     /// Steam's adult content is left out of the Workshop browser unless this is on.
     pub show_mature: bool,
     /// The Inactive list's order as RimStack keeps it (`columns::kept`): "" by category,
@@ -83,6 +86,7 @@ impl Default for Prefs {
             setup_done: false,
             folders: Default::default(),
             steam_key_kept: false,
+            rimstack_key_checked: false,
             show_mature: false,
             inactive_order: String::new(),
         }
@@ -98,18 +102,33 @@ pub struct Settings {
     pub path: Option<PathBuf>,
     /// Where `theme.json` is looked for; `None` never looks.
     pub own_path: Option<PathBuf>,
+    /// The settings file was written before the first run existed (it has no `setup_done`): a
+    /// player who already used RimHub, who shouldn't be walked through the setup again.
+    pub from_before_setup: bool,
     watching: Option<Receiver<Option<Theme>>>,
+}
+
+/// The choices in a `settings.json`, and whether it predates the first run (an object with no
+/// `setup_done` key). A file that doesn't read gives the defaults and counts as new.
+pub fn parse(json: &str) -> (Prefs, bool) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return (Prefs::default(), false);
+    };
+    let before = value.is_object() && value.get("setup_done").is_none();
+    match serde_json::from_value(value) {
+        Ok(prefs) => (prefs, before),
+        Err(_) => (Prefs::default(), false),
+    }
 }
 
 impl Settings {
     /// The saved choices and the player's theme, read once at start (before the window opens).
     pub fn load() -> Settings {
         let path = theme::own_path().map(|p| p.with_file_name("settings.json"));
-        let prefs = path
+        let (prefs, from_before_setup) = path
             .as_deref()
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|json| serde_json::from_str(&json).ok())
-            .unwrap_or_default();
+            .map_or_else(|| (Prefs::default(), false), |json| parse(&json));
         let own_path = theme::own_path();
         let own = own_path.as_deref().and_then(theme::read_own);
         Settings {
@@ -117,6 +136,7 @@ impl Settings {
             own,
             path,
             own_path,
+            from_before_setup,
             watching: None,
         }
     }
@@ -295,6 +315,8 @@ mod tests {
                 ..Default::default()
             },
             steam_key_kept: true,
+            rimstack_key_checked: true,
+            inactive_order: String::new(),
             show_mature: true,
         };
         let json = serde_json::to_string(&prefs).unwrap();
@@ -305,6 +327,21 @@ mod tests {
         assert_eq!(old.text_scale, 1.0);
         assert_eq!(old.nav, Nav::Rail, "settings that never chose get the rail");
         assert!(old.check_updates);
+    }
+
+    #[test]
+    fn settings_from_before_the_first_run_are_told_apart() {
+        let (prefs, before) = parse(r#"{"theme":"midnight","nav":"tabs"}"#);
+        assert!(
+            before,
+            "no setup_done: written before the first run existed"
+        );
+        assert_eq!(prefs.theme, ThemeName::Midnight);
+        assert!(!prefs.setup_done);
+        let (_, before) = parse(r#"{"theme":"midnight","setup_done":false}"#);
+        assert!(!before, "a setup begun and not finished shows again");
+        let (_, before) = parse("not json");
+        assert!(!before);
     }
 
     #[test]

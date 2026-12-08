@@ -408,6 +408,20 @@ pub fn start(s: &mut App) -> Result<String, String> {
     Ok(said)
 }
 
+/// A player whose settings predate the first run, and whose game was found, has set RimHub up
+/// already: the setup is kept as done rather than shown once to someone who doesn't need it.
+/// True when it marked the setup done.
+pub fn settle_old_settings(s: &mut App) -> bool {
+    let settings = &mut s.settings;
+    if !settings.from_before_setup || settings.prefs.setup_done || s.game.is_none() {
+        return false;
+    }
+    settings.from_before_setup = false;
+    settings.prefs.setup_done = true;
+    settings.changed();
+    true
+}
+
 /// Puts the game the setup read in place of the mods on show.
 fn adopt(s: &mut App, game: Game) -> String {
     let library = &game.library;
@@ -529,6 +543,24 @@ mod tests {
         })
         .unwrap();
         assert_eq!(a.settings.prefs.folders.config, None);
+    }
+
+    #[test]
+    fn settings_from_before_the_setup_skip_it_once_a_game_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = App::demo();
+        a.settings.from_before_setup = true;
+        assert!(!settle_old_settings(&mut a), "made-up mods: no game found");
+        assert!(!a.settings.prefs.setup_done);
+        let library = rimstack_core::mods::library::Library::default();
+        a.game = Some(Game::at(dir.path().join("ModsConfig.xml"), library));
+        assert!(settle_old_settings(&mut a));
+        assert!(a.settings.prefs.setup_done);
+        // A new player's settings (or one that has `setup_done`) are left alone.
+        let mut b = App::demo();
+        b.game = a.game.take();
+        assert!(!settle_old_settings(&mut b));
+        assert!(!b.settings.prefs.setup_done);
     }
 
     #[test]

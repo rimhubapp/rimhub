@@ -30,18 +30,24 @@ pub struct Real {
 }
 
 impl Real {
-    pub fn detect() -> Option<Real> {
+    /// The game found as the rest of RimHub finds it: the folders the player chose in the first
+    /// run (`overrides`) first, then the `RIMSTACK_*` variables, then what's detected.
+    pub fn detect(overrides: &paths::Overrides) -> Option<Real> {
         let home = paths::home(&paths::from_environment);
-        let paths = paths::detect(&home, &paths::Overrides::from_env());
+        let paths = paths::detect(&home, overrides);
         Some(Real {
             paths,
             own: super::store::own_folder()?,
         })
     }
 
+    /// Where finished mods go: the game's Mods folder.
+    pub fn mods_folder(&self) -> Option<PathBuf> {
+        self.paths.local_mods()
+    }
+
     fn local_mods(&self) -> Result<PathBuf, String> {
-        self.paths
-            .local_mods()
+        self.mods_folder()
             .ok_or_else(|| "The game's folder isn't known, so there's nowhere to put mods".into())
     }
 
@@ -90,6 +96,11 @@ impl Real {
         let mut ask = rimstack_core::base::program::command(program);
         ask.arg(format!("--steamworks=subscribe:{}", job.source))
             .envs(steamworks::environment());
+        // The short-lived copy doesn't read the player's settings: it's told the game folder
+        // they chose, so it finds the same Steam library.
+        if let Some(game) = &self.paths.game {
+            ask.env("RIMSTACK_GAME", game);
+        }
         let ran =
             rimstack_core::base::program::run(&mut ask, rimstack_core::base::program::NETWORK)
                 .map_err(|e| format!("Steam was not asked: {e}"))?;

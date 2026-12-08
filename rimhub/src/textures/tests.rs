@@ -97,6 +97,39 @@ fn keeping_the_earlier_texture_sets_the_later_aside_and_keeping_the_later_puts_i
 }
 
 #[test]
+fn a_made_up_texture_put_back_in_the_files_tab_shows_as_used_here() {
+    let mut a = made_up();
+    on(
+        &mut a,
+        Action::Screen {
+            screen: Screen::Textures,
+        },
+    );
+    let (later, name) = {
+        let pair = &a.textures.pairs()[0];
+        (pair.later, pair.textures[0].name.clone())
+    };
+    let file = format!("Textures/{name}.png");
+    on(
+        &mut a,
+        Action::HideFile {
+            name: format!("#{later}"),
+            file: file.clone(),
+        },
+    );
+    let shown = |a: &App| a.textures.pairs()[0].textures[0].clone();
+    assert!(shown(&a).later_hidden && shown(&a).keeps_earlier());
+    on(
+        &mut a,
+        Action::UnhideFile {
+            name: format!("#{later}"),
+            file,
+        },
+    );
+    assert!(!shown(&a).later_hidden, "no Read again needed");
+}
+
+#[test]
 fn the_difference_is_worked_out_and_the_filter_narrows_the_pairs() {
     let mut a = made_up();
     on(&mut a, Action::TexturesRead);

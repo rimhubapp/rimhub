@@ -49,8 +49,7 @@ impl Game {
         let config = found
             .mods_config()
             .ok_or("RimWorld's settings folder was not found. Set RIMSTACK_CONFIG to it.")?;
-        let mut library =
-            rimstack_core::mods::library::load(found).map_err(|e| e.to_string())?;
+        let mut library = rimstack_core::mods::library::load(found).map_err(|e| e.to_string())?;
         crate::inactive::steam_facts(&mut library, found);
         let saved_ids = library.active.iter().map(|m| m.id.clone()).collect();
         Ok(Game {

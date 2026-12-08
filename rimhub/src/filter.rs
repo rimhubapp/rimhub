@@ -46,12 +46,32 @@ pub const WORDS: &[Word] = &[
         "Outdated",
         "doesn't list the installed game version",
     ),
-    word("is:recent", "Updated this week", "updated by Steam in the last week"),
-    word(MISSING_DEPS, "Missing requirements", "needs a mod that isn't installed"),
+    word(
+        "is:recent",
+        "Updated this week",
+        "updated by Steam in the last week",
+    ),
+    word(
+        MISSING_DEPS,
+        "Missing requirements",
+        "needs a mod that isn't installed",
+    ),
     word(NOTE, "With a note", "has your note or tags"),
-    word("is:duplicate", "Installed twice", "installed more than once"),
-    word("is:changed", "Changed", "moved or activated since the last save"),
-    word(IN_SEARCH, "Found by Find", "has matches in Find in files' last search"),
+    word(
+        "is:duplicate",
+        "Installed twice",
+        "installed more than once",
+    ),
+    word(
+        "is:changed",
+        "Changed",
+        "moved or activated since the last save",
+    ),
+    word(
+        IN_SEARCH,
+        "Found by Find",
+        "has matches in Find in files' last search",
+    ),
 ];
 
 /// The words that take a value after the colon, for `--describe` and the filter's help.
@@ -71,10 +91,7 @@ pub const VALUED: &[(&str, &str)] = &[
 
 /// A list's name as `in:list:` takes it: lower case, spaces as `-`.
 pub fn list_word(name: &str) -> String {
-    let slug: Vec<String> = name
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .collect();
+    let slug: Vec<String> = name.split_whitespace().map(|w| w.to_lowercase()).collect();
     format!("{IN_LIST}{}", slug.join("-"))
 }
 
@@ -359,7 +376,7 @@ mod tests {
             );
         }
         for (w, _) in VALUED {
-            let given = format!("{w}x");
+            let given = format!("{w}1");
             let parsed = Filter::parse(&given);
             assert!(
                 !matches!(parsed.terms[0].1, Term::Text(_)) || w.starts_with("is:"),

@@ -1036,6 +1036,38 @@ mod tests {
     }
 
     #[test]
+    fn a_list_names_its_mods_that_are_not_installed_by_their_workshop_names() {
+        let mut s = App::demo();
+        let (id, _, name) = MADE_UP_MISSING;
+        s.apply(&Action::CommunityFetch).unwrap();
+        s.apply(&Action::ListSave {
+            name: "Mine".into(),
+        })
+        .unwrap();
+        s.apply(&Action::ListExport {
+            name: Some("Mine".into()),
+        })
+        .unwrap();
+        let text = s.lists.exported.take().unwrap() + &format!("[{id}]\n[someone.unknown]\n");
+        s.apply(&Action::ListImport {
+            name: "Shared".into(),
+            text,
+        })
+        .unwrap();
+        s.apply(&Action::ListLoad {
+            name: "Shared".into(),
+        })
+        .unwrap();
+        assert_eq!(s.lists.missing, [id, "someone.unknown"], "kept as IDs");
+        assert!(
+            s.notice
+                .contains(&format!("2 are not installed: {name}, someone.unknown")),
+            "{}",
+            s.notice
+        );
+    }
+
+    #[test]
     fn replacements_come_from_rimsort_s_copy_and_names_are_kept_in_rimhub_s() {
         use std::io::Write;
         let tmp = tempfile::tempdir().unwrap();

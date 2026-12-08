@@ -530,7 +530,13 @@ fn dep_help_active(s: &App, m: &Mod, place: usize, d: &ModDeps) -> String {
         .iter()
         .filter(|r| !matches!(r.status, ReqStatus::ActiveOk))
         .map(|r| match r.status {
-            ReqStatus::NotInstalled => format!("Missing: {} (not installed)", r.name),
+            // The Workshop's name when its database knows the mod, as Issues says it.
+            ReqStatus::NotInstalled => format!(
+                "Missing: {} (not installed)",
+                s.mods
+                    .workshop_name(&r.package_id)
+                    .map_or(r.name.as_str(), |w| w.name.as_str())
+            ),
             ReqStatus::Inactive => format!("Missing: {} (inactive)", r.name),
             ReqStatus::OutOfOrder { at } => format!("Order: {} loads at #{}", r.name, at + 1),
             ReqStatus::ActiveOk => String::new(),

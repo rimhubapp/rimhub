@@ -288,3 +288,22 @@ fn downloads_actions_read_from_json() {
     .unwrap();
     assert_eq!(actions.len(), 5);
 }
+
+#[test]
+fn the_real_downloader_puts_mods_in_the_game_folder_the_player_chose() {
+    // Detecting only reads (Steam's library lists); the chosen folder is a temp dir.
+    let dir = tempfile::tempdir().unwrap();
+    let folders = crate::first_run::Folders {
+        game: Some(dir.path().to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let Some(real) = Real::detect(&folders.overrides()) else {
+        return; // No config folder on this system to keep downloads in.
+    };
+    let mods = real.mods_folder().unwrap();
+    assert!(mods.ends_with("Mods"));
+    assert_eq!(
+        std::fs::canonicalize(mods.parent().unwrap()).unwrap(),
+        std::fs::canonicalize(dir.path()).unwrap()
+    );
+}

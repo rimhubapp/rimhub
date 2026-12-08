@@ -55,11 +55,7 @@ pub fn reference_row(s: &App, k: &Kit) -> Option<El> {
             .w_full()
             .gap(6.0)
             .center_y()
-            .child(
-                text("Reference")
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            )
+            .child(text("Reference").font(k.ty.small).color(k.c.text_muted))
             .child(menus::trigger(s, menus::LIST_REFERENCE, button, k))
             .children(chosen.map(|_| {
                 text("marked in Inactive")
@@ -163,7 +159,13 @@ fn heading(t: String, k: &Kit) -> El {
         .pt(6.0)
 }
 
-fn line(glyph: &'static rune::Icon, name: &str, why: Option<String>, tone: rune::Color, k: &Kit) -> El {
+fn line(
+    glyph: &'static rune::Icon,
+    name: &str,
+    why: Option<String>,
+    tone: rune::Color,
+    k: &Kit,
+) -> El {
     row()
         .w_full()
         .h(24.0)
@@ -204,7 +206,13 @@ fn more(hidden: usize, open: bool, k: &Kit) -> El {
 /// The comparison asked for, under the lists.
 pub fn comparison(s: &App, k: &Kit) -> Option<El> {
     let c = crate::reference::compared(s)?;
-    let cut = |n: usize| if s.reference.show_all { n } else { n.min(LISTED) };
+    let cut = |n: usize| {
+        if s.reference.show_all {
+            n
+        } else {
+            n.min(LISTED)
+        }
+    };
     let against = Button::new(c.right.clone())
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
@@ -282,17 +290,18 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
     if !c.only_right.is_empty() {
         out = section(
             out,
-            format!("ONLY IN {} · {}", c.right.to_uppercase(), c.only_right.len()),
+            format!(
+                "ONLY IN {} · {}",
+                c.right.to_uppercase(),
+                c.only_right.len()
+            ),
             &c.only_right,
             &lucide::PLUS,
             k.c.icon_faint,
         );
     }
     if !c.moved.is_empty() {
-        out = out.child(heading(
-            format!("IN ANOTHER PLACE · {}", c.moved.len()),
-            k,
-        ));
+        out = out.child(heading(format!("IN ANOTHER PLACE · {}", c.moved.len()), k));
         for m in c.moved.iter().take(cut(c.moved.len())) {
             out = out.child(line(
                 &lucide::SORT,

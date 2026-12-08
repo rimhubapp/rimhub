@@ -419,7 +419,10 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.mods.set_inactive_by(order);
             app.settings.prefs.inactive_order = columns::kept(order);
             app.settings.changed();
-            Ok(format!("Inactive mods ordered by {}", said(order).to_lowercase()))
+            Ok(format!(
+                "Inactive mods ordered by {}",
+                said(order).to_lowercase()
+            ))
         }
         Action::NewSeen => {
             let had = see_all(app);
@@ -430,10 +433,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             }
             Ok(match had {
                 0 => "No mod was new".into(),
-                n => format!(
-                    "{n} new mod{} marked as seen",
-                    crate::ui::plural(n)
-                ),
+                n => format!("{n} new mod{} marked as seen", crate::ui::plural(n)),
             })
         }
         _ => Err("Not an Inactive list action".into()),

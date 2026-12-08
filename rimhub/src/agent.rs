@@ -85,6 +85,8 @@ pub fn startup() -> App {
         }
     }
     attach_player_files(&mut app, headless);
+    // Settings kept before the first run existed, with the game found: set up already.
+    crate::first_run::settle_old_settings(&mut app);
     // The first run's steps: once, in the player's window, until Start; `--first-run` asks.
     if (player && !app.settings.prefs.setup_done) || has("--first-run") {
         crate::first_run::begin(&mut app, 0, installed);
