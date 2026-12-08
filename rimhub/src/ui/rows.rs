@@ -588,6 +588,7 @@ fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         )
         .children(version_pill(s, m, k))
         .children(super::marks::marks(s, uid, k))
+        .children(super::inactive::row_marks(s, uid, k))
         .child(el().grow(1.0).min_w(0.0))
         .children(cue);
 

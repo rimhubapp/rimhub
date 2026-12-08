@@ -40,6 +40,9 @@ pub struct Prefs {
     pub steam_key_kept: bool,
     /// Steam's adult content is left out of the Workshop browser unless this is on.
     pub show_mature: bool,
+    /// The Inactive list's order as RimStack keeps it (`columns::kept`): "" by category,
+    /// "name", "updated down".
+    pub inactive_order: String,
 }
 
 /// How the screens are navigated.
@@ -81,6 +84,7 @@ impl Default for Prefs {
             folders: Default::default(),
             steam_key_kept: false,
             show_mature: false,
+            inactive_order: String::new(),
         }
     }
 }

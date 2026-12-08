@@ -201,6 +201,33 @@ pub enum Action {
         name: String,
         text: String,
     },
+    /// Compares the list `name` with the list `with`, or with the load order without one: what's
+    /// only in each, in both, and loads in another place.
+    ListCompare {
+        name: String,
+        #[serde(default)]
+        with: Option<String>,
+    },
+    ListCompareClose,
+    /// Every mod in each section of the comparison, or the first few.
+    ListCompareShowAll {
+        on: bool,
+    },
+    /// Marks the inactive mods the list `name` has (filter word `in:list:<name>`), to build a
+    /// load order again from it; `None` marks nothing.
+    ListReference {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Orders the Inactive list: `""` by category under headings, or `name`, `author`,
+    /// `version`, `package`, `updated`, `downloaded` or `size`, with ` down` for the other way.
+    /// Kept in the settings.
+    InactiveOrder {
+        by: String,
+    },
+    /// Marks every installed mod as seen, so none is "New" until more are installed (Play does
+    /// this when the game starts).
+    NewSeen,
     /// Opens the command palette, with `query` typed in.
     PaletteOpen {
         #[serde(default)]
@@ -769,13 +796,19 @@ pub struct App {
     pub workshop: crate::workshop::Workshop,
     /// The picture viewer, over the window while it's open.
     pub gallery: crate::gallery::Gallery,
+    /// The Inactive list's "New" mods and the record they're worked out from.
+    pub inactive: crate::inactive::Inactive,
+    /// The list Inactive marks as a reference, and the lists being compared.
+    pub reference: crate::reference::Reference,
 }
 
 impl App {
     pub fn demo() -> App {
         // One set of distinct mods, every 19th in the load order, so no name is on both sides.
         let (mut active, mut inactive) = (Vec::new(), Vec::new());
-        for (i, m) in demo::generate(2300).into_iter().enumerate() {
+        let mut made_up = demo::generate(2300);
+        crate::inactive::made_up_facts(&mut made_up);
+        for (i, m) in made_up.into_iter().enumerate() {
             if i % 19 == 0 {
                 active.push(m)
             } else {
@@ -789,6 +822,7 @@ impl App {
         app.demo_deps = true;
         crate::notes::made_up(&mut app);
         crate::hidden::made_up(&mut app);
+        crate::inactive::made_up(&mut app);
         // Made-up RimSort rules to import, read from no file.
         app.yours.rimsort = Some(crate::yours::RimSortRules::MadeUp(
             crate::yours::made_up_rimsort(&app.mods),
@@ -808,6 +842,8 @@ impl App {
             copies: Default::default(),
             workshop: Default::default(),
             gallery: Default::default(),
+            inactive: Default::default(),
+            reference: Default::default(),
             mods,
             selected,
             filter: TextEdit::new(""),
@@ -938,8 +974,10 @@ impl App {
     }
 
     pub fn apply(&mut self, action: &Action) -> Result<(), String> {
-        let said = self.run(action)?;
-        self.notice = said;
+        let said = self.run(action);
+        // The filter's words and marks that need the rest of the app follow every change.
+        crate::inactive::sync(self);
+        self.notice = said?;
         Ok(())
     }
 
@@ -1472,6 +1510,13 @@ impl App {
             | Action::ListRename { .. }
             | Action::ListExport { .. }
             | Action::ListImport { .. } => return crate::lists::run(self, action),
+            Action::ListCompare { .. }
+            | Action::ListCompareClose
+            | Action::ListCompareShowAll { .. }
+            | Action::ListReference { .. } => return crate::reference::run(self, action),
+            Action::InactiveOrder { .. } | Action::NewSeen => {
+                return crate::inactive::run(self, action);
+            }
             Action::PaletteOpen { .. } | Action::PaletteClose | Action::PaletteRun { .. } => {
                 return crate::palette::run(self, action);
             }

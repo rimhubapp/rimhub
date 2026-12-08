@@ -2,9 +2,9 @@
 //! stable `uid` (its index in `all`), so rows, selection, drags and undo carry a `u32`, never a
 //! name or a clone of the mod.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use rimstack_core::mods::list::{Category, Mod};
+use rimstack_core::mods::list::{Category, Mod, SortKey};
 use serde::{Deserialize, Serialize};
 
 /// The two lists, in the order `lists` keeps them.
@@ -123,6 +123,12 @@ pub struct Mods {
     /// The Steam Workshop database's names, by folded package ID: what a mod that isn't
     /// installed is called and where it is, when the database is downloaded and on.
     workshop_names: std::sync::Arc<rimstack_core::rimworld::workshopdb::Names>,
+    /// How the Inactive list is ordered: `None` by category under headings (the default), else
+    /// by one of RimStack's keys, flat, each way (`true` is descending).
+    inactive_by: Option<(SortKey, bool)>,
+    /// Sets of mods the app worked out for a filter word or a mark (`is:new`, `has:note`,
+    /// `in:list:<name>`, the reference list), by that word. See `crate::filter`.
+    marked: HashMap<String, HashSet<u32>>,
 }
 
 impl Mods {
@@ -154,6 +160,8 @@ impl Mods {
             works_on: HashSet::new(),
             searched: HashSet::new(),
             workshop_names: Default::default(),
+            inactive_by: None,
+            marked: HashMap::new(),
         };
         mods.refresh();
         mods
@@ -774,30 +782,67 @@ impl Mods {
         Some((side, at))
     }
 
-    fn matches(&self, uid: u32, m: &Mod) -> bool {
-        if self.filter.is_empty() {
-            return true;
+    /// The load order as last saved.
+    pub fn saved(&self) -> &[u32] {
+        &self.saved
+    }
+
+    /// Hands over a set worked out by the app for `word` (see `crate::filter`); the rows change
+    /// when it differs from the one held.
+    pub fn set_marked(&mut self, word: &str, uids: HashSet<u32>) {
+        if self.marked.get(word) == Some(&uids) {
+            return;
         }
-        self.filter.split_whitespace().all(|word| {
-            if word == IN_SEARCH {
-                return self.searched.contains(&uid);
-            }
-            m.name.to_lowercase().contains(word)
-                || m.author.to_lowercase().contains(word)
-                || m.id.to_lowercase().contains(word)
-                || m.category.label().to_lowercase().contains(word)
-                || m.tags.iter().any(|t| t.to_lowercase().contains(word))
-        })
+        if uids.is_empty() {
+            self.marked.remove(word);
+        } else {
+            self.marked.insert(word.to_string(), uids);
+        }
+        self.refresh();
+    }
+
+    pub fn is_marked(&self, word: &str, uid: u32) -> bool {
+        self.marked.get(word).is_some_and(|set| set.contains(&uid))
+    }
+
+    pub fn marked_count(&self, word: &str) -> usize {
+        self.marked.get(word).map_or(0, HashSet::len)
+    }
+
+    pub fn inactive_by(&self) -> Option<(SortKey, bool)> {
+        self.inactive_by
+    }
+
+    /// Orders the Inactive list by `order` (`None`: by category, under headings).
+    pub fn set_inactive_by(&mut self, order: Option<(SortKey, bool)>) {
+        if order != self.inactive_by {
+            self.inactive_by = order;
+            self.refresh();
+        }
     }
 
     /// Rebuilds both sides' rows: headings for each run of a category, hiding collapsed runs'
     /// mods and anything the filter leaves out.
     fn refresh(&mut self) {
         self.revision += 1;
+        crate::inactive::arrange(&self.all, &mut self.lists[0], self.inactive_by);
+        let filter = crate::filter::Filter::parse(&self.filter);
+        let worked = crate::filter::Worked::of(&filter, self);
+        let admits = |side: Side, u: u32| {
+            filter.is_empty() || filter.admits(u, &self.all[u as usize], side, self, &worked)
+        };
+        let mut built: [(Vec<Row>, usize); 2] = Default::default();
         for side in Side::ALL {
             let mut rows = Vec::new();
             let mut matched = 0;
             let list = &self.lists[side.index()];
+            // Ordered by a key, Inactive is one flat run, as RimStack shows it.
+            if side == Side::Inactive && self.inactive_by.is_some() {
+                rows.extend(list.iter().copied().filter(|&u| admits(side, u)).map(Row::Mod));
+                matched = rows.len();
+                built[side.index()] = (rows, matched);
+                continue;
+            }
             let mut at = 0;
             while at < list.len() {
                 let category = self.all[list[at] as usize].category;
@@ -808,7 +853,7 @@ impl Mods {
                 let shown: Vec<u32> = list[at..run_end]
                     .iter()
                     .copied()
-                    .filter(|&u| self.matches(u, &self.all[u as usize]))
+                    .filter(|&u| admits(side, u))
                     .collect();
                 if !shown.is_empty() {
                     matched += shown.len();
@@ -824,6 +869,10 @@ impl Mods {
                 }
                 at = run_end;
             }
+            built[side.index()] = (rows, matched);
+        }
+        for side in Side::ALL {
+            let (rows, matched) = std::mem::take(&mut built[side.index()]);
             self.rows[side.index()] = rows;
             self.matched[side.index()] = matched;
         }

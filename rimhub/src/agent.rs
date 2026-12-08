@@ -154,6 +154,8 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
     crate::hunt::attach(app, headless);
     // So are recent searches.
     crate::find::attach(app, headless);
+    // The Inactive list's order and its new mods.
+    crate::inactive::attach(app, headless);
 }
 
 pub fn wants_describe() -> bool {
@@ -275,6 +277,12 @@ pub fn describe(app: &App) -> Value {
             {"do": "list_delete", "name": "Tribal run"},
             {"do": "list_export", "name": "Medieval run"}, {"do": "list_export"},
             {"do": "list_import", "name": "From a friend", "text": "Harmony [brrainz.harmony][No url specified]"},
+            {"do": "list_compare", "name": "Medieval run"}, {"do": "list_compare", "name": "Medieval run", "with": "Vanilla plus"},
+            {"do": "list_compare_show_all", "on": true}, {"do": "list_compare_close"},
+            {"do": "list_reference", "name": "Medieval run"}, {"do": "list_reference"},
+            {"do": "inactive_order", "by": "updated down"}, {"do": "inactive_order", "by": "name"}, {"do": "inactive_order", "by": ""},
+            {"do": "filter", "text": "is:new !is:workshop author:ann"},
+            {"do": "new_seen"},
             {"do": "palette_open", "query": "swipe"}, {"do": "palette_close"},
             {"do": "palette_run", "query": "focus layout"},
             {"do": "palette_run", "query": active, "at": 1},
@@ -456,6 +464,8 @@ pub fn describe(app: &App) -> Value {
         "community": crate::community::describe(app),
         "your_rules": crate::yours::describe(app),
         "notes": crate::notes::describe(app),
+        "inactive": crate::inactive::describe(app),
+        "lists_reference": crate::reference::describe(app),
         "set_aside": crate::hidden::describe(app),
         "copies": crate::copies::describe(app),
         "edges": ["Left", "Right", "Top", "Bottom", "Center"],
@@ -488,6 +498,12 @@ pub fn describe(app: &App) -> Value {
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],
             "community": ["settings-community", "settings-community-fetch", "settings-db-rules", "settings-db-works-on", "settings-db-replacements", "settings-db-names", "settings-community-problem", "settings-yours-import"],
+            "inactive": ["inactive-new", "inactive-reference", "menu-order-<category|name|author|version|package|updated|downloaded|size>",
+                         "menu-word-<word, : as ->", "menu-word-reference", "menu-categories", "menu-new-seen", "menu-filter-clear",
+                         "mod-<uid>-new", "mod-<uid>-reference"],
+            "lists_reference": ["lists-reference", "menu-reference-none", "menu-reference-<n>", "lists-compare-<name>",
+                                "lists-comparison", "lists-compare-with", "menu-compare-load-order", "menu-compare-<n>",
+                                "lists-compare-summary", "lists-compare-close", "lists-compare-show-all", "lists-compare-show-fewer"],
             "notes": ["details-note", "details-note-edit", "details-note-text", "details-note-tags", "details-note-keep", "details-note-cancel", "mod-<uid>-marks"],
             "set_aside": ["details-aside", "details-aside-<n>", "details-aside-<n>-back", "details-aside-all"],
             "copies": ["details-copies-line", "details-copies", "details-copy-<uid>", "details-copy-<uid>-use", "details-lookalikes", "details-lookalike-<uid>"],

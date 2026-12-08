@@ -105,7 +105,8 @@ pub fn body(s: &App, k: &Kit) -> El {
                     .build(k)
                     .key("lists-copy-order"),
             ),
-        );
+        )
+        .children(super::reference::reference_row(s, k));
     let rows = s
         .lists
         .kept
@@ -131,6 +132,7 @@ pub fn body(s: &App, k: &Kit) -> El {
             .children(missing(s, k))
             .child(rows)
             .children(empty)
+            .children(super::reference::comparison(s, k))
             .child(el().w_full().h(1.0).fill(k.c.border_weak))
             .child(import(s, k))
             .scroll_bar(k),
@@ -217,6 +219,7 @@ fn item(s: &App, l: &Kept, k: &Kit) -> El {
         .child(el().grow(1.0))
         .children((l.from == Origin::RimStack).then(|| Badge::new("RimStack").build(k)))
         .child(load)
+        .child(super::reference::compare_button(&l.name, &key, k))
         .child(copy)
         .children(delete)
         .on_press(move |s: &mut App| {

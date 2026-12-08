@@ -2,11 +2,10 @@
 //! panel header, the top bar), and its open surface at the window's root, so a menu opened from
 //! a clipped panel isn't clipped with it. Which menu is open is view state (`App::menu`).
 
-use rimstack_core::mods::list::Category;
 use rune::El;
 use rune_kit::{Kit, Menu, MenuItem};
 
-use super::{act, icons, lucide};
+use super::{act, lucide};
 use crate::app::{Action, App};
 use crate::layout::Screen;
 use crate::model::Side;
@@ -16,7 +15,19 @@ pub const MORE: &str = "active-more";
 pub const CATEGORIES: &str = "inactive-categories";
 pub const RECENT: &str = "find-recent";
 pub const WORKSHOP_SORT: &str = "workshop-sort";
-const ALL: [&str; 5] = [LIST, MORE, CATEGORIES, RECENT, WORKSHOP_SORT];
+pub const INACTIVE_ORDER: &str = "inactive-order";
+pub const LIST_COMPARE: &str = "lists-compare-with";
+pub const LIST_REFERENCE: &str = "lists-reference";
+const ALL: [&str; 8] = [
+    LIST,
+    MORE,
+    CATEGORIES,
+    RECENT,
+    WORKSHOP_SORT,
+    INACTIVE_ORDER,
+    LIST_COMPARE,
+    LIST_REFERENCE,
+];
 
 /// Opens `key`'s menu (or closes it, pressed again): for a trigger's `on_press`.
 pub fn toggle(s: &mut App, key: &'static str) {
@@ -37,12 +48,18 @@ fn menu(s: &App, key: &'static str) -> Menu {
     let m = Menu::new(key)
         .open(open)
         .min_width(220.0)
-        .on_close(|s: &mut App| s.menu = None);
+        .on_close(|s: &mut App| {
+            s.menu = None;
+            s.inactive.categories_open = false;
+        });
     match key {
         LIST => list_menu(s, m),
         MORE => more_menu(s, m),
         RECENT => recent_menu(s, m),
         WORKSHOP_SORT => super::workshop::sort_menu(s, m),
+        INACTIVE_ORDER => super::inactive::order_menu(s, m),
+        LIST_COMPARE => super::reference::compare_menu(s, m),
+        LIST_REFERENCE => super::reference::reference_menu(s, m),
         _ => categories_menu(s, m),
     }
 }
@@ -159,38 +176,9 @@ fn more_menu(s: &App, mut m: Menu) -> Menu {
     .item(item("Customize layout…", "customize", Action::Customize).icon(&lucide::LAYOUT))
 }
 
-/// Inactive's category filter: open or collapse each heading, or all of them.
+/// Inactive's filter menu: the filter's words, then each heading to open or collapse.
 fn categories_menu(s: &App, m: Menu) -> Menu {
-    let m = m
-        .item(item(
-            "Open every category",
-            "inactive-expand",
-            Action::CollapseAll {
-                side: Side::Inactive,
-                collapsed: false,
-            },
-        ))
-        .item(item(
-            "Collapse every category",
-            "inactive-collapse",
-            Action::CollapseAll {
-                side: Side::Inactive,
-                collapsed: true,
-            },
-        ))
-        .separator()
-        .group_label("Show");
-    Category::ALL.into_iter().fold(m, |m, category| {
-        let shown = !s.mods.is_collapsed(Side::Inactive, category);
-        m.item(
-            MenuItem::new(category.label())
-                .key(format!("menu-category-{}", category.key()))
-                .icon(icons::category(category))
-                .checked(shown)
-                // Opening or collapsing a heading is view state, as clicking the heading is.
-                .on_select(move |s: &mut App| s.mods.toggle_category(Side::Inactive, category)),
-        )
-    })
+    super::inactive::filter_menu(s, m)
 }
 
 /// `key`'s trigger: `button` wired to open the menu.

@@ -74,7 +74,12 @@ fn queue(job: Job, launcher: impl Launcher + Send + 'static, waker: Waker) -> La
 pub fn poll(app: &mut App) -> bool {
     PENDING.with_borrow_mut(|pending| {
         app.notice = match pending.as_ref().map(Receiver::try_recv) {
-            Some(Ok(Ok(said) | Err(said))) => said,
+            // The game started: every installed mod is seen, as RimStack records a launch.
+            Some(Ok(Ok(said))) => {
+                crate::inactive::see_all(app);
+                said
+            }
+            Some(Ok(Err(said))) => said,
             Some(Err(TryRecvError::Disconnected)) => "The RimWorld launch was interrupted.".into(),
             Some(Err(TryRecvError::Empty)) | None => return false,
         };

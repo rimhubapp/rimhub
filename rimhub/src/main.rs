@@ -22,12 +22,14 @@ mod community;
 mod copies;
 mod deps;
 mod downloads;
+mod filter;
 mod find;
 mod first_run;
 mod gallery;
 mod game;
 mod hidden;
 mod hunt;
+mod inactive;
 mod images;
 mod info;
 mod layout;
@@ -38,6 +40,7 @@ mod notes;
 mod palette;
 mod play;
 mod prefs;
+mod reference;
 mod saves;
 mod setups;
 mod sorting;
@@ -59,6 +62,40 @@ use rune::AppSpec;
 
 use crate::app::{Action, App};
 use crate::layout::{Panel, Preset};
+
+/// Two made-up lists for the comparison scenes: the load order, and it with mods swapped in,
+/// taken out and moved.
+fn lists_pair(s: &mut App) {
+    let active = s.mods.list(model::Side::Active).to_vec();
+    let inactive = s.mods.list(model::Side::Inactive).to_vec();
+    let at = |u: u32| format!("#{u}");
+    act_all(
+        s,
+        &[Action::ListSave {
+            name: "Vanilla plus".into(),
+        }],
+    );
+    let mut steps = vec![
+        Action::Deactivate {
+            name: at(active[3]),
+        },
+        Action::Deactivate {
+            name: at(active[9]),
+        },
+        Action::MoveBefore {
+            name: at(active[40]),
+            before: at(active[2]),
+        },
+    ];
+    for &u in inactive.iter().step_by(150).take(9) {
+        steps.push(Action::Activate { name: at(u) });
+    }
+    steps.push(Action::ListSave {
+        name: "Medieval run".into(),
+    });
+    steps.push(Action::Revert);
+    act_all(s, &steps);
+}
 
 fn act_all(s: &mut App, actions: &[Action]) {
     for a in actions {
@@ -221,6 +258,72 @@ pub const SCENES: &[Scene] = &[
             ],
         );
         s.lists.chosen = Some("From a friend".into());
+    }),
+    // The Inactive list flat by its newest updates, with the new mods' marks.
+    ("inactive-sorted", |s| {
+        act_all(
+            s,
+            &[Action::InactiveOrder {
+                by: "updated down".into(),
+            }],
+        )
+    }),
+    ("inactive-order-menu", |s| {
+        act_all(
+            s,
+            &[Action::InactiveOrder {
+                by: "updated down".into(),
+            }],
+        );
+        s.menu = Some("inactive-order");
+    }),
+    ("inactive-filter-menu", |s| {
+        act_all(
+            s,
+            &[Action::Filter {
+                text: "is:workshop has:code".into(),
+            }],
+        );
+        s.menu = Some("inactive-categories");
+    }),
+    ("inactive-new", |s| {
+        act_all(
+            s,
+            &[Action::Filter {
+                text: "is:new".into(),
+            }],
+        )
+    }),
+    // Two lists compared: what's only in each and what moved.
+    ("lists-compare", |s| {
+        lists_pair(s);
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Lists,
+                },
+                Action::ListCompare {
+                    name: "Vanilla plus".into(),
+                    with: Some("Medieval run".into()),
+                },
+            ],
+        );
+    }),
+    // A list picked as the reference, its inactive mods marked on the Mods screen.
+    ("lists-reference", |s| {
+        lists_pair(s);
+        act_all(
+            s,
+            &[
+                Action::ListLoad {
+                    name: "Vanilla plus".into(),
+                },
+                Action::ListReference {
+                    name: Some("Medieval run".into()),
+                },
+            ],
+        );
     }),
     ("palette", |s| {
         act_all(
