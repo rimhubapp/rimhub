@@ -155,6 +155,11 @@ enum Op {
 /// Runs on a thread (or in place headless): renames, then keeps RimHub's record at once, so the
 /// record never lags behind the disk.
 fn work(mut ours: Hidden, mut theirs: Hidden, path: PathBuf, op: Op, shown: String) -> Done {
+    // The Textures screen writes the same record from its own thread, so start from what's on
+    // disk rather than this copy, which may be older.
+    if path.is_file() {
+        ours = Hidden::read(&path);
+    }
     let said = (|| -> Result<String, String> {
         let e = |why: rimstack_core::base::error::Error| why.to_string();
         let said = match op {

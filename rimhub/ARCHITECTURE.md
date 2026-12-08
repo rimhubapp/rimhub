@@ -78,6 +78,8 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/workshop.rs` | The Workshop browser: core's browse sources (`Fixture` made up, `Cache` over the downloaded Workshop database, `Steam` with a key), searches, related lists, details and pictures on threads landed in `poll`, the database download, the hand-off to the Downloads queue (`Downloads::queue_workshop`), the `workshop_*` actions | app, downloads, `rimstack-core` browse |
 | `src/workshop/` | `facets` (RimStack's sidebar filters and sorts), `shown` (cards and the opened item), `key` (the Steam Web API key in the system's credential store, `Watch` for refusals), tests | `rimstack-core`, `keyring-core` |
 | `src/ui/workshop.rs` | The Workshop screen: search bar, filters at the side (behind a button when narrow), result cards, the details column, the sort menu's items | app, workshop |
+| `src/textures.rs` | The Textures screen's state: one job at a time on a thread (read every mod's textures: `textures::summarize` per mod and `conflicts::files_with_hidden` per active mod, paired by name; convert/remove, `ddsaudit`, `spare`, keep a pair's texture through core's `hidden`), landed in `poll`, Stop; confirmation (`Ask`) before removing all, setting aside or deleting spare files; made-up rows, pairs and pictures for made-up mods | app, `rimstack-core` textures, conflicts, hidden, spare, ddsaudit, texdiff |
+| `src/ui/textures.rs` | The Textures screen: Conflicts (pairs and their textures, both versions side by side or their difference, use either) and DDS files (RimStack's table, its actions, the picked mod and found files beside it), the confirm bar, its keys | app, textures, images |
 | `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
 | `src/theme.rs` | `Theme` (built-ins and the player's `theme.json`), the kit built from it, `install`/`kit()`/`hue()` | `rune-kit` palette |
 | `src/prefs.rs` | `Settings`: theme, navigation style (`Tabs`/`Rail`), ignored advisory version, text/interface size, motion; `settings.json` writer; `theme.json` watcher | theme |
@@ -155,6 +157,15 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   Lucide SVGs and redraws `assets/rimhub.{svg,ico}` and `rimhub-256.png` from numbers, byte for
   byte the same each run. `build.rs` puts the .ico in the Windows program; `main` gives the PNG to
   the window.
+- **Textures change mod files only when asked, and every change can be undone or was confirmed.**
+  Reading and every change run as one job on a thread (headless: in place). Keeping an earlier
+  mod's texture renames the later one's to `.rimstack-hidden`, recorded in
+  `<data>/RimHub/hidden.json`, and keeping the later one renames it back. Converted DDS files are
+  listed in `<data>/RimHub/textures.json` before they're put in place, and only those still as
+  written are removed. Setting aside renames a bad DDS to `.dds.rimstack-bad`. Deleting spare DDS
+  files (from 1.7, Workshop mods, which Steam restores) and removing all converted ones wait for
+  `textures_confirm`. RimStack's manifest and record are read until RimHub has its own; never
+  written. Made-up mods get made-up textures and touch nothing.
 - **Saves are read, never written.** Showing the Saves screen reads the installed game's
   `Saves` folder on a thread (`App::poll` lands it; headless in place); made-up mods get made-up
   saves and nothing is read. The comparison with the load order isn't read: it's worked out from

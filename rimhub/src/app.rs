@@ -587,6 +587,87 @@ pub enum Action {
         key: Option<crate::workshop::Secret>,
     },
     WorkshopKeyForget,
+    /// Counts every mod's textures again and finds the textures two active mods both ship,
+    /// off the window's thread.
+    TexturesRead,
+    /// Stops the textures job running; what it already did stays done.
+    TexturesStop,
+    /// Which half of the Textures screen shows: `conflicts` or `dds`.
+    TexturesPart {
+        part: crate::textures::Part,
+    },
+    /// Shows only the conflicting textures, and pairs of mods, whose name holds `text`.
+    TexturesFilter {
+        text: String,
+    },
+    /// Picks the pair of mods `first` and `then` (either order) that share textures.
+    TexturesPair {
+        first: String,
+        then: String,
+    },
+    /// Picks one of the pair's textures by its name (`things/item/steel`) or file name.
+    TexturesSelect {
+        texture: String,
+    },
+    /// The next (`by` 1) or previous (-1) conflicting texture, into the next pair at the end.
+    TexturesStep {
+        by: isize,
+    },
+    /// Shows the texture `side_by_side` or as its `difference`.
+    TexturesLook {
+        look: crate::textures::Look,
+    },
+    /// Uses the texture picked (every texture of the pair with `all`) from the `earlier` mod,
+    /// setting the later one's file aside, or from the `later` one, putting it back.
+    TexturesKeep {
+        from: crate::textures::Keep,
+        #[serde(default)]
+        all: bool,
+    },
+    /// Lists every mod with textures on the DDS side, not only the active ones.
+    TexturesAllMods {
+        on: bool,
+    },
+    /// Picks a mod on the DDS side; without a name, none.
+    TexturesPick {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Up to 1.6: writes a DDS beside each PNG without one in `name` (every mod waiting without).
+    TexturesConvert {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Up to 1.6: converts again where the PNG changed after its DDS was made.
+    TexturesRebuild,
+    /// Deletes the DDS files RimHub or RimStack made in one mod, if unchanged since.
+    TexturesRemove {
+        name: String,
+    },
+    /// Leaves a mod out of "convert remaining" (or puts it back in).
+    TexturesSkip {
+        name: String,
+        on: bool,
+    },
+    /// Reads every DDS file's header and lists those the game refuses or that hide a packed
+    /// texture.
+    TexturesAudit,
+    /// From 1.7: lists the Workshop mods' DDS files that show the same picture as their PNG.
+    TexturesFindSpare,
+    /// Closes the list a check or a search for spare files opened.
+    TexturesCloseFound,
+    /// Folds or unfolds one mod of that list.
+    TexturesFold {
+        group: usize,
+    },
+    /// Asks before something that changes many files: `remove_all`, `set_aside`, `delete_spare`.
+    TexturesAsk {
+        ask: crate::textures::Ask,
+    },
+    /// Does what was asked.
+    TexturesConfirm,
+    /// Leaves what was asked undone.
+    TexturesCancelAsk,
 }
 
 pub struct App {
@@ -643,6 +724,8 @@ pub struct App {
     pub saves: crate::saves::Saves,
     /// Find in files: a search of mods' files off the window's thread, and its results.
     pub find: crate::find::Find,
+    /// The Textures screen: conflicts between mods and DDS files, read off the window's thread.
+    pub textures: crate::textures::Textures,
     pub updates: crate::update_actions::Updates,
     deps_cache: std::cell::RefCell<crate::deps::DepCache>,
     pub dep_prompt: Option<crate::deps::DepPrompt>,
@@ -736,6 +819,7 @@ impl App {
             wants_game: false,
             saves: Default::default(),
             find: Default::default(),
+            textures: Default::default(),
             updates: Default::default(),
             deps_cache: Default::default(),
             dep_prompt: None,
@@ -1190,6 +1274,9 @@ impl App {
                 if *screen == Screen::Workshop {
                     crate::workshop::wanted(self);
                 }
+                if *screen == Screen::Textures {
+                    crate::textures::wanted(self);
+                }
                 format!("{} tab", screen.title())
             }
             Action::Open { panel } => {
@@ -1499,6 +1586,28 @@ impl App {
             | Action::WorkshopDatabaseDownload
             | Action::WorkshopKeyKeep { .. }
             | Action::WorkshopKeyForget => return crate::workshop::run(self, action),
+            Action::TexturesRead
+            | Action::TexturesStop
+            | Action::TexturesPart { .. }
+            | Action::TexturesFilter { .. }
+            | Action::TexturesPair { .. }
+            | Action::TexturesSelect { .. }
+            | Action::TexturesStep { .. }
+            | Action::TexturesLook { .. }
+            | Action::TexturesKeep { .. }
+            | Action::TexturesAllMods { .. }
+            | Action::TexturesPick { .. }
+            | Action::TexturesConvert { .. }
+            | Action::TexturesRebuild
+            | Action::TexturesRemove { .. }
+            | Action::TexturesSkip { .. }
+            | Action::TexturesAudit
+            | Action::TexturesFindSpare
+            | Action::TexturesCloseFound
+            | Action::TexturesFold { .. }
+            | Action::TexturesAsk { .. }
+            | Action::TexturesConfirm
+            | Action::TexturesCancelAsk => return crate::textures::run(self, action),
         })
     }
 
@@ -1560,6 +1669,7 @@ impl App {
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves();
         let changed = changed | crate::find::poll(self);
+        let changed = changed | crate::textures::poll(self);
         let changed = changed | crate::community::poll(self);
         let changed = changed | crate::hunt::poll(self);
         let changed = changed | crate::hidden::poll(self);
