@@ -87,6 +87,19 @@ pub fn startup() -> App {
             app.yours = crate::yours::Yours::load(own, rimstack.as_deref());
             app.yours.write_in_background();
         }
+        // Notes and the set-aside record too; the made-up ones never reach a real game's.
+        app.notes = Default::default();
+        app.hidden = Default::default();
+        let (own, rimstack) = crate::notes::default_files();
+        if let Some(own) = own {
+            app.notes = crate::notes::Notes::load(own, rimstack.as_deref());
+            app.notes.write_in_background();
+        }
+        let (own, rimstack) = crate::hidden::default_files();
+        if let Some(own) = own {
+            app.hidden = crate::hidden::SetAside::at(own, rimstack.as_deref());
+        }
+        crate::notes::attach(&mut app);
     }
     if let Some(given) = value("--actions") {
         let json = match given.strip_prefix('@') {
@@ -285,6 +298,12 @@ pub fn describe(app: &App) -> Value {
             {"do": "user_rule_pick", "how": "after"},
             {"do": "user_rule_pick", "how": "before"},
             {"do": "user_rule_pick", "how": null},
+            {"do": "note_set", "name": active, "text": "Turn its raids off before a long run", "tags": "raids, check"},
+            {"do": "note_edit", "name": active}, {"do": "note_cancel"},
+            {"do": "hide_file", "name": active, "file": "Textures/Things/Wall.png"},
+            {"do": "unhide_file", "name": active, "file": "Textures/Things/Wall.png"},
+            {"do": "unhide_all", "name": active},
+            {"do": "copy_use", "name": inactive},
     ]);
     json!({
         "app": crate::brand::NAME,
@@ -334,6 +353,9 @@ pub fn describe(app: &App) -> Value {
         "actions": actions,
         "community": crate::community::describe(app),
         "your_rules": crate::yours::describe(app),
+        "notes": crate::notes::describe(app),
+        "set_aside": crate::hidden::describe(app),
+        "copies": crate::copies::describe(app),
         "edges": ["Left", "Right", "Top", "Bottom", "Center"],
         "element_keys": {
             "filter": "filter", "undo": "undo", "redo": "redo", "status": "notice",
@@ -359,6 +381,9 @@ pub fn describe(app: &App) -> Value {
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],
             "community": ["settings-community", "settings-community-fetch", "settings-db-rules", "settings-db-works-on", "settings-community-problem"],
+            "notes": ["details-note", "details-note-edit", "details-note-text", "details-note-tags", "details-note-keep", "details-note-cancel", "mod-<uid>-marks"],
+            "set_aside": ["details-aside", "details-aside-<n>", "details-aside-<n>-back", "details-aside-all"],
+            "copies": ["details-copies-line", "details-copies", "details-copy-<uid>", "details-copy-<uid>-use", "details-lookalikes", "details-lookalike-<uid>"],
             "your_rules": ["details-yours", "details-yours-after", "details-yours-before", "details-yours-cancel", "details-yours-<n>", "details-yours-<n>-remove"],
         },
         "shortcuts": {

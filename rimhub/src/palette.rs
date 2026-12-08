@@ -271,6 +271,7 @@ pub fn commands(s: &App) -> Vec<Entry> {
             }
         }
     }
+    out.extend(crate::copies::palette(s));
     if s.layout.contains(&Panel::Swipe) && s.swipe_next().is_some() {
         out.push(entry(
             "Mod Swipe",

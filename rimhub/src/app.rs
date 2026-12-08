@@ -407,6 +407,41 @@ pub enum Action {
         #[serde(default)]
         how: Option<crate::yours::Pick>,
     },
+    /// Your note on a mod: `text` (empty removes it) and, when given, its tags (`raids, late`).
+    /// Kept by package ID, so every copy of the mod shares it.
+    NoteSet {
+        name: String,
+        text: String,
+        #[serde(default)]
+        tags: Option<String>,
+    },
+    /// Selects the mod and opens its note for writing in Details.
+    NoteEdit {
+        name: String,
+    },
+    /// Closes the note being written, leaving the note as it was.
+    NoteCancel,
+    /// Sets a texture inside a mod aside: `file` (a .png, as a path inside the mod) is renamed
+    /// with `.rimstack-hidden` added, its .dds with it, so the game skips it. Recorded, so it can
+    /// be put back exactly.
+    HideFile {
+        name: String,
+        file: String,
+    },
+    /// Puts a set-aside texture back under its own name.
+    UnhideFile {
+        name: String,
+        file: String,
+    },
+    /// Puts back every texture set aside in the mod.
+    UnhideAll {
+        name: String,
+    },
+    /// Makes this copy of a mod installed more than once the one in the load order (in the other
+    /// copy's place), as one undo step; the game gets it on Save.
+    CopyUse {
+        name: String,
+    },
 }
 
 pub struct App {
@@ -469,6 +504,12 @@ pub struct App {
     pub community: crate::community::CommunityData,
     /// Your own load rules.
     pub yours: crate::yours::Yours,
+    /// Your notes on mods.
+    pub notes: crate::notes::Notes,
+    /// Textures set aside inside mods.
+    pub hidden: crate::hidden::SetAside,
+    /// Mods installed more than once, worked out when the mods change.
+    pub copies: crate::copies::Copies,
 }
 
 impl App {
@@ -487,6 +528,8 @@ impl App {
             "2,300 made-up mods (--installed reads yours)",
         );
         app.demo_deps = true;
+        crate::notes::made_up(&mut app);
+        crate::hidden::made_up(&mut app);
         app
     }
 
@@ -496,6 +539,9 @@ impl App {
         App {
             community,
             yours: Default::default(),
+            notes: Default::default(),
+            hidden: Default::default(),
+            copies: Default::default(),
             mods,
             selected,
             filter: TextEdit::new(""),
@@ -1234,6 +1280,13 @@ impl App {
             Action::UserRuleAdd { .. }
             | Action::UserRuleRemove { .. }
             | Action::UserRulePick { .. } => return crate::yours::run(self, action),
+            Action::NoteSet { .. } | Action::NoteEdit { .. } | Action::NoteCancel => {
+                return crate::notes::run(self, action);
+            }
+            Action::HideFile { .. } | Action::UnhideFile { .. } | Action::UnhideAll { .. } => {
+                return crate::hidden::run(self, action);
+            }
+            Action::CopyUse { .. } => return crate::copies::run(self, action),
         })
     }
 
@@ -1296,6 +1349,15 @@ impl App {
         let changed = changed | self.poll_saves();
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::community::poll(self);
+        let changed = changed | crate::hidden::poll(self);
+        let changed = changed
+            | match self.notes.poll() {
+                Some(said) => {
+                    self.notice = said;
+                    true
+                }
+                None => false,
+            };
         let Some(rx) = &self.saving else {
             return changed;
         };
