@@ -160,7 +160,8 @@ fn start(game: &Game, waker: rune::Waker) -> Worker {
 }
 
 pub fn poll(app: &mut App) -> bool {
-    if rune::is_headless() {
+    // Tests that exercise the watcher start it explicitly with their own fixture.
+    if cfg!(test) || rune::is_headless() {
         return false;
     }
     let Some(game) = &app.game else { return false };
