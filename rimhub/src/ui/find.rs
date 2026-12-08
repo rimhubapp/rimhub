@@ -282,6 +282,29 @@ fn side(s: &App, k: &Kit) -> El {
         })
         .build(k)
         .key("find-types");
+    let offers = f.type_offers().into_iter().take(6).fold(
+        row().key("find-type-offers").gap(4.0).flex_wrap(),
+        |r, offer| {
+            let label = if offer.ext == "." {
+                "Every text file".into()
+            } else {
+                format!("{} · {}", offer.ext, offer.count)
+            };
+            let key = format!("find-type-{}", offer.ext);
+            r.child(
+                Button::new(label)
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| {
+                        let text =
+                            rimstack_core::mods::find::complete(&s.find.types.text, &offer.ext);
+                        act(s, Action::FindTypes { text });
+                    })
+                    .build(k)
+                    .key(key),
+            )
+        },
+    );
     col()
         .key("find-side")
         .w(SIDE)
@@ -295,7 +318,7 @@ fn side(s: &App, k: &Kit) -> El {
         .child(switches)
         .child(heading("FILE TYPES", k))
         .child(
-            col().px(12.0).gap(4.0).child(types).child(
+            col().px(12.0).gap(4.0).child(types).child(offers).child(
                 text("Extensions like xml, cs; . reads every text file")
                     .font(k.ty.text_xsmall)
                     .color(k.c.text_faint)
@@ -434,7 +457,7 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
             .px(10.0)
             .gap(12.0)
             .center_y()
-            .child(input.build(k).key("find-filter"))
+            .child(input.build(k).key("find-filter").shrink().min_w(120.0))
             .child(
                 text(format!(
                     "{} match{} shown",
@@ -767,6 +790,23 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
         )
         .child(el().grow(1.0))
         .child(actions);
+    let input = TextInput::new(&f.preview_query)
+        .placeholder("Search preview")
+        .label("Search the loaded preview")
+        .width(None)
+        .clear_button()
+        .on_edit(|s: &mut App| &mut s.find.preview_query)
+        .on_change(|s: &mut App, _: &mut Tx| {
+            let text = s.find.preview_query.text.clone();
+            act(s, Action::FindPreviewQuery { text });
+        })
+        .build(k)
+        .key("find-preview-query")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0);
+    let mut matches = 0;
+    let mut ready = false;
     let lines = match f.preview.as_ref().filter(|p| p.at == at) {
         None => col().child(
             text("Reading the file…")
@@ -776,11 +816,35 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
         Some(p) => match &p.problem {
             Some(why) => col().child(text(why.clone()).font(k.ty.small).color(k.c.danger.fg)),
             None => {
+                ready = true;
                 let marked_at = p.marked();
                 p.lines
                     .iter()
                     .enumerate()
                     .fold(col().w_full(), |c, (i, line)| {
+                        let mut marks = Vec::new();
+                        if let Some(pattern) = &f.preview_pattern {
+                            marks.extend(pattern.find_in(line));
+                            if marks.is_empty() {
+                                return c;
+                            }
+                            matches += 1;
+                        }
+                        let display = match marks.first() {
+                            None => text(cut(line, LISTED_CHARS).replace('\t', "    ")),
+                            Some(first) => {
+                                // Keep a little context when a match falls far into a long line.
+                                let start = line[..first.start]
+                                    .char_indices()
+                                    .rev()
+                                    .nth(16)
+                                    .map_or(0, |(at, _)| at);
+                                for mark in &mut marks {
+                                    *mark = mark.start - start..mark.end - start;
+                                }
+                                marked(&line[start..], &marks, k)
+                            }
+                        };
                         let number = p.first_line + i;
                         let here = marked_at == Some(i);
                         let mut r = row()
@@ -797,7 +861,7 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
                                 ),
                             )
                             .child(
-                                text(cut(line, LISTED_CHARS).replace('\t', "    "))
+                                display
                                     .font(k.ty.mono)
                                     .color(if here {
                                         k.c.text_strong
@@ -815,6 +879,20 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
             }
         },
     };
+    let mut search = row().w_full().px(12.0).gap(8.0).center_y().child(input);
+    if ready && f.preview_pattern.is_some() {
+        let label = if matches == 0 {
+            "No matching lines".into()
+        } else {
+            format!("{matches} matching line{}", plural(matches))
+        };
+        search = search.child(
+            text(label)
+                .key("find-preview-count")
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        );
+    }
     Some(
         col()
             .key("find-preview")
@@ -823,10 +901,11 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
             .w_full()
             .h(240.0)
             .shrink()
-            .min_h(120.0)
+            .min_h(140.0)
             .fill(k.c.layer_01)
             .border(1.0, k.c.border_weak)
             .child(row().w_full().h(40.0).px(12.0).center_y().child(about))
+            .child(search)
             .child(
                 col()
                     .key("find-preview-lines")

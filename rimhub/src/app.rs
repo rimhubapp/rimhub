@@ -416,6 +416,10 @@ pub enum Action {
     FindTypes {
         text: String,
     },
+    /// Searches the text in the loaded file preview.
+    FindPreviewQuery {
+        text: String,
+    },
     /// Shows only the results whose line, file or mod holds `text`.
     FindFilter {
         text: String,
@@ -1595,6 +1599,7 @@ impl App {
             | Action::FindWhere { .. }
             | Action::FindSwitch { .. }
             | Action::FindTypes { .. }
+            | Action::FindPreviewQuery { .. }
             | Action::FindFilter { .. }
             | Action::FindPick { .. }
             | Action::FindSelect { .. }

@@ -28,8 +28,8 @@ use std::sync::{Arc, Mutex};
 use rimstack_core::base::pattern::{Pattern, Switches};
 use rimstack_core::kept::searches::{Search, Searches};
 use rimstack_core::mods::find::{
-    Batch, FileHits, FileLists, FileTypes, FolderSettings, Hit, Line, Progress, Summary, Target,
-    lines_of, preview,
+    Batch, FileHits, FileLists, FileTypes, FolderSettings, Hit, Line, Offer, Progress, Summary,
+    Target, lines_of, preview, suggest,
 };
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
@@ -976,6 +976,119 @@ impl Preview {
     }
 }
 
+#[derive(PartialEq)]
+struct CountScope {
+    place: Place,
+    uids: Vec<u32>,
+    config: Option<PathBuf>,
+    folders: FolderSettings,
+}
+
+type TypeCounts = Vec<(String, usize)>;
+
+fn count_types(corpus: Corpus, mut folders: FolderSettings) -> TypeCounts {
+    folders.types = FileTypes::Any;
+    match corpus {
+        Corpus::Disk(targets) => {
+            let mut paths = Vec::new();
+            for target in targets {
+                match target {
+                    Target::Mod { folder, .. } => paths.push(folder),
+                    Target::Settings { folder, .. } => {
+                        let count = std::fs::read_dir(folder)
+                            .into_iter()
+                            .flatten()
+                            .flatten()
+                            .filter(|entry| {
+                                let name = entry.file_name().to_string_lossy().to_lowercase();
+                                name.starts_with("mod_") && name.ends_with(".xml")
+                            })
+                            .count();
+                        return if count == 0 {
+                            Vec::new()
+                        } else {
+                            vec![("xml".into(), count)]
+                        };
+                    }
+                }
+            }
+            FileLists::default().extensions(&paths, &folders)
+        }
+        Corpus::MadeUp { mods, settings } => {
+            let mut counts = HashMap::new();
+            for (uid, name) in mods {
+                let files = if settings {
+                    vec![made_up_settings(&name)]
+                } else {
+                    made_up_files(uid, &name)
+                };
+                for (path, _) in files {
+                    if made_up_takes(&path, &folders)
+                        && let Some(ext) = Path::new(&path).extension().and_then(|ext| ext.to_str())
+                    {
+                        *counts.entry(ext.to_lowercase()).or_insert(0) += 1;
+                    }
+                }
+            }
+            let mut counts: TypeCounts = counts.into_iter().collect();
+            counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            counts
+        }
+    }
+}
+
+/// Reuse one scope's counts across keystrokes. A scope change during a scan waits for
+/// that scan to finish, so rapid option changes cannot pile up filesystem workers.
+fn poll_types(s: &mut App) -> bool {
+    if s.screen != Screen::Find {
+        return false;
+    }
+    let place = s.find.options.place;
+    let mut uids = uids_of(s, place).unwrap_or_default();
+    uids.sort_unstable();
+    let scope = CountScope {
+        place,
+        uids,
+        config: s.game.as_ref().map(|game| game.config.clone()),
+        folders: s.find.options.folders.clone(),
+    };
+    let f = &mut s.find;
+    if let Some((requested, rx)) = &f.counting_types {
+        match rx.try_recv() {
+            Ok(counts) if *requested == scope => {
+                f.type_counts = counts;
+                f.count_scope = Some(scope);
+                f.counting_types = None;
+                return true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            _ => f.counting_types = None,
+        }
+    }
+    if f.count_scope.as_ref() == Some(&scope) {
+        return false;
+    }
+    f.type_counts.clear();
+    f.count_scope = None;
+    let Ok((corpus, _)) = corpus(s, place) else {
+        s.find.count_scope = Some(scope);
+        return true;
+    };
+    if let Some(wake) = s.waker.clone() {
+        let (tx, rx) = channel();
+        let folders = scope.folders.clone();
+        s.find.counting_types = Some((scope, rx));
+        std::thread::spawn(move || {
+            let _ = tx.send(count_types(corpus, folders));
+            wake();
+        });
+    } else {
+        s.find.type_counts = count_types(corpus, scope.folders.clone());
+        s.find.count_scope = Some(scope);
+    }
+    true
+}
+
 enum Heard {
     Batch(Batch<Option<u32>>),
     Done(Summary),
@@ -1008,6 +1121,11 @@ pub struct Find {
     /// Whether the results on show are made up (no folders to open).
     pub made_up: bool,
     pub preview: Option<Preview>,
+    pub preview_query: TextEdit,
+    pub preview_pattern: Option<Pattern>,
+    type_counts: TypeCounts,
+    count_scope: Option<CountScope>,
+    counting_types: Option<(CountScope, Receiver<TypeCounts>)>,
     /// A row or the preview's marked line to bring into view on the next poll.
     pub reveal: bool,
     pub reveal_preview: bool,
@@ -1028,6 +1146,25 @@ pub struct Find {
     recent_writer: Option<Sender<Searches>>,
 }
 
+impl Find {
+    pub fn type_offers(&self) -> Vec<Offer> {
+        let text = &self.types.text;
+        let token = text.rsplit([',', ';', '|', ' ', '\t']).next().unwrap_or("");
+        let ext = token.trim_start_matches(['*', '.']).to_lowercase();
+        let mut offers = suggest(&self.type_counts, text);
+        if let Some((ext, count)) = self.type_counts.iter().find(|(name, _)| *name == ext) {
+            offers.insert(
+                0,
+                Offer {
+                    ext: ext.clone(),
+                    count: *count,
+                },
+            );
+        }
+        offers
+    }
+}
+
 impl Default for Find {
     fn default() -> Self {
         Find {
@@ -1045,6 +1182,11 @@ impl Default for Find {
             searched: None,
             made_up: false,
             preview: None,
+            preview_query: TextEdit::new(""),
+            preview_pattern: None,
+            type_counts: Vec::new(),
+            count_scope: None,
+            counting_types: None,
             reveal: false,
             reveal_preview: false,
             focus: false,
@@ -1247,7 +1389,7 @@ impl Find {
 
 /// Lands batches of a running search and a preview read; true when something changed.
 pub fn poll(s: &mut App) -> bool {
-    let mut changed = false;
+    let mut changed = poll_types(s);
     let mods = &s.mods;
     let name_of = |key: Option<u32>| match key.and_then(|u| mods.get(u)) {
         Some(m) => m.name.clone(),
@@ -1614,6 +1756,14 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.find.problem = None;
             rerun(s, format!("Reading {text} files"))?
         }
+        Action::FindPreviewQuery { text } => {
+            if s.find.preview_query.text != *text {
+                s.find.preview_query = TextEdit::new(text.as_str());
+            }
+            s.find.preview_pattern = Pattern::new(text, Switches::default()).ok();
+            s.find.reveal_preview = text.is_empty();
+            "Preview search updated".into()
+        }
         Action::FindFilter { text } => {
             if s.find.filter.text != *text {
                 s.find.filter = TextEdit::new(text.as_str());
@@ -1729,6 +1879,10 @@ pub fn describe(s: &App) -> serde_json::Value {
             .map(|w| (w.key(), o.is_on(*w)))
             .collect::<std::collections::BTreeMap<_, _>>(),
         "types": f.types.text,
+        "type_offers": f.type_offers().into_iter().take(6)
+            .map(|offer| serde_json::json!({"extension": offer.ext, "count": offer.count}))
+            .collect::<Vec<_>>(),
+        "preview_query": f.preview_query.text,
         "problem": f.problem,
         "running": f.is_running(),
         "progress": [f.progress.done, f.progress.total],
@@ -1764,6 +1918,87 @@ mod tests {
     fn go(a: &mut App, action: Action) -> String {
         a.apply(&action).unwrap();
         a.notice.clone()
+    }
+
+    #[test]
+    fn type_offers_follow_the_current_token_and_search_scope() {
+        let mut a = app();
+        a.show(Screen::Find);
+        go(&mut a, Action::FindTypes { text: "x".into() });
+        assert!(poll(&mut a));
+        let count = |a: &App, ext: &str| {
+            a.find
+                .type_offers()
+                .into_iter()
+                .find(|offer| offer.ext == ext)
+                .unwrap()
+                .count
+        };
+        let active = count(&a, "xml");
+        assert!(active > 0);
+        go(
+            &mut a,
+            Action::FindWhere {
+                place: Place::Installed,
+            },
+        );
+        assert!(poll(&mut a));
+        assert!(count(&a, "xml") > active);
+
+        go(
+            &mut a,
+            Action::FindTypes {
+                text: "xml, c".into(),
+            },
+        );
+        assert!(a.find.type_offers().iter().all(|offer| offer.ext != "xml"));
+        assert!(!a.find.type_offers().iter().any(|offer| offer.ext == "cs"));
+        go(
+            &mut a,
+            Action::FindSwitch {
+                switch: Switch::Source,
+                on: Some(false),
+            },
+        );
+        assert!(poll(&mut a));
+        assert!(count(&a, "cs") > 0);
+    }
+
+    #[test]
+    fn preview_query_matches_case_insensitively_and_clears_without_changing_results() {
+        let mut a = app();
+        go(
+            &mut a,
+            Action::FindStart {
+                text: Some("steel".into()),
+            },
+        );
+        go(&mut a, Action::FindStep { by: 1 });
+        let selected = a.find.located().unwrap();
+        let rows = a.find.rows.clone();
+        go(
+            &mut a,
+            Action::FindPreviewQuery {
+                text: "STEEL".into(),
+            },
+        );
+        let pattern = a.find.preview_pattern.as_ref().unwrap();
+        let preview = a.find.preview.as_ref().unwrap();
+        let lines = preview
+            .lines
+            .iter()
+            .filter(|line| pattern.find_in(line).next().is_some())
+            .count();
+        assert!(lines > 0 && lines < preview.lines.len());
+        go(
+            &mut a,
+            Action::FindPreviewQuery {
+                text: String::new(),
+            },
+        );
+        assert!(a.find.preview_pattern.is_none());
+        assert_eq!(a.find.located(), Some(selected));
+        assert_eq!(a.find.rows, rows);
     }
 
     #[test]

@@ -490,6 +490,27 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("find-preview-search", |s| {
+        act_all(
+            s,
+            &[
+                Action::FindTypes {
+                    text: "xml, ".into(),
+                },
+                Action::FindSwitch {
+                    switch: find::Switch::Source,
+                    on: Some(false),
+                },
+                Action::FindStart {
+                    text: Some("steel".into()),
+                },
+                Action::FindStep { by: 1 },
+                Action::FindPreviewQuery {
+                    text: "steel".into(),
+                },
+            ],
+        );
+    }),
     ("find-empty", |s| {
         act_all(
             s,
