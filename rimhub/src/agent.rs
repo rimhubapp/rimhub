@@ -88,6 +88,10 @@ pub fn startup() -> App {
             app.yours.write_in_background();
         }
     }
+    // A mod hunt under way is the player's too: kept, and picked up, only in a real window.
+    crate::hunt::attach(&mut app, headless);
+    // So are recent searches.
+    crate::find::attach(&mut app, headless);
     if let Some(given) = value("--actions") {
         let json = match given.strip_prefix('@') {
             Some(path) => std::fs::read_to_string(path).unwrap_or_else(|e| {
@@ -253,6 +257,7 @@ pub fn describe(app: &App) -> Value {
             {"do": "inspect", "view": "hunt"},
             {"do": "hunt_drop_found"},
             {"do": "hunt_cancel"},
+            {"do": "hunt_open_backups"},
             {"do": "screen", "screen": "saves"},
             {"do": "saves_read"},
             {"do": "saves_select", "name": "Ashfall Outpost"},
@@ -277,6 +282,8 @@ pub fn describe(app: &App) -> Value {
             {"do": "find_open_result"}, {"do": "find_open_folder"},
             {"do": "find_show_in_mods"},
             {"do": "find_copy_line"}, {"do": "find_copy_path"},
+            {"do": "find_recent", "at": 0},
+            {"do": "find_show_mods"},
             {"do": "community_fetch"},
             {"do": "database_toggle", "database": "rules", "on": false},
             {"do": "database_toggle", "database": "works_on", "on": true},
@@ -316,6 +323,8 @@ pub fn describe(app: &App) -> Value {
             "suspects": h.suspects().len(), "switched_off": h.off().len(),
             "found": h.found().and_then(|u| app.mods.get(u)).map(|m| m.name.clone()),
             "stuck": !h.asking() && h.found().is_none(),
+            "save_copied": h.backup,
+            "kept_in": app.hunt_keeper.file,
         })),
         "swipe_next": app.swipe_next().and_then(|u| app.mods.get(u)).map(|m| m.name.clone()),
         "notice": app.notice,

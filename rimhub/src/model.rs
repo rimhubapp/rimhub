@@ -81,6 +81,9 @@ fn major_minor(version: &str) -> Option<(u32, u32)> {
     Some((parts.next().flatten()?, parts.next().flatten()?))
 }
 const UNDO_DEPTH: usize = 100;
+/// The filter word that keeps only the mods Find in files' last search found matches in,
+/// RimStack's word for it.
+pub const IN_SEARCH: &str = "in:search";
 
 /// The id rules and the works-on list name a mod by: its package ID folded (a Workshop copy's
 /// `_steam` dropped, as the community's files drop it), or for a made-up mod, which has none,
@@ -114,6 +117,9 @@ pub struct Mods {
     /// Mods the community's works-on list says run on this game version without listing it
     /// (`rule_key`s): no advisory for them, as RimStack counts them.
     works_on: HashSet<String>,
+    /// The mods with matches in Find in files' last search: what the `in:search` filter keeps,
+    /// as RimStack's does.
+    searched: HashSet<u32>,
 }
 
 impl Mods {
@@ -143,6 +149,7 @@ impl Mods {
             revision: 0,
             game: MADE_UP_GAME,
             works_on: HashSet::new(),
+            searched: HashSet::new(),
         };
         mods.refresh();
         mods
@@ -174,6 +181,21 @@ impl Mods {
     }
 
     /// The works-on list in use (empty when it's off or never downloaded); rows show it at once.
+    /// The mods a search of their files found matches in; the rows change only when the filter
+    /// asks for them (`in:search`).
+    pub fn set_searched(&mut self, uids: HashSet<u32>) {
+        if uids != self.searched {
+            self.searched = uids;
+            if self.filter.split_whitespace().any(|w| w == IN_SEARCH) {
+                self.refresh();
+            }
+        }
+    }
+
+    pub fn searched(&self) -> &HashSet<u32> {
+        &self.searched
+    }
+
     pub fn set_works_on(&mut self, keys: HashSet<String>) {
         if keys != self.works_on {
             self.works_on = keys;
@@ -700,11 +722,14 @@ impl Mods {
         Some((side, at))
     }
 
-    fn matches(&self, m: &Mod) -> bool {
+    fn matches(&self, uid: u32, m: &Mod) -> bool {
         if self.filter.is_empty() {
             return true;
         }
         self.filter.split_whitespace().all(|word| {
+            if word == IN_SEARCH {
+                return self.searched.contains(&uid);
+            }
             m.name.to_lowercase().contains(word)
                 || m.author.to_lowercase().contains(word)
                 || m.id.to_lowercase().contains(word)
@@ -730,7 +755,7 @@ impl Mods {
                 let shown: Vec<u32> = list[at..run_end]
                     .iter()
                     .copied()
-                    .filter(|&u| self.matches(&self.all[u as usize]))
+                    .filter(|&u| self.matches(u, &self.all[u as usize]))
                     .collect();
                 if !shown.is_empty() {
                     matched += shown.len();

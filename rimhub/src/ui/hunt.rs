@@ -7,7 +7,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 
 use super::{act, lucide, plural};
 use crate::app::{Action, App};
-use crate::hunt::Hunt;
+use crate::hunt::{Backup, Hunt};
 use crate::workbench::{Inspector, View};
 
 /// Suspects listed by name at most; the rest are counted.
@@ -222,6 +222,7 @@ fn asking(s: &App, h: &Hunt, k: &Kit) -> El {
         .w_full()
         .gap(18.0)
         .child(status)
+        .children(backup(s, h, k))
         .child(steps)
         .child(el().key("hunt-stop-row").child(button(
             "Stop and put my list back",
@@ -231,6 +232,69 @@ fn asking(s: &App, h: &Hunt, k: &Kit) -> El {
             k,
         )))
         .child(suspect_list(s, h, &suspects, k))
+}
+
+/// What became of the newest save, copied before the hunt began as RimStack copies it, and the
+/// way to its copy.
+fn backup(s: &App, h: &Hunt, k: &Kit) -> Option<El> {
+    let (glyph, tone, said) = match &h.backup {
+        Backup::None if s.game.is_none() => (
+            &lucide::INFO,
+            k.c.text_faint,
+            "Made-up mods have no saves. With your game, the newest save is copied before a hunt begins."
+                .to_string(),
+        ),
+        Backup::None => return None,
+        Backup::Copying => (
+            &lucide::CLOCK,
+            k.c.text_muted,
+            "Copying your newest save first…".to_string(),
+        ),
+        Backup::Copied { save, .. } => (
+            &lucide::CHECK,
+            k.c.text_muted,
+            format!("Your newest save, {save}, was copied before the hunt began."),
+        ),
+        Backup::Failed { why } => (
+            &lucide::ALERT,
+            k.c.warning.fg,
+            format!("Your newest save wasn't copied: {why}"),
+        ),
+    };
+    let open = matches!(h.backup, Backup::Copied { .. }).then(|| {
+        Button::new("Open the copies")
+            .icon(&lucide::FOLDER)
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut App| act(s, Action::HuntOpenBackups))
+            .build(k)
+            .key("hunt-backups")
+            .help("Open RimHub's save-before-search folder, where the copy is kept")
+    });
+    Some(
+        row()
+            .key("hunt-backup")
+            .w_full()
+            .gap(8.0)
+            .flex_wrap()
+            .center_y()
+            .child(
+                row()
+                    .grow(1.0)
+                    .min_w(180.0)
+                    .gap(8.0)
+                    .child(icon(glyph, 12.0).color(tone))
+                    .child(
+                        text(said)
+                            .font(k.ty.small)
+                            .color(tone)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
+            )
+            .children(open),
+    )
 }
 
 /// The suspects by name, a dot saying whether each is on this round; picking one selects it.
@@ -360,6 +424,7 @@ fn ended(s: &App, h: &Hunt, k: &Kit) -> El {
                     .child(as_was(ButtonVariant::Neutral)),
             )
             .child(note)
+            .children(backup(s, h, k))
             .child(
                 row().child(
                     Button::new(format!("Show {found_name}"))

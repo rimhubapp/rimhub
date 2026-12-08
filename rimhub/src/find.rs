@@ -10,15 +10,23 @@
 //!
 //! Made-up mods have no folders, so they get made-up files, generated per mod from its name and
 //! searched in memory with the same `Pattern`; nothing touches the disk for them.
+//!
+//! **Recent searches** are kept as RimStack keeps them (`kept::searches`: the last ten, newest
+//! first, each with its options) in `searches.json` in `<data>/RimHub` (`brand::FOLDER`). Until
+//! RimHub has its own, RimStack's `<data>/RimStack/searches.json` is read, never written. Only a
+//! real window with an installed game keeps them; headless runs and made-up mods keep them for the
+//! run only. "Show these mods" hands the mods with matches to the Mods screen's `in:search`
+//! filter, RimStack's word for it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use rimstack_core::base::pattern::{Pattern, Switches};
+use rimstack_core::kept::searches::{Search, Searches};
 use rimstack_core::mods::find::{
     Batch, FileHits, FileLists, FileTypes, FolderSettings, Hit, Line, Progress, Summary, Target,
     lines_of, preview,
@@ -74,6 +82,11 @@ impl Place {
             Place::Workshop => "Workshop mods",
             Place::Settings => "Mod settings",
         }
+    }
+
+    /// The place a kept search names, by RimStack's id (the same as `key`).
+    pub fn of(key: &str) -> Option<Place> {
+        Place::ALL.into_iter().find(|place| place.key() == key)
     }
 
     pub fn key(self) -> &'static str {
@@ -468,6 +481,11 @@ impl Results {
                 chosen: self.picked == Some(at),
             })
             .collect()
+    }
+
+    /// Every installed mod with matches (the filter and pick aside), as RimStack's `in:search` keeps.
+    pub fn uids(&self) -> HashSet<u32> {
+        self.groups.iter().filter_map(|g| g.uid).collect()
     }
 
     /// The group named `name` (case-blind), for an action naming a mod.
@@ -1002,6 +1020,12 @@ pub struct Find {
     /// Where each searched mod lives, to show a file's path inside it.
     folders: HashMap<u32, PathBuf>,
     skipped: usize,
+    /// The searches made before, newest first.
+    pub recent: Searches,
+    /// RimHub's `searches.json`; `None` keeps them for this run only.
+    pub recent_file: Option<PathBuf>,
+    /// Writes off the window's thread, newest wins; `None` writes in place (tests).
+    recent_writer: Option<Sender<Searches>>,
 }
 
 impl Default for Find {
@@ -1029,11 +1053,103 @@ impl Default for Find {
             lists: Arc::default(),
             folders: HashMap::new(),
             skipped: 0,
+            recent: Searches::default(),
+            recent_file: None,
+            recent_writer: None,
         }
     }
 }
 
+/// RimHub's recent searches and RimStack's, under the system's data folder.
+pub fn default_files() -> (Option<PathBuf>, Option<PathBuf>) {
+    let (own, rimstack) = crate::lists::default_dirs();
+    let file = |lists: Option<PathBuf>| Some(lists?.parent()?.join("searches.json"));
+    (file(own), file(rimstack))
+}
+
+/// Reads the installed game's recent searches: RimHub's, or RimStack's until RimHub has its own.
+/// Small, and read once before the window opens, as `settings.json` is.
+pub fn attach(s: &mut App, headless: bool) {
+    if headless || s.game.is_none() {
+        return;
+    }
+    let (Some(own), rimstack) = default_files() else {
+        return;
+    };
+    s.find.keep_recent_at(own, rimstack.as_deref());
+}
+
 impl Find {
+    /// Keeps recent searches in `own`, starting from it or, when it doesn't exist, `rimstack`.
+    pub fn keep_recent_at(&mut self, own: PathBuf, rimstack: Option<&Path>) {
+        self.recent = match rimstack {
+            Some(theirs) if !own.is_file() => Searches::read(theirs),
+            _ => Searches::read(&own),
+        };
+        self.recent_file = Some(own);
+    }
+
+    /// Writes recent searches on a thread of their own, so the window never waits on the disk.
+    pub fn keep_recent_in_background(&mut self) {
+        let Some(file) = self.recent_file.clone() else {
+            return;
+        };
+        let (tx, rx) = channel::<Searches>();
+        std::thread::spawn(move || {
+            while let Ok(mut searches) = rx.recv() {
+                // Only the newest of a burst is worth writing.
+                while let Ok(newer) = rx.try_recv() {
+                    searches = newer;
+                }
+                if let Err(why) = searches.write(&file) {
+                    eprintln!("rimhub: recent searches weren't kept: {why}");
+                }
+            }
+        });
+        self.recent_writer = Some(tx);
+    }
+
+    /// The search on show as RimStack keeps it.
+    fn kept(&self) -> Search {
+        let (s, f) = (&self.options.switches, &self.options.folders);
+        Search {
+            text: self.query.text.clone(),
+            case: s.case,
+            regex: s.regex,
+            whole_word: s.whole_word,
+            place: self.options.place.key().to_string(),
+            types: self.types.text.clone(),
+            languages: f.languages,
+            source: f.source,
+            textures: f.textures,
+            git: f.git,
+        }
+    }
+
+    /// Puts the search just started first in Recent; `revised` when only its options changed,
+    /// so it replaces the one before rather than adding to the list (as RimStack does).
+    fn remember(&mut self, revised: bool) {
+        let search = self.kept();
+        let recent = std::mem::take(&mut self.recent);
+        self.recent = match revised {
+            true => recent.revised(search),
+            false => recent.with(search),
+        };
+        let Some(file) = &self.recent_file else {
+            return;
+        };
+        match &self.recent_writer {
+            Some(tx) => {
+                let _ = tx.send(self.recent.clone());
+            }
+            None => {
+                if let Err(why) = self.recent.write(file) {
+                    eprintln!("rimhub: recent searches weren't kept: {why}");
+                }
+            }
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.is_some()
     }
@@ -1158,6 +1274,9 @@ pub fn poll(s: &mut App) -> bool {
     }
     if let Some(summary) = done {
         s.notice = f.finish(summary);
+        // The Mods screen's `in:search` follows the newest search, as RimStack's does.
+        let found = f.results.uids();
+        s.mods.set_searched(found);
         changed = true;
     }
     if let Some(rx) = &f.previewing
@@ -1173,8 +1292,9 @@ pub fn poll(s: &mut App) -> bool {
     changed
 }
 
-/// Starts a search of the query box's text with the options shown.
-fn start(s: &mut App) -> Result<String, String> {
+/// Starts a search of the query box's text with the options shown; `revised` when it's the
+/// search on show again with an option changed.
+fn start(s: &mut App, revised: bool) -> Result<String, String> {
     let text = s.find.query.text.clone();
     if text.trim().is_empty() {
         return Err("Type a word or a pattern to look for".into());
@@ -1195,6 +1315,7 @@ fn start(s: &mut App) -> Result<String, String> {
         ..s.find.options.folders.clone()
     };
     let (corpus, folders) = corpus(s, s.find.options.place)?;
+    s.find.remember(revised);
     let f = &mut s.find;
     if let Some(old) = f.running.take() {
         old.cancel.store(true, Ordering::Relaxed);
@@ -1257,7 +1378,7 @@ fn start(s: &mut App) -> Result<String, String> {
 /// Searches again with the options just changed, when a search is on show (as RimStack does).
 fn rerun(s: &mut App, said: String) -> Result<String, String> {
     if s.find.searched.is_some() && !s.find.query.text.trim().is_empty() {
-        return start(s).map(|_| said);
+        return start(s, true).map(|_| said);
     }
     Ok(said)
 }
@@ -1397,7 +1518,54 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 s.find.query = TextEdit::new(text.as_str());
             }
             s.show(Screen::Find);
-            start(s)?
+            start(s, false)?
+        }
+        Action::FindRecent { at } => {
+            let kept = s.find.recent.all().get(*at).cloned().ok_or_else(|| {
+                match s.find.recent.all().len() {
+                    0 => "No search has been made yet".to_string(),
+                    n => format!("There are {n} recent searches; {at} isn't one"),
+                }
+            })?;
+            let f = &mut s.find;
+            f.query = TextEdit::new(kept.text.as_str());
+            f.types = TextEdit::new(kept.types.as_str());
+            // A search of the mod selected then is of the mod selected now, if there is one.
+            f.options.place = match Place::of(&kept.place).unwrap_or_default() {
+                Place::Selected if s.selected.is_none() => Place::Active,
+                place => place,
+            };
+            f.options.switches = Switches {
+                case: kept.case,
+                regex: kept.regex,
+                whole_word: kept.whole_word,
+            };
+            let folders = &mut f.options.folders;
+            folders.languages = kept.languages;
+            folders.source = kept.source;
+            folders.textures = kept.textures;
+            folders.git = kept.git;
+            s.show(Screen::Find);
+            start(s, false)?
+        }
+        Action::FindShowMods => {
+            if s.find.searched.is_none() {
+                return Err("Search first: then the mods with matches can be shown".into());
+            }
+            let found = s.find.results.uids();
+            if found.is_empty() {
+                return Err("No installed mod has a match in the last search".into());
+            }
+            let n = found.len();
+            s.mods.set_searched(found);
+            s.show(Screen::Mods);
+            s.filter = TextEdit::new(crate::model::IN_SEARCH);
+            s.mods.set_filter(crate::model::IN_SEARCH);
+            format!(
+                "Showing the {n} mod{} with matches ({}): clear the filter to see every mod",
+                crate::ui::plural(n),
+                crate::model::IN_SEARCH
+            )
         }
         Action::FindCancel => {
             let running = s.find.running.as_ref().ok_or("No search is running")?;
@@ -1565,6 +1733,7 @@ pub fn describe(s: &App) -> serde_json::Value {
         "running": f.is_running(),
         "progress": [f.progress.done, f.progress.total],
         "said": f.said,
+        "recent": f.recent.all().iter().map(|r| &r.text).collect::<Vec<_>>(),
         "filter": f.filter.text,
         "rows": f.rows.len(),
         "mods": f.results.found_mods().into_iter().take(20).collect::<Vec<_>>(),
@@ -1847,6 +2016,124 @@ mod tests {
         go(&mut a, Action::FindShowInMods);
         assert_eq!(a.screen, Screen::Mods);
         assert_eq!(a.selected, at.uid);
+    }
+
+    #[test]
+    fn recent_searches_are_kept_as_rimstack_keeps_them_and_run_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (own, theirs) = (
+            dir.path().join("RimHub/searches.json"),
+            dir.path().join("RimStack/searches.json"),
+        );
+        Searches::default()
+            .with(Search {
+                text: "Wood".into(),
+                ..Search::default()
+            })
+            .write(&theirs)
+            .unwrap();
+        let mut a = app();
+        assert!(a.apply(&Action::FindRecent { at: 0 }).is_err(), "none yet");
+        a.find.keep_recent_at(own.clone(), Some(&theirs));
+        assert_eq!(a.find.recent.all()[0].text, "Wood", "RimStack's are read");
+        for n in 0..11 {
+            go(
+                &mut a,
+                Action::FindStart {
+                    text: Some(format!("word{n}")),
+                },
+            );
+        }
+        go(
+            &mut a,
+            Action::FindStart {
+                text: Some("Steel".into()),
+            },
+        );
+        // An option changed reruns the search: it replaces the one before, not adds to it.
+        go(
+            &mut a,
+            Action::FindSwitch {
+                switch: Switch::Case,
+                on: Some(true),
+            },
+        );
+        go(
+            &mut a,
+            Action::FindWhere {
+                place: Place::Installed,
+            },
+        );
+        let texts: Vec<String> = a.find.recent.all().iter().map(|r| r.text.clone()).collect();
+        assert_eq!(texts.len(), 10);
+        assert_eq!(texts[..3], ["Steel", "word10", "word9"]);
+        let newest = &a.find.recent.all()[0];
+        assert!(newest.case && newest.place == "installed");
+        assert_eq!(Searches::read(&own), a.find.recent, "kept in RimHub's file");
+        assert_eq!(
+            Searches::read(&theirs).all().len(),
+            1,
+            "RimStack's is never written"
+        );
+
+        // Running an older one again puts its text and options back and brings it first.
+        a.find.options = Options::default();
+        a.find.types = TextEdit::new(".");
+        go(&mut a, Action::FindRecent { at: 0 });
+        assert_eq!(a.find.query.text, "Steel");
+        assert_eq!(a.find.types.text, "xml");
+        assert!(a.find.options.switches.case);
+        assert_eq!(a.find.options.place, Place::Installed);
+        assert_eq!(a.screen, Screen::Find);
+        go(&mut a, Action::FindRecent { at: 2 });
+        assert_eq!(a.find.query.text, "word9");
+        assert_eq!(a.find.recent.all()[0].text, "word9");
+        assert!(a.apply(&Action::FindRecent { at: 10 }).is_err());
+    }
+
+    #[test]
+    fn the_mods_with_matches_are_shown_in_the_mods_list_and_follow_a_newer_search() {
+        let mut a = app();
+        assert!(a.apply(&Action::FindShowMods).is_err(), "nothing searched");
+        go(
+            &mut a,
+            Action::FindStart {
+                text: Some("Steel".into()),
+            },
+        );
+        let found = a.find.results.uids();
+        assert!(!found.is_empty());
+        go(&mut a, Action::FindShowMods);
+        assert_eq!(a.screen, Screen::Mods);
+        assert_eq!(a.filter.text, crate::model::IN_SEARCH);
+        assert_eq!(a.mods.filter(), crate::model::IN_SEARCH);
+        let shown: HashSet<u32> = a
+            .mods
+            .rows(Side::Active)
+            .iter()
+            .filter_map(|r| match r {
+                crate::model::Row::Mod(u) => Some(*u),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, found, "only the mods with matches are listed");
+        // A newer search with fewer mods narrows the list it's on.
+        go(
+            &mut a,
+            Action::FindStart {
+                text: Some("Plasteel".into()),
+            },
+        );
+        let fewer = a.find.results.uids();
+        assert_eq!(a.mods.matched(Side::Active), fewer.len());
+        go(
+            &mut a,
+            Action::FindStart {
+                text: Some("nothing like this at all".into()),
+            },
+        );
+        assert_eq!(a.mods.matched(Side::Active), 0);
+        assert!(a.apply(&Action::FindShowMods).is_err());
     }
 
     #[test]

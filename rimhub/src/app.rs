@@ -289,6 +289,9 @@ pub enum Action {
     HuntCancel,
     /// Ends a hunt that found its mod: the load order it began with, less that mod.
     HuntDropFound,
+    /// Opens the folder the newest save was copied to when the hunt began (a window only;
+    /// headless runs queue it).
+    HuntOpenBackups,
     /// Reads the installed game's saves again (made-up mods get made-up saves).
     SavesRead,
     /// Selects a save by its file name or shown name.
@@ -377,6 +380,12 @@ pub enum Action {
     FindShowInMods,
     FindCopyLine,
     FindCopyPath,
+    /// Runs a recent search again (0 = the newest), with the options it had.
+    FindRecent {
+        at: usize,
+    },
+    /// Shows every mod with matches on the Mods screen: its filter becomes `in:search`.
+    FindShowMods,
     UpdateAuto {
         on: bool,
     },
@@ -465,6 +474,8 @@ pub struct App {
     pub demo_deps: bool,
     /// A mod hunt under way.
     pub hunt: Option<crate::hunt::Hunt>,
+    /// Where a hunt is kept between runs, and the newest save copied before one.
+    pub hunt_keeper: crate::hunt::Keeper,
     /// The community's rules and works-on list, fetched when asked.
     pub community: crate::community::CommunityData,
     /// Your own load rules.
@@ -496,6 +507,7 @@ impl App {
         App {
             community,
             yours: Default::default(),
+            hunt_keeper: Default::default(),
             mods,
             selected,
             filter: TextEdit::new(""),
@@ -1199,7 +1211,8 @@ impl App {
             Action::HuntStart
             | Action::HuntAnswer { .. }
             | Action::HuntCancel
-            | Action::HuntDropFound => return crate::hunt::run(self, action),
+            | Action::HuntDropFound
+            | Action::HuntOpenBackups => return crate::hunt::run(self, action),
             Action::FindQuery { .. }
             | Action::FindStart { .. }
             | Action::FindCancel
@@ -1215,7 +1228,9 @@ impl App {
             | Action::FindOpenFolder
             | Action::FindShowInMods
             | Action::FindCopyLine
-            | Action::FindCopyPath => return crate::find::run(self, action),
+            | Action::FindCopyPath
+            | Action::FindRecent { .. }
+            | Action::FindShowMods => return crate::find::run(self, action),
             Action::UpdateAuto { .. }
             | Action::UpdateCheck
             | Action::UpdateInstall
@@ -1296,6 +1311,7 @@ impl App {
         let changed = changed | self.poll_saves();
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::community::poll(self);
+        let changed = changed | crate::hunt::poll(self);
         let Some(rx) = &self.saving else {
             return changed;
         };

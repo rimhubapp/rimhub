@@ -405,6 +405,75 @@ pub const SCENES: &[Scene] = &[
             act_all(s, &[Action::HuntAnswer { works: !on }]);
         }
     }),
+    // A hunt picked up with its save copied, as an installed game shows it. The copy is made up:
+    // a scene never touches the disk.
+    ("hunt-copied", |s| {
+        act_all(s, &[Action::HuntStart, Action::HuntAnswer { works: false }]);
+        hunt_copied(s);
+    }),
+    ("hunt-light", |s| {
+        act_all(
+            s,
+            &[
+                Action::ThemeSet {
+                    theme: theme::ThemeName::RimhubLight,
+                },
+                Action::HuntStart,
+            ],
+        );
+        hunt_copied(s);
+    }),
+    // Find in files with searches made before, the Recent menu open.
+    ("find-recent", |s| {
+        act_all(
+            s,
+            &[
+                Action::FindStart {
+                    text: Some("Plasteel".into()),
+                },
+                Action::FindSwitch {
+                    switch: find::Switch::Word,
+                    on: Some(true),
+                },
+                Action::FindStart {
+                    text: Some("ThingDef".into()),
+                },
+                Action::FindStart {
+                    text: Some("Steel".into()),
+                },
+            ],
+        );
+        s.menu = Some("find-recent");
+    }),
+    ("find-recent-light", |s| {
+        act_all(
+            s,
+            &[
+                Action::ThemeSet {
+                    theme: theme::ThemeName::RimhubLight,
+                },
+                Action::FindStart {
+                    text: Some("Plasteel".into()),
+                },
+                Action::FindStart {
+                    text: Some("Steel".into()),
+                },
+            ],
+        );
+        s.menu = Some("find-recent");
+    }),
+    // The mods with matches, shown in the Mods screen's list (in:search).
+    ("find-in-mods", |s| {
+        act_all(
+            s,
+            &[
+                Action::FindStart {
+                    text: Some("Plasteel".into()),
+                },
+                Action::FindShowMods,
+            ],
+        )
+    }),
     // Made-up community data downloaded, the works-on list switched off again.
     ("settings-community", |s| {
         act_all(
@@ -455,6 +524,16 @@ pub const SCENES: &[Scene] = &[
     }),
 ];
 
+/// Shows the hunt's save as copied, the way an installed game's hunt says it.
+fn hunt_copied(s: &mut App) {
+    if let Some(h) = &mut s.hunt {
+        h.backup = hunt::Backup::Copied {
+            save: "Iron Valley.rws".into(),
+            copy: std::path::PathBuf::from("save-before-search/Iron Valley.rws"),
+        };
+    }
+}
+
 fn main() {
     // A short-lived copy started to ask Steam to subscribe: it does only that.
     if let Some(code) = downloads::steamworks_request() {
@@ -479,6 +558,8 @@ fn main() {
             let game = s.mods.current_game();
             s.community.read(&game, Some(&waker));
             s.settings.watch(waker.clone());
+            s.hunt_keeper.run_in_background(waker.clone());
+            s.find.keep_recent_in_background();
             s.waker = Some(waker);
             s.images.run_in_background();
             // A layout kept on the Saves screen opens there: read them now, off this thread.

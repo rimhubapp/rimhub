@@ -14,7 +14,8 @@ use crate::model::Side;
 pub const LIST: &str = "list-menu";
 pub const MORE: &str = "active-more";
 pub const CATEGORIES: &str = "inactive-categories";
-const ALL: [&str; 3] = [LIST, MORE, CATEGORIES];
+pub const RECENT: &str = "find-recent";
+const ALL: [&str; 4] = [LIST, MORE, CATEGORIES, RECENT];
 
 /// Opens `key`'s menu (or closes it, pressed again): for a trigger's `on_press`.
 pub fn toggle(s: &mut App, key: &'static str) {
@@ -39,8 +40,37 @@ fn menu(s: &App, key: &'static str) -> Menu {
     match key {
         LIST => list_menu(s, m),
         MORE => more_menu(s, m),
+        RECENT => recent_menu(s, m),
         _ => categories_menu(s, m),
     }
+}
+
+/// Find in files' recent searches, newest first, each run again with the options it had.
+fn recent_menu(s: &App, m: Menu) -> Menu {
+    let m = m.group_label("Search again");
+    s.find
+        .recent
+        .all()
+        .iter()
+        .enumerate()
+        .fold(m, |m, (at, kept)| {
+            let place = crate::find::Place::of(&kept.place).unwrap_or_default();
+            let mut label = format!("{} · {} · {}", kept.text, place.label(), kept.types.trim());
+            for (on, said) in [
+                (kept.case, "match case"),
+                (kept.whole_word, "whole word"),
+                (kept.regex, "pattern"),
+            ] {
+                if on {
+                    label.push_str(" · ");
+                    label.push_str(said);
+                }
+            }
+            m.item(
+                item(label, &format!("recent-{at}"), Action::FindRecent { at })
+                    .icon(&lucide::CLOCK),
+            )
+        })
 }
 
 /// The list selector's: each kept list to load, and the way to the Lists screen.

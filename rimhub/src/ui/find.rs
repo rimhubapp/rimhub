@@ -183,6 +183,17 @@ fn header(s: &App, k: &Kit) -> El {
                 .child(query.build(k).key("find-query").w_full()),
         )
         .child(go)
+        .children((!f.recent.all().is_empty()).then(|| {
+            let button = Button::new("Recent")
+                .icon(&lucide::CLOCK)
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| super::menus::toggle(s, super::menus::RECENT))
+                .build(k)
+                .key("find-recent")
+                .help("The searches made before, to run again with their options");
+            super::menus::trigger(s, super::menus::RECENT, button, k)
+        }))
         .child(
             text(said)
                 .key("find-status")
@@ -401,6 +412,20 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
         input = input.clear_button();
     }
     let n = f.results.matches_shown();
+    let mods = f.results.uids().len();
+    let show = (mods > 0 && !f.is_running()).then(|| {
+        Button::new(match mods {
+            1 => "Show this mod in the list".to_string(),
+            n => format!("Show these {n} mods in the list"),
+        })
+        .icon(&lucide::LIST)
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut App| act(s, Action::FindShowMods))
+        .build(k)
+        .key("find-show-mods")
+        .help("Goes to Mods and keeps only the mods with matches (in:search)")
+    });
     Some(
         row()
             .key("find-filter-bar")
@@ -419,7 +444,9 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
                 .key("find-shown")
                 .font(k.ty.small)
                 .color(k.c.text_faint),
-            ),
+            )
+            .child(el().grow(1.0))
+            .children(show),
     )
 }
 

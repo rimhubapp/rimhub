@@ -307,7 +307,10 @@ pub fn issues(s: &App, k: &Kit) -> El {
     let needed_count = deps_snap.all_needed_inactive(&s.mods).len();
     let show_launch_anyway = matches!(s.dep_prompt, Some(DepPrompt::PlayBlocked { .. }))
         || (s.game.is_some() && !errors.is_empty());
-    let bulk_bar = (needed_count > 0 || has_order_error || show_launch_anyway).then(|| {
+    // The game breaking for no reason listed here is what the mod hunt is for (RimStack offers it
+    // from its Problems list too).
+    let can_hunt = s.hunt.is_none();
+    let bulk_bar = (needed_count > 0 || has_order_error || show_launch_anyway || can_hunt).then(|| {
         row()
             .key("issues-bulk")
             .w_full()
@@ -338,6 +341,16 @@ pub fn issues(s: &App, k: &Kit) -> El {
                     .on_press(|s: &mut App| act(s, Action::PlayForce))
                     .build(k)
                     .key("issues-play-anyway")
+            }))
+            .children(can_hunt.then(|| {
+                Button::new("Find the broken mod")
+                    .icon(&lucide::SEARCH)
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::HuntStart))
+                    .build(k)
+                    .key("issues-hunt")
+                    .help("Switches half of the mods off; you play and say whether it still breaks, until one mod is left. Your list comes back at the end.")
             }))
     });
     let game = s.mods.current_game();
