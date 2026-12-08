@@ -8,9 +8,11 @@ use rune_kit::{
     TextArea,
 };
 
-use super::{act, plural};
+use super::{act, plural, surfaces};
 use crate::app::{Action, App};
 use crate::downloads::{Entry, Kind, Pasted, Standing, State};
+use crate::layout::Screen;
+use crate::model::Side;
 
 const ROW: f32 = 48.0;
 
@@ -28,32 +30,59 @@ pub fn count(s: &App) -> Option<String> {
 }
 
 pub fn body(s: &App, k: &Kit) -> El {
+    let sf = surfaces();
+    let stage = col()
+        .key("downloads-top")
+        .w_frac(0.38)
+        .min_w(300.0)
+        .max_w(440.0)
+        .h_full()
+        .min_h(0.0)
+        .padding(14.0)
+        .gap(10.0)
+        .fill(sf.panel)
+        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)
+        .child(
+            col()
+                .gap(2.0)
+                .child(
+                    text("ADD MODS")
+                        .font(k.ty.text_xsmall_medium)
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    text("Workshop links, IDs, collections, or Git URLs")
+                        .font(k.ty.small)
+                        .color(k.c.text_faint),
+                ),
+        )
+        .child(paste_box(s, k))
+        .children(understood(s, k))
+        .child(start_row(s, k));
+    let split = row()
+        .w_full()
+        .max_w(1280.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .fill(sf.win)
+        .border_sides([0.0, 1.0, 0.0, 1.0], k.c.border_weak)
+        .child(stage)
+        .child(queue(s, k));
     col()
         .key("downloads")
         .w_full()
+        .grow(1.0)
         .min_h(0.0)
-        .child(
-            col()
-                .key("downloads-top")
-                .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .fill(super::surfaces().panel)
-                .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-                .child(paste_box(s, k))
-                .children(understood(s, k))
-                .child(start_row(s, k)),
-        )
-        .child(queue(s, k))
+        .items_center()
+        .fill(sf.win)
+        .child(split)
 }
 
 fn paste_box(s: &App, k: &Kit) -> El {
     TextArea::new(&s.downloads.paste)
-        .placeholder(
-            "Paste Workshop links or ids, collections, or Git links: any mix, any separator",
-        )
+        .placeholder("Paste Workshop links, IDs, collections, or Git links…")
         .label("Links to download")
-        .rows(3)
+        .rows(4)
         .width(None)
         .on_edit(|s: &mut App| &mut s.downloads.paste)
         .on_change(|s: &mut App, _: &mut Tx| {
@@ -83,7 +112,9 @@ fn understood(s: &App, k: &Kit) -> Option<El> {
             .role("list")
             .label("What the paste was understood as")
             .w_full()
-            .max_h(180.0)
+            .grow(1.0)
+            .min_h(0.0)
+            .max_h(260.0)
             .gap(4.0)
             .scroll(ScrollSpec::default())
             .child(lines)
@@ -220,9 +251,10 @@ fn queue(s: &App, k: &Kit) -> El {
         .key("downloads-queue-head")
         .w_full()
         .h(36.0)
-        .px(12.0)
+        .px(14.0)
         .gap(8.0)
         .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
         .child(
             text("QUEUE")
                 .font(k.ty.text_xsmall_medium)
@@ -269,7 +301,7 @@ fn queue(s: &App, k: &Kit) -> El {
                 })
             },
             move |s: &App, i| match s.downloads.entries.get(i) {
-                Some(e) => entry_row(e, &kit),
+                Some(e) => entry_row(s, e, &kit),
                 None => el().h(ROW),
             },
         );
@@ -287,7 +319,7 @@ fn queue(s: &App, k: &Kit) -> El {
     )
 }
 
-fn entry_row(e: &Entry, k: &Kit) -> El {
+fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
     let id = e.id;
     let (tone, line) = match &e.state {
         State::Failed { why } => (k.c.danger.fg, why.clone()),
@@ -309,6 +341,44 @@ fn entry_row(e: &Entry, k: &Kit) -> El {
             },
         ),
     };
+    let installed = (e.state == State::Done && e.kind != Kind::Collection)
+        .then(|| {
+            let uid = (!e.package_id.is_empty())
+                .then(|| s.find(&e.package_id))
+                .flatten()
+                .or_else(|| s.find(&e.title))?;
+            let side = s.mods.place(uid).map(|(side, _)| side)?;
+            let name = s.mods.get(uid)?.name.clone();
+            Some((side, name))
+        })
+        .flatten();
+    let activate_btn = installed.as_ref().and_then(|(side, name)| {
+        (*side == Side::Inactive).then(|| {
+            let name = name.clone();
+            Button::new("Activate")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| act(s, Action::Activate { name: name.clone() }))
+                .build(k)
+                .key(format!("download-{id}-activate"))
+        })
+    });
+    let show_btn = installed.map(|(_, name)| {
+        Button::new("Show")
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| {
+                act(s, Action::Select { name: name.clone() });
+                act(
+                    s,
+                    Action::Screen {
+                        screen: Screen::Mods,
+                    },
+                );
+            })
+            .build(k)
+            .key(format!("download-{id}-show"))
+    });
     let status: El = match &e.state {
         State::Downloading { progress } => col()
             .w(120.0)
@@ -360,10 +430,11 @@ fn entry_row(e: &Entry, k: &Kit) -> El {
         .label(format!("{}: {}. {line}", e.title, e.state.label()))
         .w_full()
         .h(ROW)
-        .pl(if e.from.is_some() { 28.0 } else { 12.0 })
-        .pr(8.0)
+        .pl(if e.from.is_some() { 28.0 } else { 14.0 })
+        .pr(10.0)
         .gap(10.0)
         .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak.alpha(0.5))
         .hover(k.c.hover)
         .child(
             col()
@@ -393,6 +464,8 @@ fn entry_row(e: &Entry, k: &Kit) -> El {
                 ),
         )
         .child(status)
+        .children(activate_btn)
+        .children(show_btn)
         .children(button)
         .child(cancel)
 }

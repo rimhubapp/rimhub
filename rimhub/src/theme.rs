@@ -326,16 +326,16 @@ impl Theme {
             let mut k = Kit::from_palette_focus(seed, PaletteFocus::Accent);
             // Secondary text and edges move most of the way to the text colour.
             let toward = |t: f32| mix(self.bg, self.fg, t);
-            k.c.text_muted = toward(0.88);
-            k.c.text_faint = toward(0.78);
+            k.c.text_muted = self.fg;
+            k.c.text_faint = toward(0.84);
             k.c.text_weak = k.c.text_muted;
-            k.c.icon_muted = k.c.text_muted;
+            k.c.icon_muted = self.fg;
             k.c.icon_faint = k.c.text_faint;
             k.c.icon_weaker = k.c.text_faint;
-            k.c.border_weak = toward(0.55);
-            k.c.border_base = toward(0.65);
-            k.c.border_strong = toward(0.8);
-            k.c.std_border = toward(0.65);
+            k.c.border_weak = toward(0.70);
+            k.c.border_base = toward(0.85);
+            k.c.border_strong = self.fg;
+            k.c.std_border = toward(0.85);
             k.c.hover = self.fg.alpha(0.16);
             k.c.pressed = self.fg.alpha(0.24);
             k
@@ -348,6 +348,7 @@ impl Theme {
         match self.name {
             ThemeName::Midnight => {
                 k.c.text_accent = rgb("#9bc4ff");
+                k.c.info.fg = rgb("#7fb8ff");
                 k.c.danger.fg = rgb("#ff7075");
                 k.c.warning.fg = rgb("#f2b04e");
                 k.c.success.fg = rgb("#62d08f");
@@ -356,6 +357,7 @@ impl Theme {
             }
             ThemeName::RimhubDark => {
                 k.c.text_accent = rgb("#adb9fa");
+                k.c.info.fg = rgb("#9bb3fa");
                 k.c.danger.fg = rgb("#ff7b6b");
                 k.c.warning.fg = rgb("#f2b04a");
                 k.c.success.fg = rgb("#8fce7a");
@@ -363,6 +365,7 @@ impl Theme {
             }
             ThemeName::Oled => {
                 k.c.text_accent = rgb("#6ee0d8");
+                k.c.info.fg = rgb("#6ee0d8");
                 k.c.danger.fg = rgb("#ff6b62");
                 k.c.warning.fg = rgb("#f5b13f");
                 k.c.success.fg = rgb("#7fd070");
@@ -370,34 +373,41 @@ impl Theme {
             }
             ThemeName::Daylight => {
                 k.c.text_accent = rgb("#104896");
+                k.c.info.fg = rgb("#104896");
                 k.c.danger.fg = rgb("#ab241e");
                 k.c.warning.fg = rgb("#824b00");
                 k.c.success.fg = rgb("#14682a");
-                k.c.border_weak = rgb("#cdcdd3");
-                k.c.text_muted = rgb("#55555c");
+                k.c.border_weak = rgb("#bebec6");
+                k.c.text_muted = rgb("#44444c");
                 k.c.text_weak = k.c.text_muted;
                 k.c.icon_muted = k.c.text_muted;
             }
             ThemeName::RimhubLight => {
                 k.c.text_accent = rgb("#243d96");
+                k.c.info.fg = rgb("#243d96");
                 k.c.danger.fg = rgb("#ab241e");
                 k.c.warning.fg = rgb("#824b00");
                 k.c.success.fg = rgb("#14682a");
-                k.c.border_weak = rgb("#d2ccc0");
-                k.c.text_muted = rgb("#555046");
+                k.c.border_weak = rgb("#c2bcb0");
+                k.c.text_muted = rgb("#46423a");
                 k.c.text_weak = k.c.text_muted;
                 k.c.icon_muted = k.c.text_muted;
             }
             ThemeName::Contrast => {
                 k.c.text_accent = rgb("#ffd84a");
+                k.c.info.fg = rgb("#7fd4ff");
                 k.c.danger.fg = rgb("#ff7075");
                 k.c.warning.fg = rgb("#ffd84a");
                 k.c.success.fg = rgb("#62d08f");
             }
             ThemeName::Own => {
                 k.c.text_accent = sf.moved;
+                k.c.info.fg = sf.moved;
             }
         }
+        k.c.info.bg = k.c.info.fg.alpha(0.14);
+        k.c.info.icon = k.c.info.fg;
+        k.c.info.border = k.c.info.fg.alpha(0.35);
         k.c.danger.bg = k.c.danger.fg.alpha(0.14);
         k.c.danger.icon = k.c.danger.fg;
         k.c.danger.border = k.c.danger.fg.alpha(0.35);

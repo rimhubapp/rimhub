@@ -281,19 +281,20 @@ fn group_row(s: &App, at: usize, k: &Kit) -> El {
 }
 
 fn filter_bar(s: &App, loaded: &Loaded, k: &Kit) -> El {
-    let input = TextInput::new(&s.logs.filter)
+    let mut builder = TextInput::new(&s.logs.filter)
         .placeholder("Filter the log")
         .label("Filter the log")
         .leading_icon(&rune_kit::glyphs::SEARCH)
-        .clear_button()
         .width(Some(280.0))
         .on_edit(|s: &mut App| &mut s.logs.filter)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.logs.filter.text.clone();
             act(s, Action::LogsFilter { text });
-        })
-        .build(k)
-        .key("logs-filter");
+        });
+    if !s.logs.filter.text.is_empty() {
+        builder = builder.clear_button();
+    }
+    let input = builder.build(k).key("logs-filter");
     let shown = s.logs.rows();
     let said = if s.logs.is_filtering() {
         "Filtering…".to_string()

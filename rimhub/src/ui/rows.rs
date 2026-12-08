@@ -351,8 +351,8 @@ fn version_pill(s: &App, m: &Mod, k: &Kit) -> Option<El> {
     })
 }
 
-/// What every mod row shares: its key, selection, press, double-press, drag, and 3px category rail.
-fn mod_frame(s: &App, uid: u32, m: &Mod, h: f32) -> El {
+/// What every mod row shares: its key, selection, press, double-press, drag, and single left rail.
+fn mod_frame(s: &App, uid: u32, m: &Mod, h: f32, rail_color: Color) -> El {
     let selected = s.selected == Some(uid);
     let name = m.name.clone();
     row()
@@ -364,7 +364,7 @@ fn mod_frame(s: &App, uid: u32, m: &Mod, h: f32) -> El {
         .h(h)
         .pl(2.0)
         .center_y()
-        .child(el().w(3.0).h_full().fill(hue(m.category)))
+        .child(el().w(3.0).h_full().radius(1.5).fill(rail_color))
         .on_press(move |s: &mut App| s.selected = Some(uid))
         .on_double_press(move |s: &mut App| act(s, Action::Toggle { name: name.clone() }))
         .drag_payload(ModDrag(uid))
@@ -400,13 +400,12 @@ fn inactive_row(s: &App, uid: u32, m: &Mod, k: &Kit) -> El {
         )
         .children(version_pill(s, m, k));
     inner = if selected {
-        inner
-            .fill(sf.chosen)
-            .border_sides([0.0, 0.0, 0.0, 3.0], sf.focus)
+        inner.fill(sf.chosen)
     } else {
         inner.hover(k.c.hover)
     };
-    mod_frame(s, uid, m, INACTIVE_ROW).child(inner)
+    let rail = if selected { sf.focus } else { hue(m.category) };
+    mod_frame(s, uid, m, INACTIVE_ROW, rail).child(inner)
 }
 
 fn active_row(s: &App, uid: u32, m: &Mod, error: bool, k: &Kit) -> El {
@@ -470,6 +469,13 @@ fn active_row(s: &App, uid: u32, m: &Mod, error: bool, k: &Kit) -> El {
         .children(version_pill(s, m, k))
         .children(error_chip)
         .children(move_chip);
+    let pixels = s
+        .preview_of(uid)
+        .and_then(|p| s.images.get(&p, crate::images::THUMB));
+    let cat_cell = match &pixels {
+        Some(_) => icon(icons::category(m.category), CAT_ICON_W).color(hue(m.category)),
+        None => el().w(CAT_ICON_W),
+    };
     let mut inner = row()
         .grow(1.0)
         .min_w(0.0)
@@ -488,8 +494,8 @@ fn active_row(s: &App, uid: u32, m: &Mod, error: bool, k: &Kit) -> El {
                     .color(secondary(k, selected)),
             ),
         )
-        .child(icon(icons::category(m.category), CAT_ICON_W).color(hue(m.category)))
-        .child(thumbnail(s, uid, m, k))
+        .child(cat_cell)
+        .child(thumbnail(pixels, uid, m, k))
         .child(name)
         .child(
             text(m.author.clone())
@@ -506,25 +512,28 @@ fn active_row(s: &App, uid: u32, m: &Mod, error: bool, k: &Kit) -> El {
                 .truncate(),
         );
     inner = if selected {
-        inner
-            .fill(sf.chosen)
-            .border_sides([0.0, 0.0, 0.0, 3.0], sf.focus)
+        inner.fill(sf.chosen)
     } else if error {
-        inner
-            .fill(k.c.danger.fg.alpha(0.10))
-            .border_sides([0.0, 0.0, 0.0, 2.0], k.c.danger.fg)
+        inner.fill(k.c.danger.fg.alpha(0.10))
     } else if pending.is_some() {
-        inner
-            .fill(sf.moved.alpha(0.10))
-            .border_sides([0.0, 0.0, 0.0, 2.0], sf.moved)
+        inner.fill(sf.moved.alpha(0.10))
     } else if outdated {
-        inner
-            .fill(k.c.warning.fg.alpha(0.06))
-            .border_sides([0.0, 0.0, 0.0, 2.0], k.c.warning.fg)
+        inner.fill(k.c.warning.fg.alpha(0.06))
     } else {
         inner.hover(k.c.hover)
     };
-    let mut r = mod_frame(s, uid, m, ACTIVE_ROW).child(inner);
+    let rail = if selected {
+        sf.focus
+    } else if error {
+        k.c.danger.fg
+    } else if pending.is_some() {
+        sf.moved
+    } else if outdated {
+        k.c.warning.fg
+    } else {
+        hue(m.category)
+    };
+    let mut r = mod_frame(s, uid, m, ACTIVE_ROW, rail).child(inner);
     // Dropping a mod on a load-order row puts it just above that row.
     r = r.on_payload_drop_as(move |s: &mut App, d: &ModDrag, _, _: &mut Tx| {
         let (Some(a), Some(b)) = (s.mods.get(d.0), s.mods.get(uid)) else {
@@ -540,13 +549,10 @@ fn active_row(s: &App, uid: u32, m: &Mod, error: bool, k: &Kit) -> El {
 
 /// A mod's preview, cut to fill a 52×30 RimStack tile. Without an image, draws a crisp framed
 /// category-tinted tile so the load order reads cleanly with or without Workshop previews.
-fn thumbnail(s: &App, uid: u32, m: &Mod, k: &Kit) -> El {
+fn thumbnail(pixels: Option<rune::Pixels>, uid: u32, m: &Mod, k: &Kit) -> El {
     let sf = surfaces();
     let frame = el().key(format!("mod-{uid}-thumb")).size(THUMB.0, THUMB.1);
-    match s
-        .preview_of(uid)
-        .and_then(|p| s.images.get(&p, crate::images::THUMB))
-    {
+    match pixels {
         Some(pixels) => frame
             .radius(4.0)
             .clip_rounded(4.0)

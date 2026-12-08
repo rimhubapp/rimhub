@@ -173,6 +173,14 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 format!("Mods that don't list RimWorld {game} show as advisories again")
             }
         }
+        Action::IssuesAdvisoriesToggle => {
+            s.advisories_expanded = !s.advisories_expanded;
+            if s.advisories_expanded {
+                "Expanded version advisories".into()
+            } else {
+                "Collapsed version advisories".into()
+            }
+        }
         Action::CollapseAll { side, collapsed } => {
             s.mods.set_all_collapsed(*side, *collapsed);
             let what = match side {

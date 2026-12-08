@@ -120,17 +120,20 @@ fn header(s: &App, p: Panel, k: &Kit) -> El {
 /// The filter both lists share: in Inactive's header, or the load order's when Inactive is
 /// closed. Ctrl+F reaches it from anywhere on the Mods screen.
 pub fn filter(s: &App, k: &Kit) -> El {
-    TextInput::new(&s.filter)
-        .placeholder("Filter mods")
+    let mut input = TextInput::new(&s.filter)
+        .placeholder("Filter mods (Ctrl+F)")
         .label("Filter both lists")
         .leading_icon(&rune_kit::glyphs::SEARCH)
-        .clear_button()
         .width(None)
         .on_edit(|s: &mut App| &mut s.filter)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.filter.text.clone();
             s.mods.set_filter(&text);
-        })
+        });
+    if !s.filter.text.is_empty() {
+        input = input.clear_button();
+    }
+    input
         .build(k)
         .key("filter")
         .help("Filter both lists by name, author, package ID or category (Ctrl+F)")
@@ -311,7 +314,7 @@ fn step(glyph: &'static rune::Icon, by: isize, label: &str, key: &str, k: &Kit) 
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .label(label)
-        .on_press(move |s: &mut App| act(s, Action::IssueStep { by }))
+        .on_press_tx(move |s: &mut App, tx: &mut Tx| super::go(s, Action::IssueStep { by }, tx))
         .build(k)
         .key(key.to_owned())
 }

@@ -291,6 +291,7 @@ fn main() {
                 | s.poll()
                 | s.settings.poll()
                 | ui::logs::reveal(s, tx)
+                | ui::reveal_pending(s, tx)
                 | play::poll(s)
                 | update_actions::window_effects(s, tx)
         }),

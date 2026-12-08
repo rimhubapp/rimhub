@@ -16,6 +16,8 @@ use crate::ui;
 
 fn runtime(app: App, size: (f32, f32)) -> Runtime<App> {
     let mut rt = Runtime::new(app, ui::view, size, Env::new(true, 1.0));
+    rt.poll =
+        Some(|s: &mut App, _, tx| ui::open_pending(s, tx) | s.poll() | ui::reveal_pending(s, tx));
     rt.frame(0.0);
     rt.settle_all();
     rt.frame(1.0 / 60.0);
@@ -353,6 +355,13 @@ fn built_in_themes_keep_wcag_contrast_on_selected_rows_and_submit_buttons() {
             seg_danger >= 4.5,
             "{name:?} danger.fg on seg contrast {seg_danger:.2}:1 < 4.5:1"
         );
+        for (label, bg) in [("win", sf.win), ("panel", sf.panel), ("seg", sf.seg)] {
+            let ratio = contrast(k.c.info.fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "{name:?} info.fg on {label} contrast {ratio:.2}:1 < 4.5:1"
+            );
+        }
     }
 }
 
@@ -393,4 +402,48 @@ fn input_replay_fixes_hold() {
             "exact mod match must not create a list"
         );
     }
+}
+
+#[test]
+fn downloads_two_column_fit_and_slider_and_issues_reveal() {
+    for (w, h) in [(1280.0_f32, 720.0_f32), (1440.0, 880.0)] {
+        let mut a = App::demo();
+        crate::downloads::scene(&mut a);
+        let rt = runtime(a, (w, h));
+        let top = rect(&rt, "downloads-top");
+        let queue = rect(&rt, "downloads-queue");
+        assert!(
+            top[0] + top[2] <= queue[0] + 1.0,
+            "Downloads {w}x{h} places Add stage beside Queue without overlap"
+        );
+    }
+
+    let mut a = App::demo();
+    a.apply(&Action::SettingsOpen).unwrap();
+    a.apply(&Action::TextSize { scale: 0.75 }).unwrap();
+    let rt = runtime(a, (1440.0, 880.0));
+    assert!(rt.find("settings-text-slider").is_some());
+    assert!(rt.find("settings-text-reset").is_some());
+
+    // Moving a Loaders mod to the bottom and stepping issues reveals its row inside list-active.
+    let mut a = App::demo();
+    let active = a.mods.list(Side::Active).to_vec();
+    let target_uid = active[0];
+    let last = format!("#{}", active[active.len() - 1]);
+    a.apply(&Action::MoveBefore {
+        name: format!("#{target_uid}"),
+        before: last,
+    })
+    .unwrap();
+    let mut rt = runtime(a, (1440.0, 880.0));
+    rt.click("issues-next");
+    rt.frame(2.0 / 60.0);
+    rt.settle_all();
+    rt.frame(3.0 / 60.0);
+    let view = rect(&rt, "list-active");
+    let row = rect(&rt, &format!("mod-{target_uid}"));
+    assert!(
+        row[1] >= view[1] - 1.0 && row[1] + row[3] <= view[1] + view[3] + 1.0,
+        "issues-next scrolls target row {row:?} into view {view:?}"
+    );
 }

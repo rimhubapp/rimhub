@@ -3,9 +3,7 @@
 //! the status bar. Nothing here acts on one panel's content: that lives in the panel's header.
 
 use rune::{Color, Cursor, El, Icon, Shadow, col, el, icon, row, text};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Keybind, KeybindVariant, Kit,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, KeybindVariant, Kit};
 
 use super::{act, brand, downloads, icons, lucide, menus, plural, surfaces};
 use crate::app::{Action, App};
@@ -15,7 +13,7 @@ use crate::prefs::Nav;
 
 pub const TOP: f32 = 40.0;
 pub const STATUS: f32 = 24.0;
-pub const RAIL: f32 = 68.0;
+pub const RAIL: f32 = 76.0;
 
 fn screen_glyph(screen: Screen) -> &'static Icon {
     match screen {
@@ -27,17 +25,26 @@ fn screen_glyph(screen: Screen) -> &'static Icon {
     }
 }
 
+fn compact_count(n: usize) -> String {
+    if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        n.to_string()
+    }
+}
+
 /// What a screen's tab says wants attention: downloads to go, unsaved changes, errors read.
-fn note(s: &App, screen: Screen) -> Option<String> {
+fn note(s: &App, screen: Screen, compact: bool) -> Option<String> {
     match screen {
         Screen::Mods => (s.mods.changes() > 0).then(|| "•".to_string()),
         Screen::Downloads => downloads::count(s),
-        Screen::Logs => s
-            .logs
-            .loaded
-            .as_ref()
-            .filter(|l| l.errors > 0)
-            .map(|l| l.errors.to_string()),
+        Screen::Logs => s.logs.loaded.as_ref().filter(|l| l.errors > 0).map(|l| {
+            if compact || l.errors >= 10_000 {
+                compact_count(l.errors)
+            } else {
+                super::logs::thousands(l.errors)
+            }
+        }),
         Screen::Lists | Screen::Settings => None,
     }
 }
@@ -77,7 +84,7 @@ fn tabs(s: &App, k: &Kit) -> El {
                         .font(if on { k.ty.ui_medium } else { k.ty.ui })
                         .color(if on { k.c.text_strong } else { k.c.text_muted }),
                 )
-                .children(note(s, screen).map(|n| {
+                .children(note(s, screen, false).map(|n| {
                     if screen == Screen::Logs {
                         row()
                             .px(5.0)
@@ -117,7 +124,7 @@ pub fn rail(s: &App, k: &Kit) -> El {
             .gap(3.0)
             .center_y()
             .child(icon(screen_glyph(screen), 18.0).color(tone));
-        if let Some(n) = note(s, screen) {
+        if let Some(n) = note(s, screen, true) {
             let color = if screen == Screen::Logs {
                 k.c.danger.fg
             } else {
@@ -288,11 +295,20 @@ pub fn top_bar(s: &App, k: &Kit) -> El {
         .child(text(crate::brand::NAME).font(k.ty.ui_medium).color(brand()));
     let open = s.screen == Screen::Settings;
     let gear = (!rail).then(|| {
-        IconButton::new(&lucide::SETTINGS)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .pressed(open)
+        let mut btn = row()
+            .key("settings-open")
+            .role("button")
             .label(if open { "Close Settings" } else { "Settings" })
+            .checked(open)
+            .focusable(true)
+            .size(28.0, 26.0)
+            .center()
+            .radius(6.0)
+            .child(icon(&lucide::SETTINGS, 14.0).color(if open {
+                k.c.text_strong
+            } else {
+                k.c.icon_muted
+            }))
             .help("Settings: theme, text size, navigation, layout")
             .on_press(move |s: &mut App| {
                 act(
@@ -303,9 +319,20 @@ pub fn top_bar(s: &App, k: &Kit) -> El {
                         Action::SettingsOpen
                     },
                 )
-            })
-            .build(k)
-            .key("settings-open")
+            });
+        btn = if open {
+            btn.fill(sf.ctl_hi)
+                .border(1.0, k.c.bg_accent.alpha(0.75))
+                .box_shadow(Shadow {
+                    blur: 6.0,
+                    spread: 0.5,
+                    color: k.c.bg_accent.alpha(0.28),
+                    ..Default::default()
+                })
+        } else {
+            btn.fill(clear(sf.ctl_hi)).hover(k.c.hover)
+        };
+        btn
     });
     row()
         .key("toolbar")
@@ -328,24 +355,34 @@ pub fn top_bar(s: &App, k: &Kit) -> El {
 
 /// While customizing: the presets, the closed panels to drag in, and Done or Cancel.
 pub fn customize_bar(s: &App, k: &Kit) -> El {
+    let sf = surfaces();
     let presets = Preset::ALL
         .into_iter()
-        .fold(row().key("presets").gap(2.0), |r, preset| {
+        .fold(row().key("presets").gap(4.0), |r, preset| {
             let on = s.screen == Screen::Mods && s.layout == preset.layout();
-            r.child(
-                Button::new(preset.label())
-                    .variant(if on {
-                        ButtonVariant::Neutral
-                    } else {
-                        ButtonVariant::GhostMuted
-                    })
-                    .pressed(on)
-                    .control_size(ControlSize::Small)
-                    .on_press(move |s: &mut App| act(s, Action::Preset { preset }))
-                    .build(k)
-                    .key(format!("preset-{}", preset.key()))
-                    .help(preset.blurb()),
-            )
+            let mut pill = row()
+                .key(format!("preset-{}", preset.key()))
+                .role("button")
+                .label(preset.label())
+                .checked(on)
+                .focusable(true)
+                .h(24.0)
+                .px(9.0)
+                .center_y()
+                .radius(6.0)
+                .child(
+                    text(preset.label())
+                        .font(if on { k.ty.small_medium } else { k.ty.small })
+                        .color(if on { k.c.text_strong } else { k.c.text_muted }),
+                )
+                .on_press(move |s: &mut App| act(s, Action::Preset { preset }))
+                .help(preset.blurb());
+            pill = if on {
+                pill.fill(sf.ctl_hi).border(1.0, k.c.bg_accent.alpha(0.75))
+            } else {
+                pill.fill(clear(sf.ctl_hi)).hover(k.c.hover)
+            };
+            r.child(pill)
         });
     let default = s.screen.default_layout();
     row()
@@ -391,7 +428,7 @@ pub fn customize_bar(s: &App, k: &Kit) -> El {
         .child(
             Button::new("Done")
                 .icon(&lucide::CHECK)
-                .variant(ButtonVariant::Neutral)
+                .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::CustomizeDone))
                 .build(k)
@@ -503,11 +540,15 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
                 .truncate(),
         )
         .child(
-            text(s.source.clone())
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .shrink()
-                .truncate(),
+            text(if s.game.is_none() {
+                "Demo mode · --installed loads yours".to_owned()
+            } else {
+                s.source.clone()
+            })
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .shrink()
+            .truncate(),
         )
         .children(customize)
 }

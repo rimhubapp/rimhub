@@ -141,10 +141,9 @@ pub fn settings(s: &App, k: &Kit) -> El {
                     .key("settings-update-notes")
                     .w_full()
                     .max_h(116.0)
-                    .padding(8.0)
+                    .padding(10.0)
                     .radius(6.0)
                     .fill(sf.well)
-                    .border(1.0, k.c.border_weak)
                     .scroll(ScrollSpec::default())
                     .child(
                         text(notes)
@@ -154,13 +153,17 @@ pub fn settings(s: &App, k: &Kit) -> El {
                             .selectable(true),
                     ),
             )
-            .child(row().child(button(
-                "settings-update-install",
-                "Update",
-                idle,
-                Action::UpdateInstall,
-                k,
-            )));
+            .child(
+                row().child(
+                    Button::new("Update")
+                        .variant(ButtonVariant::Submit)
+                        .control_size(ControlSize::Small)
+                        .disabled(!idle)
+                        .on_press(|s: &mut App| act(s, Action::UpdateInstall))
+                        .build(k)
+                        .key("settings-update-install"),
+                ),
+            );
     }
     section
 }

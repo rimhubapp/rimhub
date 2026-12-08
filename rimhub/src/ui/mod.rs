@@ -140,6 +140,17 @@ pub(super) fn reveal(s: &mut App, tx: &mut Tx, moved: bool) {
     }
 }
 
+/// Brings any pending selection reveal (for instance, from scene startup or Issues) into view.
+pub fn reveal_pending(s: &mut App, tx: &mut Tx) -> bool {
+    if let Some((side, _)) = s.palette.reveal.take()
+        && let Some(uid) = s.selected
+    {
+        tx.scroll_into_view_in(format!("list-{}", side.key()), format!("mod-{uid}"));
+        return true;
+    }
+    false
+}
+
 fn dock(s: &App, k: &Kit) -> El {
     let editing = s.is_customizing();
     let dock = Dock::new(&s.layout, |p: &Panel| panels::panel(s, *p, k))

@@ -2,11 +2,14 @@
 //! interface size, reduced motion, and About.
 
 use rune::{El, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, SegmentedControl, Switch};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Kit, ScrollBar, ScrollBarStyle, SegmentedControl, Slider,
+    Switch,
+};
 
 use super::{act, icons, lucide};
 use crate::app::{Action, App};
-use crate::prefs::{Nav, TEXT_SCALES, UI_SCALES};
+use crate::prefs::{Nav, UI_SCALES};
 use crate::theme::Theme;
 
 const LINKS: [(&str, &str, &str); 3] = [
@@ -41,22 +44,62 @@ pub fn body(s: &App, k: &Kit) -> El {
         ),
     };
     let percent = |v: &f32| format!("{}%", (v * 100.0).round());
-    let text_size = SegmentedControl::new(
-        &TEXT_SCALES.iter().map(percent).collect::<Vec<_>>(),
-        TEXT_SCALES.iter().position(|v| *v == prefs.text_scale),
-    )
-    .label("Text size")
-    .fit()
-    .on_pick(|s: &mut App, i, _: &mut Tx| {
-        act(
-            s,
-            Action::TextSize {
-                scale: TEXT_SCALES[i],
-            },
+    let scale_pct = percent(&prefs.text_scale);
+    let text_reset = ((prefs.text_scale - 1.0).abs() > 0.01).then(|| {
+        Button::new("Reset")
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut App| act(s, Action::TextSize { scale: 1.0 }))
+            .build(k)
+            .key("settings-text-reset")
+    });
+    let text_slider = Slider::new("settings-text-slider", prefs.text_scale)
+        .range(0.75..=1.5)
+        .step(0.05)
+        .label("Text size")
+        .hide_label()
+        .value_text(scale_pct.clone())
+        .control_size(ControlSize::Small)
+        .fill()
+        .on_change(|s: &mut App, v, _| {
+            let scale = (v * 20.0).round() / 20.0;
+            if (s.settings.prefs.text_scale - scale).abs() > 0.001 {
+                act(s, Action::TextSize { scale });
+            }
+        })
+        .build(k);
+    let text_size = col()
+        .key("settings-text-size")
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("Text size")
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    text(scale_pct)
+                        .key("settings-text-value")
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_strong),
+                )
+                .child(el().grow(1.0))
+                .children(text_reset),
         )
-    })
-    .build(k)
-    .key("settings-text-size");
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(text("75%").font(k.ty.text_xsmall).color(k.c.text_faint))
+                .child(el().grow(1.0).min_w(0.0).child(text_slider))
+                .child(text("150%").font(k.ty.text_xsmall).color(k.c.text_faint)),
+        );
     let ui_scale = SegmentedControl::new(
         &UI_SCALES.iter().map(percent).collect::<Vec<_>>(),
         UI_SCALES.iter().position(|v| *v == prefs.ui_scale),
@@ -92,27 +135,38 @@ pub fn body(s: &App, k: &Kit) -> El {
         })
         .build(k)
         .key("settings-customize");
-    let advisories = Switch::new(prefs.ignored_version.is_none())
-        .label(format!(
-            "Show mods that don't list RimWorld {}",
-            crate::model::current_game()
-        ))
-        .description("As one banner above the load order, not a warning on every row")
-        .on_toggle(|s: &mut App| {
-            let on = s.settings.prefs.ignored_version.is_none();
-            act(s, Action::IgnoreAdvisories { on })
-        })
-        .build(k)
-        .key("settings-advisories");
-    let motion = Switch::new(prefs.reduce_motion)
-        .label("Reduce motion")
-        .description("Panels and controls change without sliding or growing")
-        .on_toggle(|s: &mut App| {
-            let on = !s.settings.prefs.reduce_motion;
-            act(s, Action::ReduceMotion { on })
-        })
-        .build(k)
-        .key("settings-motion");
+    let advisories_label = format!(
+        "Show mods that don't list RimWorld {}",
+        crate::model::current_game()
+    );
+    let advisories = setting_row(
+        advisories_label.clone(),
+        "As one banner above the load order, not a warning on every row",
+        Switch::new(prefs.ignored_version.is_none())
+            .label(advisories_label)
+            .hide_label()
+            .on_toggle(|s: &mut App| {
+                let on = s.settings.prefs.ignored_version.is_none();
+                act(s, Action::IgnoreAdvisories { on })
+            })
+            .build(k)
+            .key("settings-advisories"),
+        k,
+    );
+    let motion = setting_row(
+        "Reduce motion".into(),
+        "Panels and controls change without sliding or growing",
+        Switch::new(prefs.reduce_motion)
+            .label("Reduce motion")
+            .hide_label()
+            .on_toggle(|s: &mut App| {
+                let on = !s.settings.prefs.reduce_motion;
+                act(s, Action::ReduceMotion { on })
+            })
+            .build(k)
+            .key("settings-motion"),
+        k,
+    );
     // A readable column, centred, rather than controls stretched across the window.
     let column = col()
         .key("settings-column")
@@ -131,7 +185,7 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .child(hint(own_hint, k)),
         )
         .child(
-            section("Text size", &lucide::TYPE, k)
+            section("Scale", &lucide::TYPE, k)
                 .child(text_size)
                 .child(section_label("Interface size", k))
                 .child(ui_scale),
@@ -159,7 +213,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         .py(16.0)
         .scroll(rune::ScrollSpec::default())
         .child(column)
-        .scroll_bar(k)
+        .scroll_bar_styled(ScrollBarStyle::from_kit(k).always_visible())
 }
 
 /// A small window onto the theme: its background, text, accent and brand, and its name.
@@ -247,6 +301,27 @@ fn section_label(title: &str, k: &Kit) -> El {
 
 fn hint(says: String, k: &Kit) -> El {
     text(says).font(k.ty.small).color(k.c.text_faint).wrap()
+}
+
+fn setting_row(label: String, desc: &str, control: El, k: &Kit) -> El {
+    row()
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text(label).font(k.ty.ui).color(k.c.text_base).wrap())
+                .child(
+                    text(desc.to_owned())
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .wrap(),
+                ),
+        )
+        .child(control)
 }
 
 fn rule(k: &Kit) -> El {

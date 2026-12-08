@@ -105,6 +105,7 @@ pub enum Action {
     IgnoreAdvisories {
         on: bool,
     },
+    IssuesAdvisoriesToggle,
     /// Collapses or opens every category heading of one list.
     CollapseAll {
         side: Side,
@@ -252,6 +253,7 @@ pub struct App {
     /// The inspector's view and the Details view's tab.
     pub inspector: crate::workbench::Inspector,
     pub details_tab: crate::workbench::DetailsTab,
+    pub advisories_expanded: bool,
     /// The open dropdown menu, by key (view state, like the palette's text).
     pub menu: Option<&'static str>,
     /// Text waiting for the window to put on the clipboard.
@@ -311,6 +313,7 @@ impl App {
             customizing: None,
             inspector: Default::default(),
             details_tab: Default::default(),
+            advisories_expanded: true,
             menu: None,
             clipboard: None,
             game: None,
@@ -420,7 +423,9 @@ impl App {
         }
         Ok(match action {
             Action::Select { name } => {
-                self.selected = Some(self.named(name)?);
+                let uid = self.named(name)?;
+                self.selected = Some(uid);
+                self.palette.reveal = self.mods.reveal(uid);
                 format!("Selected {name}")
             }
             Action::Activate { name } | Action::Deactivate { name } | Action::Toggle { name } => {
@@ -617,6 +622,7 @@ impl App {
             | Action::DetailsTab { .. }
             | Action::IssueStep { .. }
             | Action::IgnoreAdvisories { .. }
+            | Action::IssuesAdvisoriesToggle
             | Action::CollapseAll { .. }
             | Action::LogsShowInMods
             | Action::LogsCopyTrace => return crate::workbench::run(self, action),

@@ -309,15 +309,17 @@ mod tests {
     }
 
     #[test]
-    fn opt_in_checks_without_downloading_and_manual_check_restores_the_notice() {
+    fn opt_out_skips_auto_checks_and_manual_check_restores_the_notice() {
         let mut app = App::demo();
         let fake = Arc::new(Fake::default());
-        assert!(!app.settings.prefs.check_updates);
+        assert!(app.settings.prefs.check_updates);
         assert!(
             app.apply(&Action::UpdateCheck).is_err(),
             "headless by default"
         );
         app.updates.source = Some(fake.clone());
+        app.apply(&Action::UpdateAuto { on: false }).unwrap();
+        assert!(app.updates.next_check.is_none());
         app.poll();
         assert_eq!(fake.checks.load(Ordering::Relaxed), 0);
 

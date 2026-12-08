@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::theme::{self, Theme, ThemeName};
 
-pub const TEXT_SCALES: [f32; 4] = [0.9, 1.0, 1.1, 1.25];
 pub const UI_SCALES: [f32; 5] = [0.85, 1.0, 1.15, 1.3, 1.5];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,7 +59,7 @@ impl Default for Prefs {
             reduce_motion: false,
             nav: Nav::Tabs,
             ignored_version: None,
-            check_updates: false,
+            check_updates: true,
         }
     }
 }
@@ -142,8 +141,8 @@ impl Settings {
     }
 
     pub fn set_text_scale(&mut self, scale: f32) -> Result<String, String> {
-        if !(0.8..=1.5).contains(&scale) {
-            return Err("Text size goes from 80% to 150%".into());
+        if !(0.7..=1.5).contains(&scale) {
+            return Err("Text size goes from 70% to 150%".into());
         }
         self.prefs.text_scale = scale;
         self.changed();
@@ -257,12 +256,12 @@ mod tests {
     fn prefs_round_trip_and_old_files_fill_in_defaults() {
         let prefs = Prefs {
             theme: ThemeName::Contrast,
-            text_scale: 1.1,
+            text_scale: 0.75,
             ui_scale: 1.3,
             reduce_motion: true,
             nav: Nav::Rail,
             ignored_version: Some("1.6".into()),
-            check_updates: true,
+            check_updates: false,
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));
@@ -275,7 +274,7 @@ mod tests {
             Nav::Tabs,
             "settings from before the rail keep the tabs"
         );
-        assert!(!old.check_updates);
+        assert!(old.check_updates);
     }
 
     #[test]

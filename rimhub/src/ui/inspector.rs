@@ -2,10 +2,10 @@
 //! Cancel) and Issues (the load order's errors, then its advisories). Each takes the Details
 //! panel's place, so the load order beside it never gets narrower.
 
-use rune::{El, ScrollSpec, col, el, row, text};
+use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 
-use super::{act, empty, lucide};
+use super::{act, empty, icons, lucide};
 use crate::app::{Action, App};
 use crate::model::Side;
 
@@ -98,7 +98,9 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
                                         .wrap(),
                                 ),
                         )
-                        .on_press(move |s: &mut App| act(s, Action::Select { name: name.clone() })),
+                        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                            super::go(s, Action::Select { name: name.clone() }, tx);
+                        }),
                 )
             });
             c.child(
@@ -148,8 +150,8 @@ pub fn issues(s: &App, k: &Kit) -> El {
             k,
         );
     }
-    let section = |title: String, list: &[crate::model::Problem], tone, key: &str| {
-        let rows = list.iter().fold(col().gap(1.0), |c, p| {
+    let issue_rows = |list: &[crate::model::Problem], tone: rune::Color| {
+        list.iter().fold(col().gap(1.0), |c, p| {
             let uid = p.uid;
             let selected = s.selected == Some(uid);
             let mut r = row()
@@ -171,7 +173,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                         .shrink()
                         .wrap(),
                 )
-                .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
+                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
                     super::go(
                         s,
                         Action::Select {
@@ -184,15 +186,11 @@ pub fn issues(s: &App, k: &Kit) -> El {
                 r = r.fill(super::rows::selected_fill(k));
             }
             c.child(r)
-        });
-        col()
-            .key(key.to_owned())
-            .w_full()
-            .gap(6.0)
-            .child(text(title).font(k.ty.small_medium).color(k.c.text_muted))
-            .child(rows)
+        })
     };
+    let has_order_error = errors.iter().any(|p| p.kind == "order");
     let game = crate::model::current_game();
+    let expanded = s.advisories_expanded;
     col().key("issues").w_full().min_h(0.0).child(
         col()
             .w_full()
@@ -202,31 +200,96 @@ pub fn issues(s: &App, k: &Kit) -> El {
             .gap(16.0)
             .scroll(ScrollSpec::default())
             .children((!errors.is_empty()).then(|| {
-                section(
-                    format!("Errors · {}", errors.len()),
-                    &errors,
-                    k.c.danger.fg,
-                    "issues-errors",
-                )
+                col()
+                    .key("issues-errors")
+                    .w_full()
+                    .gap(6.0)
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .center_y()
+                            .child(
+                                text(format!("Errors · {}", errors.len()))
+                                    .font(k.ty.small_medium)
+                                    .color(k.c.text_muted),
+                            )
+                            .child(el().grow(1.0))
+                            .children(has_order_error.then(|| {
+                                Button::new("Sort to fix")
+                                    .icon(&lucide::SORT)
+                                    .variant(ButtonVariant::Neutral)
+                                    .control_size(ControlSize::Small)
+                                    .on_press(|s: &mut App| act(s, Action::Sort))
+                                    .build(k)
+                                    .key("issues-sort-fix")
+                            })),
+                    )
+                    .child(issue_rows(&errors, k.c.danger.fg))
             }))
             .children((!advisories.is_empty()).then(|| {
-                section(
-                    format!("Don't list RimWorld {game} · {}", advisories.len()),
-                    &advisories,
-                    k.c.warning.fg,
-                    "issues-advisories",
-                )
-                .child(
-                    row().child(
-                        Button::new(format!("Ignore for {game}"))
-                            .icon(&lucide::EYE_OFF)
-                            .variant(ButtonVariant::Neutral)
-                            .control_size(ControlSize::Small)
-                            .on_press(|s: &mut App| act(s, Action::IgnoreAdvisories { on: true }))
-                            .build(k)
-                            .key("issues-ignore"),
-                    ),
-                )
+                col()
+                    .key("issues-advisories")
+                    .w_full()
+                    .gap(6.0)
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .center_y()
+                            .child(
+                                row()
+                                    .key("issues-advisories-toggle")
+                                    .role("button")
+                                    .label(format!(
+                                        "{} version advisories",
+                                        if expanded { "Collapse" } else { "Expand" }
+                                    ))
+                                    .expanded(expanded)
+                                    .focusable(true)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .gap(6.0)
+                                    .py(3.0)
+                                    .px(4.0)
+                                    .radius(4.0)
+                                    .center_y()
+                                    .hover(k.c.hover)
+                                    .child(
+                                        icon(
+                                            if expanded {
+                                                &icons::CHEVRON_DOWN
+                                            } else {
+                                                &icons::CHEVRON
+                                            },
+                                            10.0,
+                                        )
+                                        .color(k.c.icon_muted),
+                                    )
+                                    .child(
+                                        text(format!(
+                                            "Don't list RimWorld {game} · {}",
+                                            advisories.len()
+                                        ))
+                                        .font(k.ty.small_medium)
+                                        .color(k.c.text_muted)
+                                        .truncate(),
+                                    )
+                                    .on_press(|s: &mut App| act(s, Action::IssuesAdvisoriesToggle)),
+                            )
+                            .child(
+                                Button::new(format!("Ignore for {game}"))
+                                    .icon(&lucide::EYE_OFF)
+                                    .variant(ButtonVariant::Neutral)
+                                    .control_size(ControlSize::Small)
+                                    .on_press(|s: &mut App| {
+                                        act(s, Action::IgnoreAdvisories { on: true })
+                                    })
+                                    .build(k)
+                                    .key("issues-ignore"),
+                            ),
+                    )
+                    .children(expanded.then(|| issue_rows(&advisories, k.c.warning.fg)))
             }))
             .scroll_bar(k),
     )
