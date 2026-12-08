@@ -14,6 +14,7 @@ mod inspector;
 mod lists;
 pub mod logs;
 mod lucide;
+mod marks;
 mod menus;
 mod palette;
 pub mod panels;

@@ -19,10 +19,12 @@ mod agent;
 mod app;
 mod brand;
 mod community;
+mod copies;
 mod deps;
 mod downloads;
 mod find;
 mod game;
+mod hidden;
 mod hunt;
 mod images;
 mod info;
@@ -30,6 +32,7 @@ mod layout;
 mod lists;
 mod logs;
 mod model;
+mod notes;
 mod palette;
 mod play;
 mod prefs;
@@ -513,6 +516,106 @@ pub const SCENES: &[Scene] = &[
                 },
                 Action::UserRulePick {
                     how: Some(yours::Pick::Before),
+                },
+            ],
+        )
+    }),
+    // A made-up mod with your note, and the note on another being written.
+    ("notes", |s| {
+        let active = s.mods.list(model::Side::Active).to_vec();
+        act_all(
+            s,
+            &[Action::Select {
+                name: format!("#{}", active[5]),
+            }],
+        )
+    }),
+    ("note-editing", |s| {
+        let active = s.mods.list(model::Side::Active).to_vec();
+        act_all(
+            s,
+            &[Action::NoteEdit {
+                name: format!("#{}", active[3]),
+            }],
+        )
+    }),
+    // A made-up mod installed twice (its Workshop copy newer) and a "(Continued)" lookalike.
+    ("copies", |s| {
+        let active = s.mods.list(model::Side::Active).to_vec();
+        copies::made_up(s);
+        act_all(
+            s,
+            &[
+                Action::Select {
+                    name: format!("#{}", active[7]),
+                },
+                Action::DetailsTab {
+                    tab: workbench::DetailsTab::Files,
+                },
+            ],
+        )
+    }),
+    // Both copies in the load order: an issue, resolved from the Files tab.
+    ("copies-issue", |s| {
+        let copy = copies::made_up(s);
+        if let Some(copy) = copy {
+            act_all(
+                s,
+                &[
+                    Action::Activate {
+                        name: format!("#{copy}"),
+                    },
+                    Action::Inspect {
+                        view: workbench::Inspector::Issues,
+                    },
+                ],
+            );
+        }
+    }),
+    ("copies-light", |s| {
+        let active = s.mods.list(model::Side::Active).to_vec();
+        copies::made_up(s);
+        act_all(
+            s,
+            &[
+                Action::ThemeSet {
+                    theme: theme::ThemeName::RimhubLight,
+                },
+                Action::Select {
+                    name: format!("#{}", active[9]),
+                },
+                Action::DetailsTab {
+                    tab: workbench::DetailsTab::Files,
+                },
+            ],
+        )
+    }),
+    // A made-up texture mod with two textures set aside.
+    ("set-aside", |s| {
+        if let Some(&uid) = s.hidden.made_up.keys().next() {
+            act_all(
+                s,
+                &[
+                    Action::Select {
+                        name: format!("#{uid}"),
+                    },
+                    Action::DetailsTab {
+                        tab: workbench::DetailsTab::Files,
+                    },
+                ],
+            );
+        }
+    }),
+    ("notes-light", |s| {
+        let active = s.mods.list(model::Side::Active).to_vec();
+        act_all(
+            s,
+            &[
+                Action::ThemeSet {
+                    theme: theme::ThemeName::RimhubLight,
+                },
+                Action::Select {
+                    name: format!("#{}", active[5]),
                 },
             ],
         )

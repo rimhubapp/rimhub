@@ -625,6 +625,23 @@ impl Mods {
         uid
     }
 
+    /// Puts your notes' tags on mods (`uid`, tags), so rows and the filter know them.
+    pub fn set_tags(&mut self, tags: &[(u32, Vec<String>)]) {
+        let mut changed = false;
+        for (uid, tags) in tags {
+            if let Some(m) = self.all.get_mut(*uid as usize)
+                && m.tags != *tags
+            {
+                m.sub = tags.first().cloned().unwrap_or_default();
+                m.tags = tags.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            self.refresh();
+        }
+    }
+
     pub fn mark_saved(&mut self) {
         self.saved = self.lists[1].clone();
     }
@@ -734,6 +751,7 @@ impl Mods {
                 || m.author.to_lowercase().contains(word)
                 || m.id.to_lowercase().contains(word)
                 || m.category.label().to_lowercase().contains(word)
+                || m.tags.iter().any(|t| t.to_lowercase().contains(word))
         })
     }
 

@@ -94,7 +94,7 @@ pub fn details(s: &App, k: &Kit) -> El {
     let body = match tab {
         DetailsTab::About => about(m, &info, k),
         DetailsTab::Order => order(s, uid, m, &info, &dep_snap, k),
-        DetailsTab::Files => files(m, &info, k),
+        DetailsTab::Files => files(m, &info, k).children(super::marks::files(s, uid, k)),
     };
     col()
         .key("details")
@@ -105,6 +105,7 @@ pub fn details(s: &App, k: &Kit) -> El {
         .children(hero(s, m, &info))
         .child(identity(s, m, &info, k))
         .child(badges(m, &info, s.mods.is_advisory(m), k))
+        .children(super::marks::under_badges(s, uid, k))
         .child(buttons(s, uid, m, &info, &dep_snap, k))
         .child(tabs)
         .child(body)
@@ -179,13 +180,13 @@ fn identity(s: &App, m: &Mod, info: &Info, k: &Kit) -> El {
 }
 
 /// What the mod says about itself.
-fn about(m: &Mod, info: &Info, k: &Kit) -> El {
+fn about(_m: &Mod, info: &Info, k: &Kit) -> El {
     let blocks = markup::blocks(&info.description);
     col()
         .key("details-about")
         .w_full()
         .gap(8.0)
-        .children((!m.tags.is_empty()).then(|| field("Tags", m.tags.join(", "), k)))
+        // Tags are your note's, shown with it under the badges.
         .children(blocks.is_empty().then(|| {
             text("This mod doesn't describe itself.")
                 .font(k.ty.ui)
@@ -563,7 +564,7 @@ fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El 
                 .key("details-workshop"),
         );
     }
-    actions
+    actions.child(super::marks::note_button(s, uid, k))
 }
 
 fn requires_block(s: &App, sel_uid: u32, d: &ModDeps, k: &Kit) -> El {

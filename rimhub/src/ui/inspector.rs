@@ -235,6 +235,29 @@ pub fn issues(s: &App, k: &Kit) -> El {
                                 .build(k)
                                 .key(format!("issues-item-{idx}-fix"))
                         }),
+                    // Two copies of one mod in the load order: pick the one to keep.
+                    "duplicate" if !s.copies_of(uid).is_empty() => Some(
+                        Button::new("Resolve")
+                            .variant(ButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                                super::go(
+                                    s,
+                                    Action::Select {
+                                        name: format!("#{uid}"),
+                                    },
+                                    tx,
+                                );
+                                act(
+                                    s,
+                                    Action::DetailsTab {
+                                        tab: DetailsTab::Files,
+                                    },
+                                );
+                            })
+                            .build(k)
+                            .key(format!("issues-item-{idx}-fix")),
+                    ),
                     "incompatible" => Some(
                         Button::new("Resolve")
                             .variant(ButtonVariant::Neutral)
