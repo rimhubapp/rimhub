@@ -321,6 +321,62 @@ pub enum Action {
     },
     /// Opens the game's saves folder (a window only; headless runs queue it).
     SavesOpenFolder,
+    /// Types into Find in files' box and checks the pattern; Return (or `find_start`) searches.
+    FindQuery {
+        text: String,
+    },
+    /// Searches the text of mods' files for `text` (or what's in the box), off the window's
+    /// thread, results streaming in.
+    FindStart {
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// Stops the search running; what it found stays.
+    FindCancel,
+    /// Which mods' files to read: `active`, `inactive`, `installed`, `selected`, `local`,
+    /// `workshop`, or `settings` (the game's mod settings files).
+    FindWhere {
+        place: crate::find::Place,
+    },
+    /// Turns a search option on or off (flips it without `on`): `case`, `word`, `regex`, or a
+    /// folder left out: `languages`, `source`, `textures`, `git`.
+    FindSwitch {
+        switch: crate::find::Switch,
+        #[serde(default)]
+        on: Option<bool>,
+    },
+    /// The file types read: `xml, cs`, or `.` for every text file.
+    FindTypes {
+        text: String,
+    },
+    /// Shows only the results whose line, file or mod holds `text`.
+    FindFilter {
+        text: String,
+    },
+    /// Shows only one mod's results, by its shown name; without one, every mod's.
+    FindPick {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Selects a result row (0-based, as shown) and previews its file.
+    FindSelect {
+        row: usize,
+    },
+    /// Selects the next (`by` 1) or previous (-1) match row.
+    FindStep {
+        by: isize,
+    },
+    /// Folds or unfolds a mod's or a file's heading row.
+    FindFold {
+        row: usize,
+    },
+    /// Opens the selected match's file with the system (a window only; headless runs queue it).
+    FindOpenResult,
+    FindOpenFolder,
+    /// Goes to the selected match's mod on the Mods screen.
+    FindShowInMods,
+    FindCopyLine,
+    FindCopyPath,
     UpdateAuto {
         on: bool,
     },
@@ -376,6 +432,8 @@ pub struct App {
     pub logs: crate::logs::Logs,
     /// The Saves screen: the game's saves read off the window's thread, compared with the list.
     pub saves: crate::saves::Saves,
+    /// Find in files: a search of mods' files off the window's thread, and its results.
+    pub find: crate::find::Find,
     pub updates: crate::update_actions::Updates,
     deps_cache: std::cell::RefCell<crate::deps::DepCache>,
     pub dep_prompt: Option<crate::deps::DepPrompt>,
@@ -438,6 +496,7 @@ impl App {
             )),
             logs: Default::default(),
             saves: Default::default(),
+            find: Default::default(),
             updates: Default::default(),
             deps_cache: Default::default(),
             dep_prompt: None,
@@ -1104,6 +1163,22 @@ impl App {
             | Action::HuntAnswer { .. }
             | Action::HuntCancel
             | Action::HuntDropFound => return crate::hunt::run(self, action),
+            Action::FindQuery { .. }
+            | Action::FindStart { .. }
+            | Action::FindCancel
+            | Action::FindWhere { .. }
+            | Action::FindSwitch { .. }
+            | Action::FindTypes { .. }
+            | Action::FindFilter { .. }
+            | Action::FindPick { .. }
+            | Action::FindSelect { .. }
+            | Action::FindStep { .. }
+            | Action::FindFold { .. }
+            | Action::FindOpenResult
+            | Action::FindOpenFolder
+            | Action::FindShowInMods
+            | Action::FindCopyLine
+            | Action::FindCopyPath => return crate::find::run(self, action),
             Action::UpdateAuto { .. }
             | Action::UpdateCheck
             | Action::UpdateInstall
@@ -1176,6 +1251,7 @@ impl App {
         let changed = crate::downloads::poll(self) | lists | self.poll_logs();
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves();
+        let changed = changed | crate::find::poll(self);
         let Some(rx) = &self.saving else {
             return changed;
         };

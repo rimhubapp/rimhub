@@ -64,6 +64,8 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/ui/logs.rs` | The Logs panel's body: error groups, the virtualized log (blocks of fixed-height lines), the detail strip, `reveal` from `poll` | app, logs |
 | `src/saves.rs` | `Saves`: the game's saves read off-thread (`rimworld::saves` headers, RimSaves folders, facts and pictures), each compared with the load order (`Compared::of`, cached by `Mods::revision`), made-up saves for made-up mods, the saves actions | app, lists, `rimstack-core` saves |
 | `src/ui/saves.rs` | The Saves screen: the virtualized list of saves, the selected save against the load order, its keys | app, saves |
+| `src/find.rs` | Find in files: the options, core's `mods::find` search run on a thread (streamed batches, Stop), made-up files for made-up mods, the results grouped by mod and file (RimStack's `Results`, keyed by `uid`), the preview read, the `find_*` actions | app, `rimstack-core` find |
+| `src/ui/find.rs` | The Find in files screen: query bar, where/match/types/leave-out side with the mods with matches, virtualized results in blocks, the file preview strip, its keys | app, find |
 | `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
 | `src/theme.rs` | `Theme` (built-ins and the player's `theme.json`), the kit built from it, `install`/`kit()`/`hue()` | `rune-kit` palette |
 | `src/prefs.rs` | `Settings`: theme, navigation style (`Tabs`/`Rail`), ignored advisory version, text/interface size, motion; `settings.json` writer; `theme.json` watcher | theme |

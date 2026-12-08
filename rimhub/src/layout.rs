@@ -30,10 +30,12 @@ pub enum Panel {
     Logs,
     /// The game's saves, each compared with the load order.
     Saves,
+    /// Find in files: text searched for across mods' files.
+    Find,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 11] = [
+    pub const ALL: [Panel; 12] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -45,6 +47,7 @@ impl Panel {
         Panel::Settings,
         Panel::Logs,
         Panel::Saves,
+        Panel::Find,
     ];
 
     pub fn title(self) -> &'static str {
@@ -60,6 +63,7 @@ impl Panel {
             Panel::Settings => "Settings",
             Panel::Logs => "Logs",
             Panel::Saves => "Saves",
+            Panel::Find => "Find in files",
         }
     }
 
@@ -77,6 +81,7 @@ impl Panel {
             Panel::Settings => "settings",
             Panel::Logs => "logs",
             Panel::Saves => "saves",
+            Panel::Find => "find",
         }
     }
 
@@ -108,6 +113,9 @@ impl Panel {
             }
             Panel::Saves => {
                 "The game's saves: which mods each used, and what's missing or different now."
+            }
+            Panel::Find => {
+                "Text searched for in mods' files: every match by mod and file, with the lines around it."
             }
         }
     }
@@ -193,26 +201,30 @@ pub enum Screen {
     Lists,
     Logs,
     Saves,
+    /// Find in files: not the top bar's Search (Ctrl+K), which finds commands and mods by name.
+    Find,
     /// Opened by the toolbar's gear rather than a tab of its own.
     Settings,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 6] = [
+    pub const ALL: [Screen; 7] = [
         Screen::Mods,
         Screen::Downloads,
         Screen::Lists,
         Screen::Logs,
         Screen::Saves,
+        Screen::Find,
         Screen::Settings,
     ];
     /// The tabs drawn in the toolbar, in order; Ctrl+Tab steps through these.
-    pub const TABS: [Screen; 5] = [
+    pub const TABS: [Screen; 6] = [
         Screen::Mods,
         Screen::Downloads,
         Screen::Lists,
         Screen::Logs,
         Screen::Saves,
+        Screen::Find,
     ];
 
     pub fn title(self) -> &'static str {
@@ -222,6 +234,7 @@ impl Screen {
             Screen::Lists => "Lists",
             Screen::Logs => "Logs",
             Screen::Saves => "Saves",
+            Screen::Find => "Find in files",
             Screen::Settings => "Settings",
         }
     }
@@ -234,6 +247,7 @@ impl Screen {
             Screen::Lists => "lists",
             Screen::Logs => "logs",
             Screen::Saves => "saves",
+            Screen::Find => "find",
             Screen::Settings => "settings",
         }
     }
@@ -251,6 +265,7 @@ impl Screen {
             Screen::Logs => return DockLayout::single(Logs),
             // The list of saves and the selected one's comparison, side by side in one panel.
             Screen::Saves => return DockLayout::single(Saves),
+            Screen::Find => return DockLayout::single(Find),
             Screen::Settings => return DockLayout::single(Settings),
         };
         DockLayout::from_root(Some(root))
@@ -267,6 +282,7 @@ impl Panel {
             Panel::Settings => Screen::Settings,
             Panel::Logs => Screen::Logs,
             Panel::Saves => Screen::Saves,
+            Panel::Find => Screen::Find,
             _ => Screen::Mods,
         }
     }
@@ -387,7 +403,10 @@ mod tests {
             let open = layout.panes().len();
             assert_eq!(
                 open + closed(&layout).len(),
-                Panel::ALL.len() - 6,
+                Panel::ALL
+                    .iter()
+                    .filter(|p| p.home() == Screen::Mods && **p != Panel::Sort)
+                    .count(),
                 "all but Sort's preview, Settings and the other tabs' panels"
             );
         }

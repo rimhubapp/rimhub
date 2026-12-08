@@ -20,6 +20,7 @@ mod app;
 mod brand;
 mod deps;
 mod downloads;
+mod find;
 mod game;
 mod hunt;
 mod images;
@@ -279,6 +280,67 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("find", |s| {
+        act_all(
+            s,
+            &[
+                Action::FindStart {
+                    text: Some("Steel".into()),
+                },
+                Action::FindStep { by: 1 },
+            ],
+        )
+    }),
+    ("find-light", |s| {
+        act_all(
+            s,
+            &[
+                Action::ThemeSet {
+                    theme: theme::ThemeName::RimhubLight,
+                },
+                Action::FindStart {
+                    text: Some("Steel".into()),
+                },
+                Action::FindStep { by: 1 },
+            ],
+        )
+    }),
+    ("find-empty", |s| {
+        act_all(
+            s,
+            &[Action::Screen {
+                screen: layout::Screen::Find,
+            }],
+        )
+    }),
+    ("find-narrowed", |s| {
+        act_all(
+            s,
+            &[
+                Action::FindWhere {
+                    place: find::Place::Installed,
+                },
+                Action::FindSwitch {
+                    switch: find::Switch::Word,
+                    on: Some(true),
+                },
+                Action::FindTypes {
+                    text: "xml, cs".into(),
+                },
+                Action::FindSwitch {
+                    switch: find::Switch::Source,
+                    on: Some(false),
+                },
+                Action::FindStart {
+                    text: Some("Plasteel".into()),
+                },
+                Action::FindFilter {
+                    text: "_things".into(),
+                },
+                Action::FindStep { by: 1 },
+            ],
+        )
+    }),
     ("empty", |s| {
         act_all(s, &[Action::Customize]);
         act_all(s, &Panel::ALL.map(|panel| Action::Close { panel }));
@@ -382,6 +444,7 @@ fn main() {
                 | s.poll()
                 | s.settings.poll()
                 | ui::logs::reveal(s, tx)
+                | ui::find::reveal(s, tx)
                 | ui::reveal_pending(s, tx)
                 | play::poll(s)
                 | update_actions::window_effects(s, tx)
