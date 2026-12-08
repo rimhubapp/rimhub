@@ -114,8 +114,8 @@ fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
     assert!(rt.state.layout.contains(&Panel::Swipe));
     let swipe = rect(&rt, "panel-swipe");
     assert!(
-        swipe[0] < 20.0 && swipe[3] > dock[3] * 0.9,
-        "spans the window's left edge: {swipe:?}"
+        swipe[0] < dock[0] + 20.0 && swipe[3] > dock[3] * 0.9,
+        "spans the dock's left edge: {swipe:?}"
     );
     assert_eq!(
         layout::closed(&rt.state.layout),

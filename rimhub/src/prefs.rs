@@ -46,10 +46,11 @@ pub struct Prefs {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Nav {
-    /// Tabs in the top bar, beside the list selector.
-    #[default]
+    /// Tabs in the top bar, beside the list selector. Eight screens don't fit there at the
+    /// 900px minimum width, so they're the choice, not the default.
     Tabs,
     /// A slim rail of glyphs with labels down the window's left edge, as Linear and VS Code have.
+    #[default]
     Rail,
 }
 
@@ -71,7 +72,7 @@ impl Default for Prefs {
             text_scale: 1.0,
             ui_scale: 1.0,
             reduce_motion: false,
-            nav: Nav::Tabs,
+            nav: Nav::Rail,
             ignored_version: None,
             check_updates: true,
             databases_off: Vec::new(),
@@ -298,11 +299,7 @@ mod tests {
         let old: Prefs = serde_json::from_str(r#"{"theme":"midnight"}"#).unwrap();
         assert_eq!(old.theme, ThemeName::Midnight);
         assert_eq!(old.text_scale, 1.0);
-        assert_eq!(
-            old.nav,
-            Nav::Tabs,
-            "settings from before the rail keep the tabs"
-        );
+        assert_eq!(old.nav, Nav::Rail, "settings that never chose get the rail");
         assert!(old.check_updates);
     }
 

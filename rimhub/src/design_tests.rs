@@ -606,14 +606,24 @@ fn saves_fit_the_smallest_window() {
     let mut siblings = vec![
         ("brand", rect(&rt, "brand")),
         ("list-select", rect(&rt, "list-select")),
-        ("tabs", rect(&rt, "tabs")),
         ("palette-open", rect(&rt, "palette-open")),
         ("play", rect(&rt, "play")),
     ];
+    // The screens are on the rail (the default): every one in the window, and the toolbar's
+    // own controls, Play last, still inside it.
+    let rail = rect(&rt, "rail");
     for screen in Screen::TABS {
         let key = format!("tab-{}", screen.key());
-        assert!(inside(rect(&rt, &key), tb), "{key} clipped out of toolbar");
+        assert!(
+            inside(rect(&rt, &key), rail),
+            "{key} clipped out of the rail"
+        );
     }
+    assert!(inside(rail, win), "rail {rail:?} outside the window");
+    assert!(
+        inside(rect(&rt, "play"), tb),
+        "Play clipped out of the toolbar"
+    );
     siblings.retain(|(_, r)| r[2] > 0.0);
     assert_no_horizontal_overlap(&siblings, "saves toolbar at 900x560");
     let list = rect(&rt, "saves-list-side");

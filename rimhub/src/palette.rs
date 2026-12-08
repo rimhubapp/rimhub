@@ -577,7 +577,7 @@ mod tests {
             Action::Undo,
             Action::Customize,
             Action::Navigation {
-                nav: crate::prefs::Nav::Rail,
+                nav: crate::prefs::Nav::Tabs,
             },
             Action::SwipeSkip,
             Action::SwipeAdd,

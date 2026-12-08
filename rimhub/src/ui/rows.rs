@@ -34,8 +34,11 @@ const VERSION_W: f32 = 60.0;
 const DEP_W: f32 = 48.0;
 /// Left relation gutter slot shared across rows so selection pips never cause horizontal shift.
 const GUTTER_W: f32 = 10.0;
-/// The author column's share of a row's width.
+/// The author column's share of the room the name and author columns split.
 const AUTHOR_FRAC: f32 = 0.24;
+/// The least the name column keeps (a few letters and the version pill): in a narrow load order
+/// the author column gives way first, so the pill never lands on the author.
+const NAME_MIN_W: f32 = 72.0;
 
 /// The payload a mod row carries while it is dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,8 +303,19 @@ fn columns(k: &Kit) -> El {
         .child(row().w(PLACE_W).justify_end().child(label("#")))
         .child(el().w(CAT_ICON_W))
         .child(el().w(THUMB.0))
-        .child(label("Name").grow(1.0).min_w(0.0))
-        .child(label("Author").w_frac(AUTHOR_FRAC))
+        .child(
+            label("Name")
+                .w(0.0)
+                .grow(1.0 - AUTHOR_FRAC)
+                .min_w(NAME_MIN_W),
+        )
+        .child(
+            label("Author")
+                .w(0.0)
+                .grow(AUTHOR_FRAC)
+                .min_w(0.0)
+                .truncate(),
+        )
         .child(label("Version").w(VERSION_W))
         .child(row().w(DEP_W).justify_end().child(label("Deps")))
 }
@@ -701,9 +715,12 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
                     .color(sf.moved),
             )
     });
+    // Name and author split what's left by share, here and in the header alike, so the columns
+    // stay aligned at every width.
     let name = row()
-        .grow(1.0)
-        .min_w(0.0)
+        .w(0.0)
+        .grow(1.0 - AUTHOR_FRAC)
+        .min_w(NAME_MIN_W)
         .gap(6.0)
         .center_y()
         .child(
@@ -755,7 +772,9 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
             text(m.author.clone())
                 .font(k.ty.small)
                 .color(secondary(k, selected))
-                .w_frac(AUTHOR_FRAC)
+                .w(0.0)
+                .grow(AUTHOR_FRAC)
+                .min_w(0.0)
                 .truncate(),
         )
         .child(
