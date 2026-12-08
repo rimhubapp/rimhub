@@ -142,6 +142,21 @@ impl Mods {
         mods
     }
 
+    pub fn total(&self) -> usize {
+        self.all.len()
+    }
+
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Merges any snapshots pushed after `prior_len` down to one step from `prior_len`.
+    pub fn squash_undo_since(&mut self, prior_len: usize) {
+        while self.undo.len() > prior_len + 1 {
+            self.undo.remove(prior_len + 1);
+        }
+    }
+
     pub fn get(&self, uid: u32) -> Option<&Mod> {
         self.all.get(uid as usize)
     }
@@ -236,6 +251,144 @@ impl Mods {
                 self.lists[1].insert(place, uid);
             }
         }
+        self.refresh();
+        true
+    }
+
+    /// Activates (and optionally positions before `before`) `uids` in one undo step, or
+    /// coalesced into the previous undo snapshot when `coalesce_undo` is true.
+    pub fn activate_many_before(
+        &mut self,
+        uids: &[u32],
+        before: Option<u32>,
+        keep_order: bool,
+        coalesce_undo: bool,
+    ) -> bool {
+        let mut seen = HashSet::new();
+        let ordered: Vec<u32> = uids
+            .iter()
+            .copied()
+            .filter(|&u| self.get(u).is_some() && Some(u) != before && seen.insert(u))
+            .collect();
+        if ordered.is_empty() {
+            return false;
+        }
+        let anchor_pos = before.and_then(|b| self.lists[1].iter().position(|&u| u == b));
+        let will_change = ordered.iter().any(|&u| match self.place(u) {
+            Some((Side::Inactive, _)) => true,
+            Some((Side::Active, pos)) => anchor_pos.is_some_and(|a| pos > a),
+            None => false,
+        });
+        if !will_change {
+            return false;
+        }
+        if coalesce_undo && !self.undo.is_empty() {
+            self.redo.clear();
+        } else {
+            self.remember();
+        }
+        if let Some(anchor) = before.filter(|b| self.lists[1].contains(b)) {
+            let mut min_pos = 0usize;
+            for &u in &ordered {
+                let anchor_now = self.lists[1].iter().position(|&x| x == anchor).unwrap();
+                match self.place(u) {
+                    Some((Side::Inactive, idx)) => {
+                        self.lists[0].remove(idx);
+                        let at = self
+                            .slot_in_order(u)
+                            .min(anchor_now)
+                            .max(min_pos)
+                            .min(anchor_now);
+                        self.lists[1].insert(at, u);
+                        min_pos = at + 1;
+                    }
+                    Some((Side::Active, idx)) => {
+                        if idx < anchor_now && idx >= min_pos {
+                            min_pos = idx + 1;
+                        } else {
+                            self.lists[1].remove(idx);
+                            let anchor_after =
+                                self.lists[1].iter().position(|&x| x == anchor).unwrap();
+                            let at = self
+                                .slot_in_order(u)
+                                .min(anchor_after)
+                                .max(min_pos)
+                                .min(anchor_after);
+                            self.lists[1].insert(at, u);
+                            min_pos = at + 1;
+                        }
+                    }
+                    None => {}
+                }
+            }
+        } else {
+            let mut min_pos = 0usize;
+            for &u in &ordered {
+                if let Some((Side::Inactive, idx)) = self.place(u) {
+                    self.lists[0].remove(idx);
+                    let mut at = self.slot_in_order(u);
+                    if keep_order {
+                        at = at.max(min_pos);
+                    }
+                    self.lists[1].insert(at, u);
+                    min_pos = at + 1;
+                } else if let Some((Side::Active, idx)) = self.place(u)
+                    && keep_order
+                {
+                    if idx < min_pos {
+                        let moved = self.lists[1].remove(idx);
+                        let target = (min_pos - 1).min(self.lists[1].len());
+                        self.lists[1].insert(target, moved);
+                        min_pos = target + 1;
+                    } else {
+                        min_pos = min_pos.max(idx + 1);
+                    }
+                }
+            }
+        }
+        self.refresh();
+        true
+    }
+
+    /// Deactivates all active mods in `uids` in one undo step.
+    pub fn deactivate_many(&mut self, uids: &[u32]) -> bool {
+        let set: HashSet<u32> = uids
+            .iter()
+            .copied()
+            .filter(|&u| self.place(u).is_some_and(|(s, _)| s == Side::Active))
+            .collect();
+        if set.is_empty() {
+            return false;
+        }
+        self.remember();
+        self.lists[1].retain(|u| !set.contains(u));
+        self.lists[0].extend(set);
+        sort_inactive(&self.all, &mut self.lists[0]);
+        self.refresh();
+        true
+    }
+
+    /// Puts `uid` in the load order immediately after `after`.
+    pub fn move_after(&mut self, uid: u32, after: u32) -> bool {
+        if uid == after {
+            return false;
+        }
+        let Some((from, from_at)) = self.place(uid) else {
+            return false;
+        };
+        let Some((Side::Active, after_at)) = self.place(after) else {
+            return false;
+        };
+        if from == Side::Active && from_at == after_at + 1 {
+            return false;
+        }
+        self.remember();
+        self.lists[from.index()].remove(from_at);
+        let target = self.lists[1]
+            .iter()
+            .position(|&u| u == after)
+            .map_or(self.lists[1].len(), |p| p + 1);
+        self.lists[1].insert(target, uid);
         self.refresh();
         true
     }

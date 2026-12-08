@@ -34,11 +34,46 @@ pub enum Action {
     Toggle {
         name: String,
     },
+    /// Activates `name` alongside all its inactive installed requirements in topological order.
+    ActivateWithRequirements {
+        name: String,
+    },
+    /// Deactivates `name` and all active mods that depend on it as one undo step.
+    DeactivateWithDependents {
+        name: String,
+    },
+    /// Deactivates `name` even when active dependents remain (without removing them).
+    DeactivateForce {
+        name: String,
+    },
+    /// Activates every inactive installed requirement needed by currently active mods.
+    ActivateAllNeeded,
     /// Puts `name` in the load order just before `before`.
     MoveBefore {
         name: String,
         before: String,
     },
+    /// Puts `name` in the load order immediately after `after`.
+    MoveAfter {
+        name: String,
+        after: String,
+    },
+    /// Auto-fixes inactive requirements and load-order rule violations for `name`.
+    FixModIssues {
+        name: String,
+    },
+    /// Copies `package_id` and switches to Downloads so a missing dependency can be fetched.
+    FindDependency {
+        package_id: String,
+    },
+    /// Steps selection to the next (`by > 0`) or previous (`by < 0`) related mod.
+    SelectRelated {
+        by: isize,
+    },
+    /// Dismisses the non-modal dependency action bar.
+    DismissPrompt,
+    /// Expands or collapses the "Required by" list beyond 6 rows.
+    DepsDependentsToggle,
     Nudge {
         name: String,
         by: isize,
@@ -80,8 +115,10 @@ pub enum Action {
     Customize,
     CustomizeDone,
     CustomizeCancel,
-    /// Starts RimWorld (refused, politely, for made-up mods).
+    /// Starts RimWorld (refused, politely, for made-up mods; opens Issues when blockers exist).
     Play,
+    /// Launches RimWorld even when blocking dependency errors exist.
+    PlayForce,
     /// Screens as tabs along the top or a rail down the left.
     Navigation {
         nav: crate::prefs::Nav,
@@ -278,6 +315,10 @@ pub struct App {
     /// The Logs panel: a log read and grouped off the window's thread.
     pub logs: crate::logs::Logs,
     pub updates: crate::update_actions::Updates,
+    deps_cache: std::cell::RefCell<crate::deps::DepCache>,
+    pub dep_prompt: Option<crate::deps::DepPrompt>,
+    pub deps_dependents_expanded: bool,
+    pub demo_deps: bool,
 }
 
 impl App {
@@ -291,10 +332,12 @@ impl App {
                 inactive.push(m)
             }
         }
-        App::with(
+        let mut app = App::with(
             Mods::new(active, inactive),
             "2,300 made-up mods (--installed reads yours)",
-        )
+        );
+        app.demo_deps = true;
+        app
     }
 
     pub fn with(mods: Mods, source: impl Into<String>) -> App {
@@ -330,7 +373,20 @@ impl App {
             )),
             logs: Default::default(),
             updates: Default::default(),
+            deps_cache: Default::default(),
+            dep_prompt: None,
+            deps_dependents_expanded: false,
+            demo_deps: false,
         }
+    }
+
+    pub fn deps(&self) -> std::cell::Ref<'_, crate::deps::DepGraph> {
+        self.deps_cache.borrow_mut().rebuild_if_stale(
+            &self.mods,
+            self.game.as_ref(),
+            self.demo_deps,
+        );
+        std::cell::Ref::map(self.deps_cache.borrow(), |c| &c.graph)
     }
 
     /// The installed mods, read by `rimstack-core` exactly as the gpui app reads them.
@@ -411,7 +467,13 @@ impl App {
             Action::Activate { .. }
                 | Action::Deactivate { .. }
                 | Action::Toggle { .. }
+                | Action::ActivateWithRequirements { .. }
+                | Action::DeactivateWithDependents { .. }
+                | Action::DeactivateForce { .. }
+                | Action::ActivateAllNeeded
                 | Action::MoveBefore { .. }
+                | Action::MoveAfter { .. }
+                | Action::FixModIssues { .. }
                 | Action::Nudge { .. }
                 | Action::Undo
                 | Action::Redo
@@ -425,6 +487,7 @@ impl App {
             Action::Select { name } => {
                 let uid = self.named(name)?;
                 self.selected = Some(uid);
+                self.deps_dependents_expanded = false;
                 self.palette.reveal = self.mods.reveal(uid);
                 format!("Selected {name}")
             }
@@ -440,12 +503,151 @@ impl App {
                 if now == Some(to) {
                     return Ok(format!("{name} is already {}", to.key()));
                 }
-                self.mods.move_to(uid, to, None);
-                self.selected = Some(uid);
                 match to {
-                    Side::Active => format!("Added {name} to the load order"),
-                    Side::Inactive => format!("Removed {name} from the load order"),
+                    Side::Active => {
+                        self.mods.move_to(uid, Side::Active, None);
+                        self.selected = Some(uid);
+                        let d = self.deps().of(uid).clone();
+                        self.dep_prompt = if !d.inactive_pull_in.is_empty() {
+                            Some(crate::deps::DepPrompt::NeedsInactive {
+                                target: uid,
+                                needed: d.inactive_pull_in,
+                            })
+                        } else if !d.incompatible_active.is_empty() {
+                            Some(crate::deps::DepPrompt::ActiveClash {
+                                target: uid,
+                                clashes: d.incompatible_active,
+                            })
+                        } else if d.missing_count > 0 {
+                            Some(crate::deps::DepPrompt::MissingDep {
+                                target: uid,
+                                missing: d
+                                    .requires
+                                    .iter()
+                                    .filter(|r| r.status == crate::deps::ReqStatus::NotInstalled)
+                                    .map(|r| r.name.clone())
+                                    .collect(),
+                            })
+                        } else {
+                            None
+                        };
+                        format!("Added {name} to the load order")
+                    }
+                    Side::Inactive => {
+                        let dependents = self.deps().breaking_active_dependents(&self.mods, uid);
+                        if !dependents.is_empty() {
+                            self.selected = Some(uid);
+                            let count = dependents.len();
+                            self.dep_prompt = Some(crate::deps::DepPrompt::GuardDeactivate {
+                                target: uid,
+                                dependents,
+                            });
+                            return Ok(format!(
+                                "{name} is required by {count} active mod{}: choose how to deactivate",
+                                crate::ui::plural(count)
+                            ));
+                        }
+                        self.mods.move_to(uid, Side::Inactive, None);
+                        self.selected = Some(uid);
+                        self.dep_prompt = None;
+                        format!("Removed {name} from the load order")
+                    }
                 }
+            }
+            Action::ActivateWithRequirements { name } => {
+                let uid = self.named(name)?;
+                let needed = self.deps().of(uid).inactive_pull_in.clone();
+                let active = self.mods.place(uid).is_some_and(|(s, _)| s == Side::Active);
+                let coalesce = matches!(
+                    &self.dep_prompt,
+                    Some(crate::deps::DepPrompt::NeedsInactive { target, .. }) if *target == uid
+                );
+                let mut seq = needed.clone();
+                let before = if active {
+                    Some(uid)
+                } else {
+                    seq.push(uid);
+                    None
+                };
+                let changed = self.mods.activate_many_before(&seq, before, true, coalesce);
+                self.selected = Some(uid);
+                self.dep_prompt = None;
+                if !changed {
+                    return Ok(format!("{name} already has all requirements active"));
+                }
+                if needed.is_empty() {
+                    format!("Added {name} to the load order")
+                } else {
+                    let n = needed.len();
+                    format!("Activated {name} + {n} requirement{}", crate::ui::plural(n))
+                }
+            }
+            Action::DeactivateWithDependents { name } => {
+                let uid = self.named(name)?;
+                let mut all = self.deps().breaking_active_dependents(&self.mods, uid);
+                all.push(uid);
+                let count = all.len().saturating_sub(1);
+                self.mods.deactivate_many(&all);
+                self.selected = Some(uid);
+                self.dep_prompt = None;
+                if count == 0 {
+                    format!("Removed {name} from the load order")
+                } else {
+                    format!(
+                        "Removed {name} and {count} dependent{}",
+                        crate::ui::plural(count)
+                    )
+                }
+            }
+            Action::DeactivateForce { name } => {
+                let uid = self.named(name)?;
+                let active = self.mods.place(uid).is_some_and(|(s, _)| s == Side::Active);
+                self.dep_prompt = None;
+                if !active {
+                    return Ok(format!("{name} is already inactive"));
+                }
+                self.mods.move_to(uid, Side::Inactive, None);
+                self.selected = Some(uid);
+                format!("Removed {name} from the load order")
+            }
+            Action::ActivateAllNeeded => {
+                let needed = self.deps().all_needed_inactive(&self.mods);
+                if needed.is_empty() {
+                    self.dep_prompt = None;
+                    return Ok("All requirements of active mods are already active".into());
+                }
+                let n = needed.len();
+                let prior = self.mods.undo_len();
+                self.mods.activate_many_before(&needed, None, false, false);
+                let mut fix_pairs = Vec::new();
+                {
+                    let g = self.deps();
+                    for &req_uid in &needed {
+                        if let Some((Side::Active, rp)) = self.mods.place(req_uid) {
+                            let earliest_dep = g
+                                .of(req_uid)
+                                .required_by_active
+                                .iter()
+                                .filter_map(|&(du, _)| {
+                                    self.mods
+                                        .place(du)
+                                        .and_then(|(s, p)| (s == Side::Active).then_some((du, p)))
+                                })
+                                .min_by_key(|&(_, p)| p);
+                            if let Some((du, dp)) = earliest_dep
+                                && rp > dp
+                            {
+                                fix_pairs.push((req_uid, du));
+                            }
+                        }
+                    }
+                }
+                for (req_uid, dep_uid) in fix_pairs {
+                    self.mods.move_to(req_uid, Side::Active, Some(dep_uid));
+                }
+                self.mods.squash_undo_since(prior);
+                self.dep_prompt = None;
+                format!("Activated {n} needed mod{}", crate::ui::plural(n))
             }
             Action::MoveBefore { name, before } => {
                 let (uid, target) = (self.named(name)?, self.named(before)?);
@@ -453,7 +655,117 @@ impl App {
                     return Err(format!("{name} is already there"));
                 }
                 self.selected = Some(uid);
+                self.dep_prompt = None;
                 format!("Moved {name} before {before}")
+            }
+            Action::MoveAfter { name, after } => {
+                let (uid, target) = (self.named(name)?, self.named(after)?);
+                if !self.mods.move_after(uid, target) {
+                    return Err(format!("{name} already loads after {after}"));
+                }
+                self.selected = Some(uid);
+                self.dep_prompt = None;
+                format!("Moved {name} after {after}")
+            }
+            Action::FixModIssues { name } => {
+                let uid = self.named(name)?;
+                let d = self.deps().of(uid).clone();
+                let coalesce = matches!(
+                    &self.dep_prompt,
+                    Some(crate::deps::DepPrompt::NeedsInactive { target, .. }) if *target == uid
+                );
+                let base_len = if coalesce && self.mods.undo_len() > 0 {
+                    self.mods.undo_len() - 1
+                } else {
+                    self.mods.undo_len()
+                };
+                let mut changed = false;
+                if !d.inactive_pull_in.is_empty() {
+                    let active = self.mods.place(uid).is_some_and(|(s, _)| s == Side::Active);
+                    let mut seq = d.inactive_pull_in.clone();
+                    let before = if active {
+                        Some(uid)
+                    } else {
+                        seq.push(uid);
+                        None
+                    };
+                    changed |= self.mods.activate_many_before(&seq, before, true, coalesce);
+                }
+                let mut latest_prereq: Option<(u32, usize)> = None;
+                for req in &d.requires {
+                    if let crate::deps::ReqStatus::OutOfOrder { at } = req.status
+                        && let Some(ru) = req.uid
+                        && latest_prereq.is_none_or(|(_, best)| at > best)
+                    {
+                        latest_prereq = Some((ru, at));
+                    }
+                }
+                for rule in &d.rules {
+                    if rule.broken
+                        && rule.load_after
+                        && let Some(pos) = rule.other_pos
+                        && latest_prereq.is_none_or(|(_, best)| pos > best)
+                    {
+                        latest_prereq = Some((rule.other_uid, pos));
+                    }
+                }
+                if let Some((after_uid, _)) = latest_prereq {
+                    changed |= self.mods.move_after(uid, after_uid);
+                }
+                let earliest_successor = d
+                    .rules
+                    .iter()
+                    .filter(|r| r.broken && !r.load_after)
+                    .filter_map(|r| r.other_pos.map(|p| (r.other_uid, p)))
+                    .min_by_key(|&(_, p)| p);
+                if let Some((before_uid, _)) = earliest_successor
+                    && let (Some((Side::Active, np)), Some((Side::Active, tp))) =
+                        (self.mods.place(uid), self.mods.place(before_uid))
+                    && np > tp
+                {
+                    changed |= self.mods.move_to(uid, Side::Active, Some(before_uid));
+                }
+                if !changed {
+                    return Ok(format!("No automatic fixes needed for {name}"));
+                }
+                self.mods.squash_undo_since(base_len);
+                self.selected = Some(uid);
+                self.dep_prompt = None;
+                format!("Fixed dependency and order issues for {name}")
+            }
+            Action::FindDependency { package_id } => {
+                self.clipboard = Some(package_id.clone());
+                self.downloads.paste = TextEdit::new(package_id.as_str());
+                self.show(Screen::Downloads);
+                format!("Copied {package_id} and opened Downloads")
+            }
+            Action::SelectRelated { by } => {
+                let sel = self.selected.ok_or("Select a mod first")?;
+                let related = self.deps().related_uids(sel);
+                if related.is_empty() {
+                    return Err("Selected mod has no installed dependencies or clashes".into());
+                }
+                let target = if *by < 0 {
+                    related[related.len() - 1]
+                } else {
+                    related[0]
+                };
+                self.deps_dependents_expanded = false;
+                crate::palette::go_to(self, target)?;
+                let label = self.mods.get(target).map_or("", |m| m.name.as_str());
+                format!("Selected related mod {label}")
+            }
+            Action::DismissPrompt => {
+                self.dep_prompt = None;
+                "Dismissed prompt".into()
+            }
+            Action::DepsDependentsToggle => {
+                self.deps_dependents_expanded = !self.deps_dependents_expanded;
+                if self.deps_dependents_expanded {
+                    "Showing all active dependents".into()
+                } else {
+                    "Showing top active dependents".into()
+                }
             }
             Action::Nudge { name, by } => {
                 let uid = self.named(name)?;
@@ -475,12 +787,14 @@ impl App {
                 if !self.mods.undo() {
                     return Err("Nothing to undo".into());
                 }
+                self.dep_prompt = None;
                 "Undone".into()
             }
             Action::Redo => {
                 if !self.mods.redo() {
                     return Err("Nothing to redo".into());
                 }
+                self.dep_prompt = None;
                 "Redone".into()
             }
             Action::Preset { preset } => {
@@ -560,6 +874,7 @@ impl App {
                 if !self.mods.revert() {
                     return Err("Nothing to revert: the load order is as saved".into());
                 }
+                self.dep_prompt = None;
                 "Back to the saved load order (undo takes it back)".into()
             }
             Action::Sort => {
@@ -601,6 +916,7 @@ impl App {
                 if self.layout.contains(&Panel::Sort) {
                     self.layout.remove(&Panel::Sort);
                 }
+                self.dep_prompt = None;
                 format!(
                     "Sorted: {n} mod{} moved (undo takes it back)",
                     crate::ui::plural(n)
@@ -617,6 +933,7 @@ impl App {
             | Action::CustomizeDone
             | Action::CustomizeCancel
             | Action::Play
+            | Action::PlayForce
             | Action::Navigation { .. }
             | Action::Inspect { .. }
             | Action::DetailsTab { .. }

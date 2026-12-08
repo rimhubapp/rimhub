@@ -52,6 +52,14 @@ pub static ARROW_DOWN: Icon = stroke(
     "rs-arrow-down",
     r#"<path d="M8 3V13M4 9L8 13L12 9" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 );
+pub static BAN: Icon = stroke(
+    "rs-ban",
+    r#"<g fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M4.1 4.1L11.9 11.9"/></g>"#,
+);
+pub static CORNER_DOWN_RIGHT: Icon = stroke(
+    "rs-corner-down-right",
+    r#"<path d="M4 3.5V9.5H12.5M9.5 6.5L12.5 9.5L9.5 12.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+);
 /// RimHub's mark: a hub with six spokes, the mods around it.
 pub static HUB: Icon = stroke(
     "rs-hub",

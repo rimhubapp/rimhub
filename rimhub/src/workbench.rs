@@ -70,13 +70,19 @@ impl App {
 
     /// The load order's errors (what breaks a game) and the advisories still on show.
     pub fn issues(&self) -> (Vec<model::Problem>, Vec<model::Problem>) {
-        let (advisories, errors): (Vec<_>, Vec<_>) = self
+        let (advisories, mut errors): (Vec<_>, Vec<_>) = self
             .mods
             .problems()
             .into_iter()
             .partition(model::Problem::is_advisory);
+        errors.extend(self.deps().dep_problems(&self.mods));
         let hidden = self.settings.prefs.ignored_version.as_deref() == Some(&model::current_game());
         (errors, if hidden { Vec::new() } else { advisories })
+    }
+
+    /// Blocking errors that should put a badge on Play (never version advisories).
+    pub fn play_blocker_count(&self) -> usize {
+        self.issues().0.len()
     }
 }
 
@@ -112,6 +118,24 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                         .into(),
                 );
             }
+            let (errors, _) = s.issues();
+            if !errors.is_empty() {
+                let count = errors.len();
+                let first = errors[0].uid;
+                s.show(Screen::Mods);
+                s.inspector = Inspector::Issues;
+                s.selected = Some(first);
+                s.palette.reveal = s.mods.reveal(first);
+                s.dep_prompt = Some(crate::deps::DepPrompt::PlayBlocked { count, first });
+                return Ok(format!(
+                    "{count} blocking issue{} before launch — review Issues or Launch anyway",
+                    crate::ui::plural(count)
+                ));
+            }
+            crate::play::launch(s)?
+        }
+        Action::PlayForce => {
+            s.dep_prompt = None;
             crate::play::launch(s)?
         }
         Action::Navigation { nav } => s.settings.set_nav(*nav),
@@ -157,6 +181,16 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 });
             let uid = uids[at as usize];
             crate::palette::go_to(s, uid)?;
+            if s.inspector == Inspector::Details {
+                let open_order = {
+                    let d = s.deps();
+                    let deps = d.of(uid);
+                    deps.has_blocker() || deps.has_order_warning()
+                };
+                if open_order {
+                    s.details_tab = DetailsTab::Order;
+                }
+            }
             let why = list
                 .iter()
                 .find(|p| p.uid == uid)
@@ -326,5 +360,161 @@ mod tests {
         a.apply(&Action::LogsShowInMods).unwrap();
         assert_eq!(a.screen, Screen::Mods);
         assert_eq!(a.selected, a.find(&name));
+    }
+
+    #[test]
+    fn activate_with_requirements_and_deactivate_with_dependents_are_atomic_undos() {
+        let mut a = App::demo();
+        let r = crate::deps::DemoRoles::for_mods(&a.mods).unwrap();
+        let mut expected_deps = r.anchor_dependents.clone();
+        expected_deps.push(r.dependent_first);
+        let before_pos: Vec<(u32, usize)> = std::iter::once(r.anchor_lib)
+            .chain(expected_deps.iter().copied())
+            .map(|u| (u, a.mods.place(u).unwrap().1))
+            .collect();
+
+        // Decision #2: quick toggle activates target and prompts for 2 inactive requirements.
+        a.apply(&Action::Toggle {
+            name: format!("#{}", r.inact_chain_top),
+        })
+        .unwrap();
+        assert_eq!(
+            a.mods.place(r.inact_chain_top).map(|(s, _)| s),
+            Some(Side::Active)
+        );
+        assert_eq!(
+            a.mods.place(r.inact_chain_mid).map(|(s, _)| s),
+            Some(Side::Inactive)
+        );
+        assert!(matches!(
+            a.dep_prompt,
+            Some(crate::deps::DepPrompt::NeedsInactive { target, .. }) if target == r.inact_chain_top
+        ));
+
+        // Accepting "+ Activate 2 needed" pulls both in and coalesces into 1 Undo.
+        a.apply(&Action::ActivateWithRequirements {
+            name: format!("#{}", r.inact_chain_top),
+        })
+        .unwrap();
+        let p_base = a.mods.place(r.inact_chain_base).unwrap();
+        let p_mid = a.mods.place(r.inact_chain_mid).unwrap();
+        let p_top = a.mods.place(r.inact_chain_top).unwrap();
+        assert_eq!(p_base.0, Side::Active);
+        assert_eq!(p_mid.0, Side::Active);
+        assert_eq!(p_top.0, Side::Active);
+        assert!(p_base.1 < p_mid.1 && p_mid.1 < p_top.1, "topological order");
+        assert!(a.dep_prompt.is_none());
+
+        a.apply(&Action::Undo).unwrap();
+        assert_eq!(
+            a.mods.place(r.inact_chain_top).map(|(s, _)| s),
+            Some(Side::Inactive)
+        );
+        assert_eq!(
+            a.mods.place(r.inact_chain_mid).map(|(s, _)| s),
+            Some(Side::Inactive)
+        );
+        assert_eq!(
+            a.mods.place(r.inact_chain_base).map(|(s, _)| s),
+            Some(Side::Inactive)
+        );
+        assert_eq!(a.mods.changes(), 0);
+
+        a.apply(&Action::Redo).unwrap();
+        assert_eq!(
+            a.mods.place(r.inact_chain_top).map(|(s, _)| s),
+            Some(Side::Active)
+        );
+        assert_eq!(
+            a.mods.place(r.inact_chain_mid).map(|(s, _)| s),
+            Some(Side::Active)
+        );
+        assert_eq!(
+            a.mods.place(r.inact_chain_base).map(|(s, _)| s),
+            Some(Side::Active)
+        );
+        a.apply(&Action::Undo).unwrap();
+
+        // Decision #3: deactivating a mod with active dependents sets guard without mutating list.
+        a.apply(&Action::Deactivate {
+            name: format!("#{}", r.anchor_lib),
+        })
+        .unwrap();
+        assert_eq!(
+            a.mods.place(r.anchor_lib).map(|(s, _)| s),
+            Some(Side::Active)
+        );
+        assert!(matches!(
+            a.dep_prompt,
+            Some(crate::deps::DepPrompt::GuardDeactivate { target, ref dependents })
+                if target == r.anchor_lib && dependents == &expected_deps
+        ));
+
+        a.apply(&Action::DeactivateWithDependents {
+            name: format!("#{}", r.anchor_lib),
+        })
+        .unwrap();
+        for (u, _) in &before_pos {
+            assert_eq!(a.mods.place(*u).map(|(s, _)| s), Some(Side::Inactive));
+        }
+
+        a.apply(&Action::Undo).unwrap();
+        for (u, pos) in &before_pos {
+            assert_eq!(a.mods.place(*u), Some((Side::Active, *pos)));
+        }
+    }
+
+    #[test]
+    fn play_blocks_on_dependency_errors_and_play_force_bypasses() {
+        use rimstack_core::mods::library::{Installed, Library};
+        use rimstack_core::mods::list::Category;
+        use rimstack_core::rimworld::about::About;
+        use rimstack_core::rimworld::paths::Source;
+        use std::path::PathBuf;
+
+        let mut about = About {
+            package_id: "author.broken".into(),
+            name: Some("Broken Mod".into()),
+            ..About::default()
+        };
+        about.dependencies.base = vec!["brrainz.harmony".into()];
+        let inst = Installed {
+            path: PathBuf::from("/mods/Broken"),
+            source: Source::Workshop,
+            folder: "Broken".into(),
+            about: Ok(about),
+            kinds: Default::default(),
+            code: Default::default(),
+            preview: None,
+            git: false,
+            created: None,
+            leftover: false,
+        };
+        let mut m = demo::generate(1).pop().unwrap();
+        m.id = "author.broken".into();
+        m.name = "Broken Mod".into();
+        m.category = Category::Content;
+        let mut lib = Library::default();
+        lib.installed = vec![inst];
+        lib.game_version = "1.6".into();
+        let mid = lib.ids().next().unwrap().0;
+        m.installed = Some(mid);
+        lib.active = vec![m.clone()];
+
+        let mut a = App::with(crate::model::Mods::new(vec![m], Vec::new()), "installed");
+        a.game = Some(crate::game::Game::at(PathBuf::from("ModsConfig.xml"), lib));
+
+        a.apply(&Action::Play).unwrap();
+        assert!(a.notice.contains("blocking issue"), "{}", a.notice);
+        assert_eq!(a.inspector, Inspector::Issues);
+        assert_eq!(a.selected, Some(0));
+        assert!(matches!(
+            a.dep_prompt,
+            Some(crate::deps::DepPrompt::PlayBlocked { count: 1, first: 0 })
+        ));
+
+        let why = a.apply(&Action::PlayForce).unwrap_err();
+        assert!(why.contains("live window"), "{why}");
+        assert!(a.dep_prompt.is_none());
     }
 }

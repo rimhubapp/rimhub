@@ -12,10 +12,11 @@ use rune_kit::{
 };
 
 use super::panels::{field, hue, or_dash};
-use super::{act, icons, lucide, open_pending, surfaces};
+use super::{act, icons, lucide, open_pending, plural, surfaces};
 use crate::app::{Action, App};
+use crate::deps::{ModDeps, ReqStatus};
 use crate::images::HERO;
-use crate::info::{Info, Need, date};
+use crate::info::{Info, date};
 use crate::model::Side;
 use crate::workbench::DetailsTab;
 
@@ -36,6 +37,14 @@ pub fn details(s: &App, k: &Kit) -> El {
             );
     };
     let info = s.info(uid).unwrap_or_default();
+    let dep_snap = s.deps().of(uid).clone();
+    let order_dot = if dep_snap.has_blocker() {
+        Some(k.c.danger.fg)
+    } else if dep_snap.has_order_warning() {
+        Some(k.c.warning.fg)
+    } else {
+        None
+    };
     let tab = s.details_tab;
     let sf = surfaces();
     let tabs = DetailsTab::ALL.into_iter().fold(
@@ -52,6 +61,7 @@ pub fn details(s: &App, k: &Kit) -> El {
             .center_y(),
         |r, t| {
             let on = t == tab;
+            let dot = (t == DetailsTab::Order).then_some(order_dot).flatten();
             let mut item = row()
                 .key(format!("details-tab-{}", t.key()))
                 .role("tab")
@@ -61,9 +71,11 @@ pub fn details(s: &App, k: &Kit) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .h(26.0)
-                .px(8.0)
+                .px(5.0)
+                .gap(4.0)
                 .center()
                 .radius(5.0)
+                .children(dot.map(|c| el().size(6.0, 6.0).radius(3.0).fill(c)))
                 .child(
                     text(t.label())
                         .font(if on { k.ty.small_medium } else { k.ty.small })
@@ -81,7 +93,7 @@ pub fn details(s: &App, k: &Kit) -> El {
     );
     let body = match tab {
         DetailsTab::About => about(m, &info, k),
-        DetailsTab::Order => order(s, uid, &info, k),
+        DetailsTab::Order => order(s, uid, m, &info, &dep_snap, k),
         DetailsTab::Files => files(m, &info, k),
     };
     col()
@@ -93,7 +105,7 @@ pub fn details(s: &App, k: &Kit) -> El {
         .children(hero(s, m, &info))
         .child(identity(s, m, &info, k))
         .child(badges(m, &info, k))
-        .child(buttons(s, uid, m, &info, k))
+        .child(buttons(s, uid, m, &info, &dep_snap, k))
         .child(tabs)
         .child(body)
         .scroll_bar(k)
@@ -182,31 +194,152 @@ fn about(m: &Mod, info: &Info, k: &Kit) -> El {
         .children(blocks.iter().take(MOST_BLOCKS).map(|b| block(b, k)))
 }
 
-/// Where it loads and what it needs, loads around and clashes with.
-fn order(s: &App, uid: u32, info: &Info, k: &Kit) -> El {
-    let place = match s.mods.place(uid) {
-        Some((Side::Active, at)) => {
-            format!("{} of {}", at + 1, s.mods.list(Side::Active).len())
-        }
-        _ => "Not in the load order".into(),
+/// Where it loads and what it needs, depends on it, loads around, and clashes with.
+fn order(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El {
+    let active_place = s
+        .mods
+        .place(uid)
+        .and_then(|(side, at)| (side == Side::Active).then_some(at));
+    let place = match active_place {
+        Some(at) => format!(
+            "Loads #{} of {} · {}",
+            at + 1,
+            s.mods.list(Side::Active).len(),
+            m.category.label()
+        ),
+        None => format!("Not active · {}", m.category.label()),
     };
-    let lists = [
-        ("Loads after", &info.load_after),
-        ("Loads before", &info.load_before),
-        ("Clashes with", &info.incompatible),
-    ];
+
+    let verdict = if active_place.is_some() && (d.has_blocker() || d.has_order_warning()) {
+        let mut parts = Vec::new();
+        let blockers = d.missing_count + d.inactive_req_count + d.incompatible_active.len();
+        if blockers > 0 {
+            parts.push(format!("{blockers} blocker{}", plural(blockers)));
+        }
+        let orders = d.order_req_count + d.broken_rule_count;
+        if orders > 0 {
+            parts.push(format!("{orders} order"));
+        }
+        let tone = if blockers > 0 {
+            k.c.danger.fg
+        } else {
+            k.c.warning.fg
+        };
+        let bg = if blockers > 0 {
+            k.c.danger.bg
+        } else {
+            k.c.warning.bg
+        };
+        let target_name = format!("#{uid}");
+        Some(
+            row()
+                .key("details-verdict")
+                .w_full()
+                .px(8.0)
+                .py(6.0)
+                .gap(8.0)
+                .radius(5.0)
+                .center_y()
+                .fill(bg)
+                .border_sides([0.0, 0.0, 0.0, 2.0], tone)
+                .child(icon(&lucide::CIRCLE_ALERT, 13.0).color(tone))
+                .child(
+                    text(parts.join(" · "))
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_base)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .children(d.has_auto_fix().then(|| {
+                    Button::new("Fix all")
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut App| {
+                            act(
+                                s,
+                                Action::FixModIssues {
+                                    name: target_name.clone(),
+                                },
+                            )
+                        })
+                        .build(k)
+                        .key("details-fix-all")
+                })),
+        )
+    } else if active_place.is_none()
+        && (!d.inactive_pull_in.is_empty()
+            || d.missing_count > 0
+            || !d.incompatible_active.is_empty())
+    {
+        let mut notes = Vec::new();
+        if d.missing_count > 0 {
+            notes.push(format!("{} not installed", d.missing_count));
+        }
+        if !d.inactive_pull_in.is_empty() {
+            notes.push(format!("{} inactive needed", d.inactive_pull_in.len()));
+        }
+        if !d.incompatible_active.is_empty() {
+            notes.push(format!("clashes with {}", d.incompatible_active.len()));
+        }
+        let tone = if d.missing_count > 0 || !d.incompatible_active.is_empty() {
+            k.c.danger.fg
+        } else {
+            k.c.info.fg
+        };
+        let bg = if d.missing_count > 0 || !d.incompatible_active.is_empty() {
+            k.c.danger.bg
+        } else {
+            k.c.info.bg
+        };
+        Some(
+            row()
+                .key("details-verdict")
+                .w_full()
+                .px(8.0)
+                .py(6.0)
+                .gap(8.0)
+                .radius(5.0)
+                .center_y()
+                .fill(bg)
+                .border_sides([0.0, 0.0, 0.0, 2.0], tone)
+                .child(icon(&lucide::INFO, 13.0).color(tone))
+                .child(
+                    text(notes.join(" · "))
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_base)
+                        .grow(1.0)
+                        .wrap(),
+                ),
+        )
+    } else {
+        None
+    };
+
+    let requires_section = if !d.requires.is_empty() {
+        Some(requires_block(s, uid, d, k))
+    } else if s.game.is_none() && !s.demo_deps && !info.requires.is_empty() {
+        Some(legacy_requires(&info.requires, k))
+    } else {
+        None
+    };
+    let active_clashes = (!d.incompatible_active.is_empty()).then(|| clashes_block(s, d, true, k));
+    let inactive_clashes =
+        (!d.incompatible_inactive.is_empty()).then(|| clashes_block(s, d, false, k));
+    let required_by = (!d.required_by_active.is_empty() || !d.required_by_inactive.is_empty())
+        .then(|| required_by_block(s, uid, active_place, d, k));
+    let rules_section = (!d.rules.is_empty()).then(|| rules_block(uid, active_place, d, k));
+
     col()
         .key("details-order")
         .w_full()
-        .gap(10.0)
+        .gap(12.0)
         .child(field("Position", place, k))
-        .children((!info.requires.is_empty()).then(|| requirements(&info.requires, k)))
-        .children(
-            lists
-                .into_iter()
-                .filter(|(_, l)| !l.is_empty())
-                .map(|(label, names)| field(label, names.join(", "), k)),
-        )
+        .children(verdict)
+        .children(requires_section)
+        .children(active_clashes)
+        .children(required_by)
+        .children(rules_section)
+        .children(inactive_clashes)
 }
 
 /// Where it is on disk and what it is.
@@ -278,13 +411,24 @@ fn badges(m: &Mod, info: &Info, k: &Kit) -> El {
     badges
 }
 
-fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
+fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El {
     let side = s.mods.place(uid).map(|(side, _)| side);
     let name = m.name.clone();
+    let pull_in = d.inactive_pull_in.len();
+    let dep_count = if side == Some(Side::Active) {
+        s.deps().breaking_active_dependents(&s.mods, uid).len()
+    } else {
+        0
+    };
     let mut actions = row().key("details-actions").w_full().gap(8.0).flex_wrap();
     // Play stays the window's one filled Submit button; Activate uses a subtle accent border.
     let toggle = if side == Some(Side::Active) {
-        Button::new("Deactivate")
+        let label = if dep_count > 0 {
+            format!("Deactivate ({dep_count} dep{})", plural(dep_count))
+        } else {
+            "Deactivate".into()
+        };
+        Button::new(label)
             .icon(&lucide::MINUS)
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
@@ -295,10 +439,16 @@ fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
             .build(k)
             .key("details-toggle")
     } else {
+        let label = if pull_in > 0 {
+            format!("Activate (+{pull_in})")
+        } else {
+            "Activate".into()
+        };
+        let target_name = format!("#{uid}");
         row()
             .key("details-toggle")
             .role("button")
-            .label("Activate")
+            .label(label.clone())
             .focusable(true)
             .h(26.0)
             .px(10.0)
@@ -309,17 +459,45 @@ fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
             .border(1.0, k.c.bg_accent.alpha(0.55))
             .hover(k.c.bg_accent.alpha(0.28))
             .child(icon(&lucide::PLUS, 13.0).color(k.c.text_strong))
-            .child(
-                text("Activate")
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_strong),
-            )
-            .on_press({
-                let name = name.clone();
-                move |s: &mut App| act(s, Action::Toggle { name: name.clone() })
+            .child(text(label).font(k.ty.small_medium).color(k.c.text_strong))
+            .on_press(move |s: &mut App| {
+                if pull_in > 0 {
+                    act(
+                        s,
+                        Action::ActivateWithRequirements {
+                            name: target_name.clone(),
+                        },
+                    );
+                } else {
+                    act(
+                        s,
+                        Action::Toggle {
+                            name: target_name.clone(),
+                        },
+                    );
+                }
             })
     };
     actions = actions.child(toggle);
+    if side != Some(Side::Active) && pull_in > 0 {
+        let alone_name = format!("#{uid}");
+        actions = actions.child(
+            Button::new("Alone")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::Activate {
+                            name: alone_name.clone(),
+                        },
+                    )
+                })
+                .build(k)
+                .key("details-activate-alone")
+                .help("Activate only this mod without its inactive requirements"),
+        );
+    }
     if side == Some(Side::Active) {
         for (glyph, by, label) in [
             (&icons::ARROW_UP, -1, "Load earlier"),
@@ -387,8 +565,518 @@ fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
     actions
 }
 
-/// What the mod needs: each one there selects it; one not installed is marked.
-fn requirements(needs: &[Need], k: &Kit) -> El {
+fn requires_block(s: &App, sel_uid: u32, d: &ModDeps, k: &Kit) -> El {
+    let sel_active = s
+        .mods
+        .place(sel_uid)
+        .is_some_and(|(side, _)| side == Side::Active);
+    let sel_pos = s
+        .mods
+        .place(sel_uid)
+        .and_then(|(side, at)| (side == Side::Active).then_some(at));
+    let mut rows_col = col().gap(2.0);
+    for (i, req) in d.requires.iter().enumerate() {
+        let (tone, note) = match req.status {
+            ReqStatus::NotInstalled => (k.c.danger.fg, "missing".to_string()),
+            ReqStatus::Inactive => (
+                if sel_active {
+                    k.c.danger.fg
+                } else {
+                    k.c.info.fg
+                },
+                "inactive".to_string(),
+            ),
+            ReqStatus::OutOfOrder { at } => (k.c.warning.fg, format!("#{} · after", at + 1)),
+            ReqStatus::ActiveOk => {
+                let pos = req
+                    .uid
+                    .and_then(|u| s.mods.place(u))
+                    .map_or(0, |(_, p)| p + 1);
+                (k.c.success.fg, format!("#{pos} ✓"))
+            }
+        };
+        let fix = match (req.status, req.uid) {
+            (ReqStatus::NotInstalled, _) => {
+                let pkg = req.package_id.clone();
+                Some(
+                    Button::new("Find")
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut App| {
+                            act(
+                                s,
+                                Action::FindDependency {
+                                    package_id: pkg.clone(),
+                                },
+                            )
+                        })
+                        .build(k)
+                        .key(format!("dep-req-{i}-fix"))
+                        .label(format!("Find {}", req.name)),
+                )
+            }
+            (ReqStatus::Inactive, Some(ru)) => {
+                let has_sub = !req.transitive_needed.is_empty();
+                Some(
+                    Button::new("Activate")
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut App| {
+                            if sel_active && !has_sub {
+                                act(
+                                    s,
+                                    Action::MoveBefore {
+                                        name: format!("#{ru}"),
+                                        before: format!("#{sel_uid}"),
+                                    },
+                                );
+                            } else {
+                                act(
+                                    s,
+                                    Action::ActivateWithRequirements {
+                                        name: format!("#{ru}"),
+                                    },
+                                );
+                            }
+                        })
+                        .build(k)
+                        .key(format!("dep-req-{i}-fix"))
+                        .label(format!("Activate {} for selection", req.name)),
+                )
+            }
+            (ReqStatus::OutOfOrder { .. }, Some(ru)) => {
+                let label = match sel_pos {
+                    Some(p) => format!("Before #{}", p + 1),
+                    None => "Move before".into(),
+                };
+                Some(
+                    Button::new(label)
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut App| {
+                            act(
+                                s,
+                                Action::MoveBefore {
+                                    name: format!("#{ru}"),
+                                    before: format!("#{sel_uid}"),
+                                },
+                            )
+                        })
+                        .build(k)
+                        .key(format!("dep-req-{i}-fix"))
+                        .label(format!("Move {} before selection", req.name)),
+                )
+            }
+            _ => None,
+        };
+        let mut title = col().gap(1.0).grow(1.0).min_w(0.0).child(
+            text(req.name.clone())
+                .font(k.ty.ui)
+                .color(if req.uid.is_some() {
+                    k.c.text_base
+                } else {
+                    k.c.text_muted
+                })
+                .truncate(),
+        );
+        if let Some(alt) = &req.satisfied_by {
+            title = title.child(
+                text(format!("satisfies {} (alt: {alt})", req.package_id))
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_faint)
+                    .truncate(),
+            );
+        }
+        let mut line = row()
+            .key(format!("dep-req-{i}"))
+            .w_full()
+            .px(6.0)
+            .py(4.0)
+            .gap(6.0)
+            .radius(6.0)
+            .center_y()
+            .child(el().size(6.0, 6.0).radius(3.0).fill(tone))
+            .child(title)
+            .child(text(note.clone()).font(k.ty.small).color(tone))
+            .children(fix);
+        line = match req.uid {
+            Some(ru) => line
+                .role("button")
+                .label(format!("Select {} ({note})", req.name))
+                .hover(k.c.hover)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::Select {
+                            name: format!("#{ru}"),
+                        },
+                    )
+                }),
+            None => line
+                .role("listitem")
+                .label(format!("{} ({note})", req.name)),
+        };
+        rows_col = rows_col.child(line);
+        if !req.transitive_needed.is_empty() {
+            let sub_names: Vec<String> = req
+                .transitive_needed
+                .iter()
+                .filter_map(|&tu| s.mods.get(tu).map(|m| m.name.clone()))
+                .collect();
+            rows_col = rows_col.child(
+                text(format!("↳ also needs {}", sub_names.join(", ")))
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_faint)
+                    .pl(18.0)
+                    .truncate(),
+            );
+        }
+    }
+    col()
+        .key("details-needs")
+        .w_full()
+        .gap(2.0)
+        .child(heading(&format!("Requires ({})", d.requires.len()), k))
+        .child(rows_col)
+}
+
+fn clashes_block(s: &App, d: &ModDeps, active_only: bool, k: &Kit) -> El {
+    let list = if active_only {
+        &d.incompatible_active
+    } else {
+        &d.incompatible_inactive
+    };
+    let rows = list.iter().enumerate().map(|(i, &cu)| {
+        let cname = s
+            .mods
+            .get(cu)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| format!("#{cu}"));
+        let pos = s
+            .mods
+            .place(cu)
+            .and_then(|(side, at)| (side == Side::Active).then_some(at + 1));
+        let mut r = row()
+            .key(format!(
+                "dep-clash-{}{i}",
+                if active_only { "" } else { "inact-" }
+            ))
+            .role("button")
+            .label(format!("Select {cname}"))
+            .w_full()
+            .px(6.0)
+            .py(4.0)
+            .gap(6.0)
+            .radius(6.0)
+            .center_y()
+            .hover(k.c.hover);
+        if active_only {
+            r = r.child(icon(&icons::BAN, 12.0).color(k.c.danger.fg));
+        }
+        r = r
+            .child(
+                text(cname.clone())
+                    .font(k.ty.ui)
+                    .color(if active_only {
+                        k.c.text_base
+                    } else {
+                        k.c.text_muted
+                    })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                text(pos.map_or("inactive".into(), |p| format!("#{p}")))
+                    .font(k.ty.small)
+                    .color(if active_only {
+                        k.c.danger.fg
+                    } else {
+                        k.c.text_faint
+                    }),
+            )
+            .on_press(move |s: &mut App| {
+                act(
+                    s,
+                    Action::Select {
+                        name: format!("#{cu}"),
+                    },
+                )
+            });
+        if active_only {
+            r = r.child(
+                Button::new("Deactivate")
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::Deactivate {
+                                name: format!("#{cu}"),
+                            },
+                        )
+                    })
+                    .build(k)
+                    .key(format!("dep-clash-{i}-fix"))
+                    .label(format!("Deactivate incompatible mod {cname}")),
+            );
+        }
+        r
+    });
+    let title = if active_only {
+        format!("Incompatible with ({} active)", list.len())
+    } else {
+        format!("Incompatible with ({} inactive)", list.len())
+    };
+    col()
+        .w_full()
+        .gap(2.0)
+        .child(heading(&title, k))
+        .children(rows)
+}
+
+fn required_by_block(s: &App, sel_uid: u32, sel_pos: Option<usize>, d: &ModDeps, k: &Kit) -> El {
+    let active_n = d.required_by_active.len();
+    let inactive_n = d.required_by_inactive.len();
+    let limit = if s.deps_dependents_expanded {
+        active_n
+    } else {
+        6
+    };
+    let mut c = col().w_full().gap(2.0).child(heading(
+        &format!("Required by ({active_n} active · {inactive_n} inactive)"),
+        k,
+    ));
+    for (i, &(du, bad)) in d.required_by_active.iter().take(limit).enumerate() {
+        let dname = s
+            .mods
+            .get(du)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| format!("#{du}"));
+        let dpos = s.mods.place(du).map_or(0, |(_, p)| p + 1);
+        let tone = if bad { k.c.warning.fg } else { k.c.text_muted };
+        let mut r = row()
+            .key(format!("dep-by-{i}"))
+            .role("button")
+            .label(format!("Select dependent {dname}"))
+            .w_full()
+            .px(6.0)
+            .py(4.0)
+            .gap(6.0)
+            .radius(6.0)
+            .center_y()
+            .hover(k.c.hover)
+            .child(el().size(6.0, 6.0).radius(3.0).fill(if bad {
+                k.c.warning.fg
+            } else {
+                k.c.border_base
+            }))
+            .child(
+                text(dname.clone())
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                text(if bad {
+                    format!("#{dpos} · before")
+                } else {
+                    format!("#{dpos}")
+                })
+                .font(k.ty.small)
+                .color(tone),
+            )
+            .on_press(move |s: &mut App| {
+                act(
+                    s,
+                    Action::Select {
+                        name: format!("#{du}"),
+                    },
+                )
+            });
+        if bad {
+            let after_label = match sel_pos {
+                Some(p) => format!("After #{}", p + 1),
+                None => "Move after".into(),
+            };
+            r = r.child(
+                Button::new(after_label)
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::MoveAfter {
+                                name: format!("#{du}"),
+                                after: format!("#{sel_uid}"),
+                            },
+                        )
+                    })
+                    .build(k)
+                    .key(format!("dep-by-{i}-fix"))
+                    .label(format!("Move {dname} after selection")),
+            );
+        }
+        c = c.child(r);
+    }
+    if active_n > 6 {
+        let label = if s.deps_dependents_expanded {
+            "Show fewer dependents".into()
+        } else {
+            format!("Show all {active_n} active dependents")
+        };
+        c = c.child(
+            Button::new(label)
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::DepsDependentsToggle))
+                .build(k)
+                .key("dep-by-more"),
+        );
+    }
+    if inactive_n > 0 {
+        c = c.child(
+            text(format!(
+                "{inactive_n} inactive mod{} also require this",
+                plural(inactive_n)
+            ))
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_faint)
+            .px(6.0),
+        );
+    }
+    c
+}
+
+fn rules_block(sel_uid: u32, _sel_pos: Option<usize>, d: &ModDeps, k: &Kit) -> El {
+    let req_uids: std::collections::HashSet<u32> =
+        d.requires.iter().filter_map(|r| r.uid).collect();
+    let explicit: Vec<_> = d
+        .rules
+        .iter()
+        .filter(|r| !req_uids.contains(&r.other_uid))
+        .collect();
+    let deduped = d.rules.len().saturating_sub(explicit.len());
+    let mut after_rows = Vec::new();
+    let mut before_rows = Vec::new();
+    for (i, r) in explicit.into_iter().enumerate() {
+        let other_uid = r.other_uid;
+        let fix = (r.broken && r.other_pos.is_some()).then(|| {
+            let load_after = r.load_after;
+            let label = match (load_after, r.other_pos) {
+                (true, Some(p)) => format!("After #{}", p + 1),
+                (false, Some(p)) => format!("Before #{}", p + 1),
+                (true, None) => "Move after".into(),
+                (false, None) => "Move before".into(),
+            };
+            Button::new(label)
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    if load_after {
+                        act(
+                            s,
+                            Action::MoveAfter {
+                                name: format!("#{sel_uid}"),
+                                after: format!("#{other_uid}"),
+                            },
+                        );
+                    } else {
+                        act(
+                            s,
+                            Action::MoveBefore {
+                                name: format!("#{sel_uid}"),
+                                before: format!("#{other_uid}"),
+                            },
+                        );
+                    }
+                })
+                .build(k)
+                .key(format!("dep-rule-{i}-fix"))
+        });
+        let row_el = row()
+            .key(format!("dep-rule-{i}"))
+            .role("button")
+            .label(format!("Select {}", r.other_name))
+            .w_full()
+            .px(6.0)
+            .py(4.0)
+            .gap(6.0)
+            .radius(6.0)
+            .center_y()
+            .hover(k.c.hover)
+            .children(
+                r.broken
+                    .then(|| icon(&lucide::SORT, 12.0).color(k.c.warning.fg)),
+            )
+            .child(
+                text(r.other_name.clone())
+                    .font(k.ty.ui)
+                    .color(if r.broken {
+                        k.c.warning.fg
+                    } else {
+                        k.c.text_base
+                    })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                text(r.other_pos.map_or(r.provenance.into(), |p| {
+                    format!("#{} · {}", p + 1, r.provenance)
+                }))
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_faint),
+            )
+            .children(fix)
+            .on_press(move |s: &mut App| {
+                act(
+                    s,
+                    Action::Select {
+                        name: format!("#{other_uid}"),
+                    },
+                )
+            });
+        if r.load_after {
+            after_rows.push(row_el);
+        } else {
+            before_rows.push(row_el);
+        }
+    }
+    let mut c = col().w_full().gap(10.0);
+    if !after_rows.is_empty() {
+        c = c.child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(heading(&format!("Loads after ({})", after_rows.len()), k))
+                .children((deduped > 0).then(|| {
+                    text(format!(
+                        "{deduped} requirement{} above also load first",
+                        plural(deduped)
+                    ))
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_faint)
+                    .px(6.0)
+                }))
+                .children(after_rows),
+        );
+    }
+    if !before_rows.is_empty() {
+        c = c.child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(heading(&format!("Loads before ({})", before_rows.len()), k))
+                .children(before_rows),
+        );
+    }
+    c
+}
+
+fn legacy_requires(needs: &[crate::info::Need], k: &Kit) -> El {
     let rows = needs.iter().enumerate().map(|(i, need)| {
         let (tone, note) = match (need.uid, need.side) {
             (None, _) => (k.c.danger.fg, "not installed"),
@@ -439,7 +1127,7 @@ fn requirements(needs: &[Need], k: &Kit) -> El {
         .key("details-needs")
         .w_full()
         .gap(2.0)
-        .child(heading("Needs", k))
+        .child(heading("Requires", k))
         .children(rows)
 }
 

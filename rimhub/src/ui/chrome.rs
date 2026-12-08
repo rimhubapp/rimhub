@@ -264,19 +264,57 @@ fn search(k: &Kit) -> El {
         .on_press(|s: &mut App| act(s, Action::PaletteOpen { query: None }))
 }
 
-/// ▶ Play: the window's one filled button, on every screen.
+/// ▶ Play: the window's one filled button, on every screen, with a blocker badge when needed.
 fn play(s: &App, k: &Kit) -> El {
-    Button::new("Play")
+    let blockers = s.play_blocker_count();
+    let btn = Button::new("Play")
         .icon(&lucide::PLAY)
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Small)
         .on_press(|s: &mut App| act(s, Action::Play))
         .build(k)
         .key("play")
-        .help(match s.game {
-            Some(_) => "Start RimWorld with the saved load order",
-            None => "Made-up mods have no game to start: run RimHub with --installed",
-        })
+        .help(match (s.game.as_ref(), blockers) {
+            (Some(_), 0) => "Start RimWorld with the saved load order".into(),
+            (Some(_), n) => format!(
+                "{n} blocking issue{} in load order: click Play to review Issues",
+                super::plural(n)
+            ),
+            (None, _) => "Made-up mods have no game to start: run RimHub with --installed".into(),
+        });
+    if blockers == 0 {
+        return btn;
+    }
+    row().gap(5.0).center_y().child(btn).child(
+        row()
+            .key("play-blockers")
+            .role("button")
+            .label(format!("{blockers} blocking issues"))
+            .focusable(true)
+            .h(22.0)
+            .px(6.0)
+            .gap(3.0)
+            .center_y()
+            .radius(5.0)
+            .fill(k.c.danger.bg)
+            .border(1.0, k.c.danger.fg.alpha(0.45))
+            .hover(k.c.danger.fg.alpha(0.22))
+            .child(icon(&lucide::CIRCLE_ALERT, 11.0).color(k.c.danger.fg))
+            .child(
+                text(blockers.to_string())
+                    .font(k.ty.text_xsmall_medium)
+                    .color(k.c.danger.fg),
+            )
+            .on_press(|s: &mut App| {
+                act(
+                    s,
+                    Action::Inspect {
+                        view: crate::workbench::Inspector::Issues,
+                    },
+                )
+            })
+            .help("Review blocking load-order issues in the inspector"),
+    )
 }
 
 pub fn top_bar(s: &App, k: &Kit) -> El {

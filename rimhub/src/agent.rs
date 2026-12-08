@@ -137,10 +137,41 @@ pub fn describe(app: &App) -> Value {
         .take(10)
         .map(|e| json!({ "label": e.label, "group": e.group }))
         .collect();
+    let deps_graph = app.deps();
+    let (errors, advisories) = app.issues();
+    let issue_counts = json!({
+        "missing": errors.iter().filter(|p| p.kind == "missing").count(),
+        "inactive_req": errors.iter().filter(|p| p.kind == "inactive_req").count(),
+        "incompatible": errors.iter().filter(|p| p.kind == "incompatible").count(),
+        "order": errors.iter().filter(|p| matches!(p.kind, "order" | "dep_order")).count(),
+        "version": advisories.len(),
+    });
+    let selected_relations = app.selected.map(|uid| {
+        let d = deps_graph.of(uid);
+        let name = |u: u32| app.mods.get(u).map(|m| m.name.clone()).unwrap_or_default();
+        json!({
+            "requires": d.requires.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
+            "required_by_active": d.required_by_active.iter().map(|&(u, _)| name(u)).collect::<Vec<_>>(),
+            "incompatible": d.incompatible_active.iter().chain(&d.incompatible_inactive).copied().map(name).collect::<Vec<_>>(),
+            "broken_rules": d.rules.iter().filter(|r| r.broken).map(|r| r.other_name.clone()).collect::<Vec<_>>(),
+        })
+    });
+    let prompt = app.dep_prompt.as_ref().map(|p| p.describe(&app.mods));
     let palette =
         json!({ "open": app.palette.open, "query": app.palette.query.text, "matches": matches });
     let actions = json!([
             {"do": "select", "name": active},
+            {"do": "activate_with_requirements", "name": inactive},
+            {"do": "deactivate_with_dependents", "name": active},
+            {"do": "deactivate_force", "name": active},
+            {"do": "activate_all_needed"},
+            {"do": "move_after", "name": active, "after": active},
+            {"do": "fix_mod_issues", "name": active},
+            {"do": "find_dependency", "package_id": "brrainz.harmony"},
+            {"do": "select_related", "by": 1},
+            {"do": "play_force"},
+            {"do": "dismiss_prompt"},
+            {"do": "deps_dependents_toggle"},
             {"do": "screen", "screen": "downloads"},
             {"do": "open_folder", "name": active},
             {"do": "downloads_paste", "text": "https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077 https://github.com/owner/SomeMod"},
@@ -204,6 +235,9 @@ pub fn describe(app: &App) -> Value {
             "unsaved_changes": app.mods.changes(),
             "problems": app.mods.problems().len(),
         },
+        "issue_counts": issue_counts,
+        "selected_relations": selected_relations,
+        "prompt": prompt,
         "filter": app.mods.filter(),
         "customizing": app.is_customizing(),
         "inspector": format!("{:?}", app.view()),

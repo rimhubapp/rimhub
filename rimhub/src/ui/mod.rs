@@ -248,6 +248,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.menu.take().is_some() {
             return true;
         }
+        if s.dep_prompt.take().is_some() {
+            return true;
+        }
         if s.is_customizing() {
             act(s, Action::CustomizeCancel);
             return true;
@@ -315,6 +318,15 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         go(s, Action::IssueStep { by }, tx);
         return true;
     }
+    if ev.is_command('i') && ev.mods.shift {
+        let view = if s.inspector == Inspector::Issues {
+            Inspector::Details
+        } else {
+            Inspector::Issues
+        };
+        act(s, Action::Inspect { view });
+        return true;
+    }
     if tx.text_focused() {
         return false;
     }
@@ -328,6 +340,24 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 Side::Inactive => &Panel::Inactive,
             })
         });
+    if ev.mods.alt && matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("l")) {
+        act(
+            s,
+            Action::DetailsTab {
+                tab: crate::workbench::DetailsTab::Order,
+            },
+        );
+        return true;
+    }
+    if ev.mods.alt && matches!(&ev.key, Key::Text(t) if t == "[" || t == "]") {
+        let by = if matches!(&ev.key, Key::Text(t) if t == "[") {
+            -1
+        } else {
+            1
+        };
+        go(s, Action::SelectRelated { by }, tx);
+        return true;
+    }
     let swiping = s.layout.contains(&Panel::Swipe);
     let selected = s.selected.map(|u| format!("#{u}"));
     match (ev.key.clone(), selected) {
@@ -344,6 +374,17 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         (Key::Down, Some(_)) if shown => {
             s.step_selection(1);
             reveal(s, tx, true);
+        }
+        (Key::Enter, Some(name)) if shown && ev.mods.shift => {
+            let inactive = s
+                .selected
+                .and_then(|u| s.mods.place(u))
+                .is_some_and(|(side, _)| side == Side::Inactive);
+            if inactive {
+                act(s, Action::ActivateWithRequirements { name });
+            } else {
+                act(s, Action::Toggle { name });
+            }
         }
         (Key::Enter, Some(name)) if shown => act(s, Action::Toggle { name }),
         _ => return false,

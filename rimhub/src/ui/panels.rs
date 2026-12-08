@@ -164,13 +164,24 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
     let issues = (!errors.is_empty() || !advisories.is_empty()).then(|| {
         let (n, label, fg, bg, glyph) = if !errors.is_empty() {
             let n = errors.len();
-            (
-                n,
-                format!("{n} error{}", plural(n)),
-                k.c.danger.fg,
-                k.c.danger.bg,
-                &lucide::CIRCLE_ALERT,
-            )
+            let order_n = errors
+                .iter()
+                .filter(|p| matches!(p.kind, "order" | "dep_order"))
+                .count();
+            let blocker_n = n - order_n;
+            let label = match (blocker_n, order_n) {
+                (b, o) if b > 0 && o > 0 => {
+                    format!("{b} error{} · {o} order", plural(b))
+                }
+                (0, o) => format!("{o} order"),
+                (b, _) => format!("{b} error{}", plural(b)),
+            };
+            let (fg, bg, glyph) = if blocker_n > 0 {
+                (k.c.danger.fg, k.c.danger.bg, &lucide::CIRCLE_ALERT)
+            } else {
+                (k.c.warning.fg, k.c.warning.bg, &lucide::SORT)
+            };
+            (n, label, fg, bg, glyph)
         } else {
             let n = advisories.len();
             (

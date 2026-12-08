@@ -12,6 +12,7 @@
 mod agent;
 mod app;
 mod brand;
+mod deps;
 mod downloads;
 mod game;
 mod images;
@@ -137,6 +138,31 @@ pub const SCENES: &[Scene] = &[
                 Action::IssueStep { by: 1 },
             ],
         )
+    }),
+    ("deps", |s| {
+        if let Some(r) = deps::DemoRoles::for_mods(&s.mods) {
+            act_all(
+                s,
+                &[
+                    Action::MoveBefore {
+                        name: format!("#{}", r.anchor_dependents[1]),
+                        before: format!("#{}", r.anchor_lib),
+                    },
+                    Action::Activate {
+                        name: format!("#{}", r.inact_clash),
+                    },
+                    Action::Activate {
+                        name: format!("#{}", r.inact_chain_top),
+                    },
+                    Action::Select {
+                        name: format!("#{}", r.mid),
+                    },
+                    Action::DetailsTab {
+                        tab: workbench::DetailsTab::Order,
+                    },
+                ],
+            );
+        }
     }),
     ("lists", |s| {
         act_all(

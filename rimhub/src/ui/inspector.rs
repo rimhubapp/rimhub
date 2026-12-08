@@ -5,9 +5,11 @@
 use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 
-use super::{act, empty, icons, lucide};
+use super::{act, empty, icons, lucide, plural};
 use crate::app::{Action, App};
+use crate::deps::{DepPrompt, ReqStatus};
 use crate::model::Side;
+use crate::workbench::DetailsTab;
 
 /// Every move a sort would make, grouped by why, with Keep and Cancel. Nothing in the load order
 /// changes until Keep.
@@ -41,6 +43,38 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
                 .build(k)
                 .key("sort-apply"),
         );
+    let needed_count = s.deps().all_needed_inactive(&s.mods).len();
+    let needed_banner = (needed_count > 0).then(|| {
+        row()
+            .key("sort-needed-banner")
+            .w_full()
+            .px(8.0)
+            .py(6.0)
+            .gap(8.0)
+            .radius(5.0)
+            .center_y()
+            .fill(k.c.info.bg)
+            .border_sides([0.0, 0.0, 0.0, 2.0], k.c.info.fg)
+            .child(icon(&lucide::INFO, 13.0).color(k.c.info.fg))
+            .child(
+                text(format!(
+                    "{needed_count} inactive requirement{} needed by active mods",
+                    plural(needed_count)
+                ))
+                .font(k.ty.small_medium)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .wrap(),
+            )
+            .child(
+                Button::new(format!("+ Activate {needed_count}"))
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::ActivateAllNeeded))
+                    .build(k)
+                    .key("sort-activate-needed"),
+            )
+    });
     let actions = col()
         .key("sort-actions")
         .w_full()
@@ -55,6 +89,7 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
             .color(k.c.text_muted)
             .wrap(),
         )
+        .children(needed_banner)
         .child(buttons);
     let groups = preview.grouped().into_iter().fold(
         col().key("sort-groups").gap(14.0),
@@ -150,12 +185,88 @@ pub fn issues(s: &App, k: &Kit) -> El {
             k,
         );
     }
-    let issue_rows = |list: &[crate::model::Problem], tone: rune::Color| {
-        list.iter().fold(col().gap(1.0), |c, p| {
+    let deps_snap = s.deps().clone();
+    let issue_rows = |list: &[crate::model::Problem], tone: rune::Color, interactive: bool| {
+        let mut seen_keys = std::collections::HashSet::new();
+        list.iter().enumerate().fold(col().gap(2.0), |c, (idx, p)| {
             let uid = p.uid;
             let selected = s.selected == Some(uid);
+            let base_key = format!("problem-{}-{}", p.kind, p.uid);
+            let key = if seen_keys.insert(base_key.clone()) {
+                base_key
+            } else {
+                format!("problem-{}-{}-{idx}", p.kind, p.uid)
+            };
+            let fix = interactive
+                .then(|| match p.kind {
+                    "inactive_req" | "dep_order" if deps_snap.of(uid).has_auto_fix() => Some(
+                        Button::new("Fix")
+                            .variant(ButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |s: &mut App| {
+                                act(
+                                    s,
+                                    Action::FixModIssues {
+                                        name: format!("#{uid}"),
+                                    },
+                                )
+                            })
+                            .build(k)
+                            .key(format!("issues-item-{idx}-fix")),
+                    ),
+                    "missing" => deps_snap
+                        .of(uid)
+                        .requires
+                        .iter()
+                        .find(|r| r.status == ReqStatus::NotInstalled)
+                        .map(|r| r.package_id.clone())
+                        .map(|pkg| {
+                            Button::new("Find")
+                                .variant(ButtonVariant::Neutral)
+                                .control_size(ControlSize::Small)
+                                .on_press(move |s: &mut App| {
+                                    act(
+                                        s,
+                                        Action::FindDependency {
+                                            package_id: pkg.clone(),
+                                        },
+                                    )
+                                })
+                                .build(k)
+                                .key(format!("issues-item-{idx}-fix"))
+                        }),
+                    "incompatible" => Some(
+                        Button::new("Resolve")
+                            .variant(ButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                                super::go(
+                                    s,
+                                    Action::Select {
+                                        name: format!("#{uid}"),
+                                    },
+                                    tx,
+                                );
+                                act(
+                                    s,
+                                    Action::DetailsTab {
+                                        tab: DetailsTab::Order,
+                                    },
+                                );
+                            })
+                            .build(k)
+                            .key(format!("issues-item-{idx}-fix")),
+                    ),
+                    _ => None,
+                })
+                .flatten();
+            let row_tone = if p.kind == "order" || p.kind == "dep_order" {
+                k.c.warning.fg
+            } else {
+                tone
+            };
             let mut r = row()
-                .key(format!("problem-{}-{}", p.kind, p.uid))
+                .key(key)
                 .role("button")
                 .label(p.text.clone())
                 .w_full()
@@ -165,14 +276,16 @@ pub fn issues(s: &App, k: &Kit) -> El {
                 .radius(5.0)
                 .center_y()
                 .hover(k.c.hover)
-                .child(el().size(6.0, 6.0).radius(3.0).fill(tone))
+                .child(el().size(6.0, 6.0).radius(3.0).fill(row_tone))
                 .child(
                     text(p.text.clone())
                         .font(k.ty.small)
                         .color(k.c.text_base)
-                        .shrink()
+                        .grow(1.0)
+                        .min_w(0.0)
                         .wrap(),
                 )
+                .children(fix)
                 .on_press_tx(move |s: &mut App, tx: &mut Tx| {
                     super::go(
                         s,
@@ -188,7 +301,45 @@ pub fn issues(s: &App, k: &Kit) -> El {
             c.child(r)
         })
     };
-    let has_order_error = errors.iter().any(|p| p.kind == "order");
+    let has_order_error = errors
+        .iter()
+        .any(|p| p.kind == "order" || p.kind == "dep_order");
+    let needed_count = deps_snap.all_needed_inactive(&s.mods).len();
+    let show_launch_anyway = matches!(s.dep_prompt, Some(DepPrompt::PlayBlocked { .. }))
+        || (s.game.is_some() && !errors.is_empty());
+    let bulk_bar = (needed_count > 0 || has_order_error || show_launch_anyway).then(|| {
+        row()
+            .key("issues-bulk")
+            .w_full()
+            .gap(8.0)
+            .flex_wrap()
+            .center_y()
+            .children((needed_count > 0).then(|| {
+                Button::new(format!("+ Activate all {needed_count} needed"))
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::ActivateAllNeeded))
+                    .build(k)
+                    .key("issues-fix-all")
+            }))
+            .children(has_order_error.then(|| {
+                Button::new("Sort to fix")
+                    .icon(&lucide::SORT)
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::Sort))
+                    .build(k)
+                    .key("issues-sort-fix")
+            }))
+            .children(show_launch_anyway.then(|| {
+                Button::new("Launch anyway")
+                    .variant(ButtonVariant::Danger)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::PlayForce))
+                    .build(k)
+                    .key("issues-play-anyway")
+            }))
+    });
     let game = crate::model::current_game();
     let expanded = s.advisories_expanded;
     col().key("issues").w_full().min_h(0.0).child(
@@ -197,35 +348,20 @@ pub fn issues(s: &App, k: &Kit) -> El {
             .grow(1.0)
             .min_h(0.0)
             .padding(12.0)
-            .gap(16.0)
+            .gap(14.0)
             .scroll(ScrollSpec::default())
+            .children(bulk_bar)
             .children((!errors.is_empty()).then(|| {
                 col()
                     .key("issues-errors")
                     .w_full()
                     .gap(6.0)
                     .child(
-                        row()
-                            .w_full()
-                            .gap(8.0)
-                            .center_y()
-                            .child(
-                                text(format!("Errors · {}", errors.len()))
-                                    .font(k.ty.small_medium)
-                                    .color(k.c.text_muted),
-                            )
-                            .child(el().grow(1.0))
-                            .children(has_order_error.then(|| {
-                                Button::new("Sort to fix")
-                                    .icon(&lucide::SORT)
-                                    .variant(ButtonVariant::Neutral)
-                                    .control_size(ControlSize::Small)
-                                    .on_press(|s: &mut App| act(s, Action::Sort))
-                                    .build(k)
-                                    .key("issues-sort-fix")
-                            })),
+                        text(format!("Blockers & order · {}", errors.len()))
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_muted),
                     )
-                    .child(issue_rows(&errors, k.c.danger.fg))
+                    .child(issue_rows(&errors, k.c.danger.fg, true))
             }))
             .children((!advisories.is_empty()).then(|| {
                 col()
@@ -289,7 +425,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                                     .key("issues-ignore"),
                             ),
                     )
-                    .children(expanded.then(|| issue_rows(&advisories, k.c.warning.fg)))
+                    .children(expanded.then(|| issue_rows(&advisories, k.c.warning.fg, false)))
             }))
             .scroll_bar(k),
     )

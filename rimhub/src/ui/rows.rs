@@ -4,15 +4,19 @@
 //! advisories. Both scroll as virtual rows, headings slimmer than the mods under them.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rimstack_core::mods::list::{Category, Mod};
 use rune::{Color, El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
 
 use super::panels::hue;
 use super::{act, empty, icons, lucide, plural, surfaces};
 use crate::app::{Action, App};
+use crate::deps::{DepGraph, DepPrompt, MinimapTick, ModDeps, Relation, ReqStatus, TickTone};
 use crate::model::{self, Row, Side};
+use crate::workbench::DetailsTab;
 
 /// An inactive mod's row: one line, about RimStack's pitch.
 pub const INACTIVE_ROW: f32 = 25.0;
@@ -27,6 +31,9 @@ const THUMB: (f32, f32) = (52.0, 30.0);
 const PLACE_W: f32 = 26.0;
 const CAT_ICON_W: f32 = 13.0;
 const VERSION_W: f32 = 60.0;
+const DEP_W: f32 = 48.0;
+/// Left relation gutter slot shared across rows so selection pips never cause horizontal shift.
+const GUTTER_W: f32 = 10.0;
 /// The author column's share of a row's width.
 const AUTHOR_FRAC: f32 = 0.24;
 
@@ -56,18 +63,58 @@ pub fn secondary(k: &Kit, selected: bool) -> Color {
     }
 }
 
+/// Precomputed dependency/issue context shared across virtual list rows.
+struct ListCtx<'a> {
+    errors: &'a HashSet<u32>,
+    order_errors: &'a HashSet<u32>,
+    rels: &'a HashMap<u32, Relation>,
+    suppress_wash: bool,
+    deps: &'a DepGraph,
+    k: &'a Kit,
+}
+
+struct FrameStyle<'a> {
+    h: f32,
+    rail_w: f32,
+    rail_color: Color,
+    rel: Option<Relation>,
+    a11y: String,
+    k: &'a Kit,
+}
+
 pub fn list(s: &App, side: Side, k: &Kit) -> El {
     let n = s.mods.rows(side).len();
     let kit = k.clone();
-    // Worked out once a build, not once a row.
-    let errors: std::rc::Rc<std::collections::HashSet<u32>> = std::rc::Rc::new(
-        s.mods
-            .problems()
-            .into_iter()
-            .filter(|p| !p.is_advisory())
+    // Worked out once per build, never inside virtual row callbacks. Call `s.issues()` before
+    // borrowing `s.deps()` so the RefCell borrow never overlaps.
+    let (errors, order_errors) = {
+        let issues = s.issues().0;
+        let errs: HashSet<u32> = issues
+            .iter()
+            .filter(|p| !matches!(p.kind, "order" | "dep_order"))
             .map(|p| p.uid)
-            .collect(),
-    );
+            .collect();
+        let ord: HashSet<u32> = issues
+            .iter()
+            .filter(|p| matches!(p.kind, "order" | "dep_order"))
+            .map(|p| p.uid)
+            .collect();
+        (Rc::new(errs), Rc::new(ord))
+    };
+    let (suppress_wash, rels, deps_snap, minimap_ticks) = {
+        let g = s.deps();
+        let suppress_wash = s
+            .selected
+            .is_some_and(|sel| g.suppress_downstream_wash(sel));
+        let rels: Rc<HashMap<u32, Relation>> = Rc::new(
+            s.selected
+                .map(|sel| g.relations_of(&s.mods, sel))
+                .unwrap_or_default(),
+        );
+        let minimap_ticks = g.minimap_ticks(&s.mods, side, s.selected);
+        let deps_snap: Rc<DepGraph> = Rc::new(g.clone());
+        (suppress_wash, rels, deps_snap, minimap_ticks)
+    };
     let rows = col()
         .key(format!("list-{}-rows", side.key()))
         .w_full()
@@ -82,7 +129,17 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
             n,
             row_height(side, None),
             move |s: &App, i| Cow::Owned(row_key(s, side, i)),
-            move |s: &App, i| list_row(s, side, i, &errors, &kit),
+            move |s: &App, i| {
+                let ctx = ListCtx {
+                    errors: &errors,
+                    order_errors: &order_errors,
+                    rels: &rels,
+                    suppress_wash,
+                    deps: &deps_snap,
+                    k: &kit,
+                };
+                list_row(s, side, i, &ctx)
+            },
         )
         .virtual_row_heights(move |s: &App, i| row_height(side, s.mods.rows(side).get(i)))
         .virtual_row_heights_version(s.mods.revision());
@@ -99,6 +156,12 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         .scroll(ScrollSpec::default())
         .child(rows)
         .scroll_bar(k);
+    let viewport_row = row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(viewport)
+        .children(minimap(side, &minimap_ticks, k));
     let empty = (n == 0).then(|| match s.mods.filter().is_empty() {
         true => empty::state(
             &format!("list-{}-empty", side.key()),
@@ -122,8 +185,13 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         .min_h(0.0)
         .children((side == Side::Active).then(|| banner(s, k)).flatten())
         .children((side == Side::Active).then(|| columns(k)))
-        .child(viewport)
-        .children(empty);
+        .child(viewport_row)
+        .children(empty)
+        .children(
+            (side == Side::Active)
+                .then(|| dep_prompt_bar(s, k))
+                .flatten(),
+        );
     // Dropping a mod from the other list onto this one moves it across.
     body.accepts_payload(move |s: &App, d: &rune::DragPayload| {
         d.downcast_ref::<ModDrag>()
@@ -224,7 +292,7 @@ fn columns(k: &Kit) -> El {
         .key("active-columns")
         .w_full()
         .h(COLUMNS)
-        .pl(13.0)
+        .pl(17.0)
         .pr(14.0)
         .gap(8.0)
         .center_y()
@@ -235,6 +303,7 @@ fn columns(k: &Kit) -> El {
         .child(label("Name").grow(1.0).min_w(0.0))
         .child(label("Author").w_frac(AUTHOR_FRAC))
         .child(label("Version").w(VERSION_W))
+        .child(row().w(DEP_W).justify_end().child(label("Deps")))
 }
 
 /// A heading's key: its category, and where a category's mods are split in two (a load order
@@ -256,16 +325,16 @@ fn row_key(s: &App, side: Side, i: usize) -> String {
     }
 }
 
-fn list_row(s: &App, side: Side, i: usize, errors: &std::collections::HashSet<u32>, k: &Kit) -> El {
+fn list_row(s: &App, side: Side, i: usize, ctx: &ListCtx<'_>) -> El {
     match s.mods.rows(side).get(i).copied() {
         Some(Row::Header {
             category,
             count,
             collapsed,
-        }) => heading(s, side, i, category, count, collapsed, k),
+        }) => heading(s, side, i, category, count, collapsed, ctx.k),
         Some(Row::Mod(uid)) => match s.mods.get(uid) {
-            Some(m) if side == Side::Active => active_row(s, uid, m, errors.contains(&uid), k),
-            Some(m) => inactive_row(s, uid, m, k),
+            Some(m) if side == Side::Active => active_row(s, uid, m, ctx),
+            Some(m) => inactive_row(s, uid, m, ctx),
             None => el().h(row_height(side, None)),
         },
         None => el().h(row_height(side, None)),
@@ -296,9 +365,9 @@ fn heading(
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()
-                .ml(4.0)
+                .ml(GUTTER_W)
                 .mr(4.0)
-                .pl(if side == Side::Active { 5.0 } else { 4.0 })
+                .pl(if side == Side::Active { 2.0 } else { 4.0 })
                 .gap(6.0)
                 .radius(4.0)
                 .center_y()
@@ -351,38 +420,117 @@ fn version_pill(s: &App, m: &Mod, k: &Kit) -> Option<El> {
     })
 }
 
-/// What every mod row shares: its key, selection, press, double-press, drag, and single left rail.
-fn mod_frame(s: &App, uid: u32, m: &Mod, h: f32, rail_color: Color) -> El {
+fn relation_pip(rel: Relation, k: &Kit) -> (&'static rune::Icon, Color) {
+    match rel {
+        Relation::Upstream => (&icons::ARROW_UP, k.c.info.fg),
+        Relation::UpstreamInactiveInactiveSel => (&icons::ARROW_UP, k.c.info.fg),
+        Relation::UpstreamInactiveActiveSel => (&icons::ARROW_UP, k.c.danger.fg),
+        Relation::UpstreamOutOfOrder | Relation::DownstreamOutOfOrder | Relation::BrokenRule => {
+            (&lucide::SORT, k.c.warning.fg)
+        }
+        Relation::Downstream => (&icons::ARROW_DOWN, k.c.text_muted),
+        Relation::Incompatible => (&icons::BAN, k.c.danger.fg),
+    }
+}
+
+/// What every mod row shares: its key, selection, relation micro-pip gutter, press, double-press, drag, and left rail.
+fn mod_frame(s: &App, uid: u32, m: &Mod, frame: FrameStyle<'_>) -> El {
     let selected = s.selected == Some(uid);
     let name = m.name.clone();
+    let pip = match frame.rel {
+        Some(r) => {
+            let (glyph, tint) = relation_pip(r, frame.k);
+            row()
+                .key(format!("mod-{uid}-rel"))
+                .role("img")
+                .label(format!("{} — {}", m.name, r.label()))
+                .w(GUTTER_W)
+                .h_full()
+                .center()
+                .child(icon(glyph, 9.5).color(tint))
+                .help(r.label())
+        }
+        None => el().w(GUTTER_W).h_full(),
+    };
+    let rail_pad = (3.0 - frame.rail_w).max(0.0);
     row()
         .key(format!("mod-{uid}"))
         .role("option")
-        .label(m.name.clone())
+        .label(frame.a11y)
         .a11y_selected(selected)
         .w_full()
-        .h(h)
-        .pl(2.0)
+        .h(frame.h)
+        .pl(2.0 + rail_pad)
         .center_y()
-        .child(el().w(3.0).h_full().radius(1.5).fill(rail_color))
+        .child(
+            el().w(frame.rail_w)
+                .h_full()
+                .radius(1.5)
+                .fill(frame.rail_color),
+        )
+        .child(pip)
         .on_press(move |s: &mut App| s.selected = Some(uid))
         .on_double_press(move |s: &mut App| act(s, Action::Toggle { name: name.clone() }))
         .drag_payload(ModDrag(uid))
         .drag_preview_label(m.name.clone())
 }
 
-fn inactive_row(s: &App, uid: u32, m: &Mod, k: &Kit) -> El {
+fn dep_help_active(s: &App, m: &Mod, place: usize, d: &ModDeps) -> String {
+    let mut lines = vec![format!("{} (#{})", m.name, place)];
+    let append = |out: &mut Vec<String>, items: Vec<String>| {
+        for item in items.iter().take(5) {
+            out.push(item.clone());
+        }
+        if items.len() > 5 {
+            out.push(format!("…and {} more", items.len() - 5));
+        }
+    };
+    let reqs: Vec<String> = d
+        .requires
+        .iter()
+        .filter(|r| !matches!(r.status, ReqStatus::ActiveOk))
+        .map(|r| match r.status {
+            ReqStatus::NotInstalled => format!("Missing: {} (not installed)", r.name),
+            ReqStatus::Inactive => format!("Missing: {} (inactive)", r.name),
+            ReqStatus::OutOfOrder { at } => format!("Order: {} loads at #{}", r.name, at + 1),
+            ReqStatus::ActiveOk => String::new(),
+        })
+        .collect();
+    append(&mut lines, reqs);
+    let clashes: Vec<String> = d
+        .incompatible_active
+        .iter()
+        .filter_map(|&u| s.mods.get(u).map(|o| format!("Incompatible: {}", o.name)))
+        .collect();
+    append(&mut lines, clashes);
+    if !d.required_by_active.is_empty() {
+        lines.push(format!(
+            "Required by {} active mod{}",
+            d.required_by_active.len(),
+            plural(d.required_by_active.len())
+        ));
+    }
+    if d.has_blocker() || d.has_order_warning() {
+        lines.push("Click badge to open Load order tab".into());
+    }
+    lines.join("\n")
+}
+
+fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
+    let k = ctx.k;
+    let d = ctx.deps.of(uid);
+    let rel = ctx.rels.get(&uid).copied();
     let sf = surfaces();
     let selected = s.selected == Some(uid);
+    let cue = inactive_dep_cue(s, uid, d, selected, k);
     let mut inner = row()
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .ml(4.0)
         .mr(4.0)
-        .pl(12.0)
-        .pr(8.0)
-        .gap(7.0)
+        .pl(4.0)
+        .pr(6.0)
+        .gap(6.0)
         .radius(4.0)
         .center_y()
         .child(icon(icons::category(m.category), 12.0).color(hue(m.category)))
@@ -398,17 +546,133 @@ fn inactive_row(s: &App, uid: u32, m: &Mod, k: &Kit) -> El {
                 .min_w(0.0)
                 .truncate(),
         )
-        .children(version_pill(s, m, k));
+        .children(version_pill(s, m, k))
+        .child(el().grow(1.0).min_w(0.0))
+        .children(cue);
+
     inner = if selected {
         inner.fill(sf.chosen)
     } else {
-        inner.hover(k.c.hover)
+        match rel {
+            Some(Relation::UpstreamInactiveActiveSel | Relation::Incompatible) => {
+                inner.fill(k.c.danger.bg)
+            }
+            Some(Relation::Upstream | Relation::UpstreamInactiveInactiveSel) => {
+                inner.fill(k.c.info.bg)
+            }
+            _ => inner.hover(k.c.hover),
+        }
     };
-    let rail = if selected { sf.focus } else { hue(m.category) };
-    mod_frame(s, uid, m, INACTIVE_ROW, rail).child(inner)
+    let (rail_w, rail) = if selected {
+        (3.0, sf.focus)
+    } else {
+        match rel {
+            Some(Relation::UpstreamInactiveActiveSel | Relation::Incompatible) => {
+                (2.0, k.c.danger.fg)
+            }
+            Some(Relation::Upstream | Relation::UpstreamInactiveInactiveSel) => (2.0, k.c.info.fg),
+            _ => (3.0, hue(m.category)),
+        }
+    };
+    let a11y = if !d.incompatible_active.is_empty() {
+        format!("{}, inactive, clashes with active mod", m.name)
+    } else if d.missing_count > 0 {
+        format!(
+            "{}, inactive, {} missing requirements",
+            m.name, d.missing_count
+        )
+    } else if !d.inactive_pull_in.is_empty() {
+        format!(
+            "{}, inactive, activating needs {} inactive mods",
+            m.name,
+            d.inactive_pull_in.len()
+        )
+    } else {
+        m.name.clone()
+    };
+    mod_frame(
+        s,
+        uid,
+        m,
+        FrameStyle {
+            h: INACTIVE_ROW,
+            rail_w,
+            rail_color: rail,
+            rel,
+            a11y,
+            k,
+        },
+    )
+    .child(inner)
 }
 
-fn active_row(s: &App, uid: u32, m: &Mod, error: bool, k: &Kit) -> El {
+fn inactive_dep_cue(s: &App, uid: u32, d: &ModDeps, selected: bool, k: &Kit) -> Option<El> {
+    let names_of = |uids: &[u32]| {
+        uids.iter()
+            .filter_map(|&u| s.mods.get(u).map(|m| m.name.clone()))
+            .collect::<Vec<_>>()
+    };
+    let chip = if !d.incompatible_active.is_empty() {
+        let clashes = names_of(&d.incompatible_active).join(", ");
+        row()
+            .key(format!("mod-{uid}-dep"))
+            .role("status")
+            .label(format!("Incompatible with active mod {clashes}"))
+            .px(3.0)
+            .center_y()
+            .child(icon(&icons::BAN, 12.0).color(k.c.danger.fg))
+            .help(format!("Incompatible with active: {clashes}"))
+    } else if d.missing_count > 0 {
+        let missing: Vec<String> = d
+            .requires
+            .iter()
+            .filter(|r| r.status == ReqStatus::NotInstalled)
+            .map(|r| r.name.clone())
+            .collect();
+        row()
+            .key(format!("mod-{uid}-dep"))
+            .role("status")
+            .label(format!("Missing {} requirement", d.missing_count))
+            .px(3.0)
+            .center_y()
+            .child(icon(&lucide::CIRCLE_ALERT, 12.0).color(k.c.danger.fg))
+            .help(format!(
+                "Not installed: {}",
+                missing.into_iter().take(5).collect::<Vec<_>>().join(", ")
+            ))
+    } else if !d.inactive_pull_in.is_empty() {
+        let n = d.inactive_pull_in.len();
+        let list = names_of(&d.inactive_pull_in).join(", ");
+        el().key(format!("mod-{uid}-dep"))
+            .role("status")
+            .label(format!("Activating also needs {n} inactive mods"))
+            .px(5.0)
+            .py(1.0)
+            .radius(4.0)
+            .fill(k.c.layer_02)
+            .border(1.0, k.c.border_weak)
+            .child(
+                text(format!("+{n}"))
+                    .font(k.ty.text_xsmall_medium)
+                    .color(if selected {
+                        k.c.text_accent
+                    } else {
+                        k.c.text_muted
+                    }),
+            )
+            .help(format!("Activating also needs {n}: {list}"))
+    } else {
+        return None;
+    };
+    Some(chip)
+}
+
+fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
+    let k = ctx.k;
+    let error = ctx.errors.contains(&uid);
+    let legacy_order_err = ctx.order_errors.contains(&uid);
+    let rel = ctx.rels.get(&uid).copied();
+    let d = ctx.deps.of(uid);
     let sf = surfaces();
     let selected = s.selected == Some(uid);
     let outdated = is_outdated_shown(s, m);
@@ -418,24 +682,6 @@ fn active_row(s: &App, uid: u32, m: &Mod, error: bool, k: &Kit) -> El {
         .as_ref()
         .and_then(|p| p.moves.iter().find(|mv| mv.uid == uid))
         .map(|mv| mv.to);
-    let error_chip = error.then(|| {
-        row()
-            .key(format!("mod-{uid}-error"))
-            .px(6.0)
-            .py(1.0)
-            .gap(4.0)
-            .radius(4.0)
-            .center_y()
-            .fill(k.c.danger.bg)
-            .border(1.0, k.c.danger.fg.alpha(0.35))
-            .child(icon(&lucide::CIRCLE_ALERT, 11.0).color(k.c.danger.fg))
-            .child(
-                text("Error")
-                    .font(k.ty.text_xsmall_medium)
-                    .color(k.c.danger.fg),
-            )
-            .help("Load-order error: click the error pill above or open Issues")
-    });
     let move_chip = pending.map(|to| {
         el().key(format!("mod-{uid}-moves"))
             .px(6.0)
@@ -467,7 +713,6 @@ fn active_row(s: &App, uid: u32, m: &Mod, error: bool, k: &Kit) -> El {
                 .truncate(),
         )
         .children(version_pill(s, m, k))
-        .children(error_chip)
         .children(move_chip);
     let pixels = s
         .preview_of(uid)
@@ -476,13 +721,15 @@ fn active_row(s: &App, uid: u32, m: &Mod, error: bool, k: &Kit) -> El {
         Some(_) => icon(icons::category(m.category), CAT_ICON_W).color(hue(m.category)),
         None => el().w(CAT_ICON_W),
     };
+    let dep_cell = active_dep_slot(s, uid, m, place, d, error, legacy_order_err, k);
+    let has_blocker = d.has_blocker() || error;
+    let has_order_warn = d.has_order_warning() || legacy_order_err;
     let mut inner = row()
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .ml(4.0)
         .mr(4.0)
-        .pl(4.0)
+        .pl(2.0)
         .pr(10.0)
         .gap(8.0)
         .radius(4.0)
@@ -510,30 +757,106 @@ fn active_row(s: &App, uid: u32, m: &Mod, error: bool, k: &Kit) -> El {
                 .color(secondary(k, selected))
                 .w(VERSION_W)
                 .truncate(),
-        );
+        )
+        .child(dep_cell);
     inner = if selected {
         inner.fill(sf.chosen)
-    } else if error {
+    } else if has_blocker
+        || matches!(
+            rel,
+            Some(Relation::Incompatible | Relation::UpstreamInactiveActiveSel)
+        )
+    {
         inner.fill(k.c.danger.fg.alpha(0.10))
     } else if pending.is_some() {
         inner.fill(sf.moved.alpha(0.10))
+    } else if has_order_warn
+        || matches!(
+            rel,
+            Some(
+                Relation::UpstreamOutOfOrder
+                    | Relation::DownstreamOutOfOrder
+                    | Relation::BrokenRule
+            )
+        )
+    {
+        inner.fill(k.c.warning.fg.alpha(0.10))
+    } else if matches!(rel, Some(Relation::Upstream)) {
+        inner.fill(k.c.info.bg)
+    } else if rel == Some(Relation::Downstream) {
+        if !ctx.suppress_wash {
+            inner.fill(k.c.layer_01)
+        } else {
+            inner.hover(k.c.hover)
+        }
     } else if outdated {
         inner.fill(k.c.warning.fg.alpha(0.06))
     } else {
         inner.hover(k.c.hover)
     };
-    let rail = if selected {
-        sf.focus
-    } else if error {
-        k.c.danger.fg
+    let (rail_w, rail) = if selected {
+        (3.0, sf.focus)
+    } else if has_blocker
+        || matches!(
+            rel,
+            Some(Relation::Incompatible | Relation::UpstreamInactiveActiveSel)
+        )
+    {
+        (2.0, k.c.danger.fg)
     } else if pending.is_some() {
-        sf.moved
+        (2.0, sf.moved)
+    } else if has_order_warn
+        || matches!(
+            rel,
+            Some(
+                Relation::UpstreamOutOfOrder
+                    | Relation::DownstreamOutOfOrder
+                    | Relation::BrokenRule
+            )
+        )
+    {
+        (2.0, k.c.warning.fg)
+    } else if matches!(rel, Some(Relation::Upstream)) {
+        (2.0, k.c.info.fg)
+    } else if rel == Some(Relation::Downstream) {
+        (2.0, k.c.border_base)
     } else if outdated {
-        k.c.warning.fg
+        (2.0, k.c.warning.fg)
     } else {
-        hue(m.category)
+        (3.0, hue(m.category))
     };
-    let mut r = mod_frame(s, uid, m, ACTIVE_ROW, rail).child(inner);
+    let mut a11y = format!("{}, #{place}", m.name);
+    if !d.incompatible_active.is_empty() {
+        a11y.push_str(", incompatible");
+    }
+    let unmet = d.missing_count + d.inactive_req_count;
+    if unmet > 0 {
+        a11y.push_str(&format!(", {unmet} error{}", plural(unmet)));
+    }
+    if has_order_warn {
+        a11y.push_str(", out of order");
+    }
+    if !d.required_by_active.is_empty() {
+        a11y.push_str(&format!(
+            ", required by {} mod{}",
+            d.required_by_active.len(),
+            plural(d.required_by_active.len())
+        ));
+    }
+    let mut r = mod_frame(
+        s,
+        uid,
+        m,
+        FrameStyle {
+            h: ACTIVE_ROW,
+            rail_w,
+            rail_color: rail,
+            rel,
+            a11y,
+            k,
+        },
+    )
+    .child(inner);
     // Dropping a mod on a load-order row puts it just above that row.
     r = r.on_payload_drop_as(move |s: &mut App, d: &ModDrag, _, _: &mut Tx| {
         let (Some(a), Some(b)) = (s.mods.get(d.0), s.mods.get(uid)) else {
@@ -545,6 +868,364 @@ fn active_row(s: &App, uid: u32, m: &Mod, error: bool, k: &Kit) -> El {
         }
     });
     r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn active_dep_slot(
+    s: &App,
+    uid: u32,
+    m: &Mod,
+    place: usize,
+    d: &ModDeps,
+    legacy_blocker: bool,
+    legacy_order: bool,
+    k: &Kit,
+) -> El {
+    let mut items: Vec<El> = Vec::new();
+    if !d.incompatible_active.is_empty() {
+        items.push(icon(&icons::BAN, 12.0).color(k.c.danger.fg));
+    }
+    let unmet = d.missing_count + d.inactive_req_count;
+    if unmet > 0 || (legacy_blocker && d.incompatible_active.is_empty()) {
+        let mut badge = row()
+            .gap(2.0)
+            .center_y()
+            .child(icon(&lucide::CIRCLE_ALERT, 12.0).color(k.c.danger.fg));
+        if unmet > 1 {
+            badge = badge.child(
+                text(unmet.to_string())
+                    .font(k.ty.text_xsmall_medium)
+                    .color(k.c.danger.fg),
+            );
+        }
+        items.push(badge);
+    }
+    if items.len() < 2 && (d.has_order_warning() || legacy_order) {
+        items.push(icon(&lucide::SORT, 12.0).color(k.c.warning.fg));
+    }
+    if items.len() < 2 && !d.required_by_active.is_empty() {
+        let count = d.required_by_active.len();
+        items.push(
+            row()
+                .gap(2.0)
+                .center_y()
+                .child(icon(&icons::CORNER_DOWN_RIGHT, 10.0).color(k.c.text_faint))
+                .child(
+                    text(count.to_string())
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_faint),
+                ),
+        );
+    }
+    if items.is_empty() {
+        return el().w(DEP_W);
+    }
+    let mut slot = row()
+        .key(format!("mod-{uid}-dep"))
+        .w(DEP_W)
+        .justify_end()
+        .gap(5.0)
+        .center_y()
+        .children(items)
+        .help(dep_help_active(s, m, place, d));
+    if d.has_blocker() || d.has_order_warning() || legacy_blocker || legacy_order {
+        slot = slot
+            .role("button")
+            .label(format!("Inspect dependencies for {}", m.name))
+            .on_press(move |s: &mut App| {
+                s.selected = Some(uid);
+                act(
+                    s,
+                    Action::DetailsTab {
+                        tab: DetailsTab::Order,
+                    },
+                );
+            });
+    }
+    slot
+}
+
+fn minimap(side: Side, ticks: &[MinimapTick], k: &Kit) -> Option<El> {
+    if ticks.is_empty() {
+        return None;
+    }
+    let mut track = col()
+        .key(format!("list-{}-minimap", side.key()))
+        .w(5.0)
+        .h_full()
+        .py(2.0);
+    let mut prev = 0.0f32;
+    for (i, t) in ticks.iter().enumerate() {
+        let color = match t.tone {
+            TickTone::Danger => k.c.danger.fg,
+            TickTone::Warning => k.c.warning.fg,
+            TickTone::Info => k.c.info.fg,
+            TickTone::Muted => k.c.border_strong,
+        };
+        let gap = (t.frac - prev).max(0.001);
+        track = track.child(el().grow(gap).min_h(0.0)).child(
+            el().key(format!("list-{}-tick-{i}", side.key()))
+                .w(4.0)
+                .h(2.5)
+                .radius(1.0)
+                .fill(color),
+        );
+        prev = t.frac;
+    }
+    let tail = (1.0 - prev).max(0.001);
+    Some(track.child(el().grow(tail).min_h(0.0)))
+}
+
+fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
+    let prompt = s.dep_prompt.as_ref()?;
+    let mod_name = |u: u32| {
+        s.mods
+            .get(u)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| format!("#{u}"))
+    };
+    let sample_list = |uids: &[u32]| -> String {
+        let shown: Vec<String> = uids.iter().take(2).copied().map(&mod_name).collect();
+        if uids.len() > 2 {
+            format!("{}, +{}", shown.join(", "), uids.len() - 2)
+        } else {
+            shown.join(", ")
+        }
+    };
+
+    let (tone, bg, summary, primary, secondary, dismiss_label) = match prompt {
+        DepPrompt::NeedsInactive { target, needed } => {
+            let t = *target;
+            let n = needed.len();
+            let summary = format!(
+                "{} needs {n} inactive mod{} ({})",
+                mod_name(t),
+                plural(n),
+                sample_list(needed)
+            );
+            let p = Button::new(format!("+ Activate {n} needed"))
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::ActivateWithRequirements {
+                            name: format!("#{t}"),
+                        },
+                    )
+                })
+                .build(k)
+                .key("dep-prompt-primary");
+            let sec = Button::new("Undo")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::Undo))
+                .build(k)
+                .key("dep-prompt-secondary");
+            (
+                k.c.info.fg,
+                k.c.info.bg,
+                summary,
+                Some(p),
+                Some(sec),
+                "Dismiss",
+            )
+        }
+        DepPrompt::GuardDeactivate { target, dependents } => {
+            let t = *target;
+            let k_n = dependents.len();
+            let full = mod_name(t);
+            let summary = format!(
+                "{full} is required by {k_n} active mod{} ({})",
+                plural(k_n),
+                sample_list(dependents)
+            );
+            let p = Button::new(format!("Deactivate all {}", k_n + 1))
+                .variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::DeactivateWithDependents {
+                            name: format!("#{t}"),
+                        },
+                    )
+                })
+                .build(k)
+                .key("dep-prompt-primary");
+            let sec = Button::new("Only this mod")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::DeactivateForce {
+                            name: format!("#{t}"),
+                        },
+                    )
+                })
+                .build(k)
+                .key("dep-prompt-secondary");
+            (
+                k.c.warning.fg,
+                k.c.warning.bg,
+                summary,
+                Some(p),
+                Some(sec),
+                "Cancel",
+            )
+        }
+        DepPrompt::MissingDep { target, missing } => {
+            let first = missing.first().cloned().unwrap_or_default();
+            let extra = if missing.len() > 1 {
+                format!(" (+{} more)", missing.len() - 1)
+            } else {
+                String::new()
+            };
+            let summary = format!("{} needs missing {first}{extra}", mod_name(*target));
+            let pkg = first;
+            let p = Button::new("Find")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::FindDependency {
+                            package_id: pkg.clone(),
+                        },
+                    )
+                })
+                .build(k)
+                .key("dep-prompt-primary");
+            let sec = Button::new("Undo")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::Undo))
+                .build(k)
+                .key("dep-prompt-secondary");
+            (
+                k.c.danger.fg,
+                k.c.danger.bg,
+                summary,
+                Some(p),
+                Some(sec),
+                "Dismiss",
+            )
+        }
+        DepPrompt::ActiveClash { target, clashes } => {
+            let clash = clashes[0];
+            let summary = format!(
+                "{} is incompatible with active {}",
+                mod_name(*target),
+                mod_name(clash)
+            );
+            let p = Button::new(format!("Deactivate {}", mod_name(clash)))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::Deactivate {
+                            name: format!("#{clash}"),
+                        },
+                    )
+                })
+                .build(k)
+                .key("dep-prompt-primary");
+            let sec = Button::new("Undo")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::Undo))
+                .build(k)
+                .key("dep-prompt-secondary");
+            (
+                k.c.danger.fg,
+                k.c.danger.bg,
+                summary,
+                Some(p),
+                Some(sec),
+                "Dismiss",
+            )
+        }
+        DepPrompt::PlayBlocked { count, first } => {
+            let u = *first;
+            let summary = format!(
+                "{count} blocking issue{} in the load order before launching RimWorld",
+                plural(*count)
+            );
+            let p = Button::new("Launch anyway")
+                .variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::PlayForce))
+                .build(k)
+                .key("dep-prompt-primary");
+            let sec = Button::new("Inspect")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                    super::go(
+                        s,
+                        Action::Select {
+                            name: format!("#{u}"),
+                        },
+                        tx,
+                    )
+                })
+                .build(k)
+                .key("dep-prompt-secondary");
+            (
+                k.c.danger.fg,
+                k.c.danger.bg,
+                summary,
+                Some(p),
+                Some(sec),
+                "Dismiss",
+            )
+        }
+    };
+
+    Some(
+        el().w_full()
+            .px(10.0)
+            .py(6.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
+            .child(
+                row()
+                    .key("dep-prompt")
+                    .role("status")
+                    .label(summary.clone())
+                    .w_full()
+                    .min_h(34.0)
+                    .pl(10.0)
+                    .pr(6.0)
+                    .py(4.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(4.0)
+                    .fill(bg)
+                    .border_sides([0.0, 0.0, 0.0, 2.0], tone)
+                    .child(icon(&lucide::INFO, 14.0).color(tone))
+                    .child(
+                        text(summary)
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .children(primary)
+                    .children(secondary)
+                    .child(
+                        IconButton::new(&icons::CLOSE)
+                            .variant(IconButtonVariant::GhostMuted)
+                            .control_size(ControlSize::Small)
+                            .label(dismiss_label)
+                            .on_press(|s: &mut App| act(s, Action::DismissPrompt))
+                            .build(k)
+                            .key("dep-prompt-dismiss"),
+                    ),
+            ),
+    )
 }
 
 /// A mod's preview, cut to fill a 52×30 RimStack tile. Without an image, draws a crisp framed

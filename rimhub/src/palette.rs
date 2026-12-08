@@ -104,6 +104,27 @@ pub fn commands(s: &App) -> Vec<Entry> {
         out.push(entry(order, "Show issues", &[], Action::Inspect { view }));
         out.push(entry(order, "Next issue", &[], Action::IssueStep { by: 1 }));
     }
+    let all_needed = s.deps().all_needed_inactive(&s.mods);
+    if !all_needed.is_empty() {
+        let n = all_needed.len();
+        out.push(entry(
+            order,
+            format!("Activate all {n} needed mods"),
+            &[],
+            Action::ActivateAllNeeded,
+        ));
+    }
+    if matches!(
+        s.dep_prompt,
+        Some(crate::deps::DepPrompt::PlayBlocked { .. })
+    ) {
+        out.push(entry(
+            "Game",
+            "Launch RimWorld anyway",
+            &[],
+            Action::PlayForce,
+        ));
+    }
     if !advisories.is_empty() {
         let label = format!(
             "Ignore mods that don't list RimWorld {}",
@@ -134,6 +155,67 @@ pub fn commands(s: &App) -> Vec<Entry> {
                 name: format!("#{uid}"),
             },
         ));
+        let (pull_in, has_auto_fix, breaking_deps) = {
+            let g = s.deps();
+            let d = g.of(uid);
+            (
+                d.inactive_pull_in.len(),
+                d.has_auto_fix(),
+                if active {
+                    g.breaking_active_dependents(&s.mods, uid).len()
+                } else {
+                    0
+                },
+            )
+        };
+        if !active && pull_in > 0 {
+            out.push(entry(
+                "Selected mod",
+                format!(
+                    "Activate {name} with {pull_in} requirement{}",
+                    crate::ui::plural(pull_in)
+                ),
+                &["Shift", "Enter"],
+                Action::ActivateWithRequirements {
+                    name: format!("#{uid}"),
+                },
+            ));
+        }
+        if active && breaking_deps > 0 {
+            out.push(entry(
+                "Selected mod",
+                format!(
+                    "Deactivate {name} and {breaking_deps} dependent{}",
+                    crate::ui::plural(breaking_deps)
+                ),
+                &[],
+                Action::DeactivateWithDependents {
+                    name: format!("#{uid}"),
+                },
+            ));
+        }
+        if has_auto_fix {
+            out.push(entry(
+                "Selected mod",
+                format!("Fix issues for {name}"),
+                &[],
+                Action::FixModIssues {
+                    name: format!("#{uid}"),
+                },
+            ));
+        }
+        if s.details_tab != crate::workbench::DetailsTab::Order
+            || s.inspector != crate::workbench::Inspector::Details
+        {
+            out.push(entry(
+                "Selected mod",
+                format!("Show {name} in Load order tab"),
+                &["Alt", "L"],
+                Action::DetailsTab {
+                    tab: crate::workbench::DetailsTab::Order,
+                },
+            ));
+        }
         if active {
             // By `#uid`, which two mods with one name can't mix up.
             for (by, label) in [(-1, "earlier"), (1, "later")] {

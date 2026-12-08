@@ -447,3 +447,149 @@ fn downloads_two_column_fit_and_slider_and_issues_reveal() {
         "issues-next scrolls target row {row:?} into view {view:?}"
     );
 }
+
+#[test]
+fn dependencies_density_lens_minimap_guard_and_inline_fixes() {
+    use crate::deps::{DemoRoles, DepPrompt};
+    use crate::workbench::DetailsTab;
+
+    // 1. Density and width discipline with active + inactive dep cues at 1440x880 and 1280x720.
+    let mut a = App::demo();
+    let r = DemoRoles::for_mods(&a.mods).unwrap();
+    a.apply(&Action::MoveBefore {
+        name: format!("#{}", r.anchor_dependents[1]),
+        before: format!("#{}", r.anchor_lib),
+    })
+    .unwrap();
+    a.apply(&Action::Activate {
+        name: format!("#{}", r.inact_clash),
+    })
+    .unwrap();
+    a.apply(&Action::Select {
+        name: format!("#{}", r.mid),
+    })
+    .unwrap();
+    a.apply(&Action::DetailsTab {
+        tab: DetailsTab::Order,
+    })
+    .unwrap();
+
+    for (w, h) in [(1280.0_f32, 720.0_f32), (1440.0, 880.0)] {
+        let rt = runtime(App::demo(), (w, h));
+        if w >= 1440.0 {
+            let count_in = |panel_key: &str| {
+                let list = rect(&rt, panel_key);
+                rt.elements()
+                    .into_iter()
+                    .filter(|e| {
+                        !e.exiting
+                            && e.key.as_deref().is_some_and(|k| {
+                                k.starts_with("mod-") && k.matches('-').count() == 1
+                            })
+                            && inside(e.rect, list)
+                    })
+                    .count()
+            };
+            assert!(count_in("list-inactive") >= 28);
+            assert!(count_in("list-active") >= 15);
+        }
+        let p_act = rect(&rt, "panel-active");
+        let p_inact = rect(&rt, "panel-inactive");
+        for e in rt.elements() {
+            if !e.exiting
+                && let Some(key) = e.key.as_deref()
+                && key.ends_with("-dep")
+            {
+                let fits_active = inside(e.rect, p_act) || inside(e.rect, p_inact);
+                assert!(
+                    fits_active,
+                    "{key} at {w}x{h} must fit inside panel: {:?}",
+                    e.rect
+                );
+            }
+        }
+    }
+
+    // 2. Selection lens pips, minimap ticks, and Anti-Flood (> 12 dependents wash suppression).
+    let mut rt = runtime(a, (1440.0, 880.0));
+    assert!(
+        rt.find(&format!("mod-{}-rel", r.anchor_lib)).is_some(),
+        "upstream requirement shows relation pip"
+    );
+    assert!(
+        rt.find(&format!("mod-{}-rel", r.inact_clash)).is_some(),
+        "incompatible peer shows relation pip"
+    );
+    assert!(
+        rt.find("list-active-minimap").is_some(),
+        "minimap track renders when selection has relations"
+    );
+    assert!(
+        rt.find("list-active-tick-0").is_some(),
+        "minimap renders relation tick(s)"
+    );
+
+    rt.state
+        .apply(&Action::Select {
+            name: format!("#{}", r.flood_lib),
+        })
+        .unwrap();
+    rt.frame(2.0 / 60.0);
+    assert!(rt.state.deps().suppress_downstream_wash(r.flood_lib));
+    let mod20 = find(&rt, "mod-20");
+    assert_eq!(
+        mod20.fill.a, 0.0,
+        "Anti-Flood suppresses downstream wash past 12 dependents"
+    );
+
+    // 3. Deactivate guard prompt & 1-click Undo through UI.
+    rt.state
+        .apply(&Action::Select {
+            name: format!("#{}", r.anchor_lib),
+        })
+        .unwrap();
+    rt.frame(3.0 / 60.0);
+    rt.click("details-toggle");
+    rt.frame(4.0 / 60.0);
+    assert_eq!(
+        rt.state.mods.place(r.anchor_lib).map(|(s, _)| s),
+        Some(Side::Active),
+        "guard prevents silent deactivation"
+    );
+    assert!(rt.find("dep-prompt").is_some());
+    rt.click("dep-prompt-primary");
+    rt.frame(5.0 / 60.0);
+    assert_eq!(
+        rt.state.mods.place(r.anchor_lib).map(|(s, _)| s),
+        Some(Side::Inactive)
+    );
+    rt.click("undo");
+    rt.frame(6.0 / 60.0);
+    assert_eq!(
+        rt.state.mods.place(r.anchor_lib).map(|(s, _)| s),
+        Some(Side::Active)
+    );
+
+    // 4. Inline fix inside Details -> Load order resolves inactive requirement.
+    let mut b = App::demo();
+    b.apply(&Action::Activate {
+        name: format!("#{}", r.inact_chain_top),
+    })
+    .unwrap();
+    b.apply(&Action::DetailsTab {
+        tab: DetailsTab::Order,
+    })
+    .unwrap();
+    assert!(matches!(
+        b.dep_prompt,
+        Some(DepPrompt::NeedsInactive { .. })
+    ));
+    let mut rt_fix = runtime(b, (1440.0, 880.0));
+    assert!(rt_fix.find("dep-req-0-fix").is_some());
+    rt_fix.click("dep-req-0-fix");
+    rt_fix.frame(2.0 / 60.0);
+    assert_eq!(
+        rt_fix.state.deps().of(r.inact_chain_top).inactive_req_count,
+        0
+    );
+}
