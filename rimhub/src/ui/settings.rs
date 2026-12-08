@@ -202,6 +202,7 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .child(row().child(customize)),
         )
         .child(section("Load order", &lucide::LIST, k).child(advisories))
+        .child(super::community::settings(s, k))
         .child(section("Motion", &lucide::LAYERS, k).child(motion))
         .child(rule(k))
         .child(about(s, k));
@@ -278,7 +279,7 @@ fn theme_card(t: &Theme, chosen: bool, k: &Kit) -> El {
     card
 }
 
-fn section(title: &str, glyph: &'static rune::Icon, k: &Kit) -> El {
+pub(super) fn section(title: &str, glyph: &'static rune::Icon, k: &Kit) -> El {
     col().w_full().gap(8.0).child(
         row()
             .gap(8.0)
@@ -299,11 +300,11 @@ fn section_label(title: &str, k: &Kit) -> El {
         .mt(4.0)
 }
 
-fn hint(says: String, k: &Kit) -> El {
+pub(super) fn hint(says: String, k: &Kit) -> El {
     text(says).font(k.ty.small).color(k.c.text_faint).wrap()
 }
 
-fn setting_row(label: String, desc: &str, control: El, k: &Kit) -> El {
+pub(super) fn setting_row(label: String, desc: &str, control: El, k: &Kit) -> El {
     row()
         .w_full()
         .gap(16.0)

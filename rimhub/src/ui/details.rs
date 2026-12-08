@@ -104,7 +104,7 @@ pub fn details(s: &App, k: &Kit) -> El {
         .scroll(ScrollSpec::default())
         .children(hero(s, m, &info))
         .child(identity(s, m, &info, k))
-        .child(badges(m, &info, s.mods.is_outdated(&m.latest_game), k))
+        .child(badges(m, &info, s.mods.is_advisory(m), k))
         .child(buttons(s, uid, m, &info, &dep_snap, k))
         .child(tabs)
         .child(body)
@@ -339,6 +339,7 @@ fn order(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El {
         .children(active_clashes)
         .children(required_by)
         .children(rules_section)
+        .child(super::community::your_rules(s, uid, k))
         .children(inactive_clashes)
 }
 

@@ -3,6 +3,7 @@
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
 mod chrome;
+mod community;
 mod details;
 mod downloads;
 mod empty;
@@ -252,6 +253,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.dep_prompt.take().is_some() {
+            return true;
+        }
+        if s.yours.picking.is_some() {
+            act(s, Action::UserRulePick { how: None });
             return true;
         }
         if s.is_customizing() {

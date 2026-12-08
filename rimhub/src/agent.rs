@@ -79,6 +79,15 @@ pub fn startup() -> App {
         app.lists = crate::lists::Lists::at(own, rimstack);
     }
     crate::downloads::attach(&mut app, headless);
+    crate::community::attach(&mut app, headless);
+    // Your rules are the player's too: read and kept only for the installed game in a window.
+    if app.game.is_some() && !headless {
+        let (own, rimstack) = crate::yours::default_files();
+        if let Some(own) = own {
+            app.yours = crate::yours::Yours::load(own, rimstack.as_deref());
+            app.yours.write_in_background();
+        }
+    }
     if let Some(given) = value("--actions") {
         let json = match given.strip_prefix('@') {
             Some(path) => std::fs::read_to_string(path).unwrap_or_else(|e| {
@@ -238,6 +247,14 @@ pub fn describe(app: &App) -> Value {
             {"do": "logs_filter", "text": "exception"},
             {"do": "logs_select_group", "at": 0},
             {"do": "logs_select_line", "line": 1},
+            {"do": "community_fetch"},
+            {"do": "database_toggle", "database": "rules", "on": false},
+            {"do": "database_toggle", "database": "works_on", "on": true},
+            {"do": "user_rule_add", "first": active, "then": inactive},
+            {"do": "user_rule_remove", "first": active, "then": inactive},
+            {"do": "user_rule_pick", "how": "after"},
+            {"do": "user_rule_pick", "how": "before"},
+            {"do": "user_rule_pick", "how": null},
     ]);
     json!({
         "app": crate::brand::NAME,
@@ -277,6 +294,8 @@ pub fn describe(app: &App) -> Value {
             "groups": l.groups.iter().take(20).map(|g| json!({"count": g.count, "line": g.line + 1, "head": g.head, "mods": g.mods})).collect::<Vec<_>>(),
         })),
         "actions": actions,
+        "community": crate::community::describe(app),
+        "your_rules": crate::yours::describe(app),
         "edges": ["Left", "Right", "Top", "Bottom", "Center"],
         "element_keys": {
             "filter": "filter", "undo": "undo", "redo": "redo", "status": "notice",
@@ -292,6 +311,8 @@ pub fn describe(app: &App) -> Value {
             "palette": ["palette-open", "palette-input", "palette-item-<n>", "palette-count"],
             "settings": ["settings-open", "theme-<theme>", "settings-text-size", "settings-ui-scale", "settings-motion"],
             "logs": ["logs-filter", "logs-lines", "logs-groups", "logs-detail", "logs-open", "logs-sample", "log-<line, 0-based>", "logs-group-<at>"],
+            "community": ["settings-community", "settings-community-fetch", "settings-db-rules", "settings-db-works-on", "settings-community-problem"],
+            "your_rules": ["details-yours", "details-yours-after", "details-yours-before", "details-yours-cancel", "details-yours-<n>", "details-yours-<n>-remove"],
         },
         "shortcuts": {
             "Ctrl/Cmd+K": "command palette (Up/Down move, Return runs, Escape closes)",
