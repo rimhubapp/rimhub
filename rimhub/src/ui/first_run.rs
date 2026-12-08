@@ -1,0 +1,627 @@
+//! The first run's window: the brand and the steps down the left, the step on show beside them,
+//! Back / Skip to Start / Next (or Start) at the bottom. RimStack's layout, in RimHub's tokens.
+
+use rune::{El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit, ScrollBar, SegmentedControl};
+
+use super::{act, icons, lucide};
+use crate::app::{Action, App};
+use crate::community::Database;
+use crate::first_run::{FirstRun, Folder, Found, STEPS};
+use crate::prefs::{Nav, UI_SCALES};
+
+const TEXT_SIZES: [f32; 4] = [1.0, 1.1, 1.25, 1.5];
+
+pub fn body(s: &App, f: &FirstRun, k: &Kit) -> El {
+    let (name, meaning) = STEPS[f.step];
+    let last = f.step + 1 == STEPS.len();
+    let back = (f.step > 0).then(|| {
+        let to = f.step - 1;
+        Button::new("Back")
+            .variant(ButtonVariant::Neutral)
+            .on_press(move |s: &mut App| act(s, Action::FirstRunStep { step: to }))
+            .build(k)
+            .key("first-back")
+    });
+    let skip = (!last).then(|| {
+        Button::new("Skip to Start")
+            .variant(ButtonVariant::GhostMuted)
+            .on_press(|s: &mut App| act(s, Action::FirstRunStart))
+            .build(k)
+            .key("first-skip")
+            .help("Keep everything as it is and start")
+    });
+    let next = match last {
+        false => {
+            let to = f.step + 1;
+            Button::new("Next")
+                .variant(ButtonVariant::Submit)
+                .on_press(move |s: &mut App| act(s, Action::FirstRunStep { step: to }))
+                .build(k)
+                .key("first-next")
+        }
+        true => Button::new("Start")
+            .icon(&lucide::CHECK)
+            .variant(ButtonVariant::Submit)
+            .on_press(|s: &mut App| act(s, Action::FirstRunStart))
+            .build(k)
+            .key("first-start"),
+    };
+    let buttons = row()
+        .key("first-buttons")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(el().grow(1.0))
+        .children(back)
+        .children(skip)
+        .child(next);
+    let content = col()
+        .key("first-content")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pr(12.0)
+        .scroll(ScrollSpec::default())
+        .child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(
+                    text(name)
+                        .key("first-title")
+                        .font(TextStyle {
+                            size: 18.0,
+                            line_height: 24.0,
+                            ..k.ty.body_medium
+                        })
+                        .color(k.c.text_strong),
+                )
+                .child(text(meaning).font(k.ty.ui).color(k.c.text_muted).wrap()),
+        )
+        .children(step(s, f, k))
+        .scroll_bar(k);
+    let right = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .gap(16.0)
+        .child(content)
+        .child(buttons);
+    let card = row()
+        .key("first-run")
+        .role("dialog")
+        .label(format!("{} setup", crate::brand::NAME))
+        .w_full()
+        .max_w(940.0)
+        .h_full()
+        .max_h(600.0)
+        .gap(40.0)
+        .child(side(f, k))
+        .child(right);
+    col()
+        .key("first-run-window")
+        .w_full()
+        .h_full()
+        .center()
+        .px(32.0)
+        .py(32.0)
+        .fill(k.c.bg_deep)
+        .child(card)
+}
+
+/// The brand, then each step with its number, a tick once passed.
+fn side(f: &FirstRun, k: &Kit) -> El {
+    let marks = STEPS
+        .iter()
+        .enumerate()
+        .fold(col().gap(10.0), |c, (at, (name, _))| {
+            let on = at == f.step;
+            let done = at < f.step;
+            let (ground, ink) = match (on, done) {
+                (true, _) => (k.c.bg_accent, k.c.text_strong),
+                (false, true) => (k.c.success.bg, k.c.success.fg),
+                (false, false) => (k.c.layer_02, k.c.text_muted),
+            };
+            let mark = match done {
+                true => row()
+                    .size(22.0, 22.0)
+                    .center()
+                    .radius(11.0)
+                    .fill(ground)
+                    .child(icon(&lucide::CHECK, 12.0).color(ink)),
+                false => row()
+                    .size(22.0, 22.0)
+                    .center()
+                    .radius(11.0)
+                    .fill(ground)
+                    .border(1.0, if on { ground } else { k.c.border_weak })
+                    .child(
+                        text((at + 1).to_string())
+                            .font(k.ty.text_xsmall_medium)
+                            .color(ink),
+                    ),
+            };
+            c.child(
+                row()
+                    .key(format!("first-step-{at}"))
+                    .role("tab")
+                    .label(format!("Step {}: {name}", at + 1))
+                    .a11y_selected(on)
+                    .gap(10.0)
+                    .center_y()
+                    .child(mark)
+                    .child(
+                        text(*name)
+                            .font(if on { k.ty.ui_medium } else { k.ty.ui })
+                            .color(if on { k.c.text_strong } else { k.c.text_muted }),
+                    )
+                    .on_press(move |s: &mut App| act(s, Action::FirstRunStep { step: at })),
+            )
+        });
+    col()
+        .key("first-side")
+        .w(200.0)
+        .h_full()
+        .gap(6.0)
+        .child(icon(&icons::HUB, 48.0).color(super::brand()))
+        .child(
+            text(crate::brand::NAME)
+                .font(TextStyle {
+                    size: 24.0,
+                    line_height: 30.0,
+                    ..k.ty.body_medium
+                })
+                .color(super::brand())
+                .mt(6.0),
+        )
+        .child(
+            text(crate::brand::TAGLINE)
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .wrap(),
+        )
+        .child(el().h(24.0))
+        .child(marks)
+}
+
+fn step(s: &App, f: &FirstRun, k: &Kit) -> Vec<El> {
+    match f.step {
+        0 => found(s, f, k),
+        1 => community(s, k),
+        2 => sorting(s, k),
+        3 => appearance(s, k),
+        _ => vec![block(
+            "After Start",
+            vec![
+                line(
+                    Mark::Note,
+                    "Problems are counted above the load order, each with its fix",
+                    k,
+                ),
+                line(
+                    Mark::Note,
+                    "Sort shows every move, and why, before anything changes",
+                    k,
+                ),
+                line(
+                    Mark::Note,
+                    "Save writes ModsConfig.xml and keeps a copy of the file as it was",
+                    k,
+                ),
+                line(
+                    Mark::Note,
+                    "This setup shows once; the folders and choices stay as you leave them",
+                    k,
+                ),
+            ],
+            k,
+        )],
+    }
+}
+
+/// A titled card of lines, hairlines between them.
+fn block(title: &str, lines: Vec<El>, k: &Kit) -> El {
+    let n = lines.len();
+    let card = lines.into_iter().enumerate().fold(
+        col()
+            .w_full()
+            .radius(8.0)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_weak),
+        |c, (at, l)| {
+            let c = c.child(l);
+            match at + 1 < n {
+                true => c.child(el().w_full().h(1.0).fill(k.c.border_weak)),
+                false => c,
+            }
+        },
+    );
+    col()
+        .w_full()
+        .gap(6.0)
+        .mt(20.0)
+        .child(
+            text(title.to_owned())
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted)
+                .ml(12.0),
+        )
+        .child(card)
+}
+
+#[derive(Clone, Copy)]
+enum Mark {
+    Found,
+    Missing,
+    Note,
+}
+
+fn mark(m: Mark, k: &Kit) -> El {
+    let glyph = match m {
+        Mark::Found => icon(&lucide::CHECK, 14.0).color(k.c.success.fg),
+        Mark::Missing => icon(&lucide::CIRCLE_ALERT, 14.0).color(k.c.danger.fg),
+        Mark::Note => el().size(5.0, 5.0).radius(2.5).fill(k.c.icon_faint),
+    };
+    row().w(18.0).center().child(glyph)
+}
+
+fn line(m: Mark, says: &str, k: &Kit) -> El {
+    row()
+        .w_full()
+        .min_h(38.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(10.0)
+        .center_y()
+        .child(mark(m, k))
+        .child(
+            text(says.to_owned())
+                .font(k.ty.ui)
+                .color(match m {
+                    Mark::Missing => k.c.danger.fg,
+                    _ => k.c.text_base,
+                })
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+}
+
+fn found(s: &App, f: &FirstRun, k: &Kit) -> Vec<El> {
+    let Some(found) = &f.found else {
+        return vec![
+            text("Looking for RimWorld…")
+                .key("first-looking")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .mt(20.0),
+        ];
+    };
+    let folders = Folder::ALL
+        .into_iter()
+        .map(|folder| folder_line(s, found, folder, k))
+        .collect();
+    let mods = match &found.mods {
+        Ok((active, inactive)) => line(
+            Mark::Found,
+            &format!("{active} active mods, {inactive} inactive, kept as they are"),
+            k,
+        ),
+        Err(why) => line(Mark::Missing, &format!("Mods couldn't be read: {why}"), k),
+    };
+    let git = match &found.git {
+        Some(version) => line(Mark::Found, &format!("Git, version {version}"), k),
+        None => line(
+            Mark::Note,
+            "Git isn't installed: a mod kept as a Git checkout can't be checked or updated",
+            k,
+        ),
+    };
+    let steamcmd = match found.steamcmd {
+        true => line(Mark::Found, "SteamCMD, installed", k),
+        false => line(
+            Mark::Note,
+            "SteamCMD isn't installed: Downloads subscribes through Steam instead",
+            k,
+        ),
+    };
+    let mut blocks = vec![
+        block("Game", folders, k),
+        block("Current mod list", vec![mods], k),
+        block("Programs", vec![git, steamcmd], k),
+    ];
+    if f.is_looking() {
+        blocks.insert(
+            0,
+            text("Looking again…")
+                .key("first-looking")
+                .font(k.ty.small)
+                .color(k.c.text_accent)
+                .mt(12.0),
+        );
+    }
+    blocks
+}
+
+/// One of the game's folders: where it was found (or that it wasn't), and the way to choose it.
+fn folder_line(s: &App, found: &Found, folder: Folder, k: &Kit) -> El {
+    let at = found.folder(folder);
+    let what = match (folder, &found.version) {
+        (Folder::Game, Some(version)) => format!("RimWorld {version}"),
+        _ => folder.title().to_string(),
+    };
+    let chosen = s.settings.prefs.folders.get(folder).is_some();
+    let key = folder.key();
+    let choose = Button::new(if at.is_some() {
+        "Change…"
+    } else {
+        "Choose…"
+    })
+    .variant(if at.is_some() {
+        ButtonVariant::GhostMuted
+    } else {
+        ButtonVariant::Neutral
+    })
+    .control_size(ControlSize::Small)
+    .on_press_tx(move |_: &mut App, tx: &mut Tx| {
+        let options = FileDialogOptions {
+            title: format!("Choose the {} folder", folder.title()),
+            ..FileDialogOptions::new()
+        };
+        tx.open_folder(options, move |s: &mut App, picked, _: &mut Tx| {
+            if let Ok(Some(path)) = picked {
+                let path = Some(path.display().to_string());
+                act(s, Action::FirstRunFolder { folder, path });
+            }
+        });
+    })
+    .build(k)
+    .key(format!("first-folder-{key}"))
+    .help(format!("Choose the {} folder yourself", folder.title()));
+    let automatic = chosen.then(|| {
+        Button::new("Automatic")
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| act(s, Action::FirstRunFolder { folder, path: None }))
+            .build(k)
+            .key(format!("first-folder-{key}-auto"))
+            .help("Go back to the folder found automatically")
+    });
+    let (m, place, tone) = match at {
+        Some(path) => (Mark::Found, path.display().to_string(), k.c.text_muted),
+        None => (Mark::Missing, "Not found".to_string(), k.c.danger.fg),
+    };
+    row()
+        .key(format!("first-found-{key}"))
+        .role("group")
+        .label(format!("{what}: {place}"))
+        .w_full()
+        .min_h(40.0)
+        .px(12.0)
+        .py(6.0)
+        .gap(10.0)
+        .center_y()
+        .child(mark(m, k))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text(what).font(k.ty.ui).color(k.c.text_base).truncate())
+                .child(text(place).font(k.ty.mono).color(tone).truncate()),
+        )
+        .children(automatic)
+        .child(choose)
+}
+
+fn community(s: &App, k: &Kit) -> Vec<El> {
+    let off = &s.settings.prefs.databases_off;
+    let game = s.mods.current_game();
+    let ticks = Database::ALL
+        .into_iter()
+        .map(|db| {
+            let what = match db {
+                Database::Rules => "load-order rules players wrote, for Sort".to_string(),
+                Database::WorksOn => {
+                    format!("mods known to work on RimWorld {game} without listing it")
+                }
+            };
+            let on = !off.contains(&db);
+            row()
+                .w_full()
+                .min_h(38.0)
+                .px(12.0)
+                .py(6.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    Checkbox::new(on)
+                        .label(db.title())
+                        .on_toggle(move |s: &mut App| {
+                            let on = s.settings.prefs.databases_off.contains(&db);
+                            act(s, Action::DatabaseToggle { database: db, on })
+                        })
+                        .build(k)
+                        .key(format!("first-db-{}", db.key())),
+                )
+                .child(
+                    text(what)
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+        })
+        .collect();
+    vec![
+        block("Community data", ticks, k),
+        block(
+            "Where it comes from",
+            vec![
+                line(
+                    Mark::Note,
+                    "RimSort's community rules and NoVersionWarning's list, from GitHub",
+                    k,
+                ),
+                line(
+                    Mark::Note,
+                    "Kept in RimHub's own folder; Settings downloads it again when you ask",
+                    k,
+                ),
+            ],
+            k,
+        ),
+    ]
+}
+
+fn sorting(s: &App, k: &Kit) -> Vec<El> {
+    let rules = !s.settings.prefs.databases_off.contains(&Database::Rules);
+    let community = row()
+        .w_full()
+        .min_h(38.0)
+        .px(12.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            Checkbox::new(rules)
+                .label("Community rules")
+                .on_toggle(move |s: &mut App| {
+                    let on = s.settings.prefs.databases_off.contains(&Database::Rules);
+                    act(
+                        s,
+                        Action::DatabaseToggle {
+                            database: Database::Rules,
+                            on,
+                        },
+                    )
+                })
+                .build(k)
+                .key("first-sort-community"),
+        )
+        .child(
+            text("for mods whose files don't say enough")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    vec![
+        block(
+            "Sort follows",
+            vec![
+                line(
+                    Mark::Note,
+                    "Each mod's own rules, and the mods it needs: always",
+                    k,
+                ),
+                line(
+                    Mark::Note,
+                    "Your own rules, set in a mod's Load order tab: always, before the rest",
+                    k,
+                ),
+                community,
+            ],
+            k,
+        ),
+        block(
+            "Either way",
+            vec![line(
+                Mark::Note,
+                "Sort shows every move and the rule behind it before anything changes",
+                k,
+            )],
+            k,
+        ),
+    ]
+}
+
+fn appearance(s: &App, k: &Kit) -> Vec<El> {
+    let prefs = &s.settings.prefs;
+    let themes = s.settings.choices().into_iter().fold(
+        row().key("first-themes").w_full().gap(8.0).flex_wrap(),
+        |r, t| {
+            r.child(super::settings::theme_card(
+                &t,
+                t.name == s.settings.theme().name,
+                k,
+            ))
+        },
+    );
+    let percent = |v: &f32| format!("{}%", (v * 100.0).round());
+    let sizes = SegmentedControl::new(
+        &TEXT_SIZES.iter().map(percent).collect::<Vec<_>>(),
+        TEXT_SIZES
+            .iter()
+            .position(|v| (v - prefs.text_scale).abs() < 0.03),
+    )
+    .label("Text size")
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| {
+        act(
+            s,
+            Action::TextSize {
+                scale: TEXT_SIZES[i],
+            },
+        )
+    })
+    .build(k)
+    .key("first-text-size");
+    let ui = SegmentedControl::new(
+        &UI_SCALES.iter().map(percent).collect::<Vec<_>>(),
+        UI_SCALES.iter().position(|v| *v == prefs.ui_scale),
+    )
+    .label("Interface size")
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| {
+        act(
+            s,
+            Action::UiScale {
+                scale: UI_SCALES[i],
+            },
+        )
+    })
+    .build(k)
+    .key("first-ui-scale");
+    let nav = SegmentedControl::new(
+        &Nav::ALL.map(|n| n.label().to_owned()),
+        Nav::ALL.iter().position(|n| *n == prefs.nav),
+    )
+    .label("Screens")
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::Navigation { nav: Nav::ALL[i] }))
+    .build(k)
+    .key("first-nav");
+    let pick = |what: &str, control: El| {
+        row()
+            .w_full()
+            .min_h(44.0)
+            .px(12.0)
+            .py(6.0)
+            .gap(16.0)
+            .center_y()
+            .flex_wrap()
+            .child(
+                text(what.to_owned())
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .w(150.0),
+            )
+            .child(control)
+    };
+    vec![
+        block("Theme", vec![row().w_full().padding(12.0).child(themes)], k),
+        block(
+            "Size and screens",
+            vec![
+                pick("Text size", sizes),
+                pick("Interface size", ui),
+                pick("Screens", nav),
+            ],
+            k,
+        ),
+    ]
+}

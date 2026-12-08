@@ -31,40 +31,62 @@ pub enum Source {
     },
 }
 
-/// Who owns which assembly, worked out on the reading thread: reading a mod's `Assemblies`
-/// folder touches the disk.
-pub enum Owners {
-    /// Made-up mods: their assembly is their name without spaces.
-    Named(Vec<String>),
-    /// Installed mods in the load order, with the name each is shown by.
-    Installed(Vec<(Installed, String)>),
+/// What an error can be blamed on, worked out on the reading thread: reading a mod's
+/// `Assemblies` folder touches the disk. RimStack's order of clues (`mods::blame`): a mod's code
+/// in the stack trace first, then its package ID in the error's first line; never its name, as an
+/// error uses the same words for other things.
+pub struct Owner {
+    /// The name the mod is shown by, which the panel and its actions use.
+    pub name: String,
+    pub package_id: String,
+    /// The official game and DLCs are never blamed by their package ID: errors name them all the
+    /// time about other mods' content.
+    pub official: bool,
+    code: Code,
 }
 
-impl Owners {
-    /// Each assembly's owner, as an index into the names returned beside it.
-    fn assemblies(self) -> (HashMap<String, usize>, Vec<String>) {
-        let mut found = HashMap::new();
-        let names = match self {
-            Owners::Named(names) => {
-                for (at, name) in names.iter().enumerate() {
-                    found.entry(assembly_of(name)).or_insert(at);
-                }
-                names
-            }
-            Owners::Installed(mods) => {
-                let mut names = Vec::with_capacity(mods.len());
-                for (at, (installed, name)) in mods.into_iter().enumerate() {
-                    for assembly in installed.assemblies() {
-                        found.entry(assembly).or_insert(at);
-                    }
-                    names.push(name);
-                }
-                names
-            }
-        };
-        (found, names)
+enum Code {
+    /// A made-up mod: its one assembly is its name without spaces.
+    MadeUp,
+    /// An installed mod in the load order: its `Assemblies` folder is read.
+    Read(Box<Installed>),
+    /// Not loaded, so its code can't be in a trace.
+    None,
+}
+
+impl Owner {
+    pub fn made_up(name: String) -> Owner {
+        Owner {
+            package_id: made_up_id(&name),
+            name,
+            official: false,
+            code: Code::MadeUp,
+        }
+    }
+
+    /// An installed mod; `active` ones have their assemblies read.
+    pub fn installed(installed: Installed, name: String, active: bool) -> Owner {
+        let package_id = installed
+            .about
+            .as_ref()
+            .map(|a| a.package_id.clone())
+            .unwrap_or_default();
+        let official = installed.source == rimstack_core::rimworld::paths::Source::Official;
+        Owner {
+            name,
+            package_id,
+            official,
+            code: if active {
+                Code::Read(Box::new(installed))
+            } else {
+                Code::None
+            },
+        }
     }
 }
+
+/// Every mod the log's errors could point at.
+pub type Owners = Vec<Owner>;
 
 /// A made-up mod's assembly name: its name in lower case, letters and digits only.
 pub fn assembly_of(name: &str) -> String {
@@ -72,6 +94,85 @@ pub fn assembly_of(name: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric())
         .collect::<String>()
         .to_ascii_lowercase()
+}
+
+/// A made-up mod's package ID, which the sample log names in some errors.
+pub fn made_up_id(name: &str) -> String {
+    format!("madeup.{}", assembly_of(name))
+}
+
+/// The errors' groups with the mods each points at, and the errors counted by mod, through
+/// `rimstack-core`'s `mods::blame`. Mods are named by their shown names.
+fn blame(text: &str, owners: Owners) -> (Vec<Group>, Vec<Culprit>) {
+    use rimstack_core::mods::blame;
+    use rimstack_core::mods::library::ModId;
+    // Blame speaks in `ModId`s; one per owner, by place, maps back to the name.
+    let id = |at: usize| ModId::new(0, at);
+    let mut assemblies: HashMap<String, ModId> = HashMap::new();
+    let mut ids: Vec<(String, ModId)> = Vec::new();
+    let mut names: HashMap<ModId, String> = HashMap::with_capacity(owners.len());
+    for (at, owner) in owners.into_iter().enumerate() {
+        match owner.code {
+            Code::MadeUp => {
+                assemblies.entry(assembly_of(&owner.name)).or_insert(id(at));
+            }
+            Code::Read(installed) => {
+                for assembly in installed.assemblies() {
+                    assemblies.entry(assembly).or_insert(id(at));
+                }
+            }
+            Code::None => {}
+        }
+        if !owner.official && !owner.package_id.is_empty() {
+            ids.push((owner.package_id, id(at)));
+        }
+        names.insert(id(at), owner.name);
+    }
+    let groups = logs::errors(text);
+    let clues = blame::Clues {
+        assemblies: &assemblies,
+        ids: &ids,
+    };
+    let name_of = |m: ModId| names.get(&m).cloned().unwrap_or_default();
+    let (pointed, blamed) = blame::of(&groups, &clues, &name_of);
+    let groups = pointed
+        .into_iter()
+        .map(|p| Group {
+            mods: p.mods.into_iter().map(|n| n.name).collect(),
+            head: p.head,
+            count: p.count,
+            line: p.line.saturating_sub(1),
+            trace: p.trace,
+        })
+        .collect();
+    let culprits = blamed
+        .into_iter()
+        .map(|b| Culprit {
+            name: (!b.name.is_empty()).then_some(b.name),
+            kinds: b.kinds,
+            times: b.times,
+        })
+        .collect();
+    (groups, culprits)
+}
+
+/// The errors counted by the mod they point at (RimStack's "Mods" view of a log).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Culprit {
+    /// `None` for the errors that point at no mod.
+    pub name: Option<String>,
+    /// How many kinds of error, and how many times they were logged in all.
+    pub kinds: usize,
+    pub times: usize,
+}
+
+/// The left side of the panel: the error groups, or the errors counted by mod.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    #[default]
+    Errors,
+    Mods,
 }
 
 /// One kind of error, as `rimstack-core` groups them.
@@ -82,7 +183,8 @@ pub struct Group {
     /// 0-based, the first time it happened.
     pub line: usize,
     pub trace: Vec<String>,
-    /// The mods its stack trace points at, by name.
+    /// The mods it points at, by shown name: the surest first (its code in the trace, else its
+    /// package ID in the first line).
     pub mods: Vec<String>,
 }
 
@@ -97,6 +199,8 @@ pub struct Loaded {
     starts: Vec<usize>,
     pub levels: Vec<Option<Level>>,
     pub groups: Vec<Group>,
+    /// The errors counted by mod: the ones pointing at no mod first, then the most logged.
+    pub culprits: Vec<Culprit>,
     pub errors: usize,
     pub warnings: usize,
     pub millis: u128,
@@ -123,7 +227,6 @@ impl Loaded {
             }
             Source::Sample { lines, mods } => ("Sample log".to_string(), sample(lines, &mods)),
         };
-        let (assemblies, owners) = owners.assemblies();
         let mut starts = vec![0];
         starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
         if text.ends_with('\n') || text.is_empty() {
@@ -131,19 +234,7 @@ impl Loaded {
         }
         starts.push(text.len());
         let levels = logs::levels(&text);
-        let mut groups: Vec<Group> = logs::errors(&text)
-            .into_iter()
-            .map(|g| Group {
-                mods: logs::mods_in(&g, &assemblies)
-                    .into_iter()
-                    .map(|at| owners[at].clone())
-                    .collect(),
-                head: g.head,
-                count: g.count,
-                line: g.line.saturating_sub(1),
-                trace: g.trace,
-            })
-            .collect();
+        let (mut groups, culprits) = blame(&text, owners);
         // The worst first; ties stay in the order they first happened.
         groups.sort_by_key(|g| std::cmp::Reverse(g.count));
         let errors = levels.iter().filter(|l| **l == Some(Level::Error)).count();
@@ -158,6 +249,7 @@ impl Loaded {
             starts,
             levels,
             groups,
+            culprits,
             errors,
             warnings,
             millis: started.elapsed().as_millis(),
@@ -222,6 +314,14 @@ pub struct Logs {
     pub revision: u64,
     /// A line to bring into view on the next poll, which has the window's `Tx`.
     pub reveal: Option<usize>,
+    /// What the left side lists: error groups, or the errors counted by mod.
+    pub view: View,
+    /// The error groups narrowed to one mod's (`Some(None)`: to those pointing at no mod).
+    pub only: Option<Option<String>>,
+    /// The groups listed, by their place in `Loaded::groups`.
+    listed: Vec<usize>,
+    /// Bumped whenever the listed groups or culprits change.
+    pub groups_revision: u64,
     reading: Option<Receiver<Result<Loaded, String>>>,
     filtering: Option<Receiver<(String, Vec<u32>)>>,
 }
@@ -230,6 +330,79 @@ impl Logs {
     /// The error group picked in the list, if any.
     pub fn selected_group(&self) -> Option<&Group> {
         self.loaded.as_ref()?.groups.get(self.group?)
+    }
+
+    /// The errors counted by mod; empty with no log.
+    pub fn culprits(&self) -> &[Culprit] {
+        self.loaded.as_ref().map_or(&[], |l| &l.culprits)
+    }
+
+    /// The groups listed on the left, by their place in `Loaded::groups`.
+    pub fn listed(&self) -> &[usize] {
+        &self.listed
+    }
+
+    fn list_groups(&mut self) {
+        let Some(loaded) = &self.loaded else {
+            self.listed.clear();
+            return;
+        };
+        self.listed = (0..loaded.groups.len())
+            .filter(|&at| match &self.only {
+                None => true,
+                Some(only) => loaded.groups[at].mods.first() == only.as_ref(),
+            })
+            .collect();
+        self.groups_revision += 1;
+    }
+
+    /// Lists only the errors that point first at `name` (with `None`, at no mod) and shows the
+    /// error groups, as RimStack's "Show its errors" does.
+    pub fn only_mod(&mut self, name: Option<String>) -> Result<String, String> {
+        let culprit = self
+            .culprits()
+            .iter()
+            .find(|c| c.name == name)
+            .cloned()
+            .ok_or_else(|| match &name {
+                Some(name) => format!("No error in this log points at {name}"),
+                None => "Every error in this log points at a mod".to_string(),
+            })?;
+        self.only = Some(name);
+        self.view = View::Errors;
+        self.list_groups();
+        if self.group.is_some_and(|g| !self.listed.contains(&g)) {
+            self.group = None;
+        }
+        let what = culprit.name.as_deref().unwrap_or("no mod");
+        Ok(format!(
+            "{} kind{} of error point{} at {what}, logged {} time{}",
+            culprit.kinds,
+            crate::ui::plural(culprit.kinds),
+            if culprit.kinds == 1 { "s" } else { "" },
+            culprit.times,
+            crate::ui::plural(culprit.times)
+        ))
+    }
+
+    /// Lists every error group again.
+    pub fn every_mod(&mut self) -> String {
+        self.only = None;
+        self.list_groups();
+        "Every error group shown".into()
+    }
+
+    pub fn set_view(&mut self, view: View) -> Result<String, String> {
+        self.loaded.as_ref().ok_or("No log is open")?;
+        self.view = view;
+        self.groups_revision += 1;
+        Ok(match view {
+            View::Errors => "Error groups".into(),
+            View::Mods => {
+                let n = self.culprits().iter().filter(|c| c.name.is_some()).count();
+                format!("Errors by mod: {n} mod{} pointed at", crate::ui::plural(n))
+            }
+        })
     }
 
     pub fn is_reading(&self) -> bool {
@@ -282,6 +455,16 @@ impl Logs {
         self.group = None;
         self.shown = None;
         self.revision += 1;
+        // A mod narrowed to in the last log may have no errors in this one.
+        if let Some(Some(name)) = &self.only
+            && !self
+                .culprits()
+                .iter()
+                .any(|c| c.name.as_ref() == Some(name))
+        {
+            self.only = None;
+        }
+        self.list_groups();
         let text = self.filter.text.clone();
         if !text.is_empty() {
             self.filter_by(&text, waker);
@@ -397,6 +580,10 @@ impl Logs {
                 loaded.groups.len()
             )
         })?;
+        // A group outside the mod the list is narrowed to brings every group back.
+        if !self.listed.contains(&at) {
+            self.every_mod();
+        }
         self.group = Some(at);
         self.show_line(group.line);
         Ok(format!(
@@ -496,6 +683,15 @@ pub fn sample(lines: usize, mods: &[String]) -> String {
                 );
                 written += 1;
             }
+            // An error with no trace that names a mod by its package ID, as a def error does.
+            13 => {
+                let _ = writeln!(
+                    out,
+                    "{stamp} ERROR Mod {} has a def with a missing texture: Things/Item/Thing{n}",
+                    made_up_id(a_mod)
+                );
+                written += 1;
+            }
             5..=12 => {
                 let _ = writeln!(
                     out,
@@ -541,7 +737,7 @@ mod tests {
                 lines,
                 mods: names(),
             },
-            Owners::Named(names()),
+            names().into_iter().map(Owner::made_up).collect(),
         )
         .unwrap()
     }
@@ -593,7 +789,7 @@ mod tests {
                 lines: 3_000,
                 mods: names(),
             },
-            Owners::Named(names()),
+            names().into_iter().map(Owner::made_up).collect(),
             None,
         )
         .unwrap();
@@ -609,7 +805,7 @@ mod tests {
     #[test]
     fn a_missing_file_is_refused_in_words() {
         let dir = std::env::temp_dir().join(format!("rimhub-nolog-{}", std::process::id()));
-        let err = Loaded::read(Source::File(dir.join("Player.log")), Owners::Named(vec![]))
+        let err = Loaded::read(Source::File(dir.join("Player.log")), Vec::new())
             .err()
             .unwrap();
         assert!(err.contains("no log"), "{err}");

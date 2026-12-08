@@ -218,7 +218,7 @@ pub fn body(s: &App, k: &Kit) -> El {
 }
 
 /// A small window onto the theme: its background, text, accent and brand, and its name.
-fn theme_card(t: &Theme, chosen: bool, k: &Kit) -> El {
+pub(super) fn theme_card(t: &Theme, chosen: bool, k: &Kit) -> El {
     let name = t.name;
     let tk = t.kit();
     let preview = col()

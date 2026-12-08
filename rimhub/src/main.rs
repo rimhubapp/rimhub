@@ -22,6 +22,7 @@ mod community;
 mod deps;
 mod downloads;
 mod find;
+mod first_run;
 mod game;
 mod hunt;
 mod images;
@@ -253,6 +254,44 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    // Blame: the errors counted by the mod they point at.
+    ("logs-blame", |s| {
+        act_all(
+            s,
+            &[
+                Action::LogsGenerate { lines: 20_000 },
+                Action::LogsView {
+                    view: logs::View::Mods,
+                },
+            ],
+        )
+    }),
+    // One mod's errors, its first picked: the way to the mod beside the trace.
+    ("logs-blame-mod", |s| {
+        act_all(s, &[Action::LogsGenerate { lines: 20_000 }]);
+        let name = s.logs.culprits().iter().find_map(|c| c.name.clone());
+        act_all(s, &[Action::LogsOnlyMod { name }]);
+        if let Some(&at) = s.logs.listed().first() {
+            act_all(s, &[Action::LogsSelectGroup { at }]);
+        }
+    }),
+    // The first run's steps, on made-up folders; the first with no game found.
+    ("first-run", |s| {
+        act_all(s, &[Action::FirstRunShow { step: Some(0) }])
+    }),
+    ("first-run-missing", |s| first_run::begin_missing(s, 0)),
+    ("first-run-community", |s| {
+        act_all(s, &[Action::FirstRunShow { step: Some(1) }])
+    }),
+    ("first-run-sorting", |s| {
+        act_all(s, &[Action::FirstRunShow { step: Some(2) }])
+    }),
+    ("first-run-appearance", |s| {
+        act_all(s, &[Action::FirstRunShow { step: Some(3) }])
+    }),
+    ("first-run-start", |s| {
+        act_all(s, &[Action::FirstRunShow { step: Some(4) }])
+    }),
     ("saves", |s| {
         act_all(
             s,
@@ -480,6 +519,7 @@ fn main() {
             s.community.read(&game, Some(&waker));
             s.settings.watch(waker.clone());
             s.waker = Some(waker);
+            first_run::look_soon(s);
             s.images.run_in_background();
             // A layout kept on the Saves screen opens there: read them now, off this thread.
             if s.screen == layout::Screen::Saves {
@@ -494,6 +534,7 @@ fn main() {
                 | ui::find::reveal(s, tx)
                 | ui::reveal_pending(s, tx)
                 | play::poll(s)
+                | first_run::poll(s)
                 | update_actions::window_effects(s, tx)
         }),
         ..AppSpec::new(brand::NAME, (1440.0, 880.0), agent::startup, ui::view)

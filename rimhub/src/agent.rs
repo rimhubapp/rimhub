@@ -9,6 +9,7 @@
 //! - `--installed` reads the real mods with `rimstack-core`; `--made-up` uses 2,300 made-up ones.
 //!   Release windows default to the installed game; debug builds and headless runs to made-up.
 //! - `--fresh` neither reads nor keeps the user's saved layout (headless runs never do).
+//! - `--first-run` opens on the first run's steps even when the setup was done.
 
 use serde_json::{Value, json};
 
@@ -41,10 +42,18 @@ pub fn startup() -> App {
     let headless = rune::is_headless() || HEADLESS.iter().any(|f| has(f));
     // A released build opened from the Start menu is for playing, so it reads the installed
     // game. Debug builds and headless runs stay on the made-up mods unless asked.
+    // The player's own window reads their settings first: the game folders they chose in the
+    // first run decide where the game is found.
+    let player = !headless && !has("--fresh") && value("--layout").is_none();
+    let settings = player.then(crate::prefs::Settings::load);
+    let folders = settings
+        .as_ref()
+        .map(|s| s.prefs.folders.clone())
+        .unwrap_or_default();
     let installed =
         has("--installed") || (!has("--made-up") && !headless && !cfg!(debug_assertions));
     let mut app = if installed {
-        App::installed().unwrap_or_else(|why| {
+        App::installed_with(&folders.overrides()).unwrap_or_else(|why| {
             eprintln!("rimhub: couldn't read the installed mods ({why}); showing made-up ones");
             // A windowed release has no console, so the status bar says why.
             let mut app = App::demo();
@@ -54,6 +63,7 @@ pub fn startup() -> App {
     } else {
         App::demo()
     };
+    app.wants_game = installed;
     if headless {
         app.images.stay_in_place();
     }
@@ -66,27 +76,17 @@ pub fn startup() -> App {
             Ok(setup) => app.restore_workspace(setup.workspace),
             Err(why) => eprintln!("rimhub: --layout {path}: {why}"),
         }
-    } else if !headless && !has("--fresh") {
-        app.settings = crate::prefs::Settings::load();
+    } else if let Some(settings) = settings {
+        app.settings = settings;
         app.layout_path = layout::default_path();
         if let Some(saved) = app.layout_path.as_deref().and_then(layout::load_workspace) {
             app.restore_workspace(saved);
         }
     }
-    // Lists are the player's: kept on disk only for their installed mods in a real window.
-    if app.game.is_some() && !headless {
-        let (own, rimstack) = crate::lists::default_dirs();
-        app.lists = crate::lists::Lists::at(own, rimstack);
-    }
-    crate::downloads::attach(&mut app, headless);
-    crate::community::attach(&mut app, headless);
-    // Your rules are the player's too: read and kept only for the installed game in a window.
-    if app.game.is_some() && !headless {
-        let (own, rimstack) = crate::yours::default_files();
-        if let Some(own) = own {
-            app.yours = crate::yours::Yours::load(own, rimstack.as_deref());
-            app.yours.write_in_background();
-        }
+    attach_player_files(&mut app, headless);
+    // The first run's steps: once, in the player's window, until Start; `--first-run` asks.
+    if (player && !app.settings.prefs.setup_done) || has("--first-run") {
+        crate::first_run::begin(&mut app, 0, installed);
     }
     if let Some(given) = value("--actions") {
         let json = match given.strip_prefix('@') {
@@ -111,6 +111,26 @@ pub fn startup() -> App {
         crate::update_actions::attach(&mut app);
     }
     app
+}
+
+/// What a run keeps beside the player's game (lists, downloads, community data, their own rules):
+/// on disk only for an installed game in a window. Also run when the first run finds a game.
+pub fn attach_player_files(app: &mut App, headless: bool) {
+    // Lists are the player's: kept on disk only for their installed mods in a real window.
+    if app.game.is_some() && !headless {
+        let (own, rimstack) = crate::lists::default_dirs();
+        app.lists = crate::lists::Lists::at(own, rimstack);
+    }
+    crate::downloads::attach(app, headless);
+    crate::community::attach(app, headless);
+    // Your rules are the player's too: read and kept only for the installed game in a window.
+    if app.game.is_some() && !headless {
+        let (own, rimstack) = crate::yours::default_files();
+        if let Some(own) = own {
+            app.yours = crate::yours::Yours::load(own, rimstack.as_deref());
+            app.yours.write_in_background();
+        }
+    }
 }
 
 pub fn wants_describe() -> bool {
@@ -247,6 +267,13 @@ pub fn describe(app: &App) -> Value {
             {"do": "logs_filter", "text": "exception"},
             {"do": "logs_select_group", "at": 0},
             {"do": "logs_select_line", "line": 1},
+            {"do": "logs_view", "view": "mods"}, {"do": "logs_view", "view": "errors"},
+            {"do": "logs_only_mod", "name": active}, {"do": "logs_only_mod", "name": null},
+            {"do": "logs_every_mod"}, {"do": "logs_go_to_mod", "name": active},
+            {"do": "first_run_show", "step": 0}, {"do": "first_run_step", "step": 1},
+            {"do": "first_run_folder", "folder": "config", "path": "D:/Games/RimWorld config"},
+            {"do": "first_run_folder", "folder": "game", "path": null},
+            {"do": "first_run_start"},
             {"do": "hunt_start"},
             {"do": "hunt_answer", "works": false},
             {"do": "hunt_answer", "works": true},
@@ -328,7 +355,10 @@ pub fn describe(app: &App) -> Value {
             "name": l.name, "lines": l.lines(), "shown": app.logs.rows(), "errors": l.errors,
             "warnings": l.warnings, "filter": app.logs.filter.text, "selected_line": app.logs.line.map(|n| n + 1),
             "groups": l.groups.iter().take(20).map(|g| json!({"count": g.count, "line": g.line + 1, "head": g.head, "mods": g.mods})).collect::<Vec<_>>(),
+            "view": app.logs.view, "only": app.logs.only, "listed": app.logs.listed().len(),
+            "by_mod": l.culprits.iter().take(20).map(|c| json!({"mod": c.name, "kinds": c.kinds, "times": c.times})).collect::<Vec<_>>(),
         })),
+        "first_run": crate::first_run::describe(app),
         "saves": crate::saves::describe(app),
         "find": crate::find::describe(app),
         "actions": actions,
@@ -354,7 +384,12 @@ pub fn describe(app: &App) -> Value {
             "find": ["find-query", "find-search", "find-stop", "find-status", "find-where-<place>", "find-switch-<switch>",
                 "find-types", "find-filter", "find-rows", "find-row-<row>", "find-mods", "find-mod-all", "find-mod-<at>",
                 "find-preview", "find-show-in-mods", "find-open", "find-open-folder", "find-copy-line"],
-            "logs": ["logs-filter", "logs-lines", "logs-groups", "logs-detail", "logs-open", "logs-sample", "log-<line, 0-based>", "logs-group-<at>"],
+            "logs": ["logs-filter", "logs-lines", "logs-groups", "logs-detail", "logs-open", "logs-sample", "log-<line, 0-based>", "logs-group-<at>",
+                     "logs-view", "logs-culprits", "logs-culprit-<n>", "logs-only", "logs-only-go", "logs-only-clear",
+                     "logs-show-in-mods", "logs-go-mod-<n>", "logs-copy-trace"],
+            "first_run": ["first-run", "first-step-<n>", "first-title", "first-content", "first-back", "first-skip", "first-next",
+                          "first-start", "first-found-<folder>", "first-folder-<folder>", "first-folder-<folder>-auto",
+                          "first-db-<database>", "first-sort-community", "first-themes", "first-text-size", "first-ui-scale", "first-nav"],
             "saves": ["saves-summary", "saves-filter", "saves-read", "saves-open-folder", "saves-folder-all", "saves-folder-<folder>",
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],

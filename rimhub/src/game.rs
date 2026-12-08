@@ -33,12 +33,23 @@ pub struct Saving {
 
 impl Game {
     pub fn read() -> Result<Game, String> {
+        Game::read_with(&paths::Overrides::from_env())
+    }
+
+    /// The game found with the folders given (the player's, from the first run) taking the place
+    /// of what's detected.
+    pub fn read_with(overrides: &paths::Overrides) -> Result<Game, String> {
         let home = paths::home(&paths::from_environment);
-        let found = paths::detect(&home, &paths::Overrides::from_env());
+        let found = paths::detect(&home, overrides);
+        Game::load(home, &found)
+    }
+
+    /// The library read from folders already found. Blocks on the disk.
+    pub fn load(home: PathBuf, found: &paths::Paths) -> Result<Game, String> {
         let config = found
             .mods_config()
             .ok_or("RimWorld's settings folder was not found. Set RIMSTACK_CONFIG to it.")?;
-        let library = rimstack_core::mods::library::load(&found).map_err(|e| e.to_string())?;
+        let library = rimstack_core::mods::library::load(found).map_err(|e| e.to_string())?;
         let saved_ids = library.active.iter().map(|m| m.id.clone()).collect();
         Ok(Game {
             library,
