@@ -53,7 +53,18 @@ fn entry(
     }
 }
 
-const SCREEN_KEYS: [&[&str]; 4] = [&["Mod", "1"], &["Mod", "2"], &["Mod", "3"], &["Mod", "4"]];
+/// Ctrl+1..9 for the tabs, in order; as many as there may be tabs.
+const SCREEN_KEYS: [&[&str]; 9] = [
+    &["Mod", "1"],
+    &["Mod", "2"],
+    &["Mod", "3"],
+    &["Mod", "4"],
+    &["Mod", "5"],
+    &["Mod", "6"],
+    &["Mod", "7"],
+    &["Mod", "8"],
+    &["Mod", "9"],
+];
 
 /// The commands that make sense now, in the order an empty palette lists them.
 pub fn commands(s: &App) -> Vec<Entry> {

@@ -118,7 +118,13 @@ fn toolbar_and_panel_headers_fit_at_1280_and_1440() {
             if !rail {
                 siblings.push(("tabs", rect(&rt, "tabs")));
                 siblings.push(("settings-open", rect(&rt, "settings-open")));
-                for key in ["tab-mods", "tab-downloads", "tab-lists", "tab-logs"] {
+                for key in [
+                    "tab-mods",
+                    "tab-downloads",
+                    "tab-lists",
+                    "tab-logs",
+                    "tab-find",
+                ] {
                     assert!(
                         inside(rect(&rt, key), tb),
                         "{name} at {w}x{h}: {key} clipped out of toolbar"
@@ -132,6 +138,7 @@ fn toolbar_and_panel_headers_fit_at_1280_and_1440() {
                     "tab-downloads",
                     "tab-lists",
                     "tab-logs",
+                    "tab-find",
                     "settings-open",
                 ] {
                     assert!(

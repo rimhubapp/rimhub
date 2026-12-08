@@ -6,6 +6,7 @@ mod chrome;
 mod details;
 mod downloads;
 mod empty;
+pub mod find;
 mod icons;
 mod inspector;
 mod lists;
@@ -230,7 +231,7 @@ pub fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-/// Keys nothing focused claimed. Ctrl+K finds anything; Ctrl+1–4 go to a screen; Ctrl+F filters
+/// Keys nothing focused claimed. Ctrl+K finds anything; Ctrl+1–5 go to a screen; Ctrl+Shift+F finds in files; Ctrl+F filters
 /// the mods; F8 steps through the load order's issues; Escape leaves customizing. Keys that edit
 /// the load order (arrows, Enter, Alt+arrows to move a mod) work only on the Mods screen with a
 /// mod list showing, never from Logs, Settings or a text field.
@@ -283,11 +284,25 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         act(s, Action::Screen { screen });
         return true;
     }
+    // Ctrl+Shift+F: Find in files from anywhere, the caret in its box (RimStack's key).
+    if ev.is_command('f') && ev.mods.shift {
+        act(
+            s,
+            Action::Screen {
+                screen: Screen::Find,
+            },
+        );
+        s.find.focus = true;
+        return true;
+    }
     for (n, screen) in Screen::TABS.into_iter().enumerate() {
         if ev.is_command(char::from(b'1' + n as u8)) {
             act(s, Action::Screen { screen });
             return true;
         }
+    }
+    if s.screen == Screen::Find && !s.palette.open && s.menu.is_none() {
+        return find::on_key(s, ev, tx);
     }
     let mods = s.screen == Screen::Mods && !s.palette.open && s.menu.is_none();
     if !mods {
