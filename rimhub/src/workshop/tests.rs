@@ -1,0 +1,335 @@
+//! The Workshop browser through `App::apply`, on made-up items: no network, no disk.
+
+use super::*;
+use crate::app::{Action, App};
+use crate::downloads::{Kind, State};
+
+fn app() -> App {
+    let mut s = App::demo();
+    s.apply(&Action::Screen {
+        screen: Screen::Workshop,
+    })
+    .unwrap();
+    s
+}
+
+fn ids(s: &App) -> Vec<String> {
+    s.workshop.rows.iter().map(|r| r.id.clone()).collect()
+}
+
+const EXTRAS: &str = "3100000002";
+const BETTER: &str = "3100000001";
+
+#[test]
+fn showing_the_screen_lists_the_made_up_items_newest_first() {
+    let s = app();
+    assert_eq!(s.workshop.origin(), Origin::MadeUp);
+    assert_eq!(s.workshop.rows.len(), 7);
+    assert_eq!(s.workshop.total, 7);
+    assert_eq!(s.workshop.sort_id(), "recent");
+    assert!(!s.workshop.searching && s.workshop.problem.is_none());
+    // Every card gets a made-up picture, with no file and no network.
+    assert_eq!(s.workshop.pictures.len(), 7);
+    let types: Vec<(String, Option<usize>)> = s
+        .workshop
+        .sidebar
+        .types
+        .iter()
+        .map(|f| (f.id.clone(), f.count))
+        .collect();
+    assert_eq!(types[0], ("Mod".to_string(), Some(5)));
+}
+
+#[test]
+fn words_filters_and_sorts_narrow_and_order_the_results() {
+    let mut s = app();
+    s.apply(&Action::WorkshopSearch {
+        text: Some("storage".into()),
+    })
+    .unwrap();
+    assert_eq!(s.workshop.rows.len(), 2);
+    assert_eq!(
+        s.workshop.sort_id(),
+        "relevance",
+        "words sort by best match"
+    );
+    s.apply(&Action::WorkshopSearch {
+        text: Some(String::new()),
+    })
+    .unwrap();
+    s.apply(&Action::WorkshopTag {
+        tag: "1.5".into(),
+        include: true,
+    })
+    .unwrap();
+    assert_eq!(s.workshop.rows.len(), 3);
+    assert_eq!(s.workshop.sidebar.chips[0].id, "tag:1.5");
+    s.apply(&Action::WorkshopTag {
+        tag: "Mod".into(),
+        include: false,
+    })
+    .unwrap();
+    assert!(s.workshop.rows.is_empty());
+    s.apply(&Action::WorkshopClear {
+        chip: Some("tag:Mod".into()),
+    })
+    .unwrap();
+    assert_eq!(s.workshop.rows.len(), 3);
+    s.apply(&Action::WorkshopClear { chip: None }).unwrap();
+    assert!(s.apply(&Action::WorkshopClear { chip: None }).is_err());
+    s.apply(&Action::WorkshopSwitch {
+        switch: Switch::HideUnowned,
+        on: Some(true),
+    })
+    .unwrap();
+    assert!(
+        !ids(&s).contains(&"3100000004".to_string()),
+        "needs an unowned expansion"
+    );
+    s.apply(&Action::WorkshopClear { chip: None }).unwrap();
+    let newest = ids(&s);
+    s.apply(&Action::WorkshopSort {
+        sort: "subscribed".into(),
+    })
+    .unwrap();
+    assert_ne!(ids(&s), newest);
+    assert!(
+        s.apply(&Action::WorkshopSort {
+            sort: "trending1".into()
+        })
+        .is_err(),
+        "only Steam trends"
+    );
+    assert!(
+        s.apply(&Action::WorkshopSwitch {
+            switch: Switch::Collections,
+            on: Some(true)
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn results_come_a_page_at_a_time() {
+    let mut s = App::demo();
+    s.workshop.page = 3;
+    s.apply(&Action::WorkshopSearch {
+        text: Some(String::new()),
+    })
+    .unwrap();
+    assert_eq!((s.workshop.rows.len(), s.workshop.more), (3, true));
+    s.apply(&Action::WorkshopMore).unwrap();
+    s.apply(&Action::WorkshopMore).unwrap();
+    assert_eq!((s.workshop.rows.len(), s.workshop.more), (7, false));
+    assert!(s.apply(&Action::WorkshopMore).is_err());
+}
+
+#[test]
+fn an_opened_item_shows_what_it_requires_and_its_related_lists() {
+    let mut s = app();
+    s.apply(&Action::WorkshopSelect {
+        id: Some(EXTRAS.into()),
+    })
+    .unwrap();
+    let shown = s.workshop.shown.clone().expect("opened");
+    assert_eq!(shown.title, "Fixture Storage Extras");
+    assert!(shown.loaded && !shown.stats.is_empty());
+    assert_eq!(shown.requires.len(), 2);
+    assert!(shown.unknown_said.is_some(), "one requirement isn't known");
+    assert!(s.workshop.hero.is_some());
+    s.apply(&Action::WorkshopRelated {
+        which: Related::Requires,
+        id: None,
+    })
+    .unwrap();
+    assert_eq!(s.workshop.rows.len(), 2);
+    assert!(s.workshop.related.is_some() && !s.workshop.more);
+    s.apply(&Action::WorkshopBack).unwrap();
+    assert_eq!(s.workshop.rows.len(), 7);
+    assert!(s.apply(&Action::WorkshopBack).is_err());
+    s.apply(&Action::WorkshopOpenPage {
+        id: None,
+        change_notes: true,
+    })
+    .unwrap();
+    assert!(
+        matches!(s.opening.last(), Some(crate::info::Opening::Page(p)) if p.contains("changelog"))
+    );
+    s.apply(&Action::WorkshopSelect { id: None }).unwrap();
+    assert!(s.workshop.shown.is_none());
+    assert!(
+        s.apply(&Action::WorkshopAdd {
+            id: None,
+            with_requirements: false
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn adding_queues_on_downloads_with_what_isnt_installed() {
+    let mut s = app();
+    s.apply(&Action::WorkshopAdd {
+        id: Some(EXTRAS.into()),
+        with_requirements: true,
+    })
+    .unwrap();
+    let queued: Vec<&str> = s
+        .downloads
+        .entries
+        .iter()
+        .map(|e| e.source.as_str())
+        .collect();
+    // Harmony is installed; the unknown requirement isn't added.
+    assert_eq!(queued, [EXTRAS, BETTER]);
+    assert!(
+        s.downloads
+            .entries
+            .iter()
+            .all(|e| e.kind == Kind::Item && e.state == State::Queued)
+    );
+    assert_eq!(standing(&s, EXTRAS), Standing::Queued);
+    assert_eq!(standing(&s, HARMONY_ID), Standing::Installed);
+    assert!(s.notice.contains("isn't in the database"), "{}", s.notice);
+    assert!(
+        s.apply(&Action::WorkshopAdd {
+            id: Some(BETTER.into()),
+            with_requirements: false
+        })
+        .is_err(),
+        "queued already"
+    );
+    assert!(
+        s.apply(&Action::WorkshopAdd {
+            id: Some(HARMONY_ID.into()),
+            with_requirements: false
+        })
+        .is_err(),
+        "installed"
+    );
+    // Downloads runs them as it runs a paste.
+    s.apply(&Action::DownloadsStart).unwrap();
+    assert_eq!(standing(&s, EXTRAS), Standing::Installed);
+}
+
+const HARMONY_ID: &str = "2009463077";
+
+#[test]
+fn a_made_up_key_searches_made_up_steam_and_is_never_shown() {
+    let mut s = app();
+    let secret = "SECRETKEY123";
+    s.apply(&Action::WorkshopKeyKeep {
+        key: Some(Secret(secret.into())),
+    })
+    .unwrap();
+    assert_eq!(s.workshop.origin(), Origin::Steam);
+    assert!(s.settings.prefs.steam_key_kept);
+    let offered: Vec<&str> = s.workshop.sort_offers().iter().map(|o| o.id).collect();
+    assert!(offered.contains(&"trending7"));
+    s.apply(&Action::WorkshopSort {
+        sort: "trending7".into(),
+    })
+    .unwrap();
+    s.apply(&Action::WorkshopSwitch {
+        switch: Switch::Collections,
+        on: Some(true),
+    })
+    .unwrap();
+    assert_eq!(ids(&s), [rimstack_core::sources::browse::COLLECTION]);
+    s.apply(&Action::WorkshopSwitch {
+        switch: Switch::Collections,
+        on: Some(false),
+    })
+    .unwrap();
+    assert!(!s.workshop.stars.is_empty(), "Steam's votes give stars");
+    let action = Action::WorkshopKeyKeep {
+        key: Some(Secret(secret.into())),
+    };
+    let described = serde_json::to_string(&describe(&s)).unwrap();
+    for shown in [format!("{action:?}"), described, s.notice.clone()] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+    s.apply(&Action::WorkshopKeyForget).unwrap();
+    assert_eq!(s.workshop.origin(), Origin::MadeUp);
+    assert!(!s.settings.prefs.steam_key_kept);
+    assert!(s.apply(&Action::WorkshopKeyForget).is_err());
+    assert!(
+        s.apply(&Action::WorkshopKeyKeep {
+            key: Some(Secret("  ".into()))
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn headless_on_a_game_never_searches() {
+    let mut s = App::demo();
+    s.workshop = Workshop::new(Mode::Off("only in the window".into()));
+    let said = s.apply(&Action::WorkshopSearch {
+        text: Some("x".into()),
+    });
+    assert_eq!(said, Err("only in the window".into()));
+    assert!(s.apply(&Action::WorkshopDatabaseDownload).is_err());
+    assert_eq!(s.workshop.origin(), Origin::Off);
+}
+
+#[test]
+fn a_window_without_the_database_or_a_key_asks_for_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = App::demo();
+    s.workshop = Workshop::new(Mode::Window {
+        own: Some(dir.path().join("own")),
+        rimstack: Some(dir.path().join("theirs")),
+    });
+    s.apply(&Action::Screen {
+        screen: Screen::Workshop,
+    })
+    .unwrap();
+    assert_eq!(s.workshop.reading, Reading::Missing);
+    assert_eq!(s.workshop.origin(), Origin::Nothing);
+    let why = s.apply(&Action::WorkshopSearch { text: None }).unwrap_err();
+    assert!(why.contains("Download the Workshop database"), "{why}");
+}
+
+#[test]
+fn the_database_is_read_from_rimstacks_folder_when_rimhub_has_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let theirs = dir.path().join("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    let entry = |id: &str, title: &str| workshopindex::Entry {
+        id: id.into(),
+        title: title.into(),
+        author: Some("Ann".into()),
+        package_id: None,
+        tags: vec!["Mod".into(), "1.6".into()],
+        requires: Vec::new(),
+        dlc: Vec::new(),
+    };
+    Index::new(vec![
+        entry("1000001", "Quiet Orchards"),
+        entry("1000002", "Glassworks"),
+    ])
+    .store(&workshopindex::file_in(&theirs))
+    .unwrap();
+    let mut s = App::demo();
+    s.workshop = Workshop::new(Mode::Window {
+        own: Some(dir.path().join("own")),
+        rimstack: Some(theirs),
+    });
+    s.apply(&Action::Screen {
+        screen: Screen::Workshop,
+    })
+    .unwrap();
+    assert_eq!(s.workshop.origin(), Origin::Database);
+    assert!(s.workshop.database.as_ref().unwrap().from_rimstack);
+    assert!(!s.workshop.searched, "nothing is searched until asked");
+    // Card pictures need Steam; the search itself is local. Leave Steam out of the test.
+    s.workshop
+        .asked_pictures
+        .extend(["1000001".into(), "1000002".into()]);
+    s.apply(&Action::WorkshopSearch {
+        text: Some("glass".into()),
+    })
+    .unwrap();
+    assert_eq!(ids(&s), ["1000002"]);
+}

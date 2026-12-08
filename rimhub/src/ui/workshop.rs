@@ -1,0 +1,1483 @@
+//! The Workshop browser, laid out as RimStack's: the search on top, the filters at the left, the
+//! results as cards with their pictures, and the opened item in a column at the right. A narrow
+//! window puts the filters behind a Filters button, as RimStack does, and the details cover the
+//! results when there's no room beside them.
+//!
+//! The logic is in `crate::workshop`; this only builds actions. The results come a page at a
+//! time (Show more asks for the next), so the cards are a plain column of rows rather than
+//! `virtual_rows`: a few dozen cards, each a fixed size worked out from the window's width.
+
+use std::cell::Cell;
+
+use rimstack_core::base::markup;
+use rune::{El, KeyEvent, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
+    Menu, MenuItem, ScrollBar, Switch as Toggle, TextInput,
+};
+
+use super::{act, empty, lucide, menus, plural, surfaces};
+use crate::app::{Action, App};
+use crate::prefs::Nav;
+use crate::workshop::{
+    Facet, Mode, Origin, Picture, Reading, Related, Row, Shown, Standing, Switch, standing,
+};
+
+const PAD: f32 = 16.0;
+const GAP: f32 = 12.0;
+const SIDE: f32 = 236.0;
+const DETAILS: f32 = 372.0;
+const CARD_LEAST: f32 = 212.0;
+/// From this width the filters stay at the side; below it they're behind a button.
+const WIDE: f32 = 1180.0;
+/// Description blocks shown at most.
+const MOST_BLOCKS: usize = 120;
+
+thread_local! {
+    static WIDTH: Cell<f32> = const { Cell::new(1440.0) };
+}
+
+/// The window's width in view points, noted by `ui::view` each run.
+pub fn note_width(width: f32) {
+    WIDTH.with(|w| w.set(width));
+}
+
+fn width(s: &App) -> f32 {
+    let rail = match s.settings.prefs.nav {
+        Nav::Rail => super::chrome::RAIL,
+        Nav::Tabs => 0.0,
+    };
+    WIDTH.with(Cell::get) - rail
+}
+
+/// The panel header's count (only when the screen is split).
+pub fn count(s: &App) -> Option<String> {
+    let w = &s.workshop;
+    w.searched.then(|| {
+        format!(
+            "{} result{}",
+            super::logs::thousands(w.total),
+            plural(w.total)
+        )
+    })
+}
+
+/// Keys once nothing else claimed them: Escape closes the details, then a related list.
+pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    use rune::Key;
+    if tx.text_focused() || ev.key != Key::Escape {
+        return false;
+    }
+    if s.workshop.selected.is_some() {
+        act(s, Action::WorkshopSelect { id: None });
+        return true;
+    }
+    if s.workshop.related.is_some() {
+        act(s, Action::WorkshopBack);
+        return true;
+    }
+    false
+}
+
+/// How the screen is cut at this width.
+struct Cut {
+    side: bool,
+    results: bool,
+    details: bool,
+    across: usize,
+    card: f32,
+}
+
+fn cut(s: &App) -> Cut {
+    let w = &s.workshop;
+    let avail = width(s);
+    let wide = avail >= WIDE;
+    let side = wide || w.filters_open;
+    let opened = w.selected.is_some();
+    let mut room = avail - PAD * 2.0;
+    if wide {
+        room -= SIDE + GAP;
+    }
+    // Narrow with the filters open, they take the room; details wait.
+    let narrow_filters = !wide && w.filters_open;
+    let mut details = opened && !narrow_filters;
+    let mut results = !narrow_filters;
+    if details {
+        if room - DETAILS - GAP >= CARD_LEAST {
+            room -= DETAILS + GAP;
+        } else {
+            results = false;
+        }
+    }
+    if !results && !narrow_filters {
+        details = true;
+    }
+    // The scroll bar's gutter.
+    let usable = (room - 12.0).max(CARD_LEAST);
+    let across = (((usable + GAP) / (CARD_LEAST + GAP)).floor() as usize).max(1);
+    let card = ((usable + GAP) / across as f32 - GAP).floor();
+    Cut {
+        side,
+        results,
+        details: details && opened,
+        across,
+        card,
+    }
+}
+
+pub fn body(s: &App, k: &Kit) -> El {
+    if let Mode::Off(why) = &s.workshop.mode {
+        return empty::state(
+            "workshop-off",
+            &lucide::LIBRARY,
+            why,
+            Some("Open RimHub's window to search the Workshop."),
+            k,
+        );
+    }
+    let c = cut(s);
+    let main = row()
+        .key("workshop-main")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(PAD)
+        .pb(PAD)
+        .gap(GAP)
+        .children(c.side.then(|| side(s, &c, k)))
+        .children(c.results.then(|| results(s, &c, k)))
+        .children(c.details.then(|| details(s, &c, k)));
+    col()
+        .key("workshop")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(header(s, k))
+        .children(banner(s, k))
+        .child(main)
+}
+
+fn header(s: &App, k: &Kit) -> El {
+    let w = &s.workshop;
+    let wide = width(s) >= WIDE;
+    let mut query = TextInput::new(&w.query)
+        .placeholder(
+            "Search the Workshop, or w:id  t:tag  d:expansion  m:needs  a:author  or a link",
+        )
+        .label("Search the Workshop")
+        .leading_icon(&rune_kit::glyphs::SEARCH)
+        .width(None)
+        .on_edit(|s: &mut App| &mut s.workshop.query)
+        .on_change(|s: &mut App, _: &mut Tx| {
+            let text = s.workshop.query.text.clone();
+            act(s, Action::WorkshopQuery { text });
+        })
+        .on_submit(|s: &mut App, _: &mut Tx| act(s, Action::WorkshopSearch { text: None }));
+    if !w.query.text.is_empty() {
+        query = query.clear_button();
+    }
+    let filters = (!wide).then(|| {
+        let open = w.filters_open;
+        Button::new("Filters")
+            .icon(&lucide::FUNNEL)
+            .variant(if open {
+                ButtonVariant::Neutral
+            } else {
+                ButtonVariant::GhostMuted
+            })
+            .control_size(ControlSize::Small)
+            .pressed(open)
+            .on_press(move |s: &mut App| act(s, Action::WorkshopFilters { open: !open }))
+            .build(k)
+            .key("workshop-filters-toggle")
+            .help("Show or hide the filters")
+    });
+    let queued = s.downloads.count(|st| !st.finished());
+    let downloads = Button::new(match queued {
+        0 => "Downloads".to_string(),
+        n => format!("Downloads · {n}"),
+    })
+    .icon(&lucide::DOWNLOAD)
+    .variant(ButtonVariant::GhostMuted)
+    .control_size(ControlSize::Small)
+    .on_press(|s: &mut App| {
+        act(
+            s,
+            Action::Screen {
+                screen: crate::layout::Screen::Downloads,
+            },
+        )
+    })
+    .build(k)
+    .key("workshop-downloads")
+    .help("The Downloads queue: what's added here waits there for Download");
+    row()
+        .key("workshop-header")
+        .w_full()
+        .h(52.0)
+        .px(PAD)
+        .gap(10.0)
+        .center_y()
+        .children(filters)
+        .child(
+            row()
+                .w(640.0)
+                .shrink()
+                .min_w(180.0)
+                .child(query.build(k).key("workshop-query").w_full()),
+        )
+        .child(
+            Button::new("Search")
+                .icon(&lucide::SEARCH)
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Small)
+                .disabled(w.source().is_none())
+                .on_press(|s: &mut App| act(s, Action::WorkshopSearch { text: None }))
+                .build(k)
+                .key("workshop-search")
+                .help("Search the Workshop (Return)"),
+        )
+        .child(el().grow(1.0))
+        .child(downloads)
+}
+
+/// A related list in place of the results: what it is, and the way back.
+fn banner(s: &App, k: &Kit) -> Option<El> {
+    let (which, _, name) = s.workshop.related.as_ref()?;
+    Some(
+        row()
+            .key("workshop-related")
+            .mx(PAD)
+            .mb(10.0)
+            .px(10.0)
+            .py(6.0)
+            .gap(10.0)
+            .radius(6.0)
+            .center_y()
+            .fill(k.c.info.bg)
+            .border_sides([0.0, 0.0, 0.0, 2.0], k.c.info.fg)
+            .child(icon(&lucide::INFO, 13.0).color(k.c.info.fg))
+            .child(
+                text(which.said(name))
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                Button::new("Back to results")
+                    .icon(&lucide::ARROW_LEFT)
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::WorkshopBack))
+                    .build(k)
+                    .key("workshop-back"),
+            ),
+    )
+}
+
+fn heading(t: &str, k: &Kit) -> El {
+    row().h(26.0).pt(8.0).center_y().child(
+        text(t.to_owned())
+            .font(k.ty.text_xsmall_medium)
+            .color(k.c.text_muted),
+    )
+}
+
+/// A key for an element from an id a player may type (`1.6`, an app id).
+fn slug(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// One tick: + shows only those, − hides them.
+fn tick(
+    key: String,
+    label: String,
+    glyph: &'static rune::Icon,
+    on: bool,
+    danger: bool,
+    action: Action,
+    k: &Kit,
+) -> El {
+    let sf = surfaces();
+    let tone = if danger { k.c.danger.fg } else { k.c.bg_accent };
+    let mut t = row()
+        .key(key)
+        .role("checkbox")
+        .label(label.clone())
+        .checked(on)
+        .focusable(true)
+        .size(22.0, 22.0)
+        .radius(5.0)
+        .center()
+        .child(icon(glyph, 12.0).color(if on {
+            k.c.icon_contrast
+        } else {
+            k.c.icon_faint
+        }))
+        .on_press(move |s: &mut App| act(s, action.clone()))
+        .help(label);
+    t = if on {
+        t.fill(tone)
+    } else {
+        t.fill(sf.ctl).hover(k.c.hover)
+    };
+    t
+}
+
+fn facet(f: &Facet, dlc: bool, k: &Kit) -> El {
+    let make = |include: bool| match dlc {
+        true => Action::WorkshopDlc {
+            app: f.id.clone(),
+            include,
+        },
+        false => Action::WorkshopTag {
+            tag: f.id.clone(),
+            include,
+        },
+    };
+    let stem = format!("{}-{}", if dlc { "dlc" } else { "tag" }, slug(&f.id));
+    row()
+        .key(format!("workshop-facet-{stem}"))
+        .w_full()
+        .h(26.0)
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(f.label.clone())
+                .font(k.ty.small)
+                .color(if f.exclude {
+                    k.c.text_faint
+                } else {
+                    k.c.text_base
+                })
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .children(f.count.map(|n| {
+            text(super::logs::thousands(n))
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_faint)
+        }))
+        .child(tick(
+            format!("workshop-keep-{stem}"),
+            format!("Only show {}", f.label),
+            &lucide::PLUS,
+            f.include,
+            false,
+            make(true),
+            k,
+        ))
+        .child(tick(
+            format!("workshop-hide-{stem}"),
+            format!("Hide {}", f.label),
+            &lucide::MINUS,
+            f.exclude,
+            true,
+            make(false),
+            k,
+        ))
+}
+
+fn switch(key: &str, on: bool, label: &str, hint: Option<&str>, switch: Switch, k: &Kit) -> El {
+    let mut t = Toggle::new(on)
+        .label(label)
+        .control_size(ControlSize::Small)
+        .on_toggle(move |s: &mut App| act(s, Action::WorkshopSwitch { switch, on: None }));
+    if let Some(hint) = hint {
+        t = t.description(hint);
+    }
+    t.build(k).key(key.to_owned())
+}
+
+fn side(s: &App, c: &Cut, k: &Kit) -> El {
+    let w = &s.workshop;
+    let bar = &w.sidebar;
+    let mut body = col()
+        .key("workshop-side-body")
+        .w_full()
+        .px(12.0)
+        .pb(14.0)
+        .gap(2.0)
+        .child(heading("TYPE", k))
+        .children(bar.types.iter().map(|f| facet(f, false, k)));
+    if !bar.versions.is_empty() {
+        body = body
+            .child(heading("GAME VERSION", k))
+            .children(bar.versions.iter().map(|f| facet(f, false, k)));
+    }
+    if !bar.dlc.is_empty() {
+        body = body
+            .child(heading("NEEDS EXPANSION", k))
+            .children(bar.dlc.iter().map(|f| facet(f, true, k)));
+    }
+    body = body
+        .child(el().h(8.0))
+        .child(switch(
+            "workshop-hide-unowned",
+            w.asked.picked.hide_unowned,
+            "Only expansions I own",
+            None,
+            Switch::HideUnowned,
+            k,
+        ))
+        .child(el().h(6.0))
+        .child(switch(
+            "workshop-show-incompatible",
+            w.asked.picked.show_incompatible,
+            "Show banned or removed",
+            None,
+            Switch::ShowIncompatible,
+            k,
+        ))
+        .child(source_section(s, k));
+    let mut side = col()
+        .key("workshop-side")
+        .h_full()
+        .min_h(0.0)
+        .radius(8.0)
+        .fill(surfaces().panel)
+        .border(1.0, k.c.border_weak)
+        .scroll(ScrollSpec::default())
+        .child(body)
+        .scroll_bar(k);
+    side = match c.results || c.details {
+        true => side.w(SIDE),
+        false => side.grow(1.0),
+    };
+    side
+}
+
+/// Where results come from, and the key: Steam with a key, or the database.
+fn source_section(s: &App, k: &Kit) -> El {
+    let w = &s.workshop;
+    let mut sec = col()
+        .key("workshop-source")
+        .w_full()
+        .gap(6.0)
+        .child(heading("SOURCE", k));
+    let line = |t: String| text(t).font(k.ty.text_xsmall).color(k.c.text_muted).wrap();
+    match w.origin() {
+        Origin::MadeUp => sec = sec.child(line("Made-up items, for made-up mods".into())),
+        Origin::Steam => sec = sec.child(line("Steam, with your key".into())),
+        _ => {}
+    }
+    if let Some(db) = &w.database {
+        let from = if db.from_rimstack {
+            " · RimStack's copy"
+        } else {
+            ""
+        };
+        sec = sec.child(line(format!(
+            "Workshop database: {} mods · {}{from}",
+            super::logs::thousands(db.items),
+            crate::info::date(db.at)
+        )));
+        if !w.key_mode() {
+            sec = sec.child(
+                Button::new(if w.downloading {
+                    "Downloading…"
+                } else {
+                    "Download again"
+                })
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .disabled(w.downloading)
+                .on_press(|s: &mut App| act(s, Action::WorkshopDatabaseDownload))
+                .build(k)
+                .key("workshop-database-again")
+                .help("Download the Workshop database again, for what's new since"),
+            );
+        }
+    }
+    if w.key_mode() {
+        return sec
+            .child(switch(
+                "workshop-mature",
+                s.settings.prefs.show_mature,
+                "Show adult content",
+                None,
+                Switch::Mature,
+                k,
+            ))
+            .child(
+                Button::new("Forget the key")
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::WorkshopKeyForget))
+                    .build(k)
+                    .key("workshop-key-forget")
+                    .help("Remove the key from the credential store; search the database"),
+            );
+    }
+    let input = TextInput::new(&w.key_input)
+        .secure()
+        .placeholder("Steam Web API key")
+        .label("Steam Web API key")
+        .width(None)
+        .on_edit(|s: &mut App| &mut s.workshop.key_input)
+        .on_submit(|s: &mut App, _: &mut Tx| act(s, Action::WorkshopKeyKeep { key: None }))
+        .build(k)
+        .key("workshop-key");
+    sec = sec
+        .child(line(
+            "Search Steam directly, with trending sorts, collections and votes: keep your Steam Web API key here. It stays in the system's credential store."
+                .into(),
+        ))
+        .child(input)
+        .child(
+            Button::new(if w.key.checking { "Checking…" } else { "Keep the key" })
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(w.key.checking || w.key_input.text.trim().is_empty())
+                .on_press(|s: &mut App| act(s, Action::WorkshopKeyKeep { key: None }))
+                .build(k)
+                .key("workshop-key-keep")
+                .help("Check the key with Steam, then keep it"),
+        );
+    if let Some(note) = &w.key.note {
+        sec = sec.child(
+            text(note.clone())
+                .key("workshop-key-note")
+                .font(k.ty.text_xsmall)
+                .color(k.c.danger.fg)
+                .wrap(),
+        );
+    }
+    sec
+}
+
+fn results(s: &App, c: &Cut, k: &Kit) -> El {
+    let w = &s.workshop;
+    let area = match empty_results(s, k) {
+        Some(state) => state,
+        None => grid(s, c, k),
+    };
+    col()
+        .key("workshop-results")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .gap(8.0)
+        .children(w.notice.as_ref().map(|n| {
+            text(n.clone())
+                .key("workshop-notice")
+                .font(k.ty.small)
+                .color(k.c.warning.fg)
+                .wrap()
+        }))
+        .children((w.searched && w.problem.is_none()).then(|| results_bar(s, k)))
+        .children(chips(s, k))
+        .child(area)
+}
+
+/// How many, the sort, and that a search runs.
+fn results_bar(s: &App, k: &Kit) -> El {
+    let w = &s.workshop;
+    let found = match &w.related {
+        Some(_) => format!("{} item{}", w.rows.len(), plural(w.rows.len())),
+        None => w.sidebar.found.clone(),
+    };
+    let offers = w.sort_offers();
+    let sort = (w.related.is_none() && offers.len() > 1).then(|| {
+        let button = Button::new(w.sort_label())
+            .icon(&lucide::SORT)
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut App| menus::toggle(s, menus::WORKSHOP_SORT))
+            .build(k)
+            .key("workshop-sort")
+            .help("Sort the results");
+        menus::trigger(s, menus::WORKSHOP_SORT, button, k)
+    });
+    row()
+        .key("workshop-results-bar")
+        .w_full()
+        .h(30.0)
+        .gap(10.0)
+        .center_y()
+        .child(
+            text(found)
+                .key("workshop-found")
+                .font(k.ty.small_medium)
+                .color(k.c.text_base)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+        .children(
+            w.searching
+                .then(|| text("Searching…").font(k.ty.small).color(k.c.text_accent)),
+        )
+        .child(el().grow(1.0))
+        .children(sort)
+}
+
+/// The sort menu's items, for `menus`.
+pub fn sort_menu(s: &App, mut m: Menu) -> Menu {
+    let chosen = s.workshop.sort_id();
+    for offer in s.workshop.sort_offers() {
+        let id = offer.id;
+        m = m.item(
+            MenuItem::new(offer.label)
+                .key(format!("menu-workshop-sort-{id}"))
+                .checked(id == chosen)
+                .on_select(move |s: &mut App| {
+                    s.menu = None;
+                    act(
+                        s,
+                        Action::WorkshopSort {
+                            sort: id.to_string(),
+                        },
+                    )
+                }),
+        );
+    }
+    m
+}
+
+/// The filters in use, each with its clear; Items or Collections with the key.
+fn chips(s: &App, k: &Kit) -> Option<El> {
+    let w = &s.workshop;
+    let bar = &w.sidebar;
+    let keyed = w.key_mode() && w.related.is_none();
+    if (bar.chips.is_empty() && !keyed) || !w.searched {
+        return None;
+    }
+    let chip = |key: String, label: String, danger: bool, action: Action| {
+        let tone = if danger {
+            k.c.danger.fg
+        } else {
+            k.c.text_accent
+        };
+        row()
+            .key(key)
+            .role("button")
+            .label(format!("Remove the filter {label}"))
+            .focusable(true)
+            .h(24.0)
+            .px(8.0)
+            .gap(5.0)
+            .radius(12.0)
+            .center_y()
+            .fill(surfaces().ctl)
+            .border(1.0, k.c.border_weak)
+            .hover(k.c.hover)
+            .child(text(label).font(k.ty.small).color(tone))
+            .child(icon(&super::icons::CLOSE, 10.0).color(k.c.icon_faint))
+            .on_press(move |s: &mut App| act(s, action.clone()))
+    };
+    let mut r = row()
+        .key("workshop-chips")
+        .w_full()
+        .gap(6.0)
+        .flex_wrap()
+        .center_y();
+    for ch in &bar.chips {
+        r = r.child(chip(
+            format!("workshop-chip-{}", slug(&ch.id)),
+            ch.label.clone(),
+            ch.exclude,
+            Action::WorkshopClear {
+                chip: Some(ch.id.clone()),
+            },
+        ));
+    }
+    if bar.chips.len() > 1 {
+        r = r.child(
+            Button::new("Clear filters")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::WorkshopClear { chip: None }))
+                .build(k)
+                .key("workshop-clear-filters"),
+        );
+    }
+    if keyed {
+        let on = w.asked.collections;
+        r = r.child(el().grow(1.0)).child(
+            rune_kit::SegmentedControl::new(&["Items", "Collections"], Some(usize::from(on)))
+                .label("Items or collections")
+                .fit()
+                .on_pick(|s: &mut App, at: usize, _: &mut Tx| {
+                    act(
+                        s,
+                        Action::WorkshopSwitch {
+                            switch: Switch::Collections,
+                            on: Some(at == 1),
+                        },
+                    )
+                })
+                .build(k)
+                .key("workshop-collections"),
+        );
+    }
+    Some(r)
+}
+
+/// What the results area says when it has no cards to show, with what to do next.
+fn empty_results(s: &App, k: &Kit) -> Option<El> {
+    let w = &s.workshop;
+    let button = |label: &str, key: &str, variant: ButtonVariant, action: Action| {
+        Button::new(label.to_owned())
+            .variant(variant)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| act(s, action.clone()))
+            .build(k)
+            .key(key.to_owned())
+    };
+    if w.source().is_none() {
+        return Some(match w.reading {
+            Reading::Missing => {
+                let mut state = empty::state(
+                    "workshop-no-database",
+                    &lucide::DOWNLOAD,
+                    "The Workshop database isn't downloaded",
+                    Some("Searching without a Steam key goes through a list of the Workshop's mods kept on this computer: RimSort's Steam Workshop Database, about 100 MB, downloaded once. Or keep a Steam Web API key at the left."),
+                    k,
+                )
+                .child(
+                    Button::new(if w.downloading {
+                        "Downloading…"
+                    } else {
+                        "Download the Workshop database"
+                    })
+                    .icon(&lucide::DOWNLOAD)
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Small)
+                    .disabled(w.downloading)
+                    .on_press(|s: &mut App| act(s, Action::WorkshopDatabaseDownload))
+                    .build(k)
+                    .key("workshop-database-download"),
+                );
+                if let Some(why) = &w.database_problem {
+                    state = state.child(
+                        text(why.clone())
+                            .font(k.ty.small)
+                            .color(k.c.danger.fg)
+                            .wrap(),
+                    );
+                }
+                state
+            }
+            _ => empty::state(
+                "workshop-reading",
+                &lucide::LIBRARY,
+                "Reading the Workshop database…",
+                None,
+                k,
+            ),
+        });
+    }
+    if !w.searched {
+        return Some(
+            empty::state(
+                "workshop-start",
+                &lucide::SEARCH,
+                "Search the Workshop",
+                Some("Type above and press Return. Nothing is asked of Steam until you search."),
+                k,
+            )
+            .child(button(
+                "Show the newest mods",
+                "workshop-newest",
+                ButtonVariant::Neutral,
+                Action::WorkshopSearch {
+                    text: Some(String::new()),
+                },
+            )),
+        );
+    }
+    if let Some(why) = &w.problem {
+        return Some(
+            empty::state(
+                "workshop-problem",
+                &lucide::CIRCLE_ALERT,
+                "The search didn't work",
+                Some(why),
+                k,
+            )
+            .child(button(
+                "Try again",
+                "workshop-retry",
+                ButtonVariant::Neutral,
+                Action::WorkshopSearch { text: None },
+            )),
+        );
+    }
+    if w.rows.is_empty() {
+        if w.searching {
+            return Some(empty::state(
+                "workshop-searching",
+                &lucide::SEARCH,
+                "Searching…",
+                None,
+                k,
+            ));
+        }
+        let filtered = !w.sidebar.chips.is_empty();
+        let mut state = empty::state(
+            "workshop-none",
+            &lucide::SEARCH,
+            "No mods match",
+            Some("Try fewer words, or clear some filters."),
+            k,
+        );
+        if filtered {
+            state = state.child(button(
+                "Clear filters",
+                "workshop-none-clear",
+                ButtonVariant::Neutral,
+                Action::WorkshopClear { chip: None },
+            ));
+        }
+        return Some(state);
+    }
+    None
+}
+
+fn picture_el(s: &App, p: Option<&Picture>, w: f32, h: f32, fit: SurfaceFit) -> Option<El> {
+    let pixels = match p? {
+        Picture::Painted(px) => px.clone(),
+        Picture::File(path) => {
+            let want = match fit {
+                SurfaceFit::Fit => crate::images::HERO,
+                _ => crate::images::Want::Fill((w * 2.0) as u32, (h * 2.0) as u32),
+            };
+            s.images.get(path, want)?
+        }
+    };
+    Some(
+        el().w(w)
+            .h(h)
+            .radius(6.0)
+            .clip_rounded(6.0)
+            .pixels_fit(&pixels, fit),
+    )
+}
+
+/// A stand-in for an item with no picture: a glyph on the control colour, never initials.
+fn no_picture(w: f32, h: f32, k: &Kit) -> El {
+    el().w(w)
+        .h(h)
+        .radius(6.0)
+        .fill(surfaces().ctl)
+        .center()
+        .child(icon(&lucide::IMAGE, 20.0).color(k.c.icon_faint))
+}
+
+fn standing_badge(st: Standing, k: &Kit) -> Option<El> {
+    match st {
+        Standing::Installed => Some(
+            Badge::new("Installed")
+                .variant(BadgeVariant::Success)
+                .build(k),
+        ),
+        Standing::Queued => Some(Badge::new("Queued").variant(BadgeVariant::Accent).build(k)),
+        Standing::New => None,
+    }
+}
+
+fn stars(on: &[bool], k: &Kit) -> Option<El> {
+    (!on.is_empty()).then(|| {
+        let filled = on.iter().filter(|o| **o).count();
+        on.iter().fold(
+            row()
+                .gap(1.0)
+                .role("img")
+                .label(format!("{filled} of 5 stars")),
+            |r, lit| {
+                let glyph = if *lit {
+                    &rune_kit::glyphs::STAR_FILLED
+                } else {
+                    &rune_kit::glyphs::STAR
+                };
+                r.child(icon(glyph, 11.0).color(if *lit { k.c.warning.fg } else { k.c.icon_faint }))
+            },
+        )
+    })
+}
+
+fn card(s: &App, r: &Row, each: f32, k: &Kit) -> El {
+    let w = &s.workshop;
+    let inner = each - 16.0;
+    let ph = (inner * 9.0 / 16.0).round();
+    let picture = picture_el(s, w.picture(&r.id), inner, ph, SurfaceFit::Fill)
+        .unwrap_or_else(|| no_picture(inner, ph, k));
+    let selected = w.selected.as_deref() == Some(r.id.as_str());
+    let st = standing(s, &r.id);
+    let id = r.id.clone();
+    let add_id = r.id.clone();
+    let star_row = w.stars.get(&r.id).and_then(|on| stars(on, k));
+    let action = match st {
+        Standing::New => Some(
+            Button::new("Add")
+                .icon(&lucide::PLUS)
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::WorkshopAdd {
+                            id: Some(add_id.clone()),
+                            with_requirements: false,
+                        },
+                    )
+                })
+                .build(k)
+                .key(format!("workshop-card-add-{}", r.id))
+                .help("Queue it on Downloads"),
+        ),
+        _ => standing_badge(st, k),
+    };
+    let mut c = col()
+        .key(format!("workshop-card-{}", r.id))
+        .role("button")
+        .label(r.title.clone())
+        .a11y_selected(selected)
+        .focusable(true)
+        .w(each)
+        .padding(8.0)
+        .gap(6.0)
+        .radius(8.0)
+        .fill(surfaces().panel)
+        .border(
+            if selected { 2.0 } else { 1.0 },
+            if selected {
+                k.c.border_focus
+            } else {
+                k.c.border_weak
+            },
+        )
+        .hover(k.c.hover)
+        .child(picture)
+        .child(
+            col()
+                .w_full()
+                .gap(1.0)
+                .child(
+                    text(r.title.clone())
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_strong)
+                        .w_full()
+                        .truncate(),
+                )
+                .child(
+                    text(match &r.author {
+                        Some(a) => format!("by {a}"),
+                        None => r
+                            .versions
+                            .last()
+                            .map_or(String::new(), |v| format!("for {v}")),
+                    })
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .w_full()
+                    .truncate(),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(24.0)
+                .gap(6.0)
+                .center_y()
+                .children(star_row)
+                .child(el().grow(1.0))
+                .children(action),
+        )
+        .on_press(move |s: &mut App| {
+            act(
+                s,
+                Action::WorkshopSelect {
+                    id: Some(id.clone()),
+                },
+            )
+        });
+    if selected {
+        c = c.fill(k.c.bg_accent.alpha(0.08));
+    }
+    c
+}
+
+fn grid(s: &App, c: &Cut, k: &Kit) -> El {
+    let w = &s.workshop;
+    let lines = w.rows.chunks(c.across).enumerate().map(|(n, line)| {
+        line.iter().fold(
+            row().key(format!("workshop-line-{n}")).gap(GAP),
+            |r, item| r.child(card(s, item, c.card, k)),
+        )
+    });
+    let more = w.more.then(|| {
+        row().w_full().center().py(8.0).child(
+            Button::new(if w.searching {
+                "Loading…"
+            } else {
+                "Show more"
+            })
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .disabled(w.searching)
+            .on_press(|s: &mut App| act(s, Action::WorkshopMore))
+            .build(k)
+            .key("workshop-more")
+            .help(format!(
+                "{} of {} shown",
+                w.rows.len(),
+                super::logs::thousands(w.total)
+            )),
+        )
+    });
+    col()
+        .key("workshop-grid")
+        .role("list")
+        .label("Workshop results")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(
+            col()
+                .w_full()
+                .gap(GAP)
+                .pr(12.0)
+                .children(lines)
+                .children(more),
+        )
+        .scroll_bar(k)
+}
+
+fn details(s: &App, c: &Cut, k: &Kit) -> El {
+    let w = &s.workshop;
+    let column_w = if c.results { DETAILS } else { 0.0 };
+    let inner = (if c.results {
+        DETAILS
+    } else {
+        (width(s) - PAD * 2.0 - if c.side { SIDE + GAP } else { 0.0 }).min(720.0)
+    }) - 28.0
+        - 12.0;
+    let top = row()
+        .key("workshop-details-top")
+        .w_full()
+        .h(36.0)
+        .px(14.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+        .child(
+            text(if w.opening { "Opening…" } else { "Details" })
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted)
+                .grow(1.0),
+        )
+        .child(
+            IconButton::new(&super::icons::CLOSE)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("Close the details")
+                .on_press(|s: &mut App| act(s, Action::WorkshopSelect { id: None }))
+                .build(k)
+                .key("workshop-details-close"),
+        );
+    let content = match &w.shown {
+        Some(shown) => about(s, shown, inner, k),
+        None => col()
+            .w_full()
+            .padding(24.0)
+            .center()
+            .child(text("Opening…").font(k.ty.ui).color(k.c.text_muted)),
+    };
+    let mut d = col()
+        .key("workshop-details")
+        .h_full()
+        .min_h(0.0)
+        .radius(8.0)
+        .fill(surfaces().panel)
+        .border(1.0, k.c.border_weak)
+        .child(top)
+        .child(
+            col()
+                .key("workshop-details-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(content)
+                .scroll_bar(k),
+        );
+    d = match column_w > 0.0 {
+        true => d.w(column_w),
+        false => d.grow(1.0).min_w(0.0),
+    };
+    d
+}
+
+fn small_button(
+    label: &str,
+    key: &str,
+    glyph: Option<&'static rune::Icon>,
+    variant: ButtonVariant,
+    action: Action,
+    help: &str,
+    k: &Kit,
+) -> El {
+    let mut b = Button::new(label.to_owned())
+        .variant(variant)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App| act(s, action.clone()));
+    if let Some(g) = glyph {
+        b = b.icon(g);
+    }
+    b.build(k).key(key.to_owned()).help(help.to_owned())
+}
+
+fn section(title: &str, k: &Kit) -> El {
+    text(title.to_owned())
+        .font(k.ty.text_xsmall_medium)
+        .color(k.c.text_muted)
+}
+
+fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
+    let w = &s.workshop;
+    let st = standing(s, &shown.id);
+    let needs = !shown.requires.is_empty();
+    let hero = picture_el(
+        s,
+        w.hero.as_ref(),
+        inner,
+        (inner * 9.0 / 16.0).round(),
+        SurfaceFit::Fit,
+    )
+    .map(|p| {
+        p.key("workshop-hero")
+            .role("img")
+            .label(format!("{} preview", shown.title))
+    });
+    let mut badges = row().w_full().gap(6.0).flex_wrap();
+    if let Some(b) = standing_badge(st, k) {
+        badges = badges.child(b);
+    }
+    if shown.banned {
+        badges = badges.child(Badge::new("Banned").variant(BadgeVariant::Danger).build(k));
+    }
+    if shown.collection {
+        badges = badges.child(
+            Badge::new("Collection")
+                .variant(BadgeVariant::Neutral)
+                .build(k),
+        );
+    }
+    for v in &shown.versions {
+        badges = badges.child(
+            Badge::new(v.clone())
+                .variant(BadgeVariant::Neutral)
+                .build(k),
+        );
+    }
+    let id = shown.id.clone();
+    let mut actions = row()
+        .key("workshop-details-actions")
+        .w_full()
+        .gap(6.0)
+        .flex_wrap();
+    if st == Standing::New {
+        if needs {
+            actions = actions.child(small_button(
+                "Add with requirements",
+                "workshop-add-all",
+                Some(&lucide::PLUS),
+                ButtonVariant::Submit,
+                Action::WorkshopAdd {
+                    id: Some(id.clone()),
+                    with_requirements: true,
+                },
+                "Queue it on Downloads with what it requires that isn't installed",
+                k,
+            ));
+        }
+        actions = actions.child(small_button(
+            "Add",
+            "workshop-add",
+            Some(&lucide::PLUS),
+            if needs {
+                ButtonVariant::Neutral
+            } else {
+                ButtonVariant::Submit
+            },
+            Action::WorkshopAdd {
+                id: Some(id.clone()),
+                with_requirements: false,
+            },
+            "Queue it on Downloads",
+            k,
+        ));
+    }
+    actions = actions
+        .child(small_button(
+            "Workshop page",
+            "workshop-page",
+            Some(&lucide::EXTERNAL),
+            ButtonVariant::GhostMuted,
+            Action::WorkshopOpenPage {
+                id: Some(id.clone()),
+                change_notes: false,
+            },
+            "Open its page on the Steam Workshop",
+            k,
+        ))
+        .child(small_button(
+            "Change notes",
+            "workshop-notes",
+            None,
+            ButtonVariant::GhostMuted,
+            Action::WorkshopOpenPage {
+                id: Some(id.clone()),
+                change_notes: true,
+            },
+            "Its change notes on the Workshop",
+            k,
+        ));
+    let mut related = row()
+        .key("workshop-details-related")
+        .w_full()
+        .gap(6.0)
+        .flex_wrap();
+    let rel = |label: &str, key: &str, which: Related, help: &str| {
+        small_button(
+            label,
+            key,
+            None,
+            ButtonVariant::GhostMuted,
+            Action::WorkshopRelated {
+                which,
+                id: Some(id.clone()),
+            },
+            help,
+            k,
+        )
+    };
+    if shown.collection {
+        related = related.child(rel(
+            "Items in it",
+            "workshop-in-collection",
+            Related::Collection,
+            "The items this collection holds",
+        ));
+    } else {
+        related = related
+            .child(rel(
+                "Requires",
+                "workshop-requires",
+                Related::Requires,
+                "The mods this one needs",
+            ))
+            .child(rel(
+                "Needed by",
+                "workshop-needed-by",
+                Related::NeededBy,
+                "The mods that need this one",
+            ));
+    }
+    if shown.author.is_some() || w.key_mode() {
+        related = related.child(rel(
+            "Same author",
+            "workshop-same-author",
+            Related::SameAuthor,
+            "More by whoever made it",
+        ));
+    }
+    let shots = (!w.shots.is_empty()).then(|| {
+        let each = ((inner - 12.0) / 3.0).floor();
+        w.shots.iter().enumerate().fold(
+            row().key("workshop-shots").w_full().gap(6.0).flex_wrap(),
+            |r, (n, p)| {
+                r.children(
+                    picture_el(
+                        s,
+                        Some(p),
+                        each,
+                        (each * 9.0 / 16.0).round(),
+                        SurfaceFit::Fill,
+                    )
+                    .map(|e| {
+                        e.key(format!("workshop-shot-{n}"))
+                            .role("img")
+                            .label("Screenshot")
+                    }),
+                )
+            },
+        )
+    });
+    let description = (shown.loaded && !shown.description.trim().is_empty()).then(|| {
+        let blocks = markup::blocks(&shown.description);
+        col()
+            .key("workshop-description")
+            .w_full()
+            .gap(8.0)
+            .child(section("DESCRIPTION", k))
+            .children(
+                blocks
+                    .iter()
+                    .take(MOST_BLOCKS)
+                    .map(|b| super::details::block(b, k)),
+            )
+    });
+    let requires = needs.then(|| {
+        col()
+            .key("workshop-requires-list")
+            .w_full()
+            .gap(4.0)
+            .child(section("REQUIRES", k))
+            .children(shown.requires.iter().map(|need| {
+                let st = standing(s, &need.id);
+                let nid = need.id.clone();
+                let open = need.id.clone();
+                row()
+                    .key(format!("workshop-need-{}", need.id))
+                    .w_full()
+                    .h(28.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        row()
+                            .role("link")
+                            .label(format!("Open {}", need.title))
+                            .focusable(true)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(
+                                text(need.title.clone())
+                                    .font(k.ty.small)
+                                    .color(k.c.text_accent)
+                                    .truncate(),
+                            )
+                            .on_press(move |s: &mut App| {
+                                act(
+                                    s,
+                                    Action::WorkshopSelect {
+                                        id: Some(open.clone()),
+                                    },
+                                )
+                            }),
+                    )
+                    .children(match st {
+                        Standing::New => Some(small_button(
+                            "Add",
+                            &format!("workshop-need-add-{nid}"),
+                            Some(&lucide::PLUS),
+                            ButtonVariant::GhostMuted,
+                            Action::WorkshopAdd {
+                                id: Some(nid.clone()),
+                                with_requirements: false,
+                            },
+                            "Queue it on Downloads",
+                            k,
+                        )),
+                        _ => standing_badge(st, k),
+                    })
+            }))
+    });
+    let facts = (!shown.stats.is_empty() || !shown.facts.is_empty()).then(|| {
+        let mut f = col()
+            .key("workshop-facts")
+            .w_full()
+            .gap(3.0)
+            .child(section("DETAILS", k));
+        for (label, value) in &shown.stats {
+            f = f.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        text(label.clone())
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .grow(1.0),
+                    )
+                    .child(text(value.clone()).font(k.ty.small).color(k.c.text_base)),
+            );
+        }
+        f.children(
+            shown
+                .facts
+                .iter()
+                .map(|t| text(t.clone()).font(k.ty.small).color(k.c.text_muted)),
+        )
+    });
+    let dlc = (!shown.dlc.is_empty()).then(|| {
+        col()
+            .key("workshop-dlc")
+            .w_full()
+            .gap(6.0)
+            .child(section("NEEDS THE EXPANSION", k))
+            .child(
+                shown
+                    .dlc
+                    .iter()
+                    .fold(row().gap(6.0).flex_wrap(), |r, name| {
+                        r.child(
+                            Badge::new(name.clone())
+                                .variant(BadgeVariant::Warning)
+                                .build(k),
+                        )
+                    }),
+            )
+    });
+    col()
+        .key("workshop-about")
+        .w_full()
+        .padding(14.0)
+        .gap(12.0)
+        .children(hero)
+        .child(
+            col()
+                .gap(2.0)
+                .w_full()
+                .child(
+                    text(shown.title.clone())
+                        .key("workshop-title")
+                        .font(k.ty.body_medium)
+                        .color(k.c.text_strong)
+                        .wrap(),
+                )
+                .children(shown.author.as_ref().map(|a| {
+                    text(format!("by {a}"))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap()
+                }))
+                .children(stars(&shown.stars, k)),
+        )
+        .child(badges)
+        .child(actions)
+        .child(related)
+        .children(shown.problem.as_ref().map(|p| {
+            text(format!("Steam couldn't be asked: {p}"))
+                .key("workshop-details-problem")
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .wrap()
+        }))
+        .children(shots)
+        .children(requires)
+        .children(shown.unknown_said.as_ref().map(|u| {
+            text(u.clone())
+                .font(k.ty.small)
+                .color(k.c.warning.fg)
+                .wrap()
+        }))
+        .children(dlc)
+        .children(description)
+        .children(facts)
+}

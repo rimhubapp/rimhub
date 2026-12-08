@@ -37,6 +37,17 @@ minisign-verify = "0.3"
 semver = "1"
 tempfile = "3"
 ureq = "3"
+# The Steam Web API key lives in the system's credential store, as RimStack keeps it.
+keyring-core = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1", default-features = false }
 
 [dev-dependencies]
 # Tests write a gzipped replacements list, as Use This Instead ships it (core reads it with flate2).

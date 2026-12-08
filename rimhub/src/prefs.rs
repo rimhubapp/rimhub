@@ -35,6 +35,11 @@ pub struct Prefs {
     pub setup_done: bool,
     /// Game folders the player chose in the first run, in place of the ones found.
     pub folders: crate::first_run::Folders,
+    /// A Steam Web API key is kept in the credential store (RimStack's `steamKeyKept`): the store
+    /// is asked only when this says there's something to find. Never the key itself.
+    pub steam_key_kept: bool,
+    /// Steam's adult content is left out of the Workshop browser unless this is on.
+    pub show_mature: bool,
 }
 
 /// How the screens are navigated.
@@ -73,6 +78,8 @@ impl Default for Prefs {
             replacements_ignored: Vec::new(),
             setup_done: false,
             folders: Default::default(),
+            steam_key_kept: false,
+            show_mature: false,
         }
     }
 }
@@ -282,6 +289,8 @@ mod tests {
                 config: Some("D:/RimWorld config".into()),
                 ..Default::default()
             },
+            steam_key_kept: true,
+            show_mature: true,
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));

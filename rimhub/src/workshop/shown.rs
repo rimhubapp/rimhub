@@ -1,0 +1,183 @@
+//! What a result card and the details column show, worked out on the search's thread from what
+//! the source knows (RimStack's `workspace/browse/shown.rs`). Whether an item is installed or
+//! queued isn't here: that follows the Downloads queue, so the view asks at every frame.
+
+use rimstack_core::base::elapsed::ago;
+use rimstack_core::base::sizes;
+use rimstack_core::rimworld::workshop::{Details, Votes};
+use rimstack_core::rimworld::workshopindex::Entry;
+use rimstack_core::sources::browse::Browse;
+use serde::Serialize;
+
+/// One result: a card.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Row {
+    pub id: String,
+    pub title: String,
+    pub author: Option<String>,
+    /// The game versions it's tagged for.
+    pub versions: Vec<String>,
+}
+
+impl Row {
+    pub fn of(entry: &Entry) -> Row {
+        Row {
+            id: entry.id.clone(),
+            title: entry.title.clone(),
+            author: entry.author.clone(),
+            versions: entry
+                .tags
+                .iter()
+                .filter(|tag| tag.starts_with(|c: char| c.is_ascii_digit()))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+/// The rows of the ids the source knows, in their order.
+pub fn rows_of(source: &dyn Browse, ids: &[String]) -> Vec<Row> {
+    ids.iter()
+        .filter_map(|id| source.entry(id))
+        .map(|entry| Row::of(&entry))
+        .collect()
+}
+
+/// Steam shows its score of 0 to 1 as 0 to 5 stars; nothing without votes.
+pub fn stars_of(votes: Option<Votes>) -> Vec<bool> {
+    let Some(votes) = votes.filter(|v| v.up + v.down > 0) else {
+        return Vec::new();
+    };
+    let filled = (votes.score.clamp(0.0, 1.0) * 5.0).round() as usize;
+    (0..5).map(|at| at < filled).collect()
+}
+
+/// The opened item.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Shown {
+    pub id: String,
+    pub title: String,
+    pub author: Option<String>,
+    pub versions: Vec<String>,
+    /// False when Steam couldn't be asked: only what the database holds is filled.
+    pub loaded: bool,
+    pub problem: Option<String>,
+    /// As Steam has it: BBCode, read by `markup::blocks` in the view.
+    #[serde(skip)]
+    pub description: String,
+    /// Label and value: visitors, subscribers, favourites.
+    pub stats: Vec<(String, String)>,
+    /// Size, created, updated, votes: each a sentence.
+    pub facts: Vec<String>,
+    pub banned: bool,
+    pub collection: bool,
+    pub preview_url: String,
+    /// Only with the key.
+    pub screenshot_urls: Vec<String>,
+    pub stars: Vec<bool>,
+    pub requires: Vec<Row>,
+    /// "2 requirements aren't in the database, so they aren't added".
+    pub unknown_said: Option<String>,
+    /// The expansions it needs, by name where known.
+    pub dlc: Vec<String>,
+}
+
+fn capital(said: String) -> String {
+    let mut chars = said.chars();
+    chars
+        .next()
+        .map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
+}
+
+fn number(n: u64) -> String {
+    crate::ui::logs::thousands(usize::try_from(n).unwrap_or(usize::MAX))
+}
+
+impl Shown {
+    pub fn of(
+        entry: &Entry,
+        source: &dyn Browse,
+        details: Option<&Details>,
+        problem: Option<String>,
+        now: u64,
+    ) -> Shown {
+        let requires_ids = source.requires(&entry.id).unwrap_or_default();
+        let requires = rows_of(source, &requires_ids);
+        let known: Vec<&str> = requires.iter().map(|r| r.id.as_str()).collect();
+        let unknown = entry
+            .requires
+            .iter()
+            .filter(|id| !known.contains(&id.as_str()))
+            .count();
+        let unknown_said = (unknown > 0).then(|| match unknown {
+            1 => "1 requirement isn't in the database, so it isn't added".to_string(),
+            n => format!("{n} requirements aren't in the database, so they aren't added"),
+        });
+        let row = Row::of(entry);
+        let mut facts = Vec::new();
+        let mut stats = Vec::new();
+        if let Some(d) = details {
+            stats = vec![
+                ("Unique visitors".into(), number(d.views)),
+                ("Current subscribers".into(), number(d.subscriptions)),
+                ("Current favourites".into(), number(d.favorited)),
+            ];
+            if d.size > 0 {
+                facts.push(sizes::of_bytes(d.size).to_string());
+            }
+            if d.created > 0 {
+                let when = ago(now.saturating_sub(d.created)).to_string();
+                facts.push(format!("Created {when}"));
+            }
+            if d.updated > 0 {
+                let when = ago(now.saturating_sub(d.updated)).to_string();
+                facts.push(format!("Updated {when}"));
+            }
+            if let Some(v) = d.votes.filter(|v| v.up + v.down > 0) {
+                let total = v.up + v.down;
+                let liked = ((v.score * 100.0).round() as u64).min(100);
+                let s = if total == 1 { "" } else { "s" };
+                facts.push(format!("{} vote{s}, {liked}% up", number(total)));
+            }
+        }
+        Shown {
+            id: row.id,
+            title: details
+                .map(|d| d.title.clone())
+                .filter(|t| !t.is_empty())
+                .unwrap_or(row.title),
+            author: row.author,
+            versions: row.versions,
+            loaded: details.is_some(),
+            problem,
+            description: details.map_or_else(String::new, |d| d.description.clone()),
+            stats,
+            facts: facts.into_iter().map(capital).collect(),
+            banned: details.is_some_and(|d| d.banned),
+            collection: details.is_some_and(|d| d.collection),
+            preview_url: details.map_or_else(String::new, |d| d.preview_url.clone()),
+            screenshot_urls: details.map_or_else(Vec::new, |d| d.screenshots.clone()),
+            stars: stars_of(details.and_then(|d| d.votes)),
+            requires,
+            unknown_said,
+            dlc: entry
+                .dlc
+                .iter()
+                .map(|id| source.app_name(id).unwrap_or_else(|| id.clone()))
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stars_are_five_fill_states_from_the_score_and_none_without_votes() {
+        let stars = |up, down, score| stars_of(Some(Votes { up, down, score }));
+        assert_eq!(stars(9, 1, 0.9), [true; 5]);
+        assert_eq!(stars(5, 5, 0.5), [true, true, true, false, false]);
+        assert!(stars(0, 0, 0.0).is_empty() && stars_of(None).is_empty());
+    }
+}

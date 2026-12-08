@@ -32,10 +32,12 @@ pub enum Panel {
     Saves,
     /// Find in files: text searched for across mods' files.
     Find,
+    /// The Workshop browser: search the Steam Workshop and queue downloads.
+    Workshop,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 12] = [
+    pub const ALL: [Panel; 13] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -48,10 +50,12 @@ impl Panel {
         Panel::Logs,
         Panel::Saves,
         Panel::Find,
+        Panel::Workshop,
     ];
 
     pub fn title(self) -> &'static str {
         match self {
+            Panel::Workshop => "Workshop",
             Panel::Inactive => "Inactive mods",
             Panel::Active => "Load order",
             Panel::Details => "Details",
@@ -82,6 +86,7 @@ impl Panel {
             Panel::Logs => "logs",
             Panel::Saves => "saves",
             Panel::Find => "find",
+            Panel::Workshop => "workshop",
         }
     }
 
@@ -116,6 +121,9 @@ impl Panel {
             }
             Panel::Find => {
                 "Text searched for in mods' files: every match by mod and file, with the lines around it."
+            }
+            Panel::Workshop => {
+                "The Steam Workshop searched: open an item, queue it and what it needs on Downloads."
             }
         }
     }
@@ -203,32 +211,37 @@ pub enum Screen {
     Saves,
     /// Find in files: not the top bar's Search (Ctrl+K), which finds commands and mods by name.
     Find,
+    /// The Workshop browser.
+    Workshop,
     /// Opened by the toolbar's gear rather than a tab of its own.
     Settings,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 7] = [
+    pub const ALL: [Screen; 8] = [
         Screen::Mods,
         Screen::Downloads,
         Screen::Lists,
         Screen::Logs,
         Screen::Saves,
         Screen::Find,
+        Screen::Workshop,
         Screen::Settings,
     ];
     /// The tabs drawn in the toolbar, in order; Ctrl+Tab steps through these.
-    pub const TABS: [Screen; 6] = [
+    pub const TABS: [Screen; 7] = [
         Screen::Mods,
         Screen::Downloads,
         Screen::Lists,
         Screen::Logs,
         Screen::Saves,
         Screen::Find,
+        Screen::Workshop,
     ];
 
     pub fn title(self) -> &'static str {
         match self {
+            Screen::Workshop => "Workshop",
             Screen::Mods => "Mods",
             Screen::Downloads => "Downloads",
             Screen::Lists => "Lists",
@@ -248,6 +261,7 @@ impl Screen {
             Screen::Logs => "logs",
             Screen::Saves => "saves",
             Screen::Find => "find",
+            Screen::Workshop => "workshop",
             Screen::Settings => "settings",
         }
     }
@@ -266,6 +280,7 @@ impl Screen {
             // The list of saves and the selected one's comparison, side by side in one panel.
             Screen::Saves => return DockLayout::single(Saves),
             Screen::Find => return DockLayout::single(Find),
+            Screen::Workshop => return DockLayout::single(Workshop),
             Screen::Settings => return DockLayout::single(Settings),
         };
         DockLayout::from_root(Some(root))
@@ -283,6 +298,7 @@ impl Panel {
             Panel::Logs => Screen::Logs,
             Panel::Saves => Screen::Saves,
             Panel::Find => Screen::Find,
+            Panel::Workshop => Screen::Workshop,
             _ => Screen::Mods,
         }
     }

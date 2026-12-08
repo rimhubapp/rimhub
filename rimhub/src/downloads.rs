@@ -285,6 +285,34 @@ impl Downloads {
             .any(|e| e.source == source && e.kind != Kind::Collection && !e.state.finished())
     }
 
+    /// Waiting or running in the queue (a Workshop id or a Git link).
+    pub fn is_queued(&self, source: &str) -> bool {
+        self.queued(source)
+    }
+
+    /// Queues Workshop items from elsewhere (the Workshop browser), each `(id, title)` not
+    /// installed or queued already, waiting for Download. A collection is queued unresolved, so
+    /// Steam is asked for its items when the queue runs. Returns how many were queued.
+    pub fn queue_workshop(&mut self, items: &[(String, String)], collection: bool) -> usize {
+        let mut n = 0;
+        for (id, title) in items {
+            if self.installed.contains(id) || self.queued(id) {
+                continue;
+            }
+            let kind = if collection {
+                Kind::Workshop
+            } else {
+                Kind::Item
+            };
+            self.push(kind, id.clone(), title.clone(), None);
+            n += 1;
+        }
+        if n > 0 {
+            self.changed(true);
+        }
+        n
+    }
+
     /// Reads the paste again and marks each line new, installed, repeated or already queued.
     pub fn set_paste(&mut self, text: &str) {
         let (mut pasted, not_understood) = parse(text);

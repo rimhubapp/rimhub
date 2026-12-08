@@ -75,6 +75,9 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/ui/find.rs` | The Find in files screen: query bar, where/match/types/leave-out side with the mods with matches, virtualized results in blocks, the file preview strip, its keys | app, find |
 | `src/first_run.rs` | The first run's steps (Found, Community data, Sorting, Appearance, Start): the game looked for on a thread with the player's chosen folders (`Prefs::folders`), made-up folders for made-up runs, `setup_done`, and Start putting a newly found game in place | app, game, prefs, `rimstack-core` paths |
 | `src/ui/first_run.rs` | The first run's window: brand and step marks, the step's blocks, Back / Skip to Start / Next / Start | app, first_run, settings |
+| `src/workshop.rs` | The Workshop browser: core's browse sources (`Fixture` made up, `Cache` over the downloaded Workshop database, `Steam` with a key), searches, related lists, details and pictures on threads landed in `poll`, the database download, the hand-off to the Downloads queue (`Downloads::queue_workshop`), the `workshop_*` actions | app, downloads, `rimstack-core` browse |
+| `src/workshop/` | `facets` (RimStack's sidebar filters and sorts), `shown` (cards and the opened item), `key` (the Steam Web API key in the system's credential store, `Watch` for refusals), tests | `rimstack-core`, `keyring-core` |
+| `src/ui/workshop.rs` | The Workshop screen: search bar, filters at the side (behind a button when narrow), result cards, the details column, the sort menu's items | app, workshop |
 | `src/ui/icons.rs` | SVG glyphs rune-kit doesn't ship | — |
 | `src/theme.rs` | `Theme` (built-ins and the player's `theme.json`), the kit built from it, `install`/`kit()`/`hue()` | `rune-kit` palette |
 | `src/prefs.rs` | `Settings`: theme, navigation style (`Tabs`/`Rail`), ignored advisory version, text/interface size, motion; `settings.json` writer; `theme.json` watcher | theme |
@@ -162,6 +165,13 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   `--first-run`; scenes and `first_run_show` ask for it. While it shows it takes the whole window
   and the workbench's keys. Settings are read before the game, so folders chosen there are where
   the game is looked for next time.
+- **The Workshop browser asks the network only when the player does.** A search (and its cards'
+  pictures), an opened item, the database download and a key check each run on a thread landed
+  in `poll`. The database (`workshopIndex`, `workshopNames.tsv`) is RimHub's in `<data>/RimHub`,
+  RimStack's read until then; previews are cached in `<data>/RimHub/previews`, trimmed to core's
+  cap. The key lives only in the credential store (a `steam_key_kept` flag in `settings.json`
+  says to look); it's never in state, `--describe`, logs or an action's `Debug`. Made-up mods get
+  made-up items and pictures painted in memory; an installed game headless gets no source.
 - **Settings is a screen, not a tab.** `Panel::Settings` lives on `Screen::Settings`, opened by
   the toolbar's gear; it never shows in the tray, and Ctrl+Tab steps only `Screen::TABS`.
 - **Inspectors share the right-hand slot.** `Panel::Details` renders `Details`, `Issues`, `Sort` preview or the Mod hunt in place so the load order never narrows; if `Details` is closed, `Panel::Sort` docks beside the load order transiently and closes when kept or cancelled.

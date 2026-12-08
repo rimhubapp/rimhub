@@ -1156,7 +1156,7 @@ fn heading(label: &str, k: &Kit) -> El {
         .pb(4.0)
 }
 
-fn block(b: &Block, k: &Kit) -> El {
+pub(super) fn block(b: &Block, k: &Kit) -> El {
     match b.kind {
         Kind::Rule => el().w_full().h(1.0).fill(k.c.border_weak),
         Kind::Heading(1) => runs(b, k).font(k.ty.body_medium).color(k.c.text_strong),
