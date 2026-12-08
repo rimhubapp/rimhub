@@ -950,7 +950,10 @@ mod tests {
         let trusted = rule_key(m.get(outdated[0]).unwrap());
         let revision = m.revision();
         m.set_works_on(HashSet::from([trusted]));
-        assert!(m.revision() > revision, "rows rebuild to turn the pill green");
+        assert!(
+            m.revision() > revision,
+            "rows rebuild to turn the pill green"
+        );
         let after = m.problems().iter().filter(|p| p.is_advisory()).count();
         assert_eq!(after, before - 1);
         assert!(!m.is_advisory(m.get(outdated[0]).unwrap()));

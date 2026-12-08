@@ -1132,8 +1132,11 @@ fn forget_key(s: &mut App) -> Result<String, String> {
     s.workshop.keyed = None;
     s.workshop.key = KeyState::default();
     s.workshop.watch.forgive();
-    s.settings.prefs.steam_key_kept = false;
-    s.settings.changed();
+    // Made-up mods use an in-memory store: the real settings keep pointing at the real key.
+    if s.game.is_some() {
+        s.settings.prefs.steam_key_kept = false;
+        s.settings.changed();
+    }
     run_job(s, move |tx| {
         let _ = tx.send(Msg::KeyForgotten(vault.delete()));
     });
@@ -1292,8 +1295,10 @@ fn land(s: &mut App, msg: Msg) {
                         in_use: true,
                         ..KeyState::default()
                     };
-                    s.settings.prefs.steam_key_kept = true;
-                    s.settings.changed();
+                    if s.game.is_some() {
+                        s.settings.prefs.steam_key_kept = true;
+                        s.settings.changed();
+                    }
                     s.notice = "Kept the key: searching Steam with it".into();
                 }
                 Err(why) => {

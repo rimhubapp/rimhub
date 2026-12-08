@@ -246,6 +246,7 @@ pub fn resume(s: &mut App) -> Option<String> {
         }
         Err(why) => {
             s.hunt_keeper.forget();
+            s.hunt = None;
             format!("The mod hunt from last time couldn't be picked up: {why}")
         }
     };

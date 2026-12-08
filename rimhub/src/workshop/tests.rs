@@ -223,7 +223,10 @@ fn a_made_up_key_searches_made_up_steam_and_is_never_shown() {
     })
     .unwrap();
     assert_eq!(s.workshop.origin(), Origin::Steam);
-    assert!(s.settings.prefs.steam_key_kept);
+    assert!(
+        !s.settings.prefs.steam_key_kept,
+        "a made-up key (in-memory store) never reaches the real settings"
+    );
     let offered: Vec<&str> = s.workshop.sort_offers().iter().map(|o| o.id).collect();
     assert!(offered.contains(&"trending7"));
     s.apply(&Action::WorkshopSort {

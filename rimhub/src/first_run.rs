@@ -356,19 +356,49 @@ pub fn folder(s: &mut App, folder: Folder, path: Option<String>) -> Result<Strin
 /// Ends the setup: kept as done, the game it found put in place, and the community data
 /// fetched when any database is on.
 pub fn start(s: &mut App) -> Result<String, String> {
+    let f = s.first_run.as_ref().ok_or("The setup isn't showing")?;
+    // Its answer would be about folders that have since changed.
+    if f.is_looking() {
+        return Err("Still looking for the game: Start when it's found".into());
+    }
+    let swaps = f.found.as_ref().is_some_and(|found| found.read.is_some());
+    if swaps {
+        // Putting another game in place drops what's on show: never mid-save or mid-hunt, and
+        // never over edits the player hasn't saved.
+        if s.is_saving() {
+            return Err("Wait for the save to finish, then Start".into());
+        }
+        if s.hunt.is_some() {
+            return Err("A mod hunt is under way: end it first (its view, Stop)".into());
+        }
+        if s.mods.changes() > 0 && s.game.is_some() {
+            return Err("Save or revert the load order's changes first".into());
+        }
+    }
     let mut f = s.first_run.take().ok_or("The setup isn't showing")?;
-    s.settings.prefs.setup_done = true;
-    s.settings.changed();
+    let real = f.is_real();
     s.show(crate::layout::Screen::Mods);
     let read = f.found.as_mut().and_then(|found| found.read.take());
     let mut said = "Setup done".to_string();
     if let Some(game) = read {
-        let other = s.game.as_ref().is_none_or(|g| g.config != game.config);
+        // A different config or game folder, or a different set of installed mods (a Workshop
+        // folder chosen), means a different library.
+        let other = s.game.as_ref().is_none_or(|g| {
+            g.config != game.config
+                || g.game_dir != game.game_dir
+                || g.library.installed.len() != game.library.installed.len()
+        });
         if other {
             said = adopt(s, game);
         }
-    } else if f.is_real() && s.game.is_none() {
+    } else if real && s.game.is_none() {
         said = "Setup done. RimWorld wasn't found, so these are made-up mods: choose its folders in Setup (Ctrl+K, then Setup)".into();
+    }
+    // Kept as done only for a real game: a debug window's made-up setup mustn't hide the setup
+    // from the release build that shares the settings file.
+    if s.game.is_some() {
+        s.settings.prefs.setup_done = true;
+        s.settings.changed();
     }
     // As RimStack does on Start: the community data, when it's wanted and missing.
     let wanted = s.settings.prefs.databases_off.len() < crate::community::Database::ALL.len();
@@ -395,9 +425,20 @@ fn adopt(s: &mut App, game: Game) -> String {
     s.demo_deps = false;
     s.sort = None;
     s.community = Default::default();
+    // Everything that holds the old mods' uids starts over: they mean other mods now.
+    s.hunt = None;
+    s.textures = Default::default();
+    s.find = Default::default();
+    s.saves = Default::default();
+    s.copies = Default::default();
+    s.skipped.clear();
+    s.setup_before = None;
     let headless = s.waker.is_none();
     crate::agent::attach_player_files(s, headless);
     if let Some(waker) = s.waker.clone() {
+        // The writers the window's `setup` started belonged to what was just replaced.
+        s.hunt_keeper.run_in_background(waker.clone());
+        s.find.keep_recent_in_background();
         s.lists.read(Some(&waker));
         let version = s.mods.current_game();
         s.community.read(&version, Some(&waker));
@@ -456,7 +497,10 @@ mod tests {
         assert!(!a.settings.prefs.setup_done);
         a.apply(&Action::FirstRunStart).unwrap();
         assert!(a.first_run.is_none());
-        assert!(a.settings.prefs.setup_done);
+        assert!(
+            !a.settings.prefs.setup_done,
+            "made-up mods never mark the real settings' setup as done"
+        );
         assert!(a.apply(&Action::FirstRunStart).is_err());
     }
 

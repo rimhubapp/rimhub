@@ -1246,6 +1246,10 @@ fn step(app: &mut App, by: isize) -> Result<String, String> {
 /// Takes the picked texture (or every texture of the pair) from one side.
 fn keep(app: &mut App, from: Keep, all: bool) -> Result<String, String> {
     busy(app)?;
+    // Details' Files tab writes the same set-aside record from its own thread: one at a time.
+    if app.hidden.busy() {
+        return Err("Wait for the texture being set aside or put back".into());
+    }
     let pair = app
         .textures
         .chosen_pair()

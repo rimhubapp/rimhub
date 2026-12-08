@@ -210,6 +210,10 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         .find(name)
         .ok_or_else(|| format!("no mod is named {name:?}"))?;
     let shown = s.mods.get(uid).map_or(String::new(), |m| m.name.clone());
+    // The Textures screen writes the same record from its own thread: one at a time.
+    if s.textures.is_running() {
+        return Err("Wait for the Textures screen's job to finish".into());
+    }
     // Made-up mods: the record only, nothing on disk.
     if s.game.is_none() || s.mods.get(uid).is_some_and(|m| m.installed.is_none()) {
         return made_up_run(s, uid, &shown, action);
