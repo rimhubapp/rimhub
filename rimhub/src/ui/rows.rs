@@ -15,7 +15,7 @@ use super::panels::hue;
 use super::{act, empty, icons, lucide, plural, surfaces};
 use crate::app::{Action, App};
 use crate::deps::{DepGraph, DepPrompt, MinimapTick, ModDeps, Relation, ReqStatus, TickTone};
-use crate::model::{self, Row, Side};
+use crate::model::{Row, Side};
 use crate::workbench::DetailsTab;
 
 /// An inactive mod's row: one line, about RimStack's pitch.
@@ -219,7 +219,7 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let n = advisories.len();
-    let game = model::current_game();
+    let game = s.mods.current_game();
     let tone = k.c.warning.fg;
     Some(
         el().w_full()
@@ -399,8 +399,8 @@ fn heading(
 }
 
 fn is_outdated_shown(s: &App, m: &Mod) -> bool {
-    model::is_outdated(&m.latest_game)
-        && s.settings.prefs.ignored_version.as_deref() != Some(&model::current_game())
+    s.mods.is_outdated(&m.latest_game)
+        && s.settings.prefs.ignored_version.as_deref() != Some(&s.mods.current_game())
 }
 
 /// The game version a mod lists, as a small amber pill matching RimStack's outdated chip.

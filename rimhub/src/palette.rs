@@ -128,7 +128,7 @@ pub fn commands(s: &App) -> Vec<Entry> {
     if !advisories.is_empty() {
         let label = format!(
             "Ignore mods that don't list RimWorld {}",
-            crate::model::current_game()
+            s.mods.current_game()
         );
         out.push(entry(
             order,

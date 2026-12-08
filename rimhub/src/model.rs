@@ -64,17 +64,6 @@ impl Problem {
     }
 }
 
-/// The game version advisories are about, as the player reads it ("1.6").
-pub fn current_game() -> String {
-    format!("{}.{}", CURRENT.0, CURRENT.1)
-}
-
-/// Whether a mod's newest listed game version is older than the current one: its row shows that
-/// version as a pill.
-pub fn is_outdated(version: &str) -> bool {
-    older_than_current(version)
-}
-
 /// Both lists and every mod's category: a sort moves mods between categories, and undo puts
 /// them back too.
 #[derive(Clone)]
@@ -83,15 +72,13 @@ struct Snapshot {
     categories: Vec<Category>,
 }
 
-/// A mod whose newest listed game version is older than this is outdated.
-const CURRENT: (u32, u32) = (1, 6);
+/// The game the made-up mods are for. An installed game says its own version (`Version.txt`).
+const MADE_UP_GAME: (u32, u32) = (1, 6);
 
-fn older_than_current(version: &str) -> bool {
+/// "1.7.4871 rev600" or "1.7" as `(1, 7)`.
+fn major_minor(version: &str) -> Option<(u32, u32)> {
     let mut parts = version.split('.').map(|p| p.trim().parse::<u32>().ok());
-    match (parts.next().flatten(), parts.next().flatten()) {
-        (Some(major), Some(minor)) => (major, minor) < CURRENT,
-        _ => false,
-    }
+    Some((parts.next().flatten()?, parts.next().flatten()?))
 }
 const UNDO_DEPTH: usize = 100;
 
@@ -110,6 +97,9 @@ pub struct Mods {
     redo: Vec<Snapshot>,
     /// Bumped whenever the rows change, so lazily built rows know to build again.
     revision: u64,
+    /// The game version advisories are about: a mod whose newest listed version is older is
+    /// outdated.
+    game: (u32, u32),
 }
 
 impl Mods {
@@ -137,9 +127,29 @@ impl Mods {
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
+            game: MADE_UP_GAME,
         };
         mods.refresh();
         mods
+    }
+
+    /// Takes the installed game's version ("1.7" or "1.7.4871 rev600"); one that can't be read
+    /// keeps the default.
+    pub fn set_game(&mut self, version: &str) {
+        if let Some(game) = major_minor(version) {
+            self.game = game;
+        }
+    }
+
+    /// The game version advisories are about, as the player reads it ("1.7").
+    pub fn current_game(&self) -> String {
+        format!("{}.{}", self.game.0, self.game.1)
+    }
+
+    /// Whether a mod's newest listed game version is older than the game's: its row shows that
+    /// version as a pill.
+    pub fn is_outdated(&self, version: &str) -> bool {
+        major_minor(version).is_some_and(|v| v < self.game)
     }
 
     pub fn total(&self) -> usize {
@@ -587,7 +597,7 @@ impl Mods {
         let mut names: HashSet<String> = HashSet::new();
         for &uid in active {
             let m = &self.all[uid as usize];
-            if older_than_current(&m.latest_game) {
+            if self.is_outdated(&m.latest_game) {
                 out.push(Problem {
                     kind: "outdated",
                     uid,
@@ -804,10 +814,15 @@ mod tests {
 
     #[test]
     fn only_versions_before_the_current_game_are_outdated() {
-        assert!(older_than_current("1.5") && older_than_current("1.4"));
-        assert!(
-            !older_than_current("1.6") && !older_than_current("1.9") && !older_than_current("")
-        );
+        let mut m = mods();
+        assert!(m.is_outdated("1.5") && m.is_outdated("1.4"));
+        assert!(!m.is_outdated("1.6") && !m.is_outdated("1.9") && !m.is_outdated(""));
+        // An installed 1.7 makes 1.6 mods outdated too, as RimStack counts them.
+        m.set_game("1.7.4871 rev600");
+        assert_eq!(m.current_game(), "1.7");
+        assert!(m.is_outdated("1.6") && !m.is_outdated("1.7"));
+        m.set_game("not a version");
+        assert_eq!(m.current_game(), "1.7");
     }
 
     #[test]

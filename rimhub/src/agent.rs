@@ -138,8 +138,9 @@ pub fn describe(app: &App) -> Value {
         .take(10)
         .map(|e| json!({ "label": e.label, "group": e.group }))
         .collect();
-    let deps_graph = app.deps();
+    // Issues first: they rebuild the dependency graph, which can't happen while it's borrowed.
     let (errors, advisories) = app.issues();
+    let deps_graph = app.deps();
     let issue_counts = json!({
         "missing": errors.iter().filter(|p| p.kind == "missing").count(),
         "inactive_req": errors.iter().filter(|p| p.kind == "inactive_req").count(),

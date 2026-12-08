@@ -104,7 +104,7 @@ pub fn details(s: &App, k: &Kit) -> El {
         .scroll(ScrollSpec::default())
         .children(hero(s, m, &info))
         .child(identity(s, m, &info, k))
-        .child(badges(m, &info, k))
+        .child(badges(m, &info, s.mods.is_outdated(&m.latest_game), k))
         .child(buttons(s, uid, m, &info, &dep_snap, k))
         .child(tabs)
         .child(body)
@@ -365,7 +365,7 @@ fn files(m: &Mod, info: &Info, k: &Kit) -> El {
         .children((!info.source.is_empty()).then(|| field("From", info.source.to_owned(), k)))
 }
 
-fn badges(m: &Mod, info: &Info, k: &Kit) -> El {
+fn badges(m: &Mod, info: &Info, outdated: bool, k: &Kit) -> El {
     let mut badges = row()
         .key("details-badges")
         .w_full()
@@ -383,7 +383,7 @@ fn badges(m: &Mod, info: &Info, k: &Kit) -> El {
     }
     for v in &info.versions {
         let current = *v == m.latest_game;
-        if current && crate::model::is_outdated(&m.latest_game) {
+        if current && outdated {
             badges = badges.child(
                 el().px(7.0)
                     .py(2.0)

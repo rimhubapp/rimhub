@@ -137,7 +137,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         .key("settings-customize");
     let advisories_label = format!(
         "Show mods that don't list RimWorld {}",
-        crate::model::current_game()
+        s.mods.current_game()
     );
     let advisories = setting_row(
         advisories_label.clone(),

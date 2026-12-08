@@ -340,7 +340,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                     .key("issues-play-anyway")
             }))
     });
-    let game = crate::model::current_game();
+    let game = s.mods.current_game();
     let expanded = s.advisories_expanded;
     col().key("issues").w_full().min_h(0.0).child(
         col()

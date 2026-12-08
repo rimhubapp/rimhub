@@ -76,7 +76,8 @@ impl App {
             .into_iter()
             .partition(model::Problem::is_advisory);
         errors.extend(self.deps().dep_problems(&self.mods));
-        let hidden = self.settings.prefs.ignored_version.as_deref() == Some(&model::current_game());
+        let hidden =
+            self.settings.prefs.ignored_version.as_deref() == Some(&self.mods.current_game());
         (errors, if hidden { Vec::new() } else { advisories })
     }
 
@@ -199,7 +200,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             format!("{} of {n}: {why}", at + 1)
         }
         Action::IgnoreAdvisories { on } => {
-            let game = model::current_game();
+            let game = s.mods.current_game();
             s.settings.set_ignored_version(on.then(|| game.clone()));
             if *on {
                 format!("Mods that don't list RimWorld {game} no longer show as advisories")

@@ -418,7 +418,8 @@ impl App {
             library.inactive.len(),
             started.elapsed().as_millis()
         );
-        let mods = Mods::new(library.active.clone(), library.inactive.clone());
+        let mut mods = Mods::new(library.active.clone(), library.inactive.clone());
+        mods.set_game(&library.game_version);
         let mut app = App::with(mods, source);
         app.game = Some(game);
         Ok(app)
