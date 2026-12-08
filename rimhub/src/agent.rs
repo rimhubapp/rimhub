@@ -52,9 +52,10 @@ pub fn startup() -> App {
     if let Some(path) = value("--layout") {
         match std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
-            .and_then(|j| layout::parse_workspace(&j))
+            .and_then(|j| crate::setups::decode(&j))
         {
-            Ok(w) => app.restore_workspace(w),
+            // A layout file or a shared setup code, without touching the user's saved one.
+            Ok(setup) => app.restore_workspace(setup.workspace),
             Err(why) => eprintln!("rimhub: --layout {path}: {why}"),
         }
     } else if !headless && !has("--fresh") {
@@ -195,6 +196,9 @@ pub fn describe(app: &App) -> Value {
             {"do": "maximize", "panel": Panel::Active},
             {"do": "restore"},
             {"do": "customize"}, {"do": "customize_done"}, {"do": "customize_cancel"},
+            {"do": "setup_export", "name": "My workbench", "include_theme": true},
+            {"do": "setup_import", "text": "RIMHUB-SETUP-1:…", "include_theme": true},
+            {"do": "setup_undo"},
             {"do": "play"},
             {"do": "navigation", "nav": "rail"},
             {"do": "inspect", "view": "issues"},

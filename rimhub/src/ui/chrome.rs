@@ -443,6 +443,7 @@ pub fn customize_bar(s: &App, k: &Kit) -> El {
         .child(divider(k))
         .child(tray(s, k))
         .child(el().grow(1.0).min_w(0.0))
+        .child(setup_buttons(s, k))
         .children((s.layout != default).then(|| {
             Button::new("Restore default")
                 .variant(ButtonVariant::GhostMuted)
@@ -589,4 +590,57 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
             .truncate(),
         )
         .children(customize)
+}
+
+/// Share this workbench as a code, apply someone else's, or put yours back after trying one.
+fn setup_buttons(s: &App, k: &Kit) -> El {
+    let copy = Button::new("Copy setup")
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut App| {
+            act(
+                s,
+                Action::SetupExport {
+                    name: None,
+                    include_theme: true,
+                },
+            )
+        })
+        .build(k)
+        .key("setup-copy")
+        .help("Copy a code for this layout (every tab, navigation and theme) to share");
+    let paste = Button::new("Paste setup")
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .on_press_tx(|_: &mut App, tx| {
+            tx.read_clipboard(|s: &mut App, content, _| {
+                let text = content.text().to_string();
+                act(
+                    s,
+                    Action::SetupImport {
+                        text,
+                        include_theme: true,
+                    },
+                );
+            })
+        })
+        .build(k)
+        .key("setup-paste")
+        .help("Apply a setup code someone shared (from the clipboard)");
+    let undo = s.setup_before.is_some().then(|| {
+        Button::new("Undo setup")
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut App| act(s, Action::SetupUndo))
+            .build(k)
+            .key("setup-undo")
+            .help("Put your own setup back")
+    });
+    row()
+        .key("setup-share")
+        .gap(4.0)
+        .center_y()
+        .child(copy)
+        .child(paste)
+        .children(undo)
 }

@@ -115,6 +115,21 @@ pub enum Action {
     Customize,
     CustomizeDone,
     CustomizeCancel,
+    /// Puts this workbench (every tab's layout, the navigation style and, if asked, the theme)
+    /// on the clipboard as one `RIMHUB-SETUP-1:` code to share.
+    SetupExport {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        include_theme: bool,
+    },
+    /// Applies a shared setup code (or a layout's JSON); `setup_undo` puts yours back.
+    SetupImport {
+        text: String,
+        #[serde(default = "crate::setups::yes")]
+        include_theme: bool,
+    },
+    SetupUndo,
     /// Starts RimWorld (refused, politely, for made-up mods; opens Issues when blockers exist).
     Play,
     /// Launches RimWorld even when blocking dependency errors exist.
@@ -287,6 +302,8 @@ pub struct App {
     pub source: String,
     /// While the layout is being customized: the layout as it was, for Cancel to put back.
     pub customizing: Option<DockLayout<Panel>>,
+    /// The setup an import replaced, for `SetupUndo`.
+    pub setup_before: Option<crate::setups::Before>,
     /// The inspector's view and the Details view's tab.
     pub inspector: crate::workbench::Inspector,
     pub details_tab: crate::workbench::DetailsTab,
@@ -354,6 +371,7 @@ impl App {
             notice: String::new(),
             source: source.into(),
             customizing: None,
+            setup_before: None,
             inspector: Default::default(),
             details_tab: Default::default(),
             advisories_expanded: true,
@@ -929,6 +947,24 @@ impl App {
                 }
                 "Sort dropped: nothing moved".into()
             }
+            Action::SetupExport {
+                name,
+                include_theme,
+            } => {
+                let code =
+                    crate::setups::Setup::of(self, name.as_deref().unwrap_or(""), *include_theme)
+                        .encode();
+                self.clipboard = Some(code);
+                return Ok("Copied your setup code: paste it anywhere to share this layout".into());
+            }
+            Action::SetupImport {
+                text,
+                include_theme,
+            } => {
+                let setup = crate::setups::decode(text)?;
+                return crate::setups::apply(self, setup, *include_theme);
+            }
+            Action::SetupUndo => return crate::setups::undo(self),
             Action::Customize
             | Action::CustomizeDone
             | Action::CustomizeCancel

@@ -281,6 +281,18 @@ pub fn commands(s: &App) -> Vec<Entry> {
             Action::Customize,
         ));
     }
+    out.push(entry(
+        layout,
+        "Copy setup code (share this layout)",
+        &[],
+        Action::SetupExport {
+            name: None,
+            include_theme: true,
+        },
+    ));
+    if s.setup_before.is_some() {
+        out.push(entry(layout, "Undo imported setup", &[], Action::SetupUndo));
+    }
     for preset in Preset::ALL {
         let label = format!("{} layout", preset.label());
         out.push(entry(layout, label, &[], Action::Preset { preset }));

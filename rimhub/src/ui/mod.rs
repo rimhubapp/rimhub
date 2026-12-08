@@ -81,7 +81,10 @@ pub fn open_pending(s: &mut App, tx: &mut Tx) -> bool {
             s.notice = format!("Couldn't open it: {why}");
         }
     }
-    !queued.is_empty()
+    // Text an action left for the clipboard (a setup code, a trace, a package ID), whichever
+    // button, key or palette entry ran it.
+    let copied = s.clipboard.take().map(|text| tx.copy(text)).is_some();
+    !queued.is_empty() || copied
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {

@@ -24,6 +24,7 @@ mod model;
 mod palette;
 mod play;
 mod prefs;
+mod setups;
 mod sorting;
 mod theme;
 mod ui;

@@ -72,6 +72,13 @@ It joins the list as its own card, and RimHub reads it again whenever you save i
   <img src="screenshots/theme-light.png" alt="The Workbench layout in RimHub Light" width="49%">
 </p>
 
+### Share your setup
+
+In **Customize**, press **Copy setup** to put a one-line `RIMHUB-SETUP-1:` code on the clipboard:
+every tab's layout, the navigation style and the theme. Paste it in Discord, a guide or a forum.
+Anyone can press **Paste setup** to try it, and **Undo setup** to go back to their own. The
+palette (Ctrl+K) has both too. Codes survive chat apps that wrap long lines.
+
 ## Manage your load order
 
 - **Drag mods** between the lists to turn them on or off, or onto a load-order row to put them
