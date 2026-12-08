@@ -21,6 +21,7 @@ mod brand;
 mod deps;
 mod downloads;
 mod game;
+mod hunt;
 mod images;
 mod info;
 mod layout;
@@ -288,6 +289,28 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("settings", |s| act_all(s, &[Action::SettingsOpen])),
+    // A mod hunt two rounds in, and one that found its mod.
+    ("hunt", |s| {
+        act_all(
+            s,
+            &[
+                Action::HuntStart,
+                Action::HuntAnswer { works: false },
+                Action::HuntAnswer { works: true },
+            ],
+        )
+    }),
+    ("hunt-found", |s| {
+        act_all(s, &[Action::HuntStart]);
+        let culprit = s.hunt.as_ref().and_then(|h| h.suspects().get(5).copied());
+        while let (Some(h), Some(culprit)) = (&s.hunt, culprit) {
+            if !h.asking() {
+                break;
+            }
+            let on = s.mods.list(model::Side::Active).contains(&culprit);
+            act_all(s, &[Action::HuntAnswer { works: !on }]);
+        }
+    }),
     ("update-notice", crate::update_actions::demo),
     ("settings-update", |s| {
         crate::update_actions::demo(s);

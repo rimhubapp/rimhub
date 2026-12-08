@@ -104,6 +104,37 @@ pub fn commands(s: &App) -> Vec<Entry> {
         out.push(entry(order, "Show issues", &[], Action::Inspect { view }));
         out.push(entry(order, "Next issue", &[], Action::IssueStep { by: 1 }));
     }
+    match &s.hunt {
+        None if !s.mods.list(Side::Active).is_empty() => {
+            out.push(entry(order, "Find the broken mod", &[], Action::HuntStart));
+        }
+        None => {}
+        Some(h) => {
+            if s.view() != crate::workbench::View::Hunt {
+                let view = crate::workbench::Inspector::Hunt;
+                out.push(entry(
+                    order,
+                    "Show the mod hunt",
+                    &[],
+                    Action::Inspect { view },
+                ));
+            }
+            if h.asking() {
+                let (broken, works) = (
+                    Action::HuntAnswer { works: false },
+                    Action::HuntAnswer { works: true },
+                );
+                out.push(entry(order, "Mod hunt: still broken", &[], broken));
+                out.push(entry(order, "Mod hunt: works now", &[], works));
+            }
+            if h.found().is_some() {
+                let label = "Mod hunt: my list without the mod found";
+                out.push(entry(order, label, &[], Action::HuntDropFound));
+            }
+            let label = "Stop the mod hunt and put the list back";
+            out.push(entry(order, label, &[], Action::HuntCancel));
+        }
+    }
     let all_needed = s.deps().all_needed_inactive(&s.mods);
     if !all_needed.is_empty() {
         let n = all_needed.len();

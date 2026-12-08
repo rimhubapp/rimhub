@@ -24,6 +24,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
             View::Sort => super::inspector::sort_preview(s, k),
             View::Issues => super::inspector::issues(s, k),
             View::Details => super::details::details(s, k),
+            View::Hunt => super::hunt::view(s, k),
         },
         Panel::Swipe => swipe(s, k),
         Panel::Overview => overview(s, k),
@@ -311,6 +312,7 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
         .child(title("Load order", k))
         .child(count(count_of(s, Side::Active), k).key("active-count"))
         .children(issues.map(|i| el().pl(4.0).child(i)))
+        .children(super::hunt::chip(s, k).map(|c| el().pl(4.0).child(c)))
         .child(el().grow(1.0).min_w(0.0))
         .children(filter)
         .child(undo)
@@ -370,6 +372,11 @@ fn inspector_header(s: &App, p: Panel, key: String, k: &Kit) -> El {
                     k,
                 ))
         }
+        View::Hunt => bar(key, k)
+            .pl(4.0)
+            .child(back)
+            .child(title("Mod hunt", k))
+            .children(super::hunt::header_count(s).map(|c| count(c, k))),
         View::Sort => bar(key, k)
             .child(title("Sort preview", k))
             .children(s.sort.as_ref().map(|p| {

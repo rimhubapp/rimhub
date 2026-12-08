@@ -238,6 +238,12 @@ pub fn describe(app: &App) -> Value {
             {"do": "logs_filter", "text": "exception"},
             {"do": "logs_select_group", "at": 0},
             {"do": "logs_select_line", "line": 1},
+            {"do": "hunt_start"},
+            {"do": "hunt_answer", "works": false},
+            {"do": "hunt_answer", "works": true},
+            {"do": "inspect", "view": "hunt"},
+            {"do": "hunt_drop_found"},
+            {"do": "hunt_cancel"},
     ]);
     json!({
         "app": crate::brand::NAME,
@@ -264,6 +270,12 @@ pub fn describe(app: &App) -> Value {
         "workspace": serde_json::to_value(app.workspace()).unwrap_or(Value::Null),
         "layout": serde_json::to_value(&app.layout).unwrap_or(Value::Null),
         "problems": app.mods.problems().into_iter().take(20).collect::<Vec<_>>(),
+        "hunt": app.hunt.as_ref().map(|h| json!({
+            "round": h.round(), "asking": h.asking(), "rounds_left": h.rounds_left(),
+            "suspects": h.suspects().len(), "switched_off": h.off().len(),
+            "found": h.found().and_then(|u| app.mods.get(u)).map(|m| m.name.clone()),
+            "stuck": !h.asking() && h.found().is_none(),
+        })),
         "swipe_next": app.swipe_next().and_then(|u| app.mods.get(u)).map(|m| m.name.clone()),
         "notice": app.notice,
         "lists": kept,
@@ -291,6 +303,9 @@ pub fn describe(app: &App) -> Value {
                       "lists-paste-clipboard", "lists-import", "lists-missing"],
             "palette": ["palette-open", "palette-input", "palette-item-<n>", "palette-count"],
             "settings": ["settings-open", "theme-<theme>", "settings-text-size", "settings-ui-scale", "settings-motion"],
+            "hunt": ["hunt-round", "hunt-progress", "hunt-save", "hunt-play", "hunt-broken", "hunt-works",
+                     "hunt-cancel", "hunt-without", "hunt-show-found", "hunt-suspect-<uid>", "active-hunt",
+                     "menu-hunt-start", "menu-hunt-cancel"],
             "logs": ["logs-filter", "logs-lines", "logs-groups", "logs-detail", "logs-open", "logs-sample", "log-<line, 0-based>", "logs-group-<at>"],
         },
         "shortcuts": {

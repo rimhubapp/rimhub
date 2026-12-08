@@ -15,6 +15,8 @@ pub enum Inspector {
     #[default]
     Details,
     Issues,
+    /// The mod hunt under way (Details when there's none).
+    Hunt,
 }
 
 /// What the inspector is showing right now: a sort on show takes it over.
@@ -23,6 +25,7 @@ pub enum View {
     Details,
     Issues,
     Sort,
+    Hunt,
 }
 
 /// The Details view's tabs.
@@ -60,7 +63,8 @@ impl App {
         match (&self.sort, self.inspector) {
             (Some(_), _) => View::Sort,
             (None, Inspector::Issues) => View::Issues,
-            (None, Inspector::Details) => View::Details,
+            (None, Inspector::Hunt) if self.hunt.is_some() => View::Hunt,
+            (None, Inspector::Details | Inspector::Hunt) => View::Details,
         }
     }
 
@@ -141,9 +145,15 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::Navigation { nav } => s.settings.set_nav(*nav),
         Action::Inspect { view } => {
+            if *view == Inspector::Hunt && s.hunt.is_none() {
+                return Err(
+                    "There's no mod hunt under way: start one from the load order's ⋯ menu".into(),
+                );
+            }
             s.inspector = *view;
             match view {
                 Inspector::Details => "Details of the selected mod".into(),
+                Inspector::Hunt => "The mod hunt".into(),
                 Inspector::Issues => {
                     let (errors, advisories) = s.issues();
                     format!(

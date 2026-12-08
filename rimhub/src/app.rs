@@ -278,6 +278,17 @@ pub enum Action {
     LogsSelectLine {
         line: usize,
     },
+    /// Starts a mod hunt: about half of the load order's suspects are switched off (in RimHub's
+    /// list only; Save writes it), to find the mod that breaks the game by halves.
+    HuntStart,
+    /// Answers the round on show: `works` true when the game no longer breaks.
+    HuntAnswer {
+        works: bool,
+    },
+    /// Ends the hunt and puts the load order back as it began.
+    HuntCancel,
+    /// Ends a hunt that found its mod: the load order it began with, less that mod.
+    HuntDropFound,
     UpdateAuto {
         on: bool,
     },
@@ -336,6 +347,8 @@ pub struct App {
     pub dep_prompt: Option<crate::deps::DepPrompt>,
     pub deps_dependents_expanded: bool,
     pub demo_deps: bool,
+    /// A mod hunt under way.
+    pub hunt: Option<crate::hunt::Hunt>,
 }
 
 impl App {
@@ -395,6 +408,7 @@ impl App {
             dep_prompt: None,
             deps_dependents_expanded: false,
             demo_deps: false,
+            hunt: None,
         }
     }
 
@@ -1048,6 +1062,10 @@ impl App {
                 self.show(Screen::Mods);
                 "Closed Settings".into()
             }
+            Action::HuntStart
+            | Action::HuntAnswer { .. }
+            | Action::HuntCancel
+            | Action::HuntDropFound => return crate::hunt::run(self, action),
             Action::UpdateAuto { .. }
             | Action::UpdateCheck
             | Action::UpdateInstall

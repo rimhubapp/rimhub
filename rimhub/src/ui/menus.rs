@@ -99,6 +99,14 @@ fn more_menu(s: &App, mut m: Menu) -> Menu {
             Action::IgnoreAdvisories { on: false },
         ));
     }
+    m = match &s.hunt {
+        None => m.item(
+            item("Find the broken mod…", "hunt-start", Action::HuntStart).icon(&lucide::SEARCH),
+        ),
+        Some(_) => m.item(
+            item("Stop the mod hunt", "hunt-cancel", Action::HuntCancel).icon(&lucide::SEARCH),
+        ),
+    };
     m.item(item(
         "Collapse every category",
         "active-collapse",

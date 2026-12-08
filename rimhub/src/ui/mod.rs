@@ -6,6 +6,7 @@ mod chrome;
 mod details;
 mod downloads;
 mod empty;
+mod hunt;
 mod icons;
 mod inspector;
 mod lists;

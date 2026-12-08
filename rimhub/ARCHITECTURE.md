@@ -42,6 +42,7 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/lists.rs` | `Lists`: kept load orders (`kept::lists` JSON), the list actions, share-format text; one background reader and one ordered writer | app, model, `rimstack-core` |
 | `src/palette.rs` | Command palette: `commands` (entries built from `Action`s that make sense now), `matches` (fuzzy, plus "go to mod"), the palette actions | app, layout, model |
 | `src/workbench.rs` | Customize mode, inspector views (`Details`, `Issues`, `Sort`), issue stepping, Play, navigation style, Logs jump-back | app, model, layout, play |
+| `src/hunt.rs` | Mod hunt: core's `Bisect` beside the load order it began with (by `uid`); `hunt_start`/`hunt_answer`/`hunt_cancel`/`hunt_drop_found`, each round put on the load order only (the game gets it on Save) | app, model, lists, `rimstack-core` bisect |
 | `src/play.rs` | Game launch entry point (`launch(app)`) | app |
 | `src/agent.rs` | Start-up flags (`--installed`, `--layout`, `--actions`, `--fresh`) and `--describe` | app, layout |
 | `src/ui/mod.rs` | Window root: view composition, dock, `on_key`, `kit()`, `reveal`, `open_pending` | app, chrome, panels |
@@ -49,6 +50,7 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/ui/panels.rs` | Panel frame, customize grip bar, panel headers (Inactive, Load order, Inspector), Swipe, Overview | app, model, rows |
 | `src/ui/rows.rs` | Virtualized Inactive rows (single line) and Active load-order table (columns, advisory banner, previews) | app, model, images |
 | `src/ui/inspector.rs` | Polymorphic right-hand inspector views: Sort preview and Issues list | app, sorting, model |
+| `src/ui/hunt.rs` | The inspector's Mod hunt view (round, progress, Save / Play / answer steps, suspects, the result) and the load order header's `Hunt · round n` chip | app, hunt |
 | `src/ui/menus.rs` | Dropdown triggers & root-layer overlays: List selector, Active overflow (`⋯`), Inactive categories | app, model, layout |
 | `src/ui/lists.rs` | The Lists panel's body | app, lists |
 | `src/ui/palette.rs` | The palette's modal overlay (rune-kit `Dialog`), its keys and rows | app, palette |
@@ -129,7 +131,7 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   the window.
 - **Settings is a screen, not a tab.** `Panel::Settings` lives on `Screen::Settings`, opened by
   the toolbar's gear; it never shows in the tray, and Ctrl+Tab steps only `Screen::TABS`.
-- **Inspectors share the right-hand slot.** `Panel::Details` renders `Details`, `Issues`, or `Sort` preview in place so the load order never narrows; if `Details` is closed, `Panel::Sort` docks beside the load order transiently and closes when kept or cancelled.
+- **Inspectors share the right-hand slot.** `Panel::Details` renders `Details`, `Issues`, `Sort` preview or the Mod hunt in place so the load order never narrows; if `Details` is closed, `Panel::Sort` docks beside the load order transiently and closes when kept or cancelled.
 - **Layout editing lives in Customize mode.** Panel grips, close/maximize buttons, presets, and the closed-panel tray appear only while `App::is_customizing()` is true; `CustomizeCancel` (or Escape) restores the pre-edit layout.
 
 ## Testing layers
