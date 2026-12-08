@@ -46,7 +46,8 @@ jobs:
           $version = $env:GITHUB_REF_NAME.Substring(1)
           $installer = "target/dist/rimhub_${version}_x64-setup.exe"
           if (!(Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'NSIS installer is missing' }
-          cargo packager signer sign $installer *> $null
+          # The signer's own error ("Wrong password for that key") names the cause; it never prints the key.
+          cargo packager signer sign $installer
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath "$installer.sig" -PathType Leaf)) {
             throw 'Installer signing failed. Check the RimHub signing secrets.'
           }
