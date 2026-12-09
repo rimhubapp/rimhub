@@ -237,6 +237,7 @@ fn rail_title(screen: Screen) -> &'static str {
         Screen::Downloads => named("Downloads (rail)"),
         Screen::Saves => named("Saves (rail)"),
         Screen::Find => named("Find in files (rail)"),
+        Screen::Workshop => named("Workshop (rail)"),
         Screen::Settings => named("Settings (rail)"),
         _ => return tr(screen.title()),
     };

@@ -1403,6 +1403,7 @@
  "Works-on list off: every mod not listing this game is an advisory": "Lista de trabajos en marcha desactivados: cada mod que no incluya este juego es un aviso",
  "Works-on list on: mods it names get no version advisory": "Lista de trabajos en curso: los mods que nombran no reciben aviso de versión",
  "Workshop #{}{}": "Workshop #{}{}",
+ "Workshop (rail)": "Workshop",
  "Workshop database: {} mods · {}": "Base de datos del Workshop: {} mods · {}",
  "Workshop links, IDs, collections, or Git URLs": "Enlaces, ID o colecciones del Workshop, o URL de Git",
  "Workshop names": "Nombres del Workshop",

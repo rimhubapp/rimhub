@@ -1403,6 +1403,7 @@
  "Works-on list off: every mod not listing this game is an advisory": "작업 목록 꺼짐: 이 게임을 나열하지 않은 모든 모드는 권고 사항입니다.",
  "Works-on list on: mods it names get no version advisory": "작업 목록: 이름이 지정된 모드는 버전 권고를 받지 않습니다.",
  "Workshop #{}{}": "창작마당 #{}{}",
+ "Workshop (rail)": "창작마당",
  "Workshop database: {} mods · {}": "창작마당 데이터베이스: 모드 {}개 · {}",
  "Workshop links, IDs, collections, or Git URLs": "창작마당 링크, ID, 모음집 또는 Git URL",
  "Workshop names": "창작마당 이름",
