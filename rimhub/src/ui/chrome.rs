@@ -7,7 +7,7 @@ use crate::{tr, tr_n};
 use rune::{Color, Cursor, El, Icon, Shadow, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, KeybindVariant, Kit};
 
-use super::{act, brand, downloads, icons, lucide, menus, surfaces};
+use super::{act, brand, icons, lucide, menus, surfaces};
 use crate::app::{Action, App};
 use crate::layout::{self, PanelDrag, Preset, Screen};
 use crate::model::Side;
@@ -39,23 +39,128 @@ fn compact_count(n: usize) -> String {
     }
 }
 
-/// What a screen's tab says wants attention: downloads to go, unsaved changes, errors read.
-fn note(s: &App, screen: Screen, compact: bool) -> Option<String> {
+/// How a tab's mark reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tone {
+    /// Something is going on, or waiting: queued or running downloads.
+    Accent,
+    /// Everything asked finished well.
+    Success,
+    /// Something needs a look: errors read, downloads that failed.
+    Danger,
+}
+
+/// What a screen's tab says wants attention: a count in a pill, or a short hint beside the name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Mark {
+    /// What the pill (or the hint) shows: a number, `•` or `…`.
+    pub text: String,
+    pub tone: Tone,
+    /// A count, drawn as a pill; otherwise a hint (a dot for unsaved changes, `…` while busy).
+    pub pill: bool,
+    /// The sentence for the tooltip, when the mark alone doesn't say it.
+    pub said: Option<String>,
+}
+
+impl Mark {
+    fn hint(text: &str) -> Mark {
+        Mark {
+            text: text.to_string(),
+            tone: Tone::Accent,
+            pill: false,
+            said: None,
+        }
+    }
+}
+
+/// The Downloads queue at a glance: red with how many failed, else the accent with how many are
+/// left, else green with how many finished. Nothing while the queue is empty. A failure wins over
+/// the work still to go, so it's seen without opening the queue.
+pub(crate) fn downloads_mark(s: &App) -> Option<Mark> {
+    use crate::downloads::State;
+    let d = &s.downloads;
+    if d.entries.is_empty() {
+        return None;
+    }
+    let failed = d.count(|st| matches!(st, State::Failed { .. }));
+    let left = d.count(|st| !st.finished());
+    let finished = d.entries.len() - left;
+    let mut parts = Vec::new();
+    if failed > 0 {
+        parts.push(tr!("{} failed", failed));
+    }
+    if left > 0 {
+        parts.push(tr!("{} to go", left));
+    }
+    if left == 0 && failed == 0 {
+        parts.push(tr!("{} finished", finished));
+    }
+    let (count, tone) = match (failed, left) {
+        (0, 0) => (finished, Tone::Success),
+        (0, n) => (n, Tone::Accent),
+        (n, _) => (n, Tone::Danger),
+    };
+    Some(Mark {
+        text: compact_count(count),
+        tone,
+        pill: true,
+        said: Some(format!("{} · {}", tr("Downloads"), parts.join(" · "))),
+    })
+}
+
+/// What a screen's tab says wants attention: downloads, unsaved changes, errors read, work
+/// running.
+pub(crate) fn note(s: &App, screen: Screen, compact: bool) -> Option<Mark> {
     match screen {
-        Screen::Mods => (s.mods.changes() > 0).then(|| "•".to_string()),
-        Screen::Downloads => downloads::count(s),
-        Screen::Logs => s.logs.loaded.as_ref().filter(|l| l.errors > 0).map(|l| {
-            if compact || l.errors >= 10_000 {
-                compact_count(l.errors)
-            } else {
-                super::logs::thousands(l.errors)
-            }
-        }),
-        Screen::Find => s.find.is_running().then(|| "…".to_string()),
-        Screen::Workshop => s.workshop.searching.then(|| "…".to_string()),
-        Screen::Textures => s.textures.is_running().then(|| "…".to_string()),
+        Screen::Mods => (s.mods.changes() > 0).then(|| Mark::hint("•")),
+        Screen::Downloads => downloads_mark(s),
+        Screen::Logs => s
+            .logs
+            .loaded
+            .as_ref()
+            .filter(|l| l.errors > 0)
+            .map(|l| Mark {
+                text: if compact || l.errors >= 10_000 {
+                    compact_count(l.errors)
+                } else {
+                    super::logs::thousands(l.errors)
+                },
+                tone: Tone::Danger,
+                pill: true,
+                said: None,
+            }),
+        Screen::Find => s.find.is_running().then(|| Mark::hint("…")),
+        Screen::Workshop => s.workshop.searching.then(|| Mark::hint("…")),
+        Screen::Textures => s.textures.is_running().then(|| Mark::hint("…")),
         Screen::Lists | Screen::Saves | Screen::Settings => None,
     }
+}
+
+/// A mark's pill, in its status colours with a rim so it reads on the bar in every theme. A
+/// finished queue's count has a check before it. `on` is the showing tab, whose pill sits on the
+/// raised segment.
+fn pill(screen: Screen, m: &Mark, on: bool, k: &Kit) -> El {
+    let tone = match m.tone {
+        Tone::Accent => &k.c.info,
+        Tone::Success => &k.c.success,
+        Tone::Danger => &k.c.danger,
+    };
+    row()
+        .key(format!("tab-{}-mark", screen.key()))
+        .h(16.0)
+        .min_w(16.0)
+        .px(4.0)
+        .gap(2.0)
+        .center()
+        .radius(999.0)
+        .fill(if on { surfaces().seg } else { tone.bg })
+        .border(1.0, tone.fg.alpha(0.45))
+        .children((m.tone == Tone::Success).then(|| icon(&lucide::CHECK, 9.0).color(tone.fg)))
+        .child(
+            text(m.text.clone())
+                .font(k.ty.text_xsmall_medium)
+                .color(tone.fg),
+        )
 }
 
 fn clear(c: Color) -> Color {
@@ -77,6 +182,7 @@ fn tabs(s: &App, k: &Kit) -> El {
             .center_y(),
         |r, screen| {
             let on = s.screen == screen;
+            let mark = note(s, screen, false);
             let mut tab = row()
                 .key(format!("tab-{}", screen.key()))
                 .role("tab")
@@ -93,19 +199,18 @@ fn tabs(s: &App, k: &Kit) -> El {
                         .font(if on { k.ty.ui_medium } else { k.ty.ui })
                         .color(if on { k.c.text_strong } else { k.c.text_muted }),
                 )
-                .children(note(s, screen, false).map(|n| {
-                    if screen == Screen::Logs {
-                        row()
-                            .px(5.0)
-                            .py(1.0)
-                            .radius(999.0)
-                            .fill(if on { sf.seg } else { k.c.danger.bg })
-                            .child(text(n).font(k.ty.text_xsmall_medium).color(k.c.danger.fg))
-                    } else {
-                        text(n).font(k.ty.small_medium).color(k.c.text_accent)
+                .children(mark.as_ref().map(|m| {
+                    match m.pill {
+                        true => pill(screen, m, on, k),
+                        false => text(m.text.clone())
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_accent),
                     }
                 }))
                 .on_press(move |s: &mut App| act(s, Action::Screen { screen }));
+            if let Some(said) = mark.and_then(|m| m.said) {
+                tab = tab.help(said);
+            }
             tab = if on {
                 tab.fill(sf.ctl_hi)
                     .border(1.0, k.c.bg_accent.alpha(0.75))
@@ -129,41 +234,44 @@ pub fn rail(s: &App, k: &Kit) -> El {
     let item = |screen: Screen| {
         let on = s.screen == screen;
         let tone = if on { k.c.text_strong } else { k.c.text_muted };
-        let mut glyph = row()
-            .gap(3.0)
-            .center_y()
-            .child(icon(screen_glyph(screen), 18.0).color(tone));
-        if let Some(n) = note(s, screen, true) {
-            let color = if screen == Screen::Logs {
-                k.c.danger.fg
-            } else {
-                k.c.text_accent
-            };
-            glyph = glyph.child(text(n).font(k.ty.text_xsmall_medium).color(color));
-        }
+        // The glyph stays centred over the name: a mark sits in the cell's top-right corner,
+        // out of the flow, rather than pushing the glyph aside and the name off the rail.
+        let glyph = icon(screen_glyph(screen), 18.0).color(tone);
+        let mark = note(s, screen, true);
+        let badge = mark.as_ref().map(|m| match m.pill {
+            true => pill(screen, m, on, k).pin(None, Some(1.0), Some(2.0), None),
+            false => text(m.text.clone())
+                .font(k.ty.small_medium)
+                .color(k.c.text_accent)
+                .pin(None, Some(1.0), Some(9.0), None),
+        });
+        let help = mark
+            .and_then(|m| m.said)
+            .unwrap_or_else(|| tr(screen.title()).to_owned());
         let mut cell = col()
             .key(format!("tab-{}", screen.key()))
             .role("tab")
             .label(tr(screen.title()))
             .a11y_selected(on)
             .focusable(true)
-            .w(RAIL - 12.0)
+            .w(RAIL - 8.0)
             .h(50.0)
             .gap(3.0)
             .items_center()
             .justify_center()
             .radius(8.0)
             .child(glyph)
+            .children(badge)
             // A long translation ("Einstellungen") is cut to the rail's width; the tooltip
             // and the tab's label keep the whole name.
             .child(
                 text(tr(screen.title()))
                     .font(k.ty.text_xsmall)
                     .color(tone)
-                    .max_w(RAIL - 14.0)
+                    .max_w(RAIL - 10.0)
                     .truncate(),
             )
-            .help(tr(screen.title()))
+            .help(help)
             .on_press(move |s: &mut App| act(s, Action::Screen { screen }));
         cell = if on {
             cell.fill(sf.ctl_hi)

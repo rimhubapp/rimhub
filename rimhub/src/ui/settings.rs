@@ -273,6 +273,7 @@ pub fn body(s: &App, k: &Kit) -> El {
             section(tr("Workshop"), &lucide::EXTERNAL, k)
                 .child(section_label(tr("Open Workshop pages in"), k))
                 .child(workshop_destination(s, "settings-workshop-destination", k))
+                .child(super::workshop::settings_key(s, k))
                 .children(asks_first(s, k)),
         )
         .child(super::community::settings(s, k))

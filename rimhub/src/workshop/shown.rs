@@ -3,7 +3,7 @@
 //! queued isn't here: that follows the Downloads queue, so the view asks at every frame.
 
 use rimstack_core::base::elapsed::ago;
-use rimstack_core::base::sizes;
+use rimstack_core::base::{sizes, versions};
 use rimstack_core::rimworld::workshop::{Details, Votes};
 use rimstack_core::rimworld::workshopindex::Entry;
 use rimstack_core::sources::browse::Browse;
@@ -15,23 +15,39 @@ pub struct Row {
     pub id: String,
     pub title: String,
     pub author: Option<String>,
-    /// The game versions it's tagged for.
+    /// The game versions it's tagged for, oldest first by their numbers (Steam lists tags in
+    /// whatever order the author added them, so `["1.7", "1.6"]` is common).
     pub versions: Vec<String>,
 }
 
 impl Row {
     pub fn of(entry: &Entry) -> Row {
+        let mut versions: Vec<String> = entry
+            .tags
+            .iter()
+            .filter(|tag| tag.starts_with(|c: char| c.is_ascii_digit()))
+            .cloned()
+            .collect();
+        versions.sort_by_key(|v| versions::numbers(v));
+        versions.dedup_by(|a, b| versions::numbers(a) == versions::numbers(b));
         Row {
             id: entry.id.clone(),
             title: entry.title.clone(),
             author: entry.author.clone(),
-            versions: entry
-                .tags
-                .iter()
-                .filter(|tag| tag.starts_with(|c: char| c.is_ascii_digit()))
-                .cloned()
-                .collect(),
+            versions,
         }
+    }
+
+    /// The version a card names: the newest of the versions being filtered for that it has,
+    /// else its newest. A mod for 1.6 and 1.7 found by filtering for 1.6 says "for 1.6".
+    pub fn version_for(&self, filtered: &[String]) -> Option<&str> {
+        let same = |a: &str, b: &str| versions::numbers(a) == versions::numbers(b);
+        self.versions
+            .iter()
+            .rev()
+            .find(|v| filtered.iter().any(|f| same(v, f)))
+            .or_else(|| self.versions.last())
+            .map(String::as_str)
     }
 }
 
@@ -181,5 +197,38 @@ mod tests {
         assert_eq!(stars(9, 1, 0.9), [true; 5]);
         assert_eq!(stars(5, 5, 0.5), [true, true, true, false, false]);
         assert!(stars(0, 0, 0.0).is_empty() && stars_of(None).is_empty());
+    }
+
+    fn tagged(tags: &[&str]) -> Row {
+        Row::of(&Entry {
+            id: "1".into(),
+            title: "Made-up".into(),
+            author: None,
+            package_id: None,
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            requires: Vec::new(),
+            dlc: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn versions_are_sorted_by_their_numbers_not_steams_order() {
+        let row = tagged(&["1.7", "Mod", "1.10", "1.6", "1.6"]);
+        assert_eq!(row.versions, ["1.6", "1.7", "1.10"]);
+        assert_eq!(tagged(&["Mod"]).versions, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_card_names_the_version_filtered_for_else_the_newest() {
+        let row = tagged(&["1.7", "1.6"]);
+        assert_eq!(row.version_for(&[]), Some("1.7"));
+        assert_eq!(row.version_for(&["1.6".into()]), Some("1.6"));
+        assert_eq!(row.version_for(&["1.7".into()]), Some("1.7"));
+        // Several filtered: the newest of those it has.
+        let both = ["1.6".to_string(), "1.7".to_string()];
+        assert_eq!(row.version_for(&both), Some("1.7"));
+        // A filter it doesn't match (a tag, or a version it lacks) falls back to its newest.
+        assert_eq!(row.version_for(&["1.5".into(), "Mod".into()]), Some("1.7"));
+        assert_eq!(tagged(&["Mod"]).version_for(&["1.6".into()]), None);
     }
 }

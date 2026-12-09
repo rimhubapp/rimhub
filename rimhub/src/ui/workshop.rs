@@ -473,20 +473,19 @@ fn source_section(s: &App, k: &Kit) -> El {
     let line = |t: String| text(t).font(k.ty.text_xsmall).color(k.c.text_muted).wrap();
     match w.origin() {
         Origin::MadeUp => sec = sec.child(line("Made-up items, for made-up mods".into())),
-        Origin::Steam => sec = sec.child(line("Steam, with your key".into())),
+        // The same words as Settings' Workshop section, so the two never disagree.
+        Origin::Steam => {
+            sec = sec.child(
+                line(tr(crate::workshop::key_status(s).said()).into()).key("workshop-key-status"),
+            )
+        }
         _ => {}
     }
     if let Some(db) = &w.database {
-        let from = if db.from_rimstack {
-            " · RimStack's copy"
-        } else {
-            ""
-        };
         sec = sec.child(line(tr!(
-            "Workshop database: {} mods · {}{}",
+            "Workshop database: {} mods · {}",
             super::logs::thousands(db.items),
-            crate::info::date(db.at),
-            from
+            crate::info::date(db.at)
         )));
         if !w.key_mode() {
             sec = sec.child(
@@ -566,6 +565,133 @@ fn source_section(s: &App, k: &Kit) -> El {
     sec
 }
 
+/// Settings' Steam Web API key block: where the key stands, the key itself only as dots, a box
+/// to keep a new one (checked with Steam, then kept in the credential store, replacing any kept
+/// before) and Forget. The same `workshop_key_*` actions as the Workshop's side, so a key
+/// RimHub found on its own can still be replaced or forgotten once the side hides its box.
+pub fn settings_key(s: &App, k: &Kit) -> El {
+    use crate::workshop::KeyStatus;
+    let w = &s.workshop;
+    let status = crate::workshop::key_status(s);
+    let off = match &w.mode {
+        Mode::Off(why) => Some(why.clone()),
+        _ => None,
+    };
+    let tone = match status {
+        KeyStatus::Configured | KeyStatus::Stored | KeyStatus::Imported => k.c.success.fg,
+        KeyStatus::Refused => k.c.danger.fg,
+        KeyStatus::None | KeyStatus::Checking | KeyStatus::Waiting => k.c.text_muted,
+    };
+    let held = status.has_key();
+    let line = row()
+        .key("settings-steam-key-status")
+        .role("status")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(icon(&lucide::KEY, 14.0).color(if held { tone } else { k.c.icon_faint }))
+        // Never the key: dots of a fixed length, so not even its length shows.
+        .children(held.then(|| {
+            row()
+                .key("settings-steam-key-mask")
+                .role("img")
+                .label(tr("Steam Web API key, hidden"))
+                .h(22.0)
+                .px(8.0)
+                .center_y()
+                .radius(5.0)
+                .fill(surfaces().well)
+                .border(1.0, k.c.border_weak)
+                .child(text("••••••••••••").font(k.ty.small).color(k.c.text_muted))
+        }))
+        .child(
+            text(tr(status.said()))
+                .font(k.ty.small)
+                .color(tone)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        );
+    let checking = w.key.checking;
+    let typed = !w.key_input.text.trim().is_empty();
+    let input = TextInput::new(&w.key_input)
+        .secure()
+        .placeholder(if held {
+            tr("Paste a new key to replace it")
+        } else {
+            tr("Steam Web API key")
+        })
+        .label(tr("Steam Web API key"))
+        .width(None)
+        .read_only(off.is_some())
+        .on_edit(|s: &mut App| &mut s.workshop.key_input)
+        .on_submit(|s: &mut App, _: &mut Tx| act(s, Action::WorkshopKeyKeep { key: None }))
+        .build(k)
+        .key("settings-steam-key")
+        .grow(1.0)
+        .min_w(0.0);
+    let keep = Button::new(match (checking, held) {
+        (true, _) => tr("Checking…"),
+        (false, true) => tr("Replace the key"),
+        (false, false) => tr("Keep the key"),
+    })
+    .variant(ButtonVariant::Neutral)
+    .control_size(ControlSize::Small)
+    .disabled(checking || !typed || off.is_some())
+    .on_press(|s: &mut App| act(s, Action::WorkshopKeyKeep { key: None }))
+    .build(k)
+    .key("settings-steam-key-keep")
+    .help(tr("Check the key with Steam, then keep it"));
+    let forget = held.then(|| {
+        Button::new(tr("Forget the key"))
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .disabled(checking)
+            .on_press(|s: &mut App| act(s, Action::WorkshopKeyForget))
+            .build(k)
+            .key("settings-steam-key-forget")
+            .help(tr(
+                "Remove the key from the credential store; search the database",
+            ))
+    });
+    let note = w.key.note.as_ref().filter(|_| status != KeyStatus::Refused);
+    col()
+        .key("settings-steam")
+        .w_full()
+        .gap(6.0)
+        .child(
+            text(tr("Steam Web API key"))
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted)
+                .mt(4.0),
+        )
+        .child(line)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(input)
+                .child(keep)
+                .children(forget),
+        )
+        .children(note.map(|note| {
+            text(note.clone())
+                .key("settings-steam-key-note")
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .wrap()
+        }))
+        .child(
+            text(off.unwrap_or_else(|| {
+                tr("Lets the Workshop search Steam directly, with trending sorts, collections and votes. The key stays in the system's credential store: never shown, logged or written to a file.").into()
+            }))
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .wrap(),
+        )
+}
+
 fn results(s: &App, c: &Cut, k: &Kit) -> El {
     let w = &s.workshop;
     let area = match empty_results(s, k) {
@@ -606,10 +732,12 @@ fn results_bar(s: &App, k: &Kit) -> El {
         None => w.sidebar.found.clone(),
     };
     let offers = w.sort_offers();
-    let sort = (w.related.is_none() && offers.len() > 1).then(|| {
+    // Always there over a search's results, as in RimStack, even when the source offers one
+    // sort: the order in use is worth seeing. A related list keeps its source's order.
+    let sort = (w.related.is_none() && !offers.is_empty()).then(|| {
         let button = Button::new(tr(w.sort_label()))
             .icon(&lucide::SORT)
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| menus::toggle(s, menus::WORKSHOP_SORT))
             .build(k)
@@ -647,7 +775,7 @@ pub fn sort_menu(s: &App, mut m: Menu) -> Menu {
     for offer in s.workshop.sort_offers() {
         let id = offer.id;
         m = m.item(
-            MenuItem::new(offer.label)
+            MenuItem::new(tr(offer.label))
                 .key(format!("menu-workshop-sort-{id}"))
                 .checked(id == chosen)
                 .on_select(move |s: &mut App| {
@@ -884,14 +1012,39 @@ fn picture_el(s: &App, p: Option<&Picture>, w: f32, h: f32, fit: SurfaceFit) -> 
     )
 }
 
-/// A stand-in for an item with no picture: a glyph on the control colour, never initials.
-fn no_picture(w: f32, h: f32, k: &Kit) -> El {
+/// A card's picture that hasn't come yet: the control colour with a faint picture glyph, the
+/// look of a picture on its way.
+fn picture_loading(w: f32, h: f32, k: &Kit) -> El {
     el().w(w)
         .h(h)
         .radius(6.0)
         .fill(surfaces().ctl)
         .center()
+        .role("img")
+        .label(tr("Loading the preview"))
         .child(icon(&lucide::IMAGE, 20.0).color(k.c.icon_faint))
+}
+
+/// A card whose item has no picture (most collections), or whose picture couldn't be fetched:
+/// sunk into the card with a thin rim, a crossed-out picture and "No preview", so it reads as
+/// none rather than as one still loading. Never initials.
+fn no_picture(w: f32, h: f32, k: &Kit) -> El {
+    col()
+        .w(w)
+        .h(h)
+        .radius(6.0)
+        .fill(k.c.hover)
+        .border(1.0, k.c.border_weak)
+        .center()
+        .gap(6.0)
+        .role("img")
+        .label(tr("No preview"))
+        .child(icon(&lucide::IMAGE_OFF, 18.0).color(k.c.icon_faint))
+        .child(
+            text(tr("No preview"))
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_faint),
+        )
 }
 
 fn standing_badge(st: Standing, k: &Kit) -> Option<El> {
@@ -931,7 +1084,11 @@ fn card(s: &App, r: &Row, each: f32, k: &Kit) -> El {
     let inner = each - 16.0;
     let ph = (inner * 9.0 / 16.0).round();
     let picture = picture_el(s, w.picture(&r.id), inner, ph, SurfaceFit::Fill)
-        .unwrap_or_else(|| no_picture(inner, ph, k));
+        .unwrap_or_else(|| match w.picture_missing(&r.id) {
+            true => no_picture(inner, ph, k),
+            false => picture_loading(inner, ph, k),
+        })
+        .key(format!("workshop-card-picture-{}", r.id));
     let selected = w.selected.as_deref() == Some(r.id.as_str());
     let st = standing(s, &r.id);
     let id = r.id.clone();
@@ -994,8 +1151,7 @@ fn card(s: &App, r: &Row, each: f32, k: &Kit) -> El {
                     text(match &r.author {
                         Some(a) => tr!("by {}", a),
                         None => r
-                            .versions
-                            .last()
+                            .version_for(&w.asked.picked.include_tags)
                             .map_or(String::new(), |v| tr!("for {}", v)),
                     })
                     .font(k.ty.small)

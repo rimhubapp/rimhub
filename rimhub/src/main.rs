@@ -1200,6 +1200,75 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    // The left rail's Downloads pill: work to go, all finished, one failed (with Logs' count).
+    ("rail-downloads", |s| rail_downloads(s, Queue::Going, None)),
+    ("rail-downloads-done", |s| {
+        rail_downloads(s, Queue::Done, None)
+    }),
+    ("rail-downloads-failed", |s| {
+        rail_downloads(s, Queue::Failed, None)
+    }),
+    ("rail-downloads-light", |s| {
+        rail_downloads(s, Queue::Failed, Some(theme::ThemeName::RimhubLight))
+    }),
+    ("rail-downloads-contrast", |s| {
+        rail_downloads(s, Queue::Done, Some(theme::ThemeName::Contrast))
+    }),
+    // The same pills in the top tabs.
+    ("tabs-downloads-failed", |s| {
+        rail_downloads(s, Queue::Failed, None);
+        act_all(
+            s,
+            &[Action::Navigation {
+                nav: prefs::Nav::Tabs,
+            }],
+        );
+    }),
+    // Collections with a made-up key: the collection has no picture, and says so.
+    ("workshop-collections", |s| workshop_collections(s, false)),
+    ("workshop-collections-light", |s| {
+        workshop_collections(s, true)
+    }),
+    // Cards still loading their pictures beside ones that have theirs.
+    ("workshop-loading", |s| {
+        act_all(
+            s,
+            &[
+                Action::WorkshopKeyKeep {
+                    key: Some(workshop::Secret("made-up".into())),
+                },
+                Action::WorkshopTag {
+                    tag: "1.5".into(),
+                    include: true,
+                },
+            ],
+        );
+        let ids: Vec<String> = s
+            .workshop
+            .rows
+            .iter()
+            .take(2)
+            .map(|r| r.id.clone())
+            .collect();
+        for id in ids {
+            s.workshop.pictures.remove(&id);
+        }
+    }),
+    // Settings' Workshop section with a made-up key kept (a tall window shows it).
+    ("settings-workshop-key", |s| {
+        act_all(
+            s,
+            &[
+                Action::WorkshopKeyKeep {
+                    key: Some(workshop::Secret("made-up".into())),
+                },
+                Action::SettingsOpen,
+            ],
+        )
+    }),
+    ("settings-workshop-nokey", |s| {
+        act_all(s, &[Action::SettingsOpen])
+    }),
     ("update-notice", crate::update_actions::demo),
     ("settings-update", |s| {
         crate::update_actions::demo(s);
@@ -1229,6 +1298,71 @@ fn gallery_workshop(s: &mut App, light: bool) {
                 source: gallery::Source::Workshop,
                 index: 1,
                 name: None,
+            },
+        ],
+    )
+}
+
+/// Where the Downloads queue stands in the rail scenes.
+#[derive(Clone, Copy, PartialEq)]
+enum Queue {
+    Going,
+    Done,
+    Failed,
+}
+
+/// The rail on the Mods screen with the made-up Downloads queue in a state, the made-up log's
+/// errors counted beside it.
+fn rail_downloads(s: &mut App, queue: Queue, theme: Option<theme::ThemeName>) {
+    if let Some(theme) = theme {
+        act_all(s, &[Action::ThemeSet { theme }]);
+    }
+    downloads::scene(s);
+    act_all(
+        s,
+        &[
+            Action::Navigation {
+                nav: prefs::Nav::Rail,
+            },
+            Action::LogsGenerate { lines: 20_000 },
+            Action::Screen {
+                screen: layout::Screen::Mods,
+            },
+        ],
+    );
+    let d = &mut s.downloads;
+    let n = d.entries.len();
+    for (at, e) in d.entries.iter_mut().enumerate() {
+        e.state = match queue {
+            Queue::Going if e.state.finished() => downloads::State::Queued,
+            Queue::Going => continue,
+            Queue::Failed if at + 1 == n => downloads::State::Failed {
+                why: "Steam couldn't be reached".into(),
+            },
+            Queue::Done | Queue::Failed => downloads::State::Done,
+        };
+    }
+    d.revision += 1;
+}
+
+fn workshop_collections(s: &mut App, light: bool) {
+    if light {
+        act_all(
+            s,
+            &[Action::ThemeSet {
+                theme: theme::ThemeName::RimhubLight,
+            }],
+        );
+    }
+    act_all(
+        s,
+        &[
+            Action::WorkshopKeyKeep {
+                key: Some(workshop::Secret("made-up".into())),
+            },
+            Action::WorkshopSwitch {
+                switch: workshop::Switch::Collections,
+                on: Some(true),
             },
         ],
     )

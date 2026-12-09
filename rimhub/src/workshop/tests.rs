@@ -445,3 +445,192 @@ fn the_database_is_read_from_rimstacks_folder_when_rimhub_has_none() {
     .unwrap();
     assert_eq!(ids(&s), ["1000002"]);
 }
+
+/// Keeps a made-up key: Steam's made-up source, in memory. Never a real key.
+fn keyed() -> App {
+    let mut s = app();
+    s.apply(&Action::WorkshopKeyKeep {
+        key: Some(Secret("made-up".into())),
+    })
+    .unwrap();
+    assert_eq!(s.workshop.origin(), Origin::Steam);
+    s
+}
+
+#[test]
+fn every_steam_sort_is_offered_for_items_and_collections() {
+    let mut s = keyed();
+    let all = [
+        "relevance",
+        "trending1",
+        "trending7",
+        "subscribed",
+        "recent",
+        "updated",
+    ];
+    for collections in [false, true] {
+        s.apply(&Action::WorkshopSwitch {
+            switch: Switch::Collections,
+            on: Some(collections),
+        })
+        .unwrap();
+        let offered: Vec<&str> = s.workshop.sort_offers().iter().map(|o| o.id).collect();
+        assert_eq!(offered, all, "collections: {collections}");
+        for sort in all {
+            s.apply(&Action::WorkshopSort { sort: sort.into() })
+                .unwrap();
+            assert_eq!(s.workshop.sort_id(), sort);
+        }
+    }
+    // Without words, relevance reads as the most popular; with them, the best match.
+    let label = |s: &App| {
+        s.workshop
+            .sort_offers()
+            .into_iter()
+            .find(|o| o.id == "relevance")
+            .map(|o| o.label)
+    };
+    assert_eq!(label(&s), Some("Most popular"));
+    s.apply(&Action::WorkshopSearch {
+        text: Some("fixture".into()),
+    })
+    .unwrap();
+    assert_eq!(label(&s), Some("Best match"));
+}
+
+#[test]
+fn a_sort_the_database_cant_do_falls_back_as_in_rimstack() {
+    let mut s = app();
+    // The made-up database offers no trending; asking for it says so and changes nothing.
+    let before = s.workshop.sort_id();
+    assert!(
+        s.apply(&Action::WorkshopSort {
+            sort: "trending1".into()
+        })
+        .is_err()
+    );
+    assert_eq!(s.workshop.sort_id(), before);
+    // A key's sort that the database can't do falls back once the key is forgotten.
+    let mut s = keyed();
+    s.apply(&Action::WorkshopSort {
+        sort: "trending7".into(),
+    })
+    .unwrap();
+    s.apply(&Action::WorkshopKeyForget).unwrap();
+    assert_eq!(s.workshop.sort_id(), "recent");
+}
+
+#[test]
+fn a_collection_without_a_picture_says_so_rather_than_loading() {
+    let mut s = keyed();
+    s.apply(&Action::WorkshopSwitch {
+        switch: Switch::Collections,
+        on: Some(true),
+    })
+    .unwrap();
+    let collection = rimstack_core::sources::browse::COLLECTION;
+    assert!(s.workshop.picture(collection).is_none());
+    assert!(s.workshop.picture_missing(collection));
+    // Back to items: they have pictures, and nothing is missing.
+    s.apply(&Action::WorkshopSwitch {
+        switch: Switch::Collections,
+        on: Some(false),
+    })
+    .unwrap();
+    let id = s.workshop.rows[0].id.clone();
+    assert!(s.workshop.picture(&id).is_some() && !s.workshop.picture_missing(&id));
+}
+
+#[test]
+fn a_version_ticked_with_a_key_searches_at_once_and_wakes_the_window() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut s = keyed();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let seen = woken.clone();
+    s.waker = Some(Arc::new(move || {
+        seen.fetch_add(1, Ordering::Relaxed);
+    }));
+    s.apply(&Action::WorkshopTag {
+        tag: "1.5".into(),
+        include: true,
+    })
+    .unwrap();
+    assert!(s.workshop.searching, "the search starts at the click");
+    assert_eq!(s.workshop.asked.picked.include_tags, ["1.5"]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while s.workshop.searching {
+        assert!(Instant::now() < deadline, "the search lands");
+        if woken.load(Ordering::Relaxed) > 0 {
+            s.poll();
+        } else {
+            std::thread::yield_now();
+        }
+    }
+    assert!(woken.load(Ordering::Relaxed) > 0, "the window was woken");
+    assert!(!s.workshop.rows.is_empty());
+    for row in &s.workshop.rows {
+        assert!(row.versions.iter().any(|v| v == "1.5"), "{row:?}");
+        assert_eq!(
+            row.version_for(&s.workshop.asked.picked.include_tags),
+            Some("1.5")
+        );
+    }
+    assert_eq!(s.workshop.sidebar.chips[0].id, "tag:1.5");
+}
+
+#[test]
+fn the_key_is_kept_and_forgotten_from_settings_without_leaving_it() {
+    let mut s = App::demo();
+    s.apply(&Action::SettingsOpen).unwrap();
+    assert_eq!(key_status(&s), KeyStatus::None);
+    s.workshop.key_input = TextEdit::new("made-up");
+    s.apply(&Action::WorkshopKeyKeep { key: None }).unwrap();
+    assert_eq!(s.screen, Screen::Settings, "Settings stays showing");
+    assert_eq!(key_status(&s), KeyStatus::Configured);
+    assert!(key_status(&s).has_key());
+    assert!(s.workshop.key_input.text.is_empty(), "the box is emptied");
+    // Replacing: another key kept over it.
+    s.apply(&Action::WorkshopKeyKeep {
+        key: Some(Secret("another".into())),
+    })
+    .unwrap();
+    assert_eq!(key_status(&s), KeyStatus::Configured);
+    s.apply(&Action::WorkshopKeyForget).unwrap();
+    assert_eq!(s.screen, Screen::Settings);
+    assert_eq!(key_status(&s), KeyStatus::None);
+}
+
+#[test]
+fn a_key_found_in_the_credential_store_says_where_it_came_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(Memory::with_rimstacks("NOTAREALKEY"));
+    let mut s = App::demo();
+    s.workshop = Workshop::new(Mode::Window {
+        own: Some(dir.path().join("own")),
+        rimstack: None,
+    })
+    .with_vault(vault.clone());
+    s.workshop.rimstacks_key = true;
+    s.apply(&Action::Screen {
+        screen: Screen::Workshop,
+    })
+    .unwrap();
+    assert_eq!(key_status(&s), KeyStatus::Imported);
+    let described = serde_json::to_string(&describe(&s)).unwrap();
+    assert!(described.contains("\"key_status\":\"imported\""));
+    assert!(!described.contains("NOTAREALKEY"));
+    // Next run: RimHub's own entry is read, and says so.
+    let mut s = App::demo();
+    s.settings.prefs.steam_key_kept = true;
+    s.workshop = Workshop::new(Mode::Window {
+        own: Some(dir.path().join("own")),
+        rimstack: None,
+    })
+    .with_vault(vault);
+    assert_eq!(key_status(&s), KeyStatus::Waiting, "kept, not read yet");
+    s.apply(&Action::Screen {
+        screen: Screen::Workshop,
+    })
+    .unwrap();
+    assert_eq!(key_status(&s), KeyStatus::Stored);
+}

@@ -235,6 +235,85 @@ pub struct KeyState {
     pub refused: bool,
     /// Why the key isn't in use, or what happened to it last.
     pub note: Option<String>,
+    /// Where the key in use came from.
+    pub origin: Option<KeyOrigin>,
+}
+
+/// Where the key in use came from: what Settings says of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyOrigin {
+    /// Typed in and checked with Steam this run.
+    Typed,
+    /// Read from RimHub's entry in the credential store, kept on an earlier run.
+    Stored,
+    /// RimStack's key, found in the credential store and kept as RimHub's own.
+    RimStack,
+}
+
+/// The key as Settings and the Workshop's side show it. Never the key itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyStatus {
+    /// No key: the downloaded database is searched.
+    None,
+    Checking,
+    /// Typed in and checked this run.
+    Configured,
+    /// Read from the credential store.
+    Stored,
+    /// RimStack's key, read from the credential store and kept as RimHub's.
+    Imported,
+    /// Kept in the credential store and not read yet: the Workshop reads it when it opens.
+    Waiting,
+    /// Steam refused the key in use: the database is searched instead.
+    Refused,
+}
+
+impl KeyStatus {
+    /// A key is kept or in use: Replace and Forget apply.
+    pub fn has_key(self) -> bool {
+        !matches!(self, KeyStatus::None | KeyStatus::Checking)
+    }
+
+    /// The sentence shown for it (English; the view translates it).
+    pub fn said(self) -> &'static str {
+        match self {
+            KeyStatus::None => "No key: searching the downloaded Workshop database",
+            KeyStatus::Checking => "Checking the key with Steam…",
+            KeyStatus::Configured => "Configured: searching Steam with your key",
+            KeyStatus::Stored => "From the credential store: searching Steam with your key",
+            KeyStatus::Imported => {
+                "From the credential store (RimStack's key): searching Steam with it"
+            }
+            KeyStatus::Waiting => {
+                "Kept in the credential store: read when the Workshop screen opens"
+            }
+            KeyStatus::Refused => "Steam refused the key: searching the database instead",
+        }
+    }
+}
+
+/// Where the key stands, for Settings and the Workshop's side.
+pub fn key_status(s: &App) -> KeyStatus {
+    let w = &s.workshop;
+    if w.key.checking {
+        return KeyStatus::Checking;
+    }
+    if w.keyed.is_some() {
+        if w.watch.refused() || w.key.refused {
+            return KeyStatus::Refused;
+        }
+        return match w.key.origin {
+            Some(KeyOrigin::Stored) => KeyStatus::Stored,
+            Some(KeyOrigin::RimStack) => KeyStatus::Imported,
+            Some(KeyOrigin::Typed) | None => KeyStatus::Configured,
+        };
+    }
+    match s.settings.prefs.steam_key_kept {
+        true => KeyStatus::Waiting,
+        false => KeyStatus::None,
+    }
 }
 
 pub struct Workshop {
@@ -266,6 +345,9 @@ pub struct Workshop {
     pub pictures: HashMap<String, Picture>,
     pub stars: HashMap<String, Vec<bool>>,
     asked_pictures: HashSet<String>,
+    /// Cards whose picture was asked for and has none (no preview, or it couldn't be fetched):
+    /// drawn as "No preview" rather than as still loading.
+    missing_pictures: HashSet<String>,
     /// Narrow windows: the filters shown in place of the results.
     pub filters_open: bool,
     pub database: Option<Database>,
@@ -333,6 +415,7 @@ impl Workshop {
             pictures: HashMap::new(),
             stars: HashMap::new(),
             asked_pictures: HashSet::new(),
+            missing_pictures: HashSet::new(),
             filters_open: false,
             database: None,
             sweep_started: false,
@@ -439,6 +522,12 @@ impl Workshop {
     /// The picture a card shows, when it has one.
     pub fn picture(&self, id: &str) -> Option<&Picture> {
         self.pictures.get(id)
+    }
+
+    /// The card's picture was asked for and there is none: the item has no preview, or it
+    /// couldn't be fetched. Until then a card without a picture is still loading.
+    pub fn picture_missing(&self, id: &str) -> bool {
+        self.missing_pictures.contains(id)
     }
 
     /// The installed game's folder, the database and the previews: RimHub's own.
@@ -926,6 +1015,7 @@ fn fetch_pictures(s: &mut App) {
         let keep: HashSet<&String> = w.rows.iter().map(|r| &r.id).collect();
         w.pictures.retain(|id, _| keep.contains(id));
         w.asked_pictures.retain(|id| keep.contains(id));
+        w.missing_pictures.retain(|id| keep.contains(id));
     }
     w.asked_pictures.extend(ids.iter().cloned());
     let made_up = w.is_made_up();
@@ -936,7 +1026,10 @@ fn fetch_pictures(s: &mut App) {
             let found = details.iter().find(|d| d.id == *id);
             let stars = shown::stars_of(found.and_then(|d| d.votes));
             let url = found.map(|d| d.preview_url.as_str()).unwrap_or_default();
+            // Made-up collections have no picture, as many real ones don't.
+            let collection = found.is_some_and(|d| d.collection);
             let picture = match (&dir, made_up) {
+                (_, true) if collection => None,
                 (_, true) => Some(Picture::Painted(painted(id))),
                 (Some(dir), false) if !url.is_empty() => {
                     previews::fetch(url, dir).ok().map(Picture::File)
@@ -1280,6 +1373,7 @@ fn after_source_change(s: &mut App) {
     s.workshop.settle_sort();
     // Another source knows other pictures and votes: ask for them again.
     s.workshop.asked_pictures.clear();
+    s.workshop.missing_pictures.clear();
     s.workshop.stars.clear();
     if s.workshop.searched {
         let _ = search(s, 0, false);
@@ -1340,8 +1434,15 @@ fn land(s: &mut App, msg: Msg) {
         }
         Msg::Picture { id, picture, stars } => {
             let w = &mut s.workshop;
-            if let Some(p) = picture {
-                w.pictures.insert(id.clone(), p);
+            match picture {
+                Some(p) => {
+                    w.missing_pictures.remove(&id);
+                    w.pictures.insert(id.clone(), p);
+                }
+                None if !w.pictures.contains_key(&id) => {
+                    w.missing_pictures.insert(id.clone());
+                }
+                None => {}
             }
             if !stars.is_empty() {
                 w.stars.insert(id, stars);
@@ -1451,6 +1552,7 @@ fn land(s: &mut App, msg: Msg) {
                     w.keyed = Some(source);
                     w.key = KeyState {
                         in_use: true,
+                        origin: Some(KeyOrigin::Stored),
                         ..KeyState::default()
                     };
                 }
@@ -1471,6 +1573,7 @@ fn land(s: &mut App, msg: Msg) {
                     w.keyed = Some(source);
                     w.key = KeyState {
                         in_use: true,
+                        origin: Some(KeyOrigin::Typed),
                         ..KeyState::default()
                     };
                     if s.game.is_some() {
@@ -1494,6 +1597,7 @@ fn land(s: &mut App, msg: Msg) {
                     w.keyed = Some(source);
                     w.key = KeyState {
                         in_use: true,
+                        origin: Some(KeyOrigin::RimStack),
                         ..KeyState::default()
                     };
                     if kept {
@@ -1534,7 +1638,12 @@ fn chosen(s: &App, id: &Option<String>) -> Result<String, String> {
 
 /// Handles the Workshop actions for `App::run`.
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
-    if s.screen != Screen::Workshop {
+    // The key is kept or forgotten from Settings too, which stays showing.
+    let keyed = matches!(
+        action,
+        Action::WorkshopKeyKeep { .. } | Action::WorkshopKeyForget
+    );
+    if s.screen != Screen::Workshop && !keyed {
         s.show(Screen::Workshop);
         if !matches!(action, Action::WorkshopSearch { .. }) {
             wanted(s);
@@ -1766,6 +1875,7 @@ pub fn describe(s: &App) -> serde_json::Value {
             "from_rimstack": w.database.as_ref().map(|d| d.from_rimstack),
         },
         "key": w.key,
+        "key_status": key_status(s),
         "show_mature": s.settings.prefs.show_mature,
     })
 }
