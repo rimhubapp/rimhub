@@ -404,6 +404,15 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return true;
     }
+    if s.screen == Screen::Logs
+        && !s.palette.open
+        && s.menu.is_none()
+        && ev.key == Key::Function(5)
+        && s.logs.loaded.is_some()
+    {
+        act(s, Action::LogsReread);
+        return true;
+    }
     if s.screen == Screen::Workshop && !s.palette.open && s.menu.is_none() {
         return workshop::on_key(s, ev, tx);
     }

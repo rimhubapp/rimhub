@@ -772,6 +772,24 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    // What changed since the last clean launch listed, a run of look-alikes opened, and the
+    // log's long lines wrapped.
+    ("logs-since", |s| {
+        act_all(
+            s,
+            &[
+                Action::LogsGenerate { lines: 400 },
+                Action::LogsSinceList { on: true },
+                Action::LogsWrapLines { on: true },
+            ],
+        );
+        if let Some(&at) = s.logs.listed().iter().find(|&&at| s.logs.run(at).is_some()) {
+            act_all(
+                s,
+                &[Action::LogsToggleRun { at }, Action::LogsSelectGroup { at }],
+            );
+        }
+    }),
     // Blame: the errors counted by the mod they point at.
     ("logs-blame", |s| {
         act_all(

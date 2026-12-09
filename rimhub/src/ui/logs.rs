@@ -11,13 +11,13 @@ use crate::{tr, tr_count, tr_n};
 use std::borrow::Cow;
 
 use rimstack_core::rimworld::logs::Level;
-use rune::{Color, El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar,
     SegmentedControl, Switch, TextInput,
 };
 
-use super::{act, lucide};
+use super::{act, lucide, menus};
 use crate::app::{Action, App};
 use crate::launches::Pick;
 use crate::logs::{LISTED_CHARS, Loaded, View, cut};
@@ -34,6 +34,90 @@ const CULPRIT: f32 = 50.0;
 const TRACE_SHOWN: usize = 60;
 /// The selected problem's pane.
 const PROBLEM: f32 = 340.0;
+/// How much of a line a wrapped row shows; the detail strip shows the rest.
+const WRAPPED_CHARS: usize = 2_000;
+/// Rows a Page Up or Page Down moves.
+const PAGE: usize = 10;
+
+/// Where an arrow, Home, End or Page key moves from `at` in a list of `count`.
+pub fn step(ev: &KeyEvent, at: Option<usize>, count: usize) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    if ev.mods.alt || ev.mods.ctrl {
+        return None;
+    }
+    Some(match (&ev.key, at) {
+        (Key::Home, _) => 0,
+        (Key::End, _) => last,
+        (Key::Up | Key::Down | Key::PageUp | Key::PageDown, None) => 0,
+        (Key::Up, Some(at)) => at.saturating_sub(1),
+        (Key::Down, Some(at)) => (at + 1).min(last),
+        (Key::PageUp, Some(at)) => at.saturating_sub(PAGE),
+        (Key::PageDown, Some(at)) => (at + PAGE).min(last),
+        _ => return None,
+    })
+}
+
+fn group_keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let listed = s.logs.listed();
+    let at = s
+        .logs
+        .group
+        .and_then(|g| listed.iter().position(|&l| l == g));
+    // Right opens a selected run's look-alikes, Left folds them away.
+    if matches!(ev.key, Key::Left | Key::Right)
+        && let Some(group) = s.logs.group
+        && let Some((_, open)) = s.logs.run(group)
+        && open == (ev.key == Key::Left)
+    {
+        act(s, Action::LogsToggleRun { at: group });
+        return true;
+    }
+    let Some(to) = step(ev, at, listed.len()) else {
+        return false;
+    };
+    let group = listed[to];
+    act(s, Action::LogsSelectGroup { at: group });
+    tx.scroll_into_view_in("logs-groups", format!("logs-group-{group}"));
+    true
+}
+
+fn culprit_keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Enter {
+        if let Some(c) = s.logs.culprit.and_then(|at| s.logs.culprits().get(at)) {
+            let name = c.name.clone();
+            act(s, Action::LogsOnlyMod { name });
+        }
+        return true;
+    }
+    let Some(to) = step(ev, s.logs.culprit, s.logs.culprits().len()) else {
+        return false;
+    };
+    act(s, Action::LogsSelectMod { at: to });
+    tx.scroll_into_view_in("logs-culprits", format!("logs-culprit-{to}"));
+    true
+}
+
+fn line_keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::ContextMenu || (ev.key == Key::Function(10) && ev.mods.shift) {
+        act(s, Action::LogsLineMenu { line: None });
+        return true;
+    }
+    if ev.is_command('c') {
+        super::lists::act_copying(s, Action::LogsCopyLine { line: None }, tx);
+        return true;
+    }
+    let at = s.logs.line.and_then(|l| s.logs.row_of(l));
+    let Some(line) = step(ev, at, s.logs.rows()).and_then(|row| s.logs.line_at(row)) else {
+        return false;
+    };
+    act(s, Action::LogsSelectLine { line: line + 1 });
+    // A step moves the view by as little as shows the line; a jump from elsewhere centres it.
+    s.logs.reveal = None;
+    if let Some(key) = line_key(s, line) {
+        tx.scroll_into_view_in("logs-lines", key);
+    }
+    true
+}
 
 /// `n` with a comma between each three digits: 200,000.
 pub fn thousands(n: usize) -> String {
@@ -263,8 +347,53 @@ fn header(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .child(facts)
         .child(el().grow(1.0))
         .children(reading)
+        .child(file_controls(s, loaded, k))
         .children(hunt(s, k))
         .child(buttons(s, k))
+}
+
+/// Read again, Open file and Copy path, for the log shown.
+fn file_controls(s: &App, loaded: &Loaded, k: &Kit) -> El {
+    let no_file = loaded.file.is_none() || s.logs.record_shown().is_some();
+    let button = |glyph: &'static rune::Icon, key: &'static str, said: &str, off: bool| {
+        IconButton::new(glyph)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .label(said)
+            .disabled(off)
+            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                let action = match key {
+                    "logs-reread" => Action::LogsReread,
+                    "logs-open-file" => Action::LogsOpenFile,
+                    _ => Action::LogsCopyPath,
+                };
+                super::lists::act_copying(s, action, tx)
+            })
+            .build(k)
+            .key(key)
+            .help(said.to_string())
+    };
+    row()
+        .gap(2.0)
+        .center_y()
+        .child(button(
+            &lucide::REFRESH,
+            "logs-reread",
+            tr("Read the log again"),
+            s.logs.is_reading(),
+        ))
+        .child(button(
+            &lucide::EXTERNAL,
+            "logs-open-file",
+            tr("Open file"),
+            no_file,
+        ))
+        .child(button(
+            &lucide::COPY,
+            "logs-copy-path",
+            tr("Copy path"),
+            no_file,
+        ))
 }
 
 /// RimStack's "Find the broken mod" beside the log: a log full of errors is where the hunt
@@ -319,6 +448,8 @@ fn groups(s: &App, loaded: &Loaded, k: &Kit) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
+            .children(since(s, k))
+            .children((!loaded.groups.is_empty()).then(|| group_filter(s, k)))
             .children(narrowed(s, k))
             .child(group_list(s, loaded, k)),
         View::Mods => culprit_list(s, loaded, k),
@@ -333,11 +464,165 @@ fn groups(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .child(body)
 }
 
+/// What changed since the last launch with no errors, over the newest log's errors.
+fn since(s: &App, k: &Kit) -> Option<El> {
+    if s.logs.picked != Some(Pick::Last) {
+        return None;
+    }
+    let since = crate::logs::since(s)?;
+    let same = since.added.is_empty() && since.removed.is_empty() && !since.reordered;
+    let open = s.logs.since_open;
+    let listable = !since.added.is_empty() || !since.removed.is_empty();
+    let muted = |words: String| text(words).font(k.ty.text_xsmall).color(k.c.text_muted);
+    let use_it = (!same).then(|| {
+        Button::new(tr("Use"))
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut App| act(s, Action::LogsUseList { launch: None }))
+            .build(k)
+            .key("logs-since-use")
+            .help(tr(
+                "Uses the load order of the last clean launch as the list on the Mods screen. Save writes it.",
+            ))
+    });
+    let head = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            col()
+                .gap(2.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(tr("Since the last clean launch"))
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_strong)
+                        .truncate(),
+                )
+                .child(
+                    text(crate::launches::moment(since.time))
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_faint),
+                ),
+        )
+        .children(use_it);
+    let counts = if same {
+        row().child(muted(tr("Same load order").into()))
+    } else {
+        let mut counts = row()
+            .key("logs-since-expand")
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .flex_wrap();
+        if listable {
+            let chevron = if open {
+                &lucide::CHEVRON_DOWN
+            } else {
+                &lucide::CHEVRON_RIGHT
+            };
+            counts = counts
+                .role("button")
+                .label(if open {
+                    tr("Hide what changed")
+                } else {
+                    tr("List what changed")
+                })
+                .focusable(true)
+                .on_press(move |s: &mut App| act(s, Action::LogsSinceList { on: !open }))
+                .child(icon(chevron, 12.0).color(k.c.icon_muted));
+        }
+        counts
+            .child(muted(tr!("Added {}", since.added.len())))
+            .child(muted(tr!("Removed {}", since.removed.len())))
+            .child(muted(if since.reordered {
+                tr("Order changed").into()
+            } else {
+                tr("Same order").into()
+            }))
+    };
+    let names = (open && listable).then(|| {
+        let group = |title: &str, names: &[String]| {
+            (!names.is_empty()).then(|| {
+                names.iter().fold(
+                    col().w_full().gap(2.0).child(
+                        text(title.to_string())
+                            .font(k.ty.text_xsmall_medium)
+                            .color(k.c.text_faint),
+                    ),
+                    |c, name| {
+                        c.child(
+                            text(name.clone())
+                                .font(k.ty.text_xsmall)
+                                .color(k.c.text_base)
+                                .truncate(),
+                        )
+                    },
+                )
+            })
+        };
+        col()
+            .key("logs-since-list")
+            .w_full()
+            .max_h(120.0)
+            .gap(6.0)
+            .scroll(ScrollSpec::default())
+            .children(group(tr("Added"), &since.added))
+            .children(group(tr("Removed"), &since.removed))
+    });
+    Some(
+        col().w_full().px(8.0).pb(8.0).child(
+            col()
+                .key("logs-since")
+                .role("region")
+                .label(tr("Since the last clean launch"))
+                .w_full()
+                .padding(10.0)
+                .gap(6.0)
+                .radius(8.0)
+                .fill(k.c.layer_01)
+                .child(head)
+                .child(counts)
+                .children(names),
+        ),
+    )
+}
+
+/// Narrows the error groups by their first line or the mods they point at.
+fn group_filter(s: &App, k: &Kit) -> El {
+    let mut builder = TextInput::new(&s.logs.group_filter)
+        .placeholder(tr("Filter by text or mod"))
+        .label(tr("Filter by text or mod"))
+        .leading_icon(&rune_kit::glyphs::SEARCH)
+        .width(Some(282.0))
+        .on_edit(|s: &mut App| &mut s.logs.group_filter)
+        .on_change(|s: &mut App, _: &mut Tx| {
+            let text = s.logs.group_filter.text.clone();
+            act(s, Action::LogsFilterErrors { text });
+        });
+    if !s.logs.group_filter.text.is_empty() {
+        builder = builder.clear_button();
+    }
+    row()
+        .w_full()
+        .px(8.0)
+        .pb(6.0)
+        .child(builder.build(k).key("logs-group-filter"))
+}
+
 fn group_list(s: &App, loaded: &Loaded, k: &Kit) -> El {
     let n = s.logs.listed().len();
     if loaded.groups.is_empty() {
         return col().w_full().grow(1.0).center().padding(16.0).child(
             text(tr("No errors in this log"))
+                .font(k.ty.ui)
+                .color(k.c.text_faint),
+        );
+    }
+    if n == 0 {
+        return col().w_full().grow(1.0).center().padding(16.0).child(
+            text(tr("No error matches"))
                 .font(k.ty.ui)
                 .color(k.c.text_faint),
         );
@@ -366,6 +651,8 @@ fn group_list(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .key("logs-groups")
         .role("listbox")
         .label(tr("Error groups"))
+        .focusable(true)
+        .on_key(group_keys)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -455,6 +742,8 @@ fn culprit_list(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .key("logs-culprits")
         .role("listbox")
         .label(tr("Mods the errors point at"))
+        .focusable(true)
+        .on_key(culprit_keys)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -477,8 +766,10 @@ fn culprit_row(s: &App, at: usize, k: &Kit) -> El {
         tr_count!(c.times, "{} time", "{} times", thousands(c.times))
     );
     let pick = c.name.clone();
-    row()
+    let selected = s.logs.culprit == Some(at);
+    let mut r = row()
         .key(format!("logs-culprit-{at}"))
+        .a11y_selected(selected)
         .role("option")
         .label(tr!("{}: {}", name, said))
         .help(tr("Show its errors"))
@@ -515,7 +806,11 @@ fn culprit_row(s: &App, at: usize, k: &Kit) -> El {
                         .color(k.c.danger.fg),
                 ),
         )
-        .on_press(move |s: &mut App| act(s, Action::LogsOnlyMod { name: pick.clone() }))
+        .on_press(move |s: &mut App| act(s, Action::LogsOnlyMod { name: pick.clone() }));
+    if selected {
+        r = r.fill(k.c.bg_accent.alpha(0.28));
+    }
+    r
 }
 
 fn group_row(s: &App, at: usize, k: &Kit) -> El {
@@ -535,6 +830,29 @@ fn group_row(s: &App, at: usize, k: &Kit) -> El {
             .font(k.ty.text_xsmall)
             .color(k.c.text_muted)
             .truncate()
+    });
+    let more = s.logs.run(at).map(|(more, open)| {
+        let said = tr_n!(more, "{} more like it", "{} more like it");
+        let chevron = if open {
+            &lucide::CHEVRON_DOWN
+        } else {
+            &lucide::CHEVRON_RIGHT
+        };
+        row()
+            .key(format!("logs-more-{at}"))
+            .role("button")
+            .label(said.clone())
+            .help(tr(
+                "Later errors that differ from this one only in their last word",
+            ))
+            .gap(2.0)
+            .px(4.0)
+            .radius(4.0)
+            .center_y()
+            .hover(k.c.hover)
+            .child(icon(chevron, 11.0).color(k.c.icon_muted))
+            .child(text(said).font(k.ty.text_xsmall).color(k.c.text_muted))
+            .on_press(move |s: &mut App| act(s, Action::LogsToggleRun { at }))
     });
     let mut r = row()
         .key(format!("logs-group-{at}"))
@@ -560,7 +878,20 @@ fn group_row(s: &App, at: usize, k: &Kit) -> El {
                         .truncate(),
                 )
                 .children(said)
-                .child(text(where_).font(k.ty.text_xsmall).color(tone).truncate()),
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .center_y()
+                        .child(
+                            text(where_)
+                                .font(k.ty.text_xsmall)
+                                .color(tone)
+                                .shrink()
+                                .truncate(),
+                        )
+                        .children(more),
+                ),
         )
         .child(
             row()
@@ -588,7 +919,7 @@ fn filter_bar(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .placeholder(tr("Filter the log"))
         .label(tr("Filter the log"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
-        .width(Some(280.0))
+        .width(Some(240.0))
         .on_edit(|s: &mut App| &mut s.logs.filter)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.logs.filter.text.clone();
@@ -622,8 +953,20 @@ fn filter_bar(s: &App, loaded: &Loaded, k: &Kit) -> El {
             text(said)
                 .key("logs-shown")
                 .font(k.ty.small)
-                .color(k.c.text_faint),
+                .color(k.c.text_faint)
+                .shrink()
+                .truncate(),
         )
+        .child(el().grow(1.0))
+        .child({
+            let wrap = s.logs.wrap_lines;
+            Switch::new(wrap)
+                .label(tr("Wrap long lines"))
+                .on_toggle(move |s: &mut App| act(s, Action::LogsWrapLines { on: !wrap }))
+                .build(k)
+                .key("logs-wrap-lines")
+                .help(tr("Wrap long lines in the log"))
+        })
 }
 
 fn lines(s: &App, k: &Kit) -> El {
@@ -638,6 +981,7 @@ fn lines(s: &App, k: &Kit) -> El {
         .growth(GrowthSpec::default())
         // Keys change only when the rows do, so a commit never walks the blocks to find out.
         .virtual_rows_version((s.logs.revision, s.settings.prefs.language.as_deref()))
+        // Wrapped, this is only the estimate: a block built is measured.
         // Every block but the last is full; a known height lets a jump land exactly.
         .virtual_row_heights(|s: &App, b| block_lines(s, b).len() as f32 * LINE)
         .virtual_row_heights_version(s.logs.revision)
@@ -655,6 +999,8 @@ fn lines(s: &App, k: &Kit) -> El {
         .key("logs-lines")
         .role("listbox")
         .label(tr("Log lines"))
+        .focusable(true)
+        .on_key(line_keys)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -675,18 +1021,28 @@ fn lines(s: &App, k: &Kit) -> El {
     }
 }
 
-fn tone(level: Option<Level>, k: &Kit) -> (Color, Color) {
+fn tone(level: Option<Level>, k: &Kit) -> Color {
     match level {
-        Some(Level::Error) => (k.c.danger.fg, k.c.danger.fg),
-        Some(Level::Warning) => (k.c.warning.fg, k.c.warning.fg),
-        None => (
-            Color {
-                a: 0.0,
-                ..k.c.bg_deep
-            },
-            k.c.text_base,
-        ),
+        Some(Level::Error) => k.c.danger.fg,
+        Some(Level::Warning) => k.c.warning.fg,
+        None => k.c.text_base,
     }
+}
+
+/// RimStack's E and W beside a line, so its level isn't told by colour alone.
+fn marker(level: Option<Level>, k: &Kit) -> El {
+    let slot = row().w(14.0).h(14.0).radius(3.0).center();
+    let (mark, said, colour) = match level {
+        Some(Level::Error) => (tr("E"), tr("Error"), k.c.danger.fg),
+        Some(Level::Warning) => (tr("W"), tr("Warning"), k.c.warning.fg),
+        None => return slot,
+    };
+    let slot = match level {
+        Some(Level::Error) => slot.fill(k.c.danger.bg),
+        _ => slot,
+    };
+    slot.label(said)
+        .child(text(mark).font(k.ty.text_xsmall_medium).color(colour))
 }
 
 /// Lines a block of rows holds, by row: `BLOCK` of them, fewer in the last.
@@ -720,34 +1076,53 @@ fn line_row(s: &App, line: usize, k: &Kit) -> El {
         return el().h(LINE);
     };
     let level = loaded.level(line);
-    let (stripe, colour) = tone(level, k);
+    let colour = tone(level, k);
     let selected = s.logs.line == Some(line);
+    let wrap = s.logs.wrap_lines;
+    let said = if wrap {
+        let said = cut(loaded.line(line), WRAPPED_CHARS);
+        text(crate::logs::breakable(&said))
+            .font(k.ty.mono)
+            .color(colour)
+            .grow(1.0)
+            .min_w(0.0)
+            .wrap()
+    } else {
+        text(cut(loaded.line(line), LISTED_CHARS).into_owned())
+            .font(k.ty.mono)
+            .color(colour)
+            .shrink()
+            .truncate()
+    };
     let mut r = row()
         .key(format!("log-{line}"))
         .role("option")
         .a11y_selected(selected)
         .w_full()
-        .h(LINE)
+        .min_h(LINE)
         .pr(10.0)
         .gap(8.0)
-        .center_y()
         .hover(k.c.hover)
-        .child(el().w(3.0).h_full().fill(stripe))
         .child(
-            row().w(56.0).justify_end().child(
+            row().w(60.0).justify_end().child(
                 text((line + 1).to_string())
                     .font(k.ty.mono)
                     .color(k.c.text_faint),
             ),
         )
-        .child(
-            text(cut(loaded.line(line), LISTED_CHARS).into_owned())
-                .font(k.ty.mono)
-                .color(colour)
-                .shrink()
-                .truncate(),
-        )
-        .on_press(move |s: &mut App| act(s, Action::LogsSelectLine { line: line + 1 }));
+        .child(marker(level, k))
+        .child(said)
+        .on_press(move |s: &mut App| act(s, Action::LogsSelectLine { line: line + 1 }))
+        .on_secondary_press(move |s: &mut App, press, tx| {
+            act(s, Action::LogsSelectLine { line: line + 1 });
+            menus::line_context(s, line, press, tx);
+        });
+    // One line sits on the row's middle; a wrapped one reads from the top.
+    r = if wrap {
+        r.py(2.0)
+    } else {
+        r.h(LINE).center_y()
+    };
     if selected {
         r = r.fill(k.c.bg_accent.alpha(0.28));
     }
@@ -776,7 +1151,7 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
         );
     };
     let level = loaded.level(line);
-    let (_, colour) = tone(level, k);
+    let colour = tone(level, k);
     let at = line + 1;
     let about = match level {
         Some(Level::Error) => tr!("Line {} · error", at),
