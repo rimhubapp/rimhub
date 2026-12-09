@@ -134,7 +134,7 @@ struct Job {
 }
 
 impl Job {
-    fn new(game: &Game, directly: bool, arguments: String) -> Result<Self, String> {
+    fn new(game: &Game, directly: Option<bool>, arguments: String) -> Result<Self, String> {
         use rimstack_core::base::sandbox;
         use rimstack_core::rimworld::paths;
 
@@ -153,7 +153,7 @@ impl Job {
             home: game.home.clone(),
             saves: game.settings_dir().join("Saves"),
             backups: data.join(crate::brand::FOLDER).join("save-backups"),
-            method: launch_method(sandbox::sandboxed(), directly),
+            method: launch_method(sandbox::sandboxed(), chosen_or_guessed(directly, Some(dir))),
             arguments,
             record: None,
         })
@@ -197,7 +197,23 @@ impl Job {
     }
 }
 
-/// Steam unless the player chose the game's own program in Settings; a Flatpak's sandbox can
+/// Whether Play starts the game's own program rather than asking Steam to: as chosen in Settings.
+pub fn launches_directly(app: &App) -> bool {
+    let dir = app.game.as_ref().and_then(|game| game.game_dir.as_deref());
+    chosen_or_guessed(app.settings.prefs.launch_directly, dir)
+}
+
+/// The player's choice, or until they make one, a guess from where the game is: an install
+/// outside `steamapps/common` isn't Steam's (a DRM-free copy), so asking Steam would fail.
+/// An install can be a macOS bundle just below that directory. Workshop downloads alone do not
+/// mean Steam owns the installation.
+fn chosen_or_guessed(chosen: Option<bool>, game: Option<&Path>) -> bool {
+    chosen.unwrap_or_else(|| {
+        game.is_some_and(|dir| !dir.ancestors().any(|up| up.ends_with("steamapps/common")))
+    })
+}
+
+/// Steam unless Play starts the game's own program; a Flatpak's sandbox can
 /// only ask Steam, whatever the setting says (RimStack's `through_steam`).
 fn launch_method(sandboxed: bool, directly: bool) -> Method {
     if sandboxed || !directly {
@@ -501,6 +517,17 @@ mod tests {
         assert_eq!(launch_method(false, true), Method::Direct);
         assert_eq!(launch_method(true, false), Method::Steam);
         assert_eq!(launch_method(true, true), Method::Steam);
+    }
+
+    #[test]
+    fn until_the_player_chooses_only_a_steam_install_is_started_through_steam() {
+        let steam = Path::new("/home/a/.steam/steamapps/common/RimWorld");
+        let drm_free = Path::new("/home/a/Games/RimWorld");
+        assert!(!chosen_or_guessed(None, Some(steam)));
+        assert!(chosen_or_guessed(None, Some(drm_free)));
+        assert!(!chosen_or_guessed(None, None));
+        assert!(chosen_or_guessed(Some(true), Some(steam)));
+        assert!(!chosen_or_guessed(Some(false), Some(drm_free)));
     }
 
     #[test]

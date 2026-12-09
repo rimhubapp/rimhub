@@ -187,7 +187,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             ))
         }
         Action::LaunchDirectly { on } => {
-            s.settings.prefs.launch_directly = *on;
+            s.settings.prefs.launch_directly = Some(*on);
             s.settings.changed();
             Ok(crate::tr!(
                 "{}: {}",
@@ -418,9 +418,9 @@ mod tests {
     #[test]
     fn the_launch_settings_are_kept_as_chosen() {
         let (_temp, mut app) = fixture();
-        assert!(!app.settings.prefs.launch_directly);
+        assert_eq!(app.settings.prefs.launch_directly, None);
         app.apply(&Action::LaunchDirectly { on: true }).unwrap();
-        assert!(app.settings.prefs.launch_directly);
+        assert_eq!(app.settings.prefs.launch_directly, Some(true));
         assert_eq!(app.notice, "Play starts the game: Directly");
         app.apply(&Action::LaunchDirectly { on: false }).unwrap();
         assert_eq!(app.notice, "Play starts the game: Through Steam");
@@ -435,13 +435,13 @@ mod tests {
         assert_eq!(app.notice, "Launch arguments: None");
         // They survive the settings file.
         let json = serde_json::to_string(&crate::prefs::Prefs {
-            launch_directly: true,
+            launch_directly: Some(true),
             launch_arguments: "-logfile".into(),
             ..Default::default()
         })
         .unwrap();
         let (prefs, _) = crate::prefs::parse(&json);
-        assert!(prefs.launch_directly);
+        assert_eq!(prefs.launch_directly, Some(true));
         assert_eq!(prefs.launch_arguments, "-logfile");
     }
 

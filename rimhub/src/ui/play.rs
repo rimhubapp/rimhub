@@ -203,7 +203,6 @@ pub fn running(s: &App, k: &Kit) -> Option<El> {
 
 /// Settings' Play section: how Play starts the game, and what it gives it.
 pub fn settings(s: &App, k: &Kit) -> El {
-    let prefs = &s.settings.prefs;
     let ways = [tr("Through Steam").to_owned(), tr("Directly").to_owned()];
     let sandboxed = rimstack_core::base::sandbox::sandboxed();
     let (how, why) = if sandboxed {
@@ -220,7 +219,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
         )
     } else {
         (
-            SegmentedControl::new(&ways, Some(usize::from(prefs.launch_directly)))
+            SegmentedControl::new(&ways, Some(usize::from(crate::play::launches_directly(s))))
                 .label(tr("Play starts the game"))
                 .fit()
                 .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::LaunchDirectly { on: i == 1 }))

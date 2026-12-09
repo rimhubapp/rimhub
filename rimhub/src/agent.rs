@@ -566,7 +566,7 @@ pub fn describe(app: &App) -> Value {
             "saving_then_play": app.play.saving_then_play(),
             "game_running": app.live.running,
             "game_reset": app.live.reset.as_ref().map(|ids| ids.len()),
-            "through": if app.settings.prefs.launch_directly { "directly" } else { "steam" },
+            "through": if crate::play::launches_directly(app) { "directly" } else { "steam" },
             "launch_arguments": app.settings.prefs.launch_arguments,
         },
         "find": crate::find::describe(app),
