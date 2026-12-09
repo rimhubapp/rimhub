@@ -1,6 +1,7 @@
 //! How downloads hook into the rest of the app: which downloader a run gets, `--describe`, and
 //! the `downloads` scene.
 
+use crate::language::tr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -78,10 +79,11 @@ pub fn attach(s: &mut App, headless: bool) {
     let backend: Arc<dyn Downloader> = match (headless, real) {
         (false, Some(real)) => Arc::new(real),
         (true, _) => Arc::new(Unavailable(
-            "Downloads run only in the window: headless runs never use the network".into(),
+            tr("Downloads run only in the window: headless runs never use the network").into(),
         )),
         (false, None) => Arc::new(Unavailable(
-            "There's no folder to keep downloads in: the system's config folder isn't known".into(),
+            tr("There's no folder to keep downloads in: the system's config folder isn't known")
+                .into(),
         )),
     };
     s.downloads = Downloads::new(backend);

@@ -105,7 +105,7 @@ pub fn body(s: &App, f: &FirstRun, k: &Kit) -> El {
     let card = row()
         .key("first-run")
         .role("dialog")
-        .label(format!("{} setup", crate::brand::NAME))
+        .label(tr!("{} setup", crate::brand::NAME))
         .w_full()
         .max_w(940.0)
         .h_full()
@@ -375,11 +375,11 @@ fn folder_line(s: &App, found: &Found, folder: Folder, k: &Kit) -> El {
     };
     let chosen = s.settings.prefs.folders.get(folder).is_some();
     let key = folder.key();
-    let choose = Button::new(tr(if at.is_some() {
-        "Change…"
+    let choose = Button::new(if at.is_some() {
+        tr("Change…")
     } else {
-        "Choose…"
-    }))
+        tr("Choose…")
+    })
     .variant(if at.is_some() {
         ButtonVariant::GhostMuted
     } else {
@@ -645,7 +645,7 @@ fn appearance(s: &App, k: &Kit) -> Vec<El> {
             .center_y()
             .flex_wrap()
             .child(
-                text(tr(what).to_owned())
+                text(what.to_owned())
                     .font(k.ty.ui)
                     .color(k.c.text_base)
                     .w(150.0)
@@ -662,15 +662,15 @@ fn appearance(s: &App, k: &Kit) -> Vec<El> {
         block(
             tr("Size and screens"),
             vec![
-                pick("Text size", sizes),
-                pick("Interface size", ui),
-                pick("Screens", nav),
+                pick(tr("Text size"), sizes),
+                pick(tr("Interface size"), ui),
+                pick(tr("Screens"), nav),
                 pick(
-                    "Mod rows",
+                    tr("Mod rows"),
                     super::settings::mod_rows(s, "first-mod-rows", k),
                 ),
                 pick(
-                    "Workshop pages",
+                    tr("Workshop pages"),
                     super::settings::workshop_destination(s, "first-workshop-destination", k),
                 ),
             ],

@@ -176,7 +176,10 @@ fn an_opened_item_shows_what_it_requires_and_its_related_lists() {
     assert_eq!(shown.title, "Fixture Storage Extras");
     assert!(shown.loaded && !shown.stats.is_empty());
     assert_eq!(shown.requires.len(), 2);
-    assert!(shown.unknown_said.is_some(), "one requirement isn't known");
+    assert!(
+        shown.unknown_said().is_some(),
+        "one requirement isn't known"
+    );
     assert!(s.workshop.hero.is_some());
     s.apply(&Action::WorkshopRelated {
         which: Related::Requires,

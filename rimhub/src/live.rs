@@ -242,7 +242,7 @@ pub fn take_library(app: &mut App, fresh: Library, stamp: u64) {
         .collect();
     app.downloads.set_paste(&app.downloads.paste.text.clone());
     crate::downloads::relink(app);
-    app.source = "Installed mods".into();
+    app.source = rimstack_core::base::sentence::Sentence::named("Installed mods");
 }
 
 fn refresh(app: &mut App, old: Option<&Library>, use_disk: bool) {
@@ -278,9 +278,9 @@ pub fn resolve(app: &mut App, use_disk: bool) -> Result<String, String> {
     game.saved_ids = ids;
     refresh(app, None, use_disk);
     Ok(if use_disk {
-        "Loaded the order from ModsConfig.xml"
+        tr("Loaded the order from ModsConfig.xml")
     } else {
-        "Kept your order. Use Save to write it to ModsConfig.xml"
+        tr("Kept your order. Use Save to write it to ModsConfig.xml")
     }
     .into())
 }

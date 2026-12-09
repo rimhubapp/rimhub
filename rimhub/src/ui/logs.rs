@@ -801,7 +801,7 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
 }
 
 fn section(words: &str, key: &str, k: &Kit) -> El {
-    text(tr(words))
+    text(words)
         .key(key.to_string())
         .font(k.ty.text_xsmall_medium)
         .color(k.c.text_muted)
@@ -938,7 +938,7 @@ fn problem(s: &App, loaded: &Loaded, k: &Kit) -> El {
                     .w_full()
                     .pt(10.0)
                     .center_y()
-                    .child(section("Stack trace", "logs-problem-trace-title", k))
+                    .child(section(tr("Stack trace"), "logs-problem-trace-title", k))
                     .child(el().grow(1.0))
                     .child(
                         Switch::new(wrap)
@@ -994,13 +994,13 @@ fn problem(s: &App, loaded: &Loaded, k: &Kit) -> El {
             .child(
                 row()
                     .pt(10.0)
-                    .child(section("Mods", "logs-problem-mods", k)),
+                    .child(section(tr("Mods"), "logs-problem-mods", k)),
             )
             .child(mods)
             .child(
                 row()
                     .pt(10.0)
-                    .child(section("Logged", "logs-problem-logged-title", k)),
+                    .child(section(tr("Logged"), "logs-problem-logged-title", k)),
             )
             .child(
                 text(crate::logs::breakable(g.head.trim_end()))

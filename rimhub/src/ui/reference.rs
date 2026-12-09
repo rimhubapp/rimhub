@@ -10,7 +10,7 @@ use rune_kit::{
 };
 
 use super::inactive::{COMPARE, HISTORY};
-use super::{act, icons, lucide, menus, plural};
+use super::{act, icons, lucide, menus};
 use crate::app::{Action, App};
 use crate::reference::{LISTED, LOAD_ORDER, Line};
 
@@ -128,7 +128,7 @@ pub fn compare_menu(s: &App, m: Menu) -> Menu {
     };
     let compared = s.reference.compare.as_ref().map(|(n, _)| n.clone());
     let mut m = m.group_label(tr("Compare with")).item(pick(
-        LOAD_ORDER.into(),
+        tr("The load order").into(),
         "menu-compare-load-order".into(),
         None,
         with.is_none(),
@@ -252,7 +252,7 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
                         .shrink()
                         .min_w(0.0),
                 )
-                .child(text("against").font(k.ty.small).color(k.c.text_muted))
+                .child(text(tr("against")).font(k.ty.small).color(k.c.text_muted))
                 .child(menus::trigger(s, menus::LIST_COMPARE, against, k))
                 .child(el().grow(1.0))
                 .child(close),
@@ -325,10 +325,10 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
     }
     if c.only_left.is_empty() && c.only_right.is_empty() && c.moved.is_empty() {
         out = out.child(
-            text(format!(
-                "The same {} mod{} in the same order",
+            text(crate::tr_n!(
                 c.both,
-                plural(c.both)
+                "The same {} mod in the same order",
+                "The same {} mods in the same order"
             ))
             .font(k.ty.small)
             .color(k.c.success.fg),

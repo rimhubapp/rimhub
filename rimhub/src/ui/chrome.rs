@@ -229,6 +229,23 @@ fn tabs(s: &App, k: &Kit) -> El {
     )
 }
 
+// Where a translated title is too long for the rail, keep the full name in its tooltip.
+fn rail_title(screen: Screen) -> &'static str {
+    use rimstack_core::base::translate::named;
+
+    let short = match screen {
+        Screen::Downloads => named("Downloads (rail)"),
+        Screen::Saves => named("Saves (rail)"),
+        Screen::Find => named("Find in files (rail)"),
+        Screen::Settings => named("Settings (rail)"),
+        _ => return tr(screen.title()),
+    };
+    match tr(short) {
+        wording if wording == short => tr(screen.title()),
+        wording => wording,
+    }
+}
+
 /// A slim rail of screens down the left: a glyph with its name under it.
 pub fn rail(s: &App, k: &Kit) -> El {
     let sf = surfaces();
@@ -263,10 +280,8 @@ pub fn rail(s: &App, k: &Kit) -> El {
             .radius(8.0)
             .child(glyph)
             .children(badge)
-            // A long translation ("Einstellungen") is cut to the rail's width; the tooltip
-            // and the tab's label keep the whole name.
             .child(
-                text(tr(screen.title()))
+                text(rail_title(screen))
                     .font(k.ty.text_xsmall)
                     .color(tone)
                     .max_w(RAIL - 10.0)
@@ -471,7 +486,11 @@ pub fn top_bar(s: &App, k: &Kit) -> El {
         let mut btn = row()
             .key("settings-open")
             .role("button")
-            .label(tr(if open { "Close Settings" } else { "Settings" }))
+            .label(if open {
+                tr("Close Settings")
+            } else {
+                tr("Settings")
+            })
             .checked(open)
             .focusable(true)
             .size(28.0, 26.0)
@@ -744,7 +763,7 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
             let source = if s.game.is_none() {
                 tr("Demo mode · --installed loads yours").to_owned()
             } else {
-                s.source.clone()
+                crate::language::put(&s.source)
             };
             let started = s
                 .mod_updates
@@ -771,11 +790,11 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
         .children(s.live.outside.is_some().then(|| {
             row().gap(4.0).children(
                 [
-                    ("Use disk order", "outside-use", Action::UseOutsideOrder),
-                    ("Keep my order", "outside-keep", Action::KeepMyOrder),
+                    (tr("Use disk order"), "outside-use", Action::UseOutsideOrder),
+                    (tr("Keep my order"), "outside-keep", Action::KeepMyOrder),
                 ]
                 .map(|(label, key, action)| {
-                    Button::new(tr(label))
+                    Button::new(label)
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::GhostMuted)
                         .on_press(move |s: &mut App| act(s, action.clone()))

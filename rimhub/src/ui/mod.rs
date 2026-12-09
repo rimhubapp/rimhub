@@ -242,8 +242,8 @@ fn empty_dock(k: &Kit) -> El {
     empty::state(
         "dock-empty",
         &lucide::LAYOUT,
-        "Every panel is closed",
-        Some("Drag one from the bar above, or pick a preset."),
+        tr("Every panel is closed"),
+        Some(tr("Drag one from the bar above, or pick a preset.")),
         k,
     )
     .h_full()
@@ -262,10 +262,6 @@ fn empty_dock(k: &Kit) -> El {
             .build(k)
             .key("dock-restore"),
     )
-}
-
-pub fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
 }
 
 /// Keys nothing focused claimed. Ctrl+K finds anything; Ctrl+1–5 go to a screen; Ctrl+Shift+F finds in files; Ctrl+F filters

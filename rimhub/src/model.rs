@@ -978,7 +978,7 @@ impl Mods {
                 out.push(Problem {
                     kind: "outdated",
                     uid,
-                    text: format!("{} lists RimWorld {} at most", m.name, m.latest_game),
+                    text: crate::tr!("{} lists RimWorld {} at most", m.name, m.latest_game),
                 });
             }
             // Only what breaks a game: a loader, the game or a DLC after content has started.
@@ -989,11 +989,11 @@ impl Mods {
                 out.push(Problem {
                     kind: "order",
                     uid,
-                    text: format!(
+                    text: crate::tr!(
                         "{} ({}) loads after {}",
                         m.name,
-                        m.category.label(),
-                        h.label()
+                        crate::language::tr(m.category.label()),
+                        crate::language::tr(h.label())
                     ),
                 });
             }
@@ -1002,7 +1002,7 @@ impl Mods {
                 out.push(Problem {
                     kind: "duplicate",
                     uid,
-                    text: format!("{} is active twice", m.name),
+                    text: crate::tr!("{} is active twice", m.name),
                 });
             }
         }

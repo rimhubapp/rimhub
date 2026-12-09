@@ -2,6 +2,7 @@
 //! `settings.json` in the app's folder, and the `theme.json` the player may write there, watched
 //! so an edit shows without a restart.
 
+use rimstack_core::base::translate::named;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime};
@@ -97,9 +98,9 @@ impl ModColumn {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Author => "Author",
-            Self::Version => "Version",
-            Self::Dependencies => "Dependencies",
+            Self::Author => named("Author"),
+            Self::Version => named("Version"),
+            Self::Dependencies => named("Dependencies"),
         }
     }
 }
@@ -152,9 +153,9 @@ impl ModRows {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Compact => "Compact",
-            Self::Comfortable => "Comfortable",
-            Self::Large => "Large",
+            Self::Compact => named("Compact"),
+            Self::Comfortable => named("Comfortable"),
+            Self::Large => named("Large"),
         }
     }
 
@@ -184,8 +185,8 @@ impl Nav {
 
     pub fn label(self) -> &'static str {
         match self {
-            Nav::Tabs => "Top tabs",
-            Nav::Rail => "Left rail",
+            Nav::Tabs => named("Top tabs"),
+            Nav::Rail => named("Left rail"),
         }
     }
 }

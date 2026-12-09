@@ -39,7 +39,7 @@ fn when(modified: u64) -> String {
         return tr("Unknown date").into();
     }
     let ago = crate::saves::now().saturating_sub(modified);
-    let said = rimstack_core::base::elapsed::ago(ago).to_string();
+    let said = crate::language::put(&rimstack_core::base::elapsed::ago(ago));
     let mut chars = said.chars();
     chars
         .next()

@@ -199,10 +199,15 @@ fn recent_menu(s: &App, m: Menu) -> Menu {
         .enumerate()
         .fold(m, |m, (at, kept)| {
             let place = crate::find::Place::of(&kept.place).unwrap_or_default();
-            let mut label = format!("{} · {} · {}", kept.text, place.label(), kept.types.trim());
+            let mut label = format!(
+                "{} · {} · {}",
+                kept.text,
+                tr(place.label()),
+                kept.types.trim()
+            );
             for (on, said) in [
-                (kept.case, "match case"),
-                (kept.whole_word, "whole word"),
+                (kept.case, tr("match case")),
+                (kept.whole_word, tr("whole word")),
                 (kept.regex, "pattern"),
             ] {
                 if on {

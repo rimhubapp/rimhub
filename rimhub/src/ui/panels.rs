@@ -8,7 +8,7 @@ use rimstack_core::mods::list::Category;
 use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
-use super::{act, empty, icons, lucide, menus, plural, rows, surfaces};
+use super::{act, empty, icons, lucide, menus, rows, surfaces};
 use crate::app::{Action, App};
 use crate::layout::{Panel, PanelDrag};
 use crate::model::Side;
@@ -120,7 +120,7 @@ fn header(s: &App, p: Panel, k: &Kit) -> El {
         Panel::Details | Panel::Sort => inspector_header(s, p, key, k),
         _ => {
             let n = match p {
-                Panel::Swipe => Some(format!("{} left", s.swipe_left())),
+                Panel::Swipe => Some(tr!("{} left", s.swipe_left())),
                 Panel::Lists => Some(super::lists::count(s)),
                 Panel::Downloads => super::downloads::count(s),
                 Panel::Logs => super::logs::count(s),
@@ -262,14 +262,14 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
             .child(step(
                 &lucide::CHEVRON_UP,
                 -1,
-                "Previous issue",
+                tr("Previous issue"),
                 "issues-prev",
                 k,
             ))
             .child(step(
                 &icons::CHEVRON_DOWN,
                 1,
-                "Next issue",
+                tr("Next issue"),
                 "issues-next",
                 k,
             ))
@@ -321,20 +321,24 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
             tr("Write ModsConfig.xml; the previous one is kept beside it (Ctrl+S)").to_string()
         }
     };
-    let save = Button::new(tr(if s.is_saving() { "Saving…" } else { "Save" }))
-        .icon(&lucide::SAVE)
-        // Play is the one filled button; unsaved changes outline Save instead.
-        .variant(if changes > 0 {
-            ButtonVariant::Outline
-        } else {
-            ButtonVariant::GhostMuted
-        })
-        .control_size(ControlSize::Small)
-        .disabled(changes == 0 || s.game.is_none() || s.is_saving())
-        .on_press(|s: &mut App| act(s, Action::Save))
-        .build(k)
-        .key("save")
-        .help(help);
+    let save = Button::new(if s.is_saving() {
+        tr("Saving…")
+    } else {
+        tr("Save")
+    })
+    .icon(&lucide::SAVE)
+    // Play is the one filled button; unsaved changes outline Save instead.
+    .variant(if changes > 0 {
+        ButtonVariant::Outline
+    } else {
+        ButtonVariant::GhostMuted
+    })
+    .control_size(ControlSize::Small)
+    .disabled(changes == 0 || s.game.is_none() || s.is_saving())
+    .on_press(|s: &mut App| act(s, Action::Save))
+    .build(k)
+    .key("save")
+    .help(help);
     let more = IconButton::new(&lucide::ELLIPSIS)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
@@ -364,7 +368,7 @@ fn step(glyph: &'static rune::Icon, by: isize, label: &str, key: &str, k: &Kit) 
     IconButton::new(glyph)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label(tr(label))
+        .label(label)
         .on_press_tx(move |s: &mut App, tx: &mut Tx| super::go(s, Action::IssueStep { by }, tx))
         .build(k)
         .key(key.to_owned())
@@ -401,11 +405,9 @@ fn inspector_header(s: &App, p: Panel, key: String, k: &Kit) -> El {
                 .child(title(tr("Issues"), k))
                 .child(count(
                     format!(
-                        "{} error{} · {} advisor{}",
-                        errors.len(),
-                        plural(errors.len()),
-                        advisories.len(),
-                        if advisories.len() == 1 { "y" } else { "ies" }
+                        "{} · {}",
+                        crate::tr_n!(errors.len(), "{} error", "{} errors"),
+                        crate::tr_n!(advisories.len(), "{} advisory", "{} advisories")
                     ),
                     k,
                 ))
@@ -415,16 +417,11 @@ fn inspector_header(s: &App, p: Panel, key: String, k: &Kit) -> El {
             .child(back)
             .child(title(tr("Mod hunt"), k))
             .children(super::hunt::header_count(s).map(|c| count(c, k))),
-        View::Sort => {
-            bar(key, k)
-                .child(title(tr("Sort preview"), k))
-                .children(s.sort.as_ref().map(|p| {
-                    count(
-                        format!("{} move{}", p.moves.len(), plural(p.moves.len())),
-                        k,
-                    )
-                }))
-        }
+        View::Sort => bar(key, k).child(title(tr("Sort preview"), k)).children(
+            s.sort
+                .as_ref()
+                .map(|p| count(crate::tr_n!(p.moves.len(), "{} move", "{} moves"), k)),
+        ),
     }
 }
 
@@ -439,11 +436,11 @@ fn grip_bar(s: &App, p: Panel, k: &Kit) -> El {
     })
     .variant(IconButtonVariant::GhostMuted)
     .control_size(ControlSize::Small)
-    .label(tr(if maximized {
-        "Restore layout"
+    .label(if maximized {
+        tr("Restore layout")
     } else {
-        "Fill the window"
-    }))
+        tr("Fill the window")
+    })
     .on_press(move |s: &mut App| act(s, Action::Maximize { panel: p }))
     .build(k)
     .key(format!("panel-{}-maximize", p.key()));
@@ -489,8 +486,7 @@ pub(super) fn field(label: &str, value: String, k: &Kit) -> El {
         .w_full()
         .gap(12.0)
         .child(
-            // English label, looked up here; a long translation wraps rather than overlap.
-            text(tr(label).to_owned())
+            text(label.to_owned())
                 .font(k.ty.small)
                 .color(k.c.text_faint)
                 .w(96.0)
@@ -518,7 +514,7 @@ fn swipe(s: &App, k: &Kit) -> El {
         return empty::state(
             "swipe-done",
             &lucide::CHECK,
-            "You've seen every shown inactive mod",
+            tr("You've seen every shown inactive mod"),
             None,
             k,
         )
@@ -562,8 +558,8 @@ fn swipe(s: &App, k: &Kit) -> El {
                 .font(k.ty.ui)
                 .color(k.c.text_muted),
         )
-        .child(field("Version", or_dash(&m.version), k))
-        .child(field("Game", or_dash(&m.latest_game), k));
+        .child(field(tr("Version"), or_dash(&m.version), k))
+        .child(field(tr("Game"), or_dash(&m.latest_game), k));
     let buttons = row()
         .gap(10.0)
         .child(

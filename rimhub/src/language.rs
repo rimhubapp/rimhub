@@ -144,7 +144,7 @@ macro_rules! tr_count {
     ($n:expr, $one:literal, $many:literal $(, $part:expr)* $(,)?) => {
         $crate::language::fill(
             &$crate::language::form($n, $one, $many),
-            &[$($part.to_string()),*],
+            &[$(&$part),*],
         )
     };
 }
@@ -157,11 +157,11 @@ pub fn form(n: usize, one: &str, many: &str) -> String {
 }
 
 /// Fills a text's `{}` places in order, as core's sentences do.
-pub fn fill(form: &str, parts: &[String]) -> String {
+pub fn fill(form: &str, parts: &[&dyn std::fmt::Display]) -> String {
     let mut pieces = form.split("{}");
     let mut out = pieces.next().unwrap_or_default().to_owned();
     for (piece, part) in pieces.zip(parts) {
-        out.push_str(part);
+        out.push_str(&part.to_string());
         out.push_str(piece);
     }
     out
@@ -213,8 +213,8 @@ mod tests {
                 continue;
             };
             let positions: &[usize] = match name.to_string().as_str() {
-                "tr" | "upper" => &[0],
-                "tr_n" | "tr_count" | "form" => &[1, 2],
+                "tr" | "upper" | "named" | "say" => &[0],
+                "tr_n" | "tr_count" | "form" | "say_n" => &[1, 2],
                 _ => continue,
             };
             let mut next = tokens[index + 1..].iter();
@@ -257,7 +257,7 @@ mod tests {
                 let source = std::fs::read_to_string(&path)
                     .unwrap()
                     .replace("\r\n", "\n");
-                let production = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+                let production = source.split("#[cfg(test)]\nmod tests {").next().unwrap();
                 let tokens = production
                     .parse()
                     .unwrap_or_else(|e| panic!("{path:?}: {e}"));
@@ -271,6 +271,15 @@ mod tests {
         let mut keys = BTreeSet::new();
         source_keys(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut keys,
+        );
+        literal_keys(
+            include_str!("../../crates/core/src/base/elapsed.rs")
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap(),
             &mut keys,
         );
         assert!(keys.contains("No changes"));
@@ -358,6 +367,10 @@ mod tests {
         assert_eq!(tr_n!(1, "{} mod", "{} mods"), "1 mod");
         assert_eq!(tr_n!(3, "{} mod", "{} mods"), "3 mody");
         assert_eq!(tr_n!(5, "{} mod", "{} mods"), "5 modów");
+        install(Some("ru"));
+        let ago = rimstack_core::base::elapsed::ago;
+        assert_eq!(put(&ago(3 * 60)), "3 минуты назад");
+        assert_eq!(put(&ago(5 * 60)), "5 минут назад");
         install(Some("de"));
         assert_eq!(upper("Details"), "DETAILS");
         assert_eq!(tr!("List: {}", "Medieval"), "Liste: Medieval");

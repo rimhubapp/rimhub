@@ -116,7 +116,7 @@ pub fn problems(s: &App) -> Vec<Problem> {
         .map(|b| Problem {
             kind: "your_order",
             uid: b.then,
-            text: format!(
+            text: crate::tr!(
                 "{} should load after {} (your rule)",
                 name(b.then),
                 name(b.first)

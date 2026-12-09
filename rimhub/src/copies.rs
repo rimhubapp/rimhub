@@ -199,30 +199,35 @@ pub fn verdict(s: &App, uid: u32) -> Option<String> {
     let n = others.len() + 1;
     let newest_other = others.iter().copied().find(|&o| s.copy_newer(o, uid));
     Some(match used.as_slice() {
-        [] => format!(
-            "Installed {n} times. None is in the load order; pick the copy the game should use."
+        [] => crate::tr!(
+            "Installed {} times. None is in the load order; pick the copy the game should use.",
+            n
         ),
         [one] if *one == uid => match newest_other {
-            Some(o) => format!(
-                "Installed {n} times. The game uses this copy ({}), but the one from the {} is newer.",
+            Some(o) => crate::tr!(
+                "Installed {} times. The game uses this copy ({}), but the one from the {} is newer.",
+                n,
                 s.copy_place(uid),
                 s.copy_place(o)
             ),
-            None => format!(
-                "Installed {n} times. The game uses this copy ({}).",
+            None => crate::tr!(
+                "Installed {} times. The game uses this copy ({}).",
+                n,
                 s.copy_place(uid)
             ),
         },
         [one] => {
             let newer = s.copy_newer(uid, *one);
-            format!(
-                "Installed {n} times. The game uses the copy from the {}{}, not this one.",
+            crate::tr!(
+                "Installed {} times. The game uses the copy from the {}{}, not this one.",
+                n,
                 s.copy_place(*one),
                 if newer { ", which is older" } else { "" }
             )
         }
-        _ => format!(
-            "Installed {n} times, and {} copies are in the load order: the game loads only one. Pick one.",
+        _ => crate::tr!(
+            "Installed {} times, and {} copies are in the load order: the game loads only one. Pick one.",
+            n,
             used.len()
         ),
     })
@@ -257,11 +262,11 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     };
     let uid = s
         .find(name)
-        .ok_or_else(|| format!("no mod is named {name:?}"))?;
+        .ok_or_else(|| crate::tr!("no mod is named {}", format!("{:?}", name)))?;
     let shown = s.mods.get(uid).map_or(String::new(), |m| m.name.clone());
     let others = s.copies_of(uid);
     if others.is_empty() {
-        return Err(format!("{shown} is installed only once"));
+        return Err(crate::tr!("{} is installed only once", shown));
     }
     let active = |s: &App, u: u32| {
         s.mods
@@ -271,8 +276,9 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     let mut in_order: Vec<u32> = others.iter().copied().filter(|&o| active(s, o)).collect();
     in_order.sort_by_key(|&o| s.mods.place(o).map(|(_, at)| at));
     if active(s, uid) && in_order.is_empty() {
-        return Ok(format!(
-            "The game already uses this copy of {shown} ({})",
+        return Ok(crate::tr!(
+            "The game already uses this copy of {} ({})",
+            shown,
             s.copy_place(uid)
         ));
     }
@@ -287,8 +293,9 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     }
     s.mods.squash_undo_since(prior);
     s.selected = Some(uid);
-    Ok(format!(
-        "The load order now uses the copy of {shown} from the {} (Save writes it; undo takes it back)",
+    Ok(crate::tr!(
+        "The load order now uses the copy of {} from the {} (Save writes it; undo takes it back)",
+        shown,
         s.copy_place(uid)
     ))
 }

@@ -24,6 +24,7 @@
 
 use crate::language::tr;
 use crate::{tr, tr_n};
+use rimstack_core::base::translate::named;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,7 +43,7 @@ use crate::model::{Mods, Side, rule_key};
 /// Use This Instead's list, keyed by the replaced mod's Workshop id.
 pub type Replacements = HashMap<String, Replacement>;
 
-const NO_FOLDER: &str = "There's no folder to keep community data in";
+const NO_FOLDER: &str = named("There's no folder to keep community data in");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,10 +77,10 @@ impl Database {
 
     pub fn title(self) -> &'static str {
         match self {
-            Database::Rules => "Community rules",
-            Database::WorksOn => "Works-on list",
-            Database::Replacements => "Replacements",
-            Database::Names => "Workshop names",
+            Database::Rules => named("Community rules"),
+            Database::WorksOn => named("Works-on list"),
+            Database::Replacements => named("Replacements"),
+            Database::Names => named("Workshop names"),
         }
     }
 }
@@ -111,13 +112,15 @@ impl Source for Web {
     }
 
     fn replacements(&self, to: Option<&Path>) -> Result<Replacements, String> {
-        replacements::download(to.ok_or(NO_FOLDER)?).map_err(|why| why.to_string())
+        replacements::download(to.ok_or(crate::language::tr(NO_FOLDER))?)
+            .map_err(|why| why.to_string())
     }
 
     /// The whole Workshop database (tens of megabytes), boiled down to names; core also keeps
     /// the search index the same download carries, beside it.
     fn names(&self, to: Option<&Path>) -> Result<Names, String> {
-        workshopdb::download(to.ok_or(NO_FOLDER)?).map_err(|why| why.to_string())
+        workshopdb::download(to.ok_or(crate::language::tr(NO_FOLDER))?)
+            .map_err(|why| why.to_string())
     }
 }
 
@@ -505,18 +508,24 @@ impl CommunityData {
             Database::Replacements => of(&self.replacements, |d| d.len()),
             Database::Names => of(&self.names, |d| d.len()),
         }?;
-        let from = theirs.map_or(String::new(), |who| format!(" · {who} copy"));
-        let (what, things) = match db {
-            Database::Rules => ("Rules for ", "mod"),
-            Database::WorksOn => ("", "mod"),
-            Database::Replacements => ("Replacements for ", "mod"),
-            Database::Names => ("", "Workshop name"),
+        let from = theirs.map_or(String::new(), |who| crate::tr!(" · {} copy", who));
+        let n = crate::ui::logs::thousands(count);
+        let about = match db {
+            Database::Rules => crate::tr_count!(count, "Rules for {} mod", "Rules for {} mods", n),
+            Database::WorksOn => crate::tr_count!(count, "{} mod", "{} mods", n),
+            Database::Replacements => crate::tr_count!(
+                count,
+                "Replacements for {} mod",
+                "Replacements for {} mods",
+                n
+            ),
+            Database::Names => crate::tr_count!(count, "{} Workshop name", "{} Workshop names", n),
         };
-        Some(format!(
-            "{what}{} {things}{} · updated {}{from}",
-            crate::ui::logs::thousands(count),
-            crate::ui::plural(count),
-            crate::info::date(at)
+        Some(crate::tr!(
+            "{} · updated {}{}",
+            about,
+            crate::info::date(at),
+            from
         ))
     }
 
@@ -593,8 +602,10 @@ pub fn attach(s: &mut App, headless: bool) {
     }
     if headless {
         s.community = CommunityData::with(Arc::new(Unavailable(
-            "Community data downloads only in the window: headless runs never use the network"
-                .into(),
+            crate::language::tr(
+                "Community data downloads only in the window: headless runs never use the network",
+            )
+            .into(),
         )));
         return;
     }
@@ -736,7 +747,9 @@ fn fetch(s: &mut App) -> Result<String, String> {
         Some(waker) => {
             let (tx, rx) = channel();
             let waker = waker.clone();
+            let locale = crate::language::current_locale();
             std::thread::spawn(move || {
+                crate::language::install(Some(locale));
                 let _ = tx.send(job());
                 waker();
             });

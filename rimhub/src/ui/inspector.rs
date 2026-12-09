@@ -7,7 +7,7 @@ use crate::tr;
 use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 
-use super::{act, empty, icons, lucide, plural};
+use super::{act, empty, icons, lucide};
 use crate::app::{Action, App};
 use crate::deps::{DepPrompt, ReqStatus};
 use crate::model::Side;
@@ -20,7 +20,7 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
         return empty::state(
             "sort-idle",
             &lucide::SORT,
-            "Press Sort to see what would move, and why",
+            tr("Press Sort to see what would move, and why"),
             None,
             k,
         );
@@ -59,9 +59,10 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
             .border_sides([0.0, 0.0, 0.0, 2.0], k.c.info.fg)
             .child(icon(&lucide::INFO, 13.0).color(k.c.info.fg))
             .child(
-                text(format!(
-                    "{needed_count} inactive requirement{} needed by active mods",
-                    plural(needed_count)
+                text(crate::tr_n!(
+                    needed_count,
+                    "{} inactive requirement needed by active mods",
+                    "{} inactive requirements needed by active mods"
                 ))
                 .font(k.ty.small_medium)
                 .color(k.c.text_base)
@@ -186,7 +187,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
         return empty::state(
             "issues-none",
             &lucide::CHECK,
-            "Nothing in the load order needs a look",
+            tr("Nothing in the load order needs a look"),
             None,
             k,
         );
@@ -440,7 +441,11 @@ pub fn issues(s: &App, k: &Kit) -> El {
                                     .role("button")
                                     .label(tr!(
                                         "{} version advisories",
-                                        if expanded { "Collapse" } else { "Expand" }
+                                        if expanded {
+                                            tr("Collapse")
+                                        } else {
+                                            tr("Expand")
+                                        }
                                     ))
                                     .expanded(expanded)
                                     .focusable(true)

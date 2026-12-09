@@ -7,6 +7,7 @@
 //! The mods stay hidden from the lists from the confirmation (`Mods::hide`) until their folder
 //! is gone; a mod Steam refused, or whose folder couldn't be tidied, shows again.
 
+use crate::language::tr;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -42,7 +43,7 @@ impl Unsubscribed {
     /// access denied (15)") when the answer names it, else the whole answer (Steam not running).
     pub fn why(&self, id: &str) -> String {
         let Some(problem) = &self.problem else {
-            return "Steam did not confirm it".into();
+            return tr("Steam did not confirm it").into();
         };
         let named = format!("{id}: ");
         let start = problem.match_indices(&named).find_map(|(at, _)| {
@@ -176,7 +177,7 @@ pub(super) fn start(s: &mut App) -> bool {
             None => Tidied {
                 rows: confirmed
                     .into_iter()
-                    .map(|(row, _)| (row, Ok("Unsubscribed".into())))
+                    .map(|(row, _)| (row, Ok(tr("Unsubscribed").into())))
                     .collect(),
                 fresh: None,
             },
@@ -196,7 +197,7 @@ pub(super) fn start(s: &mut App) -> bool {
                         .map(|(row, _)| {
                             (
                                 *row,
-                                Err("Unsubscribed, but the Workshop folder isn't known".into()),
+                                Err(tr("Unsubscribed, but the Workshop folder isn't known").into()),
                             )
                         })
                         .collect(),
@@ -225,7 +226,7 @@ pub(super) fn answered(s: &mut App, entries: &[u32], answer: Unsubscribed) {
         };
         if answer.accepted.contains(&e.source) {
             e.state = State::Tidying;
-            e.note = "Steam unsubscribed; waiting for its folder to go".into();
+            e.note = tr("Steam unsubscribed; waiting for its folder to go").into();
         } else {
             e.state = State::Failed {
                 why: answer.why(&e.source),
@@ -238,15 +239,18 @@ pub(super) fn answered(s: &mut App, entries: &[u32], answer: Unsubscribed) {
     d.changed(true);
     s.mods.unhide(&back);
     if !refused.is_empty() {
-        s.notice = format!(
+        s.notice = crate::tr!(
             "Steam didn't unsubscribe from {}: {}. {} back among your mods",
             refused.join(", "),
-            answer.problem.as_deref().unwrap_or("it did not confirm it"),
+            answer
+                .problem
+                .as_deref()
+                .unwrap_or(tr("it did not confirm it")),
             if refused.len() == 1 {
                 "It's"
             } else {
                 "They're"
-            },
+            }
         );
     }
 }
@@ -288,9 +292,10 @@ pub(super) fn tidied(s: &mut App, tidied: Tidied) {
     }
     s.notice = match (gone.len(), failed.is_empty()) {
         (0, true) => return,
-        (n, true) => format!("Unsubscribed from {n} mod{}", crate::ui::plural(n)),
-        (n, false) => format!(
-            "Unsubscribed from {n}; {} still has its folder and is back among your mods",
+        (n, true) => crate::tr_n!(n, "Unsubscribed from {} mod", "Unsubscribed from {} mods"),
+        (n, false) => crate::tr!(
+            "Unsubscribed from {}; {} still has its folder and is back among your mods",
+            n,
             failed.join(", ")
         ),
     };

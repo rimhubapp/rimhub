@@ -193,7 +193,11 @@ fn arrow(key: &str, glyph: &'static rune::Icon, label: &str, by: i32, on: bool, 
         .help(tr!(
             "{} ({})",
             label,
-            if by < 0 { "Left arrow" } else { "Right arrow" }
+            if by < 0 {
+                tr("Left arrow")
+            } else {
+                tr("Right arrow")
+            }
         ))
         .disabled(!on)
         .on_press(move |s: &mut App| act(s, Action::GalleryStep { by }))
@@ -209,8 +213,8 @@ fn stage(s: &App, o: &Open, k: &Kit) -> El {
             "gallery-loading",
             &lucide::IMAGE,
             match o.listing {
-                true => "Looking for its pictures…",
-                false => "It has no pictures",
+                true => tr("Looking for its pictures…"),
+                false => tr("It has no pictures"),
             },
             k,
         ),
@@ -226,7 +230,7 @@ fn stage(s: &App, o: &Open, k: &Kit) -> El {
         .child(arrow(
             "gallery-prev",
             &icons::CHEVRON_LEFT,
-            "The picture before",
+            tr("The picture before"),
             -1,
             many,
             k,
@@ -246,7 +250,7 @@ fn stage(s: &App, o: &Open, k: &Kit) -> El {
         .child(arrow(
             "gallery-next",
             &icons::CHEVRON,
-            "The picture after",
+            tr("The picture after"),
             1,
             many,
             k,
@@ -260,7 +264,7 @@ fn picture(s: &App, o: &Open, item: &Item, k: &Kit) -> El {
         Got::Ready(Picture::File(path)) => match s.gallery.images.get(path, LARGE) {
             Some(px) => Some(px),
             None => {
-                return failed(o, "The picture couldn't be read: it may be damaged", k);
+                return failed(o, tr("The picture couldn't be read: it may be damaged"), k);
             }
         },
         Got::Failed(why) => return failed(o, why, k),
@@ -277,7 +281,7 @@ fn picture(s: &App, o: &Open, item: &Item, k: &Kit) -> El {
         None => note(
             "gallery-loading",
             &lucide::DOWNLOAD,
-            "Loading the picture…",
+            tr("Loading the picture…"),
             k,
         ),
     }

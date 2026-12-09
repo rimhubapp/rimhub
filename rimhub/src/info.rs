@@ -159,7 +159,7 @@ impl App {
             .map(|v| format!("1.{v}"))
             .collect();
         Info {
-            source: "Made-up",
+            source: rimstack_core::base::translate::named("Made-up"),
             versions,
             description: made_up_description(&m.name, uid),
             requires,
@@ -181,9 +181,9 @@ impl App {
         let folder = self
             .info(uid)
             .and_then(|i| i.folder)
-            .ok_or_else(|| format!("{name} is made up: it has no folder to open"))?;
+            .ok_or_else(|| crate::tr!("{} is made up: it has no folder to open", name))?;
         self.opening.push(Opening::Folder(folder));
-        Ok(format!("Opened {name}'s folder"))
+        Ok(crate::tr!("Opened {}'s folder", name))
     }
 
     pub fn open_workshop(&mut self, uid: u32) -> Result<String, String> {
@@ -195,11 +195,13 @@ impl App {
         let info = self.info(uid).unwrap_or_default();
         let item = match (info.workshop, info.source) {
             (Some(item), _) if !item.is_empty() => item,
-            (_, "Made-up") => return Err(format!("{name} is made up: it has no Workshop page")),
-            _ => return Err(format!("{name} isn't from the Steam Workshop")),
+            (_, "Made-up") => {
+                return Err(crate::tr!("{} is made up: it has no Workshop page", name));
+            }
+            _ => return Err(crate::tr!("{} isn't from the Steam Workshop", name)),
         };
         self.opening.push(Opening::Page(self.workshop_url(&item)));
-        Ok(format!("Opened {name}'s Workshop page"))
+        Ok(crate::tr!("Opened {}'s Workshop page", name))
     }
 }
 

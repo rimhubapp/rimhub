@@ -3,9 +3,12 @@
 //! queued isn't here: that follows the Downloads queue, so the view asks at every frame.
 
 use rimstack_core::base::elapsed::ago;
+use rimstack_core::base::sentence::Sentence;
+use rimstack_core::base::translate::named;
 use rimstack_core::base::{sizes, versions};
 use rimstack_core::rimworld::workshop::{Details, Votes};
 use rimstack_core::rimworld::workshopindex::Entry;
+use rimstack_core::say;
 use rimstack_core::sources::browse::Browse;
 use serde::Serialize;
 
@@ -69,7 +72,7 @@ pub fn stars_of(votes: Option<Votes>) -> Vec<bool> {
 }
 
 /// The opened item.
-#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shown {
     pub id: String,
     pub title: String,
@@ -80,12 +83,12 @@ pub struct Shown {
     pub updated: u64,
     pub problem: Option<String>,
     /// As Steam has it: BBCode, read by `markup::blocks` in the view.
-    #[serde(skip)]
     pub description: String,
     /// Label and value: visitors, subscribers, favourites.
     pub stats: Vec<(String, String)>,
     /// Size, created, updated, votes: each a sentence.
-    pub facts: Vec<String>,
+    pub(crate) facts: Vec<Sentence>,
+    pub(crate) votes: Option<(u64, u64)>,
     pub banned: bool,
     pub collection: bool,
     pub preview_url: String,
@@ -94,7 +97,7 @@ pub struct Shown {
     pub stars: Vec<bool>,
     pub requires: Vec<Row>,
     /// "2 requirements aren't in the database, so they aren't added".
-    pub unknown_said: Option<String>,
+    pub(crate) unknown: usize,
     /// The expansions it needs, by name where known.
     pub dlc: Vec<String>,
 }
@@ -111,6 +114,35 @@ fn number(n: u64) -> String {
 }
 
 impl Shown {
+    pub fn has_facts(&self) -> bool {
+        !self.facts.is_empty() || self.votes.is_some()
+    }
+
+    pub fn unknown_said(&self) -> Option<String> {
+        (self.unknown > 0).then(|| {
+            crate::tr_n!(
+                self.unknown,
+                "{} requirement isn't in the database, so it isn't added",
+                "{} requirements aren't in the database, so they aren't added"
+            )
+        })
+    }
+
+    pub fn facts(&self) -> impl Iterator<Item = String> + '_ {
+        self.facts
+            .iter()
+            .map(|fact| capital(crate::language::put(fact)))
+            .chain(self.votes.map(|(n, liked)| {
+                crate::tr_count!(
+                    usize::try_from(n).unwrap_or(usize::MAX),
+                    "{} vote, {}% up",
+                    "{} votes, {}% up",
+                    number(n),
+                    liked
+                )
+            }))
+    }
+
     pub fn of(
         entry: &Entry,
         source: &dyn Browse,
@@ -126,35 +158,25 @@ impl Shown {
             .iter()
             .filter(|id| !known.contains(&id.as_str()))
             .count();
-        let unknown_said = (unknown > 0).then(|| match unknown {
-            1 => "1 requirement isn't in the database, so it isn't added".to_string(),
-            n => format!("{n} requirements aren't in the database, so they aren't added"),
-        });
         let row = Row::of(entry);
         let mut facts = Vec::new();
         let mut stats = Vec::new();
         if let Some(d) = details {
             stats = vec![
-                ("Unique visitors".into(), number(d.views)),
-                ("Current subscribers".into(), number(d.subscriptions)),
-                ("Current favourites".into(), number(d.favorited)),
+                (named("Unique visitors").into(), number(d.views)),
+                (named("Current subscribers").into(), number(d.subscriptions)),
+                (named("Current favourites").into(), number(d.favorited)),
             ];
             if d.size > 0 {
-                facts.push(sizes::of_bytes(d.size).to_string());
+                facts.push(Sentence::Plain(sizes::of_bytes(d.size).to_string()));
             }
             if d.created > 0 {
-                let when = ago(now.saturating_sub(d.created)).to_string();
-                facts.push(format!("Created {when}"));
+                let when = ago(now.saturating_sub(d.created));
+                facts.push(say!("Created {}", when.inside()));
             }
             if d.updated > 0 {
-                let when = ago(now.saturating_sub(d.updated)).to_string();
-                facts.push(format!("Updated {when}"));
-            }
-            if let Some(v) = d.votes.filter(|v| v.up + v.down > 0) {
-                let total = v.up + v.down;
-                let liked = ((v.score * 100.0).round() as u64).min(100);
-                let s = if total == 1 { "" } else { "s" };
-                facts.push(format!("{} vote{s}, {liked}% up", number(total)));
+                let when = ago(now.saturating_sub(d.updated));
+                facts.push(say!("Updated {}", when.inside()));
             }
         }
         Shown {
@@ -170,14 +192,18 @@ impl Shown {
             problem,
             description: details.map_or_else(String::new, |d| d.description.clone()),
             stats,
-            facts: facts.into_iter().map(capital).collect(),
+            facts,
+            votes: details
+                .and_then(|d| d.votes)
+                .filter(|v| v.up + v.down > 0)
+                .map(|v| (v.up + v.down, ((v.score * 100.0).round() as u64).min(100))),
             banned: details.is_some_and(|d| d.banned),
             collection: details.is_some_and(|d| d.collection),
             preview_url: details.map_or_else(String::new, |d| d.preview_url.clone()),
             screenshot_urls: details.map_or_else(Vec::new, |d| d.screenshots.clone()),
             stars: stars_of(details.and_then(|d| d.votes)),
             requires,
-            unknown_said,
+            unknown,
             dlc: entry
                 .dlc
                 .iter()

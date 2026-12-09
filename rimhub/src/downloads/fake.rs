@@ -6,6 +6,7 @@
 //! - an id ending in `13`, or a Git link with `broken` in it, fails to download, and Steam
 //!   refuses to unsubscribe from it.
 
+use crate::language::tr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -102,12 +103,12 @@ impl Downloader for Fake {
         for step in 1..=5 {
             std::thread::sleep(self.pace);
             if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled".into());
+                return Err(tr("Cancelled").into());
             }
             if broken && step == 3 {
                 return Err(match job.kind {
-                    Kind::Git => "git said: repository not found".into(),
-                    _ => "SteamCMD did not download it: Timeout".into(),
+                    Kind::Git => tr("git said: repository not found").into(),
+                    _ => tr("SteamCMD did not download it: Timeout").into(),
                 });
             }
             said(Update::Progress(Some(step as f32 / 5.0)));
@@ -131,9 +132,9 @@ impl Downloader for Fake {
         Ok(Landed {
             m,
             note: match job.kind {
-                _ if job.update => "Updated (made up)".into(),
-                Kind::Git => "Cloned into the game's Mods folder (made up)".into(),
-                _ => "Downloaded into the game's Mods folder (made up)".into(),
+                _ if job.update => tr("Updated (made up)").into(),
+                Kind::Git => tr("Cloned into the game's Mods folder (made up)").into(),
+                _ => tr("Downloaded into the game's Mods folder (made up)").into(),
             },
         })
     }
@@ -148,9 +149,9 @@ impl Downloader for Fake {
             problem: (!refused.is_empty()).then(|| {
                 let each: Vec<String> = refused
                     .iter()
-                    .map(|id| format!("{id}: Steam refused it, access denied (15)"))
+                    .map(|id| crate::tr!("{}: Steam refused it, access denied (15)", id))
                     .collect();
-                format!("Steam did not do all it was asked: {}", each.join(", "))
+                crate::tr!("Steam did not do all it was asked: {}", each.join(", "))
             }),
         }
     }

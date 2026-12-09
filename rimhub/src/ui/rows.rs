@@ -170,8 +170,8 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         .key(format!("list-{}", side.key()))
         .role("listbox")
         .label(tr(match side {
-            Side::Active => "Load order",
-            Side::Inactive => "Inactive mods",
+            Side::Active => tr("Load order"),
+            Side::Inactive => tr("Inactive mods"),
         }))
         .w_full()
         .grow(1.0)
@@ -189,15 +189,15 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         true => empty::state(
             &format!("list-{}-empty", side.key()),
             &lucide::PACKAGE,
-            "Nothing here yet",
+            tr("Nothing here yet"),
             None,
             k,
         ),
         false => empty::state(
             &format!("list-{}-empty", side.key()),
             &lucide::SEARCH,
-            "No mod matches the filter",
-            Some("Clear the filter to see every mod."),
+            tr("No mod matches the filter"),
+            Some(tr("Clear the filter to see every mod.")),
             k,
         ),
     });
@@ -334,7 +334,7 @@ fn columns(s: &App, k: &Kit) -> El {
     use crate::prefs::ModColumn;
     let shows = |column| s.settings.prefs.shows_column(column);
     let label = |t: &str| {
-        text(tr(t).to_owned())
+        text(t.to_owned())
             .font(k.ty.text_xsmall)
             .color(k.c.text_muted)
     };
@@ -351,22 +351,22 @@ fn columns(s: &App, k: &Kit) -> El {
         .child(el().w(CAT_ICON_W))
         .child(el().w(THUMB.0))
         .child(
-            label("Name")
+            label(tr("Name"))
                 .w(0.0)
                 .grow(1.0 - AUTHOR_FRAC)
                 .min_w(NAME_MIN_W),
         )
         .children(shows(ModColumn::Author).then(|| {
-            label("Author")
+            label(tr("Author"))
                 .w(0.0)
                 .grow(AUTHOR_FRAC)
                 .min_w(0.0)
                 .truncate()
         }))
-        .children(shows(ModColumn::Version).then(|| label("Version").w(VERSION_W)))
+        .children(shows(ModColumn::Version).then(|| label(tr("Version")).w(VERSION_W)))
         .children(
             shows(ModColumn::Dependencies)
-                .then(|| row().w(DEP_W).justify_end().child(label("Deps"))),
+                .then(|| row().w(DEP_W).justify_end().child(label(tr("Deps")))),
         )
 }
 
@@ -1183,7 +1183,7 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
                 summary,
                 Some(p),
                 Some(sec),
-                "Dismiss",
+                tr("Dismiss"),
             )
         }
         DepPrompt::GuardDeactivate { target, dependents } => {
@@ -1230,7 +1230,7 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
                 summary,
                 Some(p),
                 Some(sec),
-                "Cancel",
+                tr("Cancel"),
             )
         }
         DepPrompt::MissingDep { target, missing } => {
@@ -1270,7 +1270,7 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
                 summary,
                 Some(p),
                 Some(sec),
-                "Dismiss",
+                tr("Dismiss"),
             )
         }
         DepPrompt::ActiveClash { target, clashes } => {
@@ -1305,7 +1305,7 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
                 summary,
                 Some(p),
                 Some(sec),
-                "Dismiss",
+                tr("Dismiss"),
             )
         }
         DepPrompt::PlayBlocked { count, first } => {
@@ -1341,7 +1341,7 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
                 summary,
                 Some(p),
                 Some(sec),
-                "Dismiss",
+                tr("Dismiss"),
             )
         }
     };

@@ -2,12 +2,13 @@
 //! and `sorts.rs`): what the player ticked, each row's count where the source can count, the
 //! chips over the results, and the sorts the source in use offers.
 
+use rimstack_core::base::translate::named;
 use rimstack_core::base::versions;
 use rimstack_core::rimworld::workshopsearch::{Counts, Filters};
 use rimstack_core::sources::browse::{Catalog, Sort};
 use serde::Serialize;
 
-const TYPES: [&str; 3] = ["Mod", "Translation", "Scenario"];
+const TYPES: [&str; 3] = [named("Mod"), named("Translation"), named("Scenario")];
 
 const TAG: &str = "tag:";
 const DLC: &str = "dlc:";
@@ -106,7 +107,7 @@ pub struct Sidebar {
     pub versions: Vec<Facet>,
     pub dlc: Vec<Facet>,
     pub chips: Vec<Chip>,
-    pub found: String,
+    total: Option<usize>,
     pub counted: bool,
     pub filtered: bool,
     pub searched: bool,
@@ -117,6 +118,17 @@ fn has(list: &[String], value: &str) -> bool {
 }
 
 impl Sidebar {
+    pub fn found(&self) -> String {
+        self.total.map_or_else(String::new, |total| {
+            crate::tr_count!(
+                total,
+                "{} result",
+                "{} results",
+                crate::ui::logs::thousands(total)
+            )
+        })
+    }
+
     pub fn of(
         counts: Option<&Counts>,
         catalog: &Catalog,
@@ -196,11 +208,11 @@ impl Sidebar {
             }
         }
         if picked.hide_unowned {
-            let label = "Only expansions I own".to_string();
+            let label = named("Only expansions I own").to_string();
             chips.push(chip(OWNED.into(), label, false));
         }
         if picked.show_incompatible {
-            let label = "Showing incompatible items".to_string();
+            let label = named("Showing incompatible items").to_string();
             chips.push(chip(INCOMPATIBLE.into(), label, false));
         }
         Sidebar {
@@ -209,11 +221,7 @@ impl Sidebar {
             dlc,
             filtered: !chips.is_empty(),
             chips,
-            found: format!(
-                "{} result{}",
-                crate::ui::logs::thousands(total),
-                crate::ui::plural(total)
-            ),
+            total: Some(total),
             counted: counts.is_some(),
             searched,
         }
@@ -233,10 +241,6 @@ fn is_version(tag: &str) -> bool {
 }
 
 fn chip(id: String, label: String, exclude: bool) -> Chip {
-    let label = match exclude {
-        true => format!("Not {label}"),
-        false => label,
-    };
     Chip { id, label, exclude }
 }
 
@@ -278,13 +282,13 @@ pub struct SortOffer {
 /// "Relevance" reads as the best match with words and as the most popular without.
 fn label(sort: Sort, words: bool) -> &'static str {
     match sort {
-        Sort::Relevance if words => "Best match",
-        Sort::Relevance => "Most popular",
-        Sort::Trending { days: 1 } => "Trending today",
-        Sort::Trending { .. } => "Trending this week",
-        Sort::MostSubscribed => "Most subscribed",
-        Sort::MostRecent => "Newest",
-        Sort::LastUpdated => "Recently updated",
+        Sort::Relevance if words => named("Best match"),
+        Sort::Relevance => named("Most popular"),
+        Sort::Trending { days: 1 } => named("Trending today"),
+        Sort::Trending { .. } => named("Trending this week"),
+        Sort::MostSubscribed => named("Most subscribed"),
+        Sort::MostRecent => named("Newest"),
+        Sort::LastUpdated => named("Recently updated"),
     }
 }
 
@@ -363,9 +367,10 @@ mod tests {
         assert_eq!(side.versions[2].count, Some(12_819));
         assert!(side.versions[2].include && side.versions[1].exclude);
         assert_eq!(side.dlc[0].label, "Biotech");
-        assert_eq!(side.found, "12,819 results");
+        assert_eq!(side.found(), "12,819 results");
         let chips: Vec<&str> = side.chips.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(chips, ["1.6", "Not 1.5"]);
+        assert_eq!(chips, ["1.6", "1.5"]);
+        assert!(side.chips[1].exclude);
         let older = Sidebar::of(
             None,
             &catalog(),

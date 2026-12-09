@@ -10,7 +10,7 @@ use rune_kit::{
     TextArea,
 };
 
-use super::{act, plural, surfaces};
+use super::{act, surfaces};
 use crate::app::{Action, App};
 use crate::downloads::{Entry, Kind, Pasted, Standing, State};
 use crate::layout::Screen;
@@ -423,9 +423,9 @@ fn changed_card(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let filters = [
-        (Only::All, "All", "all"),
-        (Only::Active, "Active", "active"),
-        (Only::Inactive, "Inactive", "inactive"),
+        (Only::All, tr("All"), "all"),
+        (Only::Active, tr("Active"), "active"),
+        (Only::Inactive, tr("Inactive"), "inactive"),
     ];
     let filter = row()
         .key("downloads-changed-filter")
@@ -433,7 +433,7 @@ fn changed_card(s: &App, k: &Kit) -> Option<El> {
         .label(tr("Changed mods shown"))
         .gap(4.0)
         .children(filters.map(|(only, label, key)| {
-            Button::new(tr(label))
+            Button::new(label)
                 .control_size(ControlSize::Small)
                 .variant(if only == s.mod_updates.only {
                     ButtonVariant::Neutral
@@ -671,7 +671,7 @@ fn understood(s: &App, k: &Kit) -> Option<El> {
 
 fn pasted_line(i: usize, p: &Pasted, k: &Kit) -> El {
     let title = match (&p.title, p.children) {
-        (Some(t), Some(n)) => format!("{t} · {n} mod{}", plural(n)),
+        (Some(t), Some(n)) => format!("{t} · {}", crate::tr_n!(n, "{} mod", "{} mods")),
         (Some(t), None) => t.clone(),
         (None, _) => p.shown_source(),
     };
@@ -729,10 +729,16 @@ fn start_row(s: &App, k: &Kit) -> El {
         .count();
     let waiting = d.count(|st| *st == State::Queued);
     let (label, says) = match (new, waiting, d.is_busy()) {
-        (0, 0, _) => ("Download", tr("Nothing new to download yet").to_string()),
-        (0, n, true) => ("Download", tr!("{} waiting", n)),
-        (0, n, false) => ("Resume", tr!("{} waiting from last time", n)),
-        (n, _, _) => ("Download", format!("{n} new link{} to download", plural(n))),
+        (0, 0, _) => (
+            tr("Download"),
+            tr("Nothing new to download yet").to_string(),
+        ),
+        (0, n, true) => (tr("Download"), tr!("{} waiting", n)),
+        (0, n, false) => (tr("Resume"), tr!("{} waiting from last time", n)),
+        (n, _, _) => (
+            tr("Download"),
+            crate::tr_n!(n, "{} new link to download", "{} new links to download"),
+        ),
     };
     row()
         .key("downloads-start-row")
@@ -902,7 +908,7 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
             .gap(3.0)
             .child(
                 text(match progress {
-                    Some(p) => format!("Downloading {:.0}%", p * 100.0),
+                    Some(p) => tr!("Downloading {}%", format!("{:.0}", p * 100.0)),
                     None => tr("Downloading").into(),
                 })
                 .font(k.ty.text_xsmall)
@@ -936,11 +942,11 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
         _ => None,
     };
     let (cancel_label, cancel_help) = match (e.state.finished(), e.kind) {
-        (true, _) => ("Remove", "Take it off the list"),
-        (false, Kind::Unsubscribe) => ("Cancel", "Keep this subscription"),
-        (false, _) => ("Cancel", "Stop this download"),
+        (true, _) => (tr("Remove"), tr("Take it off the list")),
+        (false, Kind::Unsubscribe) => (tr("Cancel"), tr("Keep this subscription")),
+        (false, _) => (tr("Cancel"), tr("Stop this download")),
     };
-    let cancel = Button::new(tr(cancel_label))
+    let cancel = Button::new(cancel_label)
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         // Steam can't be stopped once asked.
@@ -948,7 +954,7 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
         .on_press(move |s: &mut App| act(s, Action::DownloadsCancel { id }))
         .build(k)
         .key(format!("download-{id}-cancel"))
-        .help(tr(cancel_help));
+        .help(cancel_help);
     row()
         .key(format!("download-{id}"))
         .role("listitem")

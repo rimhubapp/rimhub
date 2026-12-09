@@ -20,6 +20,7 @@
 
 use crate::language::tr;
 use crate::{tr, tr_n};
+use rimstack_core::base::translate::named;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -76,13 +77,13 @@ impl Place {
 
     pub fn label(self) -> &'static str {
         match self {
-            Place::Active => "Active mods",
-            Place::Inactive => "Inactive mods",
-            Place::Installed => "All installed mods",
-            Place::Selected => "The selected mod",
-            Place::Local => "Local mods",
-            Place::Workshop => "Workshop mods",
-            Place::Settings => "Mod settings",
+            Place::Active => named("Active mods"),
+            Place::Inactive => named("Inactive mods"),
+            Place::Installed => named("All installed mods"),
+            Place::Selected => named("The selected mod"),
+            Place::Local => named("Local mods"),
+            Place::Workshop => named("Workshop mods"),
+            Place::Settings => named("Mod settings"),
         }
     }
 
@@ -128,12 +129,12 @@ impl Switch {
 
     pub fn label(self) -> &'static str {
         match self {
-            Switch::Case => "Match case",
-            Switch::Word => "Whole word",
-            Switch::Regex => "Regular expression",
-            Switch::Languages => "Languages",
-            Switch::Source => "Source",
-            Switch::Textures => "Textures",
+            Switch::Case => named("Match case"),
+            Switch::Word => named("Whole word"),
+            Switch::Regex => named("Regular expression"),
+            Switch::Languages => named("Languages"),
+            Switch::Source => named("Source"),
+            Switch::Textures => named("Textures"),
             Switch::Git => ".git",
         }
     }
@@ -1359,25 +1360,24 @@ impl Find {
 
     fn finish(&mut self, summary: Summary) -> String {
         let r = &self.results;
-        let plural = crate::ui::plural;
         let mut parts = match summary.matches {
-            0 => vec!["No matches".to_string()],
+            0 => vec![tr("No matches").to_string()],
             n => vec![
-                format!("{n} match{}", if n == 1 { "" } else { "es" }),
-                format!("{} file{}", r.files_found(), plural(r.files_found())),
-                format!("{} mod{}", r.mods_found(), plural(r.mods_found())),
+                crate::tr_n!(n, "{} match", "{} matches"),
+                crate::tr_n!(r.files_found(), "{} file", "{} files"),
+                crate::tr_n!(r.mods_found(), "{} mod", "{} mods"),
             ],
         };
         self.skipped = summary.too_large + summary.binary;
         if self.skipped > 0 {
-            parts.push(format!(
-                "{} file{} skipped",
+            parts.push(crate::tr_n!(
                 self.skipped,
-                plural(self.skipped)
+                "{} file skipped",
+                "{} files skipped"
             ));
         }
         if r.capped() {
-            parts.push(format!("showing the first {MOST_HITS}"));
+            parts.push(crate::tr!("showing the first {}", MOST_HITS));
         }
         if summary.cancelled {
             parts.push("stopped".into());

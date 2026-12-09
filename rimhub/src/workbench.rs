@@ -2,6 +2,7 @@
 //! Play, the navigation style, and the Logs screen's way back to a mod. Kept apart from `app.rs`
 //! so that file stays about the load order itself.
 
+use rimstack_core::base::translate::named;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Action, App};
@@ -45,9 +46,9 @@ impl DetailsTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            DetailsTab::About => "About",
-            DetailsTab::Order => "Load order",
-            DetailsTab::Files => "Files",
+            DetailsTab::About => named("About"),
+            DetailsTab::Order => named("Load order"),
+            DetailsTab::Files => named("Files"),
         }
     }
 
