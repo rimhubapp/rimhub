@@ -66,6 +66,7 @@ pub fn startup() -> App {
     app.wants_game = installed;
     if headless {
         app.images.stay_in_place();
+        app.textures.preview_images.stay_in_place();
         app.gallery.images.stay_in_place();
     }
     if let Some(path) = value("--layout") {
@@ -399,6 +400,11 @@ pub fn describe(app: &App) -> Value {
             {"do": "textures_select", "texture": "things/item/resource/steel"},
             {"do": "textures_step", "by": 1},
             {"do": "textures_look", "look": "difference"},
+            {"do": "textures_look", "look": "wipe"},
+            {"do": "textures_split", "at": 0.35},
+            {"do": "textures_zoom", "scale": 2.0, "around": [0.25, 0.5]},
+            {"do": "textures_pan", "x": 0.1, "y": -0.15},
+            {"do": "textures_reset_view"},
             {"do": "textures_keep", "from": "earlier"},
             {"do": "textures_keep", "from": "later", "all": true},
             {"do": "textures_all_mods", "on": true},

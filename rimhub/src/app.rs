@@ -669,10 +669,28 @@ pub enum Action {
     TexturesStep {
         by: isize,
     },
-    /// Shows the texture `side_by_side` or as its `difference`.
+    /// Shows the texture `side_by_side`, as a `wipe`, or as its `difference`.
     TexturesLook {
         look: crate::textures::Look,
     },
+    /// Moves the slider's divider `at` a fraction of the way across, 0 to 1.
+    TexturesSplit {
+        at: f32,
+    },
+    /// Zooms the comparison to `scale` (1 to 8), keeping the spot `around` ([x, y] fractions
+    /// of the frame; the middle when left out) in place.
+    TexturesZoom {
+        scale: f32,
+        #[serde(default)]
+        around: Option<[f32; 2]>,
+    },
+    /// Moves the image by fractions of the visible frame.
+    TexturesPan {
+        x: f32,
+        y: f32,
+    },
+    /// Back to the whole picture with the divider in the middle.
+    TexturesResetView,
     /// Uses the texture picked (every texture of the pair with `all`) from the `earlier` mod,
     /// setting the later one's file aside, or from the `later` one, putting it back.
     TexturesKeep {
@@ -1700,6 +1718,10 @@ impl App {
             | Action::TexturesSelect { .. }
             | Action::TexturesStep { .. }
             | Action::TexturesLook { .. }
+            | Action::TexturesSplit { .. }
+            | Action::TexturesZoom { .. }
+            | Action::TexturesPan { .. }
+            | Action::TexturesResetView
             | Action::TexturesKeep { .. }
             | Action::TexturesAllMods { .. }
             | Action::TexturesPick { .. }
