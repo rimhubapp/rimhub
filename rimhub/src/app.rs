@@ -177,10 +177,31 @@ pub enum Action {
         include_theme: bool,
     },
     SetupUndo,
-    /// Starts RimWorld (refused, politely, for made-up mods; opens Issues when blockers exist).
+    /// Starts RimWorld (refused, politely, for made-up mods). With something in the way (problems,
+    /// a sort that would move mods, unsaved changes) it opens "Before you play" instead.
     Play,
-    /// Launches RimWorld even when blocking dependency errors exist.
+    /// Launches RimWorld with the saved list, whatever is in the way.
     PlayForce,
+    /// Closes "Before you play".
+    PlayClose,
+    /// "Save and play": saves the load order, then starts RimWorld with it.
+    PlaySave,
+    /// "Sort first": shows what Sort would move, to keep or discard.
+    PlaySort,
+    /// "Show the problems": opens Issues on the first mod whose problems will cause errors.
+    PlayProblems,
+    /// Settings: whether Play starts the game's own program (`on`) or asks Steam to.
+    LaunchDirectly {
+        on: bool,
+    },
+    /// Settings: what Play gives the game when it starts it, as in Steam's launch options.
+    LaunchArguments {
+        text: String,
+    },
+    /// The game emptied its list of mods: use the list of the last launch from RimHub.
+    GameResetUseLast,
+    /// The game emptied its list of mods: use the file's.
+    GameResetUseFile,
     /// Screens as tabs along the top or a rail down the left.
     Navigation {
         nav: crate::prefs::Nav,
@@ -1031,6 +1052,8 @@ pub struct App {
     pub inactive: crate::inactive::Inactive,
     /// The list Inactive marks as a reference, and the lists being compared.
     pub reference: crate::reference::Reference,
+    /// "Before you play" and the launch settings' box.
+    pub play: crate::before_play::State,
 }
 
 struct SavedOrder {
@@ -1086,6 +1109,7 @@ impl App {
             gallery: Default::default(),
             inactive: Default::default(),
             reference: Default::default(),
+            play: Default::default(),
             mods,
             selected,
             selection: Vec::new(),
@@ -1766,8 +1790,6 @@ impl App {
             Action::Customize
             | Action::CustomizeDone
             | Action::CustomizeCancel
-            | Action::Play
-            | Action::PlayForce
             | Action::Navigation { .. }
             | Action::PatchHints { .. }
             | Action::ModRows { .. }
@@ -1782,6 +1804,16 @@ impl App {
             | Action::LogsShowInMods
             | Action::LogsGoToMod { .. }
             | Action::LogsCopyTrace => return crate::workbench::run(self, action),
+            Action::Play => return crate::before_play::press(self),
+            Action::PlayForce => return crate::before_play::force(self),
+            Action::PlayClose
+            | Action::PlaySave
+            | Action::PlaySort
+            | Action::PlayProblems
+            | Action::LaunchDirectly { .. }
+            | Action::LaunchArguments { .. }
+            | Action::GameResetUseLast
+            | Action::GameResetUseFile => return crate::before_play::run(self, action),
             Action::SwipeRestart => {
                 self.skipped.clear();
                 tr("Mod Swipe starts over").into()
@@ -2199,10 +2231,13 @@ impl App {
             return changed;
         };
         self.saving = None;
+        let written = result.is_ok();
         self.notice = match result {
             Ok(ids) => self.saved(ids),
             Err(why) => tr!("Not saved: {}", why),
         };
+        // "Save and play" starts the game once what it saved is on disk.
+        crate::before_play::saved(self, written);
         true
     }
 

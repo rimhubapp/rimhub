@@ -26,13 +26,17 @@ thread_local! {
 pub fn launch(app: &mut crate::app::App) -> Result<String, String> {
     let game = ready_game(app)?;
     let waker = live_waker(app)?;
-    let mut job = Job::new(game)?;
-    // Recorded for the Logs screen's launches, once the game has started.
-    job.record = app
-        .logs
-        .store
-        .clone()
-        .map(|store| (store, app.mods.active_ids()));
+    let prefs = &app.settings.prefs;
+    let mut job = Job::new(game, prefs.launch_directly, prefs.launch_arguments.clone())?;
+    // Recorded for the Logs screen's launches, once the game has started. A round of a mod hunt
+    // isn't: it plays a list the player never chose, as RimStack's rounds aren't recorded.
+    if app.hunt.is_none() {
+        job.record = app
+            .logs
+            .store
+            .clone()
+            .map(|store| (store, app.mods.active_ids()));
+    }
     queue(job, SystemLauncher, waker)
 }
 
@@ -51,12 +55,8 @@ fn ready_game(app: &App) -> Result<&Game, String> {
         )
         .into());
     }
-    if app.mods.changes() != 0 {
-        return Err(crate::language::tr(
-            "Use Save first to keep your load order changes before launching RimWorld.",
-        )
-        .into());
-    }
+    // Unsaved changes don't stop it: the game reads the saved file, so "Play with the saved
+    // list" starts it as it is on disk. Play itself asks first (`before_play`).
     Ok(game)
 }
 
@@ -118,7 +118,7 @@ enum Method {
 
 trait Launcher {
     fn running(&self, game: &Path, home: &Path) -> bool;
-    fn start(&self, method: Method, game: &Path) -> Result<(), String>;
+    fn start(&self, method: Method, game: &Path, arguments: &str) -> Result<(), String>;
 }
 
 struct Job {
@@ -127,12 +127,14 @@ struct Job {
     saves: PathBuf,
     backups: PathBuf,
     method: Method,
+    /// Given to the game, as in Steam's launch options.
+    arguments: String,
     /// Where to record the launch and the load order it started with.
     record: Option<(crate::launches::Store, Vec<String>)>,
 }
 
 impl Job {
-    fn new(game: &Game) -> Result<Self, String> {
+    fn new(game: &Game, directly: Option<bool>, arguments: String) -> Result<Self, String> {
         use rimstack_core::base::sandbox;
         use rimstack_core::rimworld::paths;
 
@@ -151,7 +153,8 @@ impl Job {
             home: game.home.clone(),
             saves: game.settings_dir().join("Saves"),
             backups: data.join(crate::brand::FOLDER).join("save-backups"),
-            method: launch_method(dir, sandbox::sandboxed()),
+            method: launch_method(sandbox::sandboxed(), chosen_or_guessed(directly, Some(dir))),
+            arguments,
             record: None,
         })
     }
@@ -178,7 +181,7 @@ impl Job {
             check_running()?;
         }
         launcher
-            .start(self.method, &self.game)
+            .start(self.method, &self.game, &self.arguments)
             .map_err(|why| crate::tr!("Could not launch RimWorld. {}{}", why, warning))?;
         // Only a launch that started is recorded, as RimStack records them.
         if let Some((store, ids)) = &self.record
@@ -194,16 +197,54 @@ impl Job {
     }
 }
 
-fn launch_method(game: &Path, sandboxed: bool) -> Method {
-    // An install can be a macOS bundle just below this directory. Workshop downloads alone
-    // do not mean Steam owns the installation.
-    let steam_install = game
-        .ancestors()
-        .any(|dir| dir.ends_with("steamapps/common"));
-    if sandboxed || steam_install {
+/// Whether Play starts the game's own program rather than asking Steam to: as chosen in Settings.
+pub fn launches_directly(app: &App) -> bool {
+    let dir = app.game.as_ref().and_then(|game| game.game_dir.as_deref());
+    chosen_or_guessed(app.settings.prefs.launch_directly, dir)
+}
+
+/// The player's choice, or until they make one, a guess from where the game is: an install
+/// outside `steamapps/common` isn't Steam's (a DRM-free copy), so asking Steam would fail.
+/// An install can be a macOS bundle just below that directory. Workshop downloads alone do not
+/// mean Steam owns the installation.
+fn chosen_or_guessed(chosen: Option<bool>, game: Option<&Path>) -> bool {
+    chosen.unwrap_or_else(|| {
+        game.is_some_and(|dir| !dir.ancestors().any(|up| up.ends_with("steamapps/common")))
+    })
+}
+
+/// Steam unless Play starts the game's own program; a Flatpak's sandbox can
+/// only ask Steam, whatever the setting says (RimStack's `through_steam`).
+fn launch_method(sandboxed: bool, directly: bool) -> Method {
+    if sandboxed || !directly {
         Method::Steam
     } else {
         Method::Direct
+    }
+}
+
+/// The text as JavaScript's `encodeURIComponent` gives it: Steam reads the launch arguments of a
+/// `steam://run` address that way.
+fn uri_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => out.push(char::from(byte)),
+            b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => {
+                out.push(char::from(byte))
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The address that asks Steam to start the game, with `arguments` as its launch options.
+fn steam_address(arguments: &str) -> String {
+    let app = rimstack_core::rimworld::paths::APP_ID;
+    match arguments.trim() {
+        "" => format!("steam://rungameid/{app}"),
+        given => format!("steam://run/{app}//{}/", uri_component(given)),
     }
 }
 
@@ -214,20 +255,17 @@ impl Launcher for SystemLauncher {
         rimstack_core::sources::maintenance::game_running(game, home)
     }
 
-    fn start(&self, method: Method, game: &Path) -> Result<(), String> {
+    fn start(&self, method: Method, game: &Path, arguments: &str) -> Result<(), String> {
         match method {
-            Method::Steam => start_steam(),
-            Method::Direct => rimstack_core::sources::maintenance::start_game(game, "")
+            Method::Steam => start_steam(arguments),
+            Method::Direct => rimstack_core::sources::maintenance::start_game(game, arguments)
                 .map_err(|why| why.to_string()),
         }
     }
 }
 
-fn start_steam() -> Result<(), String> {
-    let uri = format!(
-        "steam://rungameid/{}",
-        rimstack_core::rimworld::paths::APP_ID
-    );
+fn start_steam(arguments: &str) -> Result<(), String> {
+    let uri = steam_address(arguments);
     let status = steam_command(&uri)
         .status()
         .map_err(|why| crate::tr!("Could not open the Steam link. {}", why))?;
@@ -320,6 +358,7 @@ mod tests {
                 saves: self.root.join("Saves"),
                 backups: self.root.join(crate::brand::FOLDER).join("save-backups"),
                 method: Method::Direct,
+                arguments: String::new(),
                 record: None,
             }
         }
@@ -338,14 +377,14 @@ mod tests {
 
     impl<F> Launcher for FakeLauncher<F>
     where
-        F: Fn(Method, &Path) -> Result<(), String>,
+        F: Fn(Method, &Path, &str) -> Result<(), String>,
     {
         fn running(&self, _: &Path, _: &Path) -> bool {
             self.running
         }
 
-        fn start(&self, method: Method, game: &Path) -> Result<(), String> {
-            (self.start)(method, game)
+        fn start(&self, method: Method, game: &Path, arguments: &str) -> Result<(), String> {
+            (self.start)(method, game, arguments)
         }
     }
 
@@ -358,14 +397,16 @@ mod tests {
     }
 
     #[test]
-    fn unsaved_changes_ask_the_player_to_save_first() {
+    fn unsaved_changes_do_not_stop_a_launch_that_plays_the_saved_list() {
         let fixture = Fixture::new();
         let mut app = fixture.app();
+        app.waker = Some(Arc::new(|| panic!("launch is unavailable here")));
         let uid = app.mods.list(Side::Inactive)[0];
         assert!(app.mods.move_to(uid, Side::Active, None));
-        assert!(launch(&mut app).unwrap_err().contains("Save first"));
+        // It gets as far as the window check: nothing about the unsaved change refuses it.
+        assert_eq!(launch(&mut app), Err(HEADLESS.into()));
         assert_eq!(app.mods.changes(), 1);
-        assert!(!app.game.unwrap().config.exists());
+        assert!(!app.game.unwrap().config.exists(), "nothing is written");
     }
 
     #[test]
@@ -386,7 +427,7 @@ mod tests {
         let backups = job.backups.clone();
         let fake = FakeLauncher {
             running: true,
-            start: |_: Method, _: &Path| panic!("already running"),
+            start: |_: Method, _: &Path, _: &str| panic!("already running"),
         };
         assert_eq!(job.run(&fake), Err("RimWorld is already running.".into()));
         assert!(!backups.exists());
@@ -413,7 +454,7 @@ mod tests {
         let window = std::thread::current().id();
         let fake = FakeLauncher {
             running: false,
-            start: move |method, game_dir: &Path| {
+            start: move |method, game_dir: &Path, _: &str| {
                 assert_ne!(std::thread::current().id(), window);
                 assert_eq!(method, Method::Direct);
                 assert_eq!(game_dir, game);
@@ -429,7 +470,7 @@ mod tests {
         assert_eq!(queue(job, fake, waker.clone()), Ok(STARTING.into()));
         let duplicate = FakeLauncher {
             running: false,
-            start: |_: Method, _: &Path| panic!("launch already pending"),
+            start: |_: Method, _: &Path, _: &str| panic!("launch already pending"),
         };
         assert_eq!(
             queue(fixture.job(), duplicate, waker),
@@ -451,7 +492,7 @@ mod tests {
         let ids = vec!["ludeon.rimworld".to_string(), "ann.roads".to_string()];
         let failing = FakeLauncher {
             running: false,
-            start: |_: Method, _: &Path| Err("no".to_string()),
+            start: |_: Method, _: &Path, _: &str| Err("no".to_string()),
         };
         let mut job = fixture.job();
         job.record = Some((store.clone(), ids.clone()));
@@ -459,7 +500,7 @@ mod tests {
         assert!(!store.file().exists(), "a failed start records nothing");
         let starting = FakeLauncher {
             running: false,
-            start: |_: Method, _: &Path| Ok(()),
+            start: |_: Method, _: &Path, _: &str| Ok(()),
         };
         let mut job = fixture.job();
         job.record = Some((store.clone(), ids.clone()));
@@ -471,21 +512,46 @@ mod tests {
     }
 
     #[test]
-    fn steam_installations_and_sandboxes_use_steam() {
+    fn steam_starts_the_game_in_a_flatpak_whatever_the_setting_says() {
+        assert_eq!(launch_method(false, false), Method::Steam);
+        assert_eq!(launch_method(false, true), Method::Direct);
+        assert_eq!(launch_method(true, false), Method::Steam);
+        assert_eq!(launch_method(true, true), Method::Steam);
+    }
+
+    #[test]
+    fn until_the_player_chooses_only_a_steam_install_is_started_through_steam() {
+        let steam = Path::new("/home/a/.steam/steamapps/common/RimWorld");
+        let drm_free = Path::new("/home/a/Games/RimWorld");
+        assert!(!chosen_or_guessed(None, Some(steam)));
+        assert!(chosen_or_guessed(None, Some(drm_free)));
+        assert!(!chosen_or_guessed(None, None));
+        assert!(chosen_or_guessed(Some(true), Some(steam)));
+        assert!(!chosen_or_guessed(Some(false), Some(drm_free)));
+    }
+
+    #[test]
+    fn steam_is_given_the_arguments_as_a_browser_would_encode_them() {
+        assert_eq!(steam_address("  "), "steam://rungameid/294100");
         assert_eq!(
-            launch_method(Path::new("Games/RimWorld"), true),
-            Method::Steam
+            steam_address("-logfile /tmp/a b.txt é"),
+            "steam://run/294100//-logfile%20%2Ftmp%2Fa%20b.txt%20%C3%A9/"
         );
-        assert_eq!(
-            launch_method(Path::new("Games/RimWorld"), false),
-            Method::Direct
-        );
-        assert_eq!(
-            launch_method(
-                Path::new("Library/steamapps/common/RimWorld/RimWorld.app"),
-                false
-            ),
-            Method::Steam
-        );
+    }
+
+    #[test]
+    fn the_launch_arguments_reach_the_start() {
+        let fixture = Fixture::new();
+        let mut job = fixture.job();
+        job.arguments = "-popupwindow".into();
+        let fake = FakeLauncher {
+            running: false,
+            start: |method: Method, _: &Path, arguments: &str| {
+                assert_eq!(method, Method::Direct);
+                assert_eq!(arguments, "-popupwindow");
+                Ok(())
+            },
+        };
+        assert_eq!(job.run(&fake), Ok("Started RimWorld.".into()));
     }
 }

@@ -232,6 +232,7 @@ pub fn body(s: &App, k: &Kit) -> El {
                 )
                 .child(row().child(customize)),
         )
+        .child(super::play::settings(s, k))
         .child(
             section(tr("Load order"), &lucide::LIST, k)
                 .child(advisories)

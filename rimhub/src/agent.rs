@@ -80,6 +80,7 @@ pub fn startup() -> App {
         }
     } else if let Some(settings) = settings {
         app.settings = settings;
+        app.play.show_kept(&app.settings.prefs.launch_arguments);
         app.layout_path = layout::default_path();
         if let Some(saved) = app.layout_path.as_deref().and_then(layout::load_workspace) {
             app.restore_workspace(saved);
@@ -210,6 +211,7 @@ pub fn describe(app: &App) -> Value {
         .collect();
     // Issues first: they rebuild the dependency graph, which can't happen while it's borrowed.
     let (errors, advisories) = app.issues();
+    let in_the_way = app.in_the_way();
     let deps_graph = app.deps();
     let issue_counts = json!({
         "missing": errors.iter().filter(|p| p.kind == "missing").count(),
@@ -479,6 +481,16 @@ pub fn describe(app: &App) -> Value {
     if let (Some(all), serde_json::Value::Array(more)) = (actions.as_array_mut(), more) {
         all.extend(more);
     }
+    // Play's popup and the launch settings, and what the game's emptied list offers.
+    let playing = json!([
+            {"do": "play_close"}, {"do": "play_save"}, {"do": "play_sort"}, {"do": "play_problems"},
+            {"do": "launch_directly", "on": false},
+            {"do": "launch_arguments", "text": "-popupwindow"},
+            {"do": "game_reset_use_last"}, {"do": "game_reset_use_file"},
+    ]);
+    if let (Some(all), serde_json::Value::Array(more)) = (actions.as_array_mut(), playing) {
+        all.extend(more);
+    }
     // The Logs screen's launches and its problem pane.
     let logs = json!([
             {"do": "logs_pick", "log": "last"}, {"do": "logs_pick", "log": "previous"},
@@ -548,6 +560,15 @@ pub fn describe(app: &App) -> Value {
         "first_run": crate::first_run::describe(app),
         "saves": crate::saves::describe(app),
         "mods_config": { "outside_order": app.live.outside.is_some(), "unavailable": app.live.unavailable },
+        "play": {
+            "before_play_open": app.play.open,
+            "in_the_way": { "errors": in_the_way.errors, "sort": in_the_way.sort, "unsaved": in_the_way.unsaved },
+            "saving_then_play": app.play.saving_then_play(),
+            "game_running": app.live.running,
+            "game_reset": app.live.reset.as_ref().map(|ids| ids.len()),
+            "through": if crate::play::launches_directly(app) { "directly" } else { "steam" },
+            "launch_arguments": app.settings.prefs.launch_arguments,
+        },
         "find": crate::find::describe(app),
         "workshop": crate::workshop::describe(app),
         "textures": crate::textures::describe(app),

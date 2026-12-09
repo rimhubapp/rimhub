@@ -412,22 +412,25 @@ fn search(k: &Kit) -> El {
 }
 
 /// ▶ Play: the window's one filled button, on every screen, with a blocker badge when needed.
+/// While the game runs it says "Running" and waits: the game reads the list only as it starts.
 fn play(s: &App, k: &Kit) -> El {
-    let blockers = s.play_blocker_count();
-    let btn = Button::new(tr("Play"))
+    let way = s.in_the_way();
+    let blockers = way.errors;
+    let running = s.live.running;
+    let btn = Button::new(if running { tr("Running") } else { tr("Play") })
         .icon(&lucide::PLAY)
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Small)
+        .disabled(running)
         .on_press(|s: &mut App| act(s, Action::Play))
         .build(k)
         .key("play")
-        .help(match (s.game.as_ref(), blockers) {
+        .help(match (s.game.as_ref(), way.count()) {
+            _ if running => {
+                tr("RimWorld is running. It reads the list of mods only when it starts.").into()
+            }
             (Some(_), 0) => tr("Start RimWorld with the saved load order").into(),
-            (Some(_), n) => tr_n!(
-                n,
-                "{} blocking issue in load order: click Play to review Issues",
-                "{} blocking issues in load order: click Play to review Issues"
-            ),
+            (Some(_), _) => tr("Before you play").into(),
             (None, _) => tr!(
                 "Made-up mods have no game to start: run {} with --installed",
                 crate::brand::NAME
@@ -733,6 +736,7 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
             .color(k.c.text_muted),
         )
         .child(changed)
+        .children(super::play::running(s, k))
         .child(
             text(tr_n!(s.saves.len(), "{} save", "{} saves"))
                 .key("status-saves")

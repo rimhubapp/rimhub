@@ -88,11 +88,6 @@ impl App {
             self.settings.prefs.ignored_version.as_deref() == Some(&self.mods.current_game());
         (errors, if hidden { Vec::new() } else { advisories })
     }
-
-    /// Blocking errors that should put a badge on Play (never version advisories).
-    pub fn play_blocker_count(&self) -> usize {
-        self.issues().0.len()
-    }
 }
 
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
@@ -119,34 +114,6 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.layout = was;
             s.layout_changed();
             tr("Layout put back as it was").into()
-        }
-        Action::Play => {
-            if s.game.is_none() {
-                return Err(tr(
-                    "These are made-up mods, so there's no RimWorld to start: run RimHub with --installed to play",
-                )
-                .into());
-            }
-            let (errors, _) = s.issues();
-            if !errors.is_empty() {
-                let count = errors.len();
-                let first = errors[0].uid;
-                s.show(Screen::Mods);
-                s.inspector = Inspector::Issues;
-                s.selected = Some(first);
-                s.palette.reveal = s.mods.reveal(first);
-                s.dep_prompt = Some(crate::deps::DepPrompt::PlayBlocked { count, first });
-                return Ok(tr_n!(
-                    count,
-                    "{} blocking issue before launch — review Issues or Launch anyway",
-                    "{} blocking issues before launch — review Issues or Launch anyway"
-                ));
-            }
-            crate::play::launch(s)?
-        }
-        Action::PlayForce => {
-            s.dep_prompt = None;
-            crate::play::launch(s)?
         }
         Action::Navigation { nav } => s.settings.set_nav(*nav),
         Action::PatchHints { on } => {
@@ -697,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn play_blocks_on_dependency_errors_and_play_force_bypasses() {
+    fn play_asks_first_on_dependency_errors_and_play_force_bypasses() {
         use rimstack_core::mods::library::{Installed, Library};
         use rimstack_core::mods::list::Category;
         use rimstack_core::rimworld::about::About;
@@ -737,6 +704,13 @@ mod tests {
         a.game = Some(crate::game::Game::at(PathBuf::from("ModsConfig.xml"), lib));
 
         a.apply(&Action::Play).unwrap();
+        assert!(a.play.open, "Play asks before it starts the game");
+        assert_eq!(a.in_the_way().errors, 1);
+        a.apply(&Action::Play).unwrap();
+        assert!(!a.play.open, "pressing Play again puts the popup away");
+        a.apply(&Action::Play).unwrap();
+        a.apply(&Action::PlayProblems).unwrap();
+        assert!(!a.play.open);
         assert!(a.notice.contains("blocking issue"), "{}", a.notice);
         assert_eq!(a.inspector, Inspector::Issues);
         assert_eq!(a.selected, Some(0));
