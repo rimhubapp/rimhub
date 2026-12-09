@@ -32,6 +32,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use rimstack_core::base::translate::named;
 use rimstack_core::kept::download_list::{DownloadList, Row as ListRow, Why};
 use rimstack_core::rimworld::workshopindex::{self, Index};
 use rimstack_core::rimworld::workshopsearch::Query;
@@ -279,17 +280,17 @@ impl KeyStatus {
     /// The sentence shown for it (English; the view translates it).
     pub fn said(self) -> &'static str {
         match self {
-            KeyStatus::None => "No key: searching the downloaded Workshop database",
-            KeyStatus::Checking => "Checking the key with Steam…",
-            KeyStatus::Configured => "Configured: searching Steam with your key",
-            KeyStatus::Stored => "From the credential store: searching Steam with your key",
+            KeyStatus::None => named("No key: searching the downloaded Workshop database"),
+            KeyStatus::Checking => named("Checking the key with Steam…"),
+            KeyStatus::Configured => named("Configured: searching Steam with your key"),
+            KeyStatus::Stored => named("From the credential store: searching Steam with your key"),
             KeyStatus::Imported => {
-                "From the credential store (RimStack's key): searching Steam with it"
+                named("From the credential store (RimStack's key): searching Steam with it")
             }
             KeyStatus::Waiting => {
-                "Kept in the credential store: read when the Workshop screen opens"
+                named("Kept in the credential store: read when the Workshop screen opens")
             }
-            KeyStatus::Refused => "Steam refused the key: searching the database instead",
+            KeyStatus::Refused => named("Steam refused the key: searching the database instead"),
         }
     }
 }
@@ -933,7 +934,7 @@ fn found_said(w: &Workshop) -> String {
         (None, Some((which, _, name))) => {
             crate::tr!("{}: {}", which.said(name), w.sidebar_found(w.rows.len()))
         }
-        (None, None) => w.sidebar.found.clone(),
+        (None, None) => w.sidebar.found(),
     }
 }
 
@@ -1868,7 +1869,7 @@ pub fn describe(s: &App) -> serde_json::Value {
         "selected": w.selected,
         "shown": w.shown.as_ref().map(|sh| serde_json::json!({
             "id": sh.id, "title": sh.title, "loaded": sh.loaded, "requires": sh.requires.len(),
-            "facts": sh.facts, "problem": sh.problem, "standing": standing(s, &sh.id),
+            "facts": sh.facts().collect::<Vec<_>>(), "problem": sh.problem, "standing": standing(s, &sh.id),
         })),
         "database": {
             "reading": w.reading, "downloading": w.downloading, "problem": w.database_problem,

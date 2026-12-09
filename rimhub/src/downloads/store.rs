@@ -1,6 +1,7 @@
 //! The queue kept across restarts: `downloads.json` in the app's own folder, a JSON array of
 //! entries. A row that was running when the app closed comes back queued.
 
+use crate::language::tr;
 use std::path::{Path, PathBuf};
 
 use super::{Entry, State};
@@ -28,7 +29,7 @@ pub fn read(file: &Path) -> Vec<Entry> {
     for e in &mut entries {
         if e.state.running() {
             e.state = State::Queued;
-            e.note = "Interrupted when the app closed".into();
+            e.note = tr("Interrupted when the app closed").into();
         }
         // A Workshop row asked about mid-flight is asked again.
         if e.state == State::Queued && e.kind == super::Kind::Workshop {

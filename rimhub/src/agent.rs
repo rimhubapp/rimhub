@@ -57,7 +57,7 @@ pub fn startup() -> App {
             eprintln!("rimhub: couldn't read the installed mods ({why}); showing made-up ones");
             // A windowed release has no console, so the status bar says why.
             let mut app = App::demo();
-            app.source = format!("Made-up mods: {why}");
+            app.source = rimstack_core::say!("Made-up mods: {}", why);
             app
         })
     } else {
@@ -490,7 +490,7 @@ pub fn describe(app: &App) -> Value {
     }
     json!({
         "app": crate::brand::NAME,
-        "source": app.source,
+        "source": crate::language::put(&app.source),
         "counts": {
             "active": app.mods.list(Side::Active).len(), "inactive": app.mods.list(Side::Inactive).len(),
             "shown_active": app.mods.matched(Side::Active), "shown_inactive": app.mods.matched(Side::Inactive),

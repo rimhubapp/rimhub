@@ -11,7 +11,7 @@ use rune_kit::{
     TextInput,
 };
 
-use super::{act, go, icons, lucide, plural};
+use super::{act, go, icons, lucide};
 use crate::app::{Action, App};
 use crate::model::Side;
 use crate::workbench::DetailsTab;
@@ -91,7 +91,7 @@ pub fn marks(s: &App, uid: u32, k: &Kit) -> Option<El> {
     let mut said = Vec::new();
     let mut glyphs = Vec::new();
     if s.note_of(uid).is_some() {
-        said.push("has your note".to_string());
+        said.push(tr("has your note").to_string());
         glyphs.push(&NOTE);
     }
     let copies = s.copies_of(uid).len();
@@ -101,7 +101,11 @@ pub fn marks(s: &App, uid: u32, k: &Kit) -> Option<El> {
     }
     let aside = s.set_aside(uid).len();
     if aside > 0 {
-        said.push(format!("{aside} texture{} set aside", plural(aside)));
+        said.push(crate::tr_n!(
+            aside,
+            "{} texture set aside",
+            "{} textures set aside"
+        ));
         glyphs.push(&lucide::EYE_OFF);
     }
     if glyphs.is_empty() {
@@ -136,9 +140,9 @@ pub fn note_button(s: &App, uid: u32, k: &Kit) -> El {
         .variant(IconButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .label(if has {
-            "Edit your note"
+            tr("Edit your note")
         } else {
-            "Write a note"
+            tr("Write a note")
         })
         .on_press(move |s: &mut App| {
             act(
@@ -387,7 +391,7 @@ fn set_aside(uid: u32, files: &[String], busy: bool, k: &Kit) -> El {
         .children(rows)
         .child(
             row().px(6.0).pt(4.0).child(
-                Button::new(if n == 1 { "Put it back" } else { "Put all back" })
+                Button::new(if n == 1 { tr("Put it back") } else { tr("Put all back") })
                     .icon(&icons::UNDO)
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
@@ -419,17 +423,17 @@ fn copies_block(s: &App, uid: u32, others: &[u32], k: &Kit) -> El {
         let version = m.map_or(String::new(), |m| m.version.clone());
         let used = active(u);
         let state = match (used, u == uid) {
-            (true, true) => "in the load order · this one",
-            (true, false) => "in the load order",
-            (false, true) => "not active · this one",
-            (false, false) => "not active",
+            (true, true) => tr("in the load order · this one"),
+            (true, false) => tr("in the load order"),
+            (false, true) => tr("not active · this one"),
+            (false, false) => tr("not active"),
         };
         let newer = all.iter().any(|&o| o != u && s.copy_newer(u, o));
         let offer = !used || several_used;
         let label = if several_used && used {
-            "Keep only this"
+            tr("Keep only this")
         } else {
-            "Use this copy"
+            tr("Use this copy")
         };
         row()
             .key(format!("details-copy-{u}"))
@@ -455,7 +459,7 @@ fn copies_block(s: &App, uid: u32, others: &[u32], k: &Kit) -> El {
                                     .color(k.c.text_base),
                             )
                             .children(newer.then(|| {
-                                text("newer")
+                                text(tr("newer"))
                                     .font(k.ty.text_xsmall_medium)
                                     .color(k.c.success.fg)
                             })),
@@ -469,7 +473,7 @@ fn copies_block(s: &App, uid: u32, others: &[u32], k: &Kit) -> El {
             )
             .flex_wrap()
             .children(crate::copy_removal::available(s, u).then(|| {
-                Button::new("Remove local copy")
+                Button::new(tr("Remove local copy"))
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
                     .on_press(move |s: &mut App| act(s, Action::CopyRemoveAsk { name: format!("#{u}") }))
@@ -517,14 +521,14 @@ fn copies_block(s: &App, uid: u32, others: &[u32], k: &Kit) -> El {
                         .gap(6.0)
                         .flex_wrap()
                         .child(
-                            Button::new("Move to Recycle Bin")
+                            Button::new(tr("Move to Recycle Bin"))
                                 .variant(ButtonVariant::Neutral)
                                 .on_press(|s: &mut App| act(s, Action::CopyRemoveConfirm))
                                 .build(k)
                                 .key("details-copy-remove-confirm"),
                         )
                         .child(
-                            Button::new("Cancel")
+                            Button::new(tr("Cancel"))
                                 .variant(ButtonVariant::Neutral)
                                 .on_press(|s: &mut App| act(s, Action::CopyRemoveCancel))
                                 .build(k)

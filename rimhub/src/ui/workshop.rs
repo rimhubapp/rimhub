@@ -18,7 +18,7 @@ use rune_kit::{
     Menu, MenuItem, ScrollBar, Switch as Toggle, TextInput,
 };
 
-use super::{act, empty, lucide, menus, plural, surfaces};
+use super::{act, empty, lucide, menus, surfaces};
 use crate::app::{Action, App};
 use crate::prefs::Nav;
 use crate::workshop::{
@@ -56,10 +56,11 @@ fn width(s: &App) -> f32 {
 pub fn count(s: &App) -> Option<String> {
     let w = &s.workshop;
     w.searched.then(|| {
-        format!(
-            "{} result{}",
-            super::logs::thousands(w.total),
-            plural(w.total)
+        crate::tr_count!(
+            w.total,
+            "{} result",
+            "{} results",
+            super::logs::thousands(w.total)
         )
     })
 }
@@ -132,8 +133,8 @@ pub fn body(s: &App, k: &Kit) -> El {
         return empty::state(
             "workshop-off",
             &lucide::LIBRARY,
-            why,
-            Some("Open RimHub's window to search the Workshop."),
+            tr(why),
+            Some(tr("Open RimHub's window to search the Workshop.")),
             k,
         );
     }
@@ -357,7 +358,7 @@ fn facet(f: &Facet, dlc: bool, k: &Kit) -> El {
         .gap(6.0)
         .center_y()
         .child(
-            text(f.label.clone())
+            text(tr(&f.label))
                 .font(k.ty.small)
                 .color(if f.exclude {
                     k.c.text_faint
@@ -375,7 +376,7 @@ fn facet(f: &Facet, dlc: bool, k: &Kit) -> El {
         }))
         .child(tick(
             format!("workshop-keep-{stem}"),
-            tr!("Only show {}", f.label),
+            tr!("Only show {}", tr(&f.label)),
             &lucide::PLUS,
             f.include,
             false,
@@ -384,7 +385,7 @@ fn facet(f: &Facet, dlc: bool, k: &Kit) -> El {
         ))
         .child(tick(
             format!("workshop-hide-{stem}"),
-            tr!("Hide {}", f.label),
+            tr!("Hide {}", tr(&f.label)),
             &lucide::MINUS,
             f.exclude,
             true,
@@ -413,16 +414,16 @@ fn side(s: &App, c: &Cut, k: &Kit) -> El {
         .px(12.0)
         .pb(14.0)
         .gap(2.0)
-        .child(heading("TYPE", k))
+        .child(heading(tr("TYPE"), k))
         .children(bar.types.iter().map(|f| facet(f, false, k)));
     if !bar.versions.is_empty() {
         body = body
-            .child(heading("GAME VERSION", k))
+            .child(heading(tr("GAME VERSION"), k))
             .children(bar.versions.iter().map(|f| facet(f, false, k)));
     }
     if !bar.dlc.is_empty() {
         body = body
-            .child(heading("NEEDS EXPANSION", k))
+            .child(heading(tr("NEEDS EXPANSION"), k))
             .children(bar.dlc.iter().map(|f| facet(f, true, k)));
     }
     body = body
@@ -430,7 +431,7 @@ fn side(s: &App, c: &Cut, k: &Kit) -> El {
         .child(switch(
             "workshop-hide-unowned",
             w.asked.picked.hide_unowned,
-            "Only expansions I own",
+            tr("Only expansions I own"),
             None,
             Switch::HideUnowned,
             k,
@@ -439,7 +440,7 @@ fn side(s: &App, c: &Cut, k: &Kit) -> El {
         .child(switch(
             "workshop-show-incompatible",
             w.asked.picked.show_incompatible,
-            "Show banned or removed",
+            tr("Show banned or removed"),
             None,
             Switch::ShowIncompatible,
             k,
@@ -469,10 +470,10 @@ fn source_section(s: &App, k: &Kit) -> El {
         .key("workshop-source")
         .w_full()
         .gap(6.0)
-        .child(heading("SOURCE", k));
+        .child(heading(tr("SOURCE"), k));
     let line = |t: String| text(t).font(k.ty.text_xsmall).color(k.c.text_muted).wrap();
     match w.origin() {
-        Origin::MadeUp => sec = sec.child(line("Made-up items, for made-up mods".into())),
+        Origin::MadeUp => sec = sec.child(line(tr("Made-up items, for made-up mods").into())),
         // The same words as Settings' Workshop section, so the two never disagree.
         Origin::Steam => {
             sec = sec.child(
@@ -490,9 +491,9 @@ fn source_section(s: &App, k: &Kit) -> El {
         if !w.key_mode() {
             sec = sec.child(
                 Button::new(if w.downloading {
-                    "Downloading…"
+                    tr("Downloading…")
                 } else {
-                    "Download again"
+                    tr("Download again")
                 })
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
@@ -511,7 +512,7 @@ fn source_section(s: &App, k: &Kit) -> El {
             .child(switch(
                 "workshop-mature",
                 s.settings.prefs.show_mature,
-                "Show adult content",
+                tr("Show adult content"),
                 None,
                 Switch::Mature,
                 k,
@@ -539,12 +540,12 @@ fn source_section(s: &App, k: &Kit) -> El {
         .key("workshop-key");
     sec = sec
         .child(line(
-            "Search Steam directly, with trending sorts, collections and votes: keep your Steam Web API key here. It stays in the system's credential store."
+            tr("Search Steam directly, with trending sorts, collections and votes: keep your Steam Web API key here. It stays in the system's credential store.")
                 .into(),
         ))
         .child(input)
         .child(
-            Button::new(if w.key.checking { "Checking…" } else { "Keep the key" })
+            Button::new(if w.key.checking { tr("Checking…") } else { tr("Keep the key") })
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(w.key.checking || w.key_input.text.trim().is_empty())
@@ -574,7 +575,7 @@ pub fn settings_key(s: &App, k: &Kit) -> El {
     let w = &s.workshop;
     let status = crate::workshop::key_status(s);
     let off = match &w.mode {
-        Mode::Off(why) => Some(why.clone()),
+        Mode::Off(why) => Some(tr(why).to_owned()),
         _ => None,
     };
     let tone = match status {
@@ -728,8 +729,8 @@ fn results(s: &App, c: &Cut, k: &Kit) -> El {
 fn results_bar(s: &App, k: &Kit) -> El {
     let w = &s.workshop;
     let found = match &w.related {
-        Some(_) => format!("{} item{}", w.rows.len(), plural(w.rows.len())),
-        None => w.sidebar.found.clone(),
+        Some(_) => crate::tr_n!(w.rows.len(), "{} item", "{} items"),
+        None => w.sidebar.found(),
     };
     let offers = w.sort_offers();
     // Always there over a search's results, as in RimStack, even when the source offers one
@@ -832,7 +833,11 @@ fn chips(s: &App, k: &Kit) -> Option<El> {
     for ch in &bar.chips {
         r = r.child(chip(
             format!("workshop-chip-{}", slug(&ch.id)),
-            ch.label.clone(),
+            if ch.exclude {
+                tr!("Not {}", tr(&ch.label))
+            } else {
+                tr(&ch.label).to_owned()
+            },
             ch.exclude,
             Action::WorkshopClear {
                 chip: Some(ch.id.clone()),
@@ -852,20 +857,23 @@ fn chips(s: &App, k: &Kit) -> Option<El> {
     if keyed {
         let on = w.asked.collections;
         r = r.child(el().grow(1.0)).child(
-            rune_kit::SegmentedControl::new(&["Items", "Collections"], Some(usize::from(on)))
-                .label(tr("Items or collections"))
-                .fit()
-                .on_pick(|s: &mut App, at: usize, _: &mut Tx| {
-                    act(
-                        s,
-                        Action::WorkshopSwitch {
-                            switch: Switch::Collections,
-                            on: Some(at == 1),
-                        },
-                    )
-                })
-                .build(k)
-                .key("workshop-collections"),
+            rune_kit::SegmentedControl::new(
+                &[tr("Items"), tr("Collections")],
+                Some(usize::from(on)),
+            )
+            .label(tr("Items or collections"))
+            .fit()
+            .on_pick(|s: &mut App, at: usize, _: &mut Tx| {
+                act(
+                    s,
+                    Action::WorkshopSwitch {
+                        switch: Switch::Collections,
+                        on: Some(at == 1),
+                    },
+                )
+            })
+            .build(k)
+            .key("workshop-collections"),
         );
     }
     Some(r)
@@ -888,15 +896,15 @@ fn empty_results(s: &App, k: &Kit) -> Option<El> {
                 let mut state = empty::state(
                     "workshop-no-database",
                     &lucide::DOWNLOAD,
-                    "The Workshop database isn't downloaded",
-                    Some("Searching without a Steam key goes through a list of the Workshop's mods kept on this computer: RimSort's Steam Workshop Database, about 100 MB, downloaded once. Or keep a Steam Web API key at the left."),
+                    tr("The Workshop database isn't downloaded"),
+                    Some(tr("Searching without a Steam key goes through a list of the Workshop's mods kept on this computer: RimSort's Steam Workshop Database, about 100 MB, downloaded once. Or keep a Steam Web API key at the left.")),
                     k,
                 )
                 .child(
                     Button::new(if w.downloading {
-                        "Downloading…"
+                        tr("Downloading…")
                     } else {
-                        "Download the Workshop database"
+                        tr("Download the Workshop database")
                     })
                     .icon(&lucide::DOWNLOAD)
                     .variant(ButtonVariant::Submit)
@@ -919,7 +927,7 @@ fn empty_results(s: &App, k: &Kit) -> Option<El> {
             _ => empty::state(
                 "workshop-reading",
                 &lucide::LIBRARY,
-                "Reading the Workshop database…",
+                tr("Reading the Workshop database…"),
                 None,
                 k,
             ),
@@ -930,12 +938,14 @@ fn empty_results(s: &App, k: &Kit) -> Option<El> {
             empty::state(
                 "workshop-start",
                 &lucide::SEARCH,
-                "Search the Workshop",
-                Some("Type above and press Return. Nothing is asked of Steam until you search."),
+                tr("Search the Workshop"),
+                Some(tr(
+                    "Type above and press Return. Nothing is asked of Steam until you search.",
+                )),
                 k,
             )
             .child(button(
-                "Show the newest mods",
+                tr("Show the newest mods"),
                 "workshop-newest",
                 ButtonVariant::Neutral,
                 Action::WorkshopSearch {
@@ -949,12 +959,12 @@ fn empty_results(s: &App, k: &Kit) -> Option<El> {
             empty::state(
                 "workshop-problem",
                 &lucide::CIRCLE_ALERT,
-                "The search didn't work",
-                Some(why),
+                tr("The search didn't work"),
+                Some(tr(why)),
                 k,
             )
             .child(button(
-                "Try again",
+                tr("Try again"),
                 "workshop-retry",
                 ButtonVariant::Neutral,
                 Action::WorkshopSearch { text: None },
@@ -966,7 +976,7 @@ fn empty_results(s: &App, k: &Kit) -> Option<El> {
             return Some(empty::state(
                 "workshop-searching",
                 &lucide::SEARCH,
-                "Searching…",
+                tr("Searching…"),
                 None,
                 k,
             ));
@@ -975,13 +985,13 @@ fn empty_results(s: &App, k: &Kit) -> Option<El> {
         let mut state = empty::state(
             "workshop-none",
             &lucide::SEARCH,
-            "No mods match",
-            Some("Try fewer words, or clear some filters."),
+            tr("No mods match"),
+            Some(tr("Try fewer words, or clear some filters.")),
             k,
         );
         if filtered {
             state = state.child(button(
-                "Clear filters",
+                tr("Clear filters"),
                 "workshop-none-clear",
                 ButtonVariant::Neutral,
                 Action::WorkshopClear { chip: None },
@@ -1050,11 +1060,15 @@ fn no_picture(w: f32, h: f32, k: &Kit) -> El {
 fn standing_badge(st: Standing, k: &Kit) -> Option<El> {
     match st {
         Standing::Installed => Some(
-            Badge::new("Installed")
+            Badge::new(tr("Installed"))
                 .variant(BadgeVariant::Success)
                 .build(k),
         ),
-        Standing::Queued => Some(Badge::new("Queued").variant(BadgeVariant::Accent).build(k)),
+        Standing::Queued => Some(
+            Badge::new(tr("Queued"))
+                .variant(BadgeVariant::Accent)
+                .build(k),
+        ),
         Standing::New => None,
     }
 }
@@ -1195,9 +1209,9 @@ fn grid(s: &App, c: &Cut, k: &Kit) -> El {
     let more = w.more.then(|| {
         row().w_full().center().py(8.0).child(
             Button::new(if w.searching {
-                "Loading…"
+                tr("Loading…")
             } else {
-                "Show more"
+                tr("Show more")
             })
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
@@ -1249,10 +1263,14 @@ fn details(s: &App, c: &Cut, k: &Kit) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
         .child(
-            text(if w.opening { "Opening…" } else { "Details" })
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted)
-                .grow(1.0),
+            text(if w.opening {
+                tr("Opening…")
+            } else {
+                tr("Details")
+            })
+            .font(k.ty.small_medium)
+            .color(k.c.text_muted)
+            .grow(1.0),
         )
         .child(
             IconButton::new(&super::icons::CLOSE)
@@ -1366,11 +1384,15 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
         badges = badges.child(b);
     }
     if shown.banned {
-        badges = badges.child(Badge::new("Banned").variant(BadgeVariant::Danger).build(k));
+        badges = badges.child(
+            Badge::new(tr("Banned"))
+                .variant(BadgeVariant::Danger)
+                .build(k),
+        );
     }
     if shown.collection {
         badges = badges.child(
-            Badge::new("Collection")
+            Badge::new(tr("Collection"))
                 .variant(BadgeVariant::Neutral)
                 .build(k),
         );
@@ -1391,7 +1413,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
     if st == Standing::New {
         if needs {
             actions = actions.child(small_button(
-                "Add with requirements",
+                tr("Add with requirements"),
                 "workshop-add-all",
                 Some(&lucide::PLUS),
                 ButtonVariant::Submit,
@@ -1399,12 +1421,12 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                     id: Some(id.clone()),
                     with_requirements: true,
                 },
-                "Queue it on Downloads with what it requires that isn't installed",
+                tr("Queue it on Downloads with what it requires that isn't installed"),
                 k,
             ));
         }
         actions = actions.child(small_button(
-            "Add",
+            tr("Add"),
             "workshop-add",
             Some(&lucide::PLUS),
             if needs {
@@ -1416,16 +1438,16 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                 id: Some(id.clone()),
                 with_requirements: false,
             },
-            "Queue it on Downloads",
+            tr("Queue it on Downloads"),
             k,
         ));
     }
     actions = actions
         .child(small_button(
             if s.settings.prefs.workshop_watched.contains_key(&id) {
-                "Stop watching"
+                tr("Stop watching")
             } else {
-                "Watch updates"
+                tr("Watch updates")
             },
             "workshop-watch",
             None,
@@ -1433,11 +1455,11 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
             Action::WorkshopWatch {
                 id: Some(id.clone()),
             },
-            "Toggle update notifications for this mod",
+            tr("Toggle update notifications for this mod"),
             k,
         ))
         .child(small_button(
-            "Workshop page",
+            tr("Workshop page"),
             "workshop-page",
             Some(&lucide::EXTERNAL),
             ButtonVariant::GhostMuted,
@@ -1445,11 +1467,11 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                 id: Some(id.clone()),
                 change_notes: false,
             },
-            "Open its page on the Steam Workshop",
+            tr("Open its page on the Steam Workshop"),
             k,
         ))
         .child(small_button(
-            "Change notes",
+            tr("Change notes"),
             "workshop-notes",
             None,
             ButtonVariant::GhostMuted,
@@ -1457,7 +1479,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                 id: Some(id.clone()),
                 change_notes: true,
             },
-            "Its change notes on the Workshop",
+            tr("Its change notes on the Workshop"),
             k,
         ));
     let mut related = row()
@@ -1481,32 +1503,32 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
     };
     if shown.collection {
         related = related.child(rel(
-            "Items in it",
+            tr("Items in it"),
             "workshop-in-collection",
             Related::Collection,
-            "The items this collection holds",
+            tr("The items this collection holds"),
         ));
     } else {
         related = related
             .child(rel(
-                "Requires",
+                tr("Requires"),
                 "workshop-requires",
                 Related::Requires,
-                "The mods this one needs",
+                tr("The mods this one needs"),
             ))
             .child(rel(
-                "Needed by",
+                tr("Needed by"),
                 "workshop-needed-by",
                 Related::NeededBy,
-                "The mods that need this one",
+                tr("The mods that need this one"),
             ));
     }
     if shown.author.is_some() || w.key_mode() {
         related = related.child(rel(
-            "Same author",
+            tr("Same author"),
             "workshop-same-author",
             Related::SameAuthor,
-            "More by whoever made it",
+            tr("More by whoever made it"),
         ));
     }
     let shots = (!w.shots.is_empty()).then(|| {
@@ -1597,7 +1619,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                     )
                     .children(match st {
                         Standing::New => Some(small_button(
-                            "Add",
+                            tr("Add"),
                             &format!("workshop-need-add-{nid}"),
                             Some(&lucide::PLUS),
                             ButtonVariant::GhostMuted,
@@ -1605,14 +1627,14 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                                 id: Some(nid.clone()),
                                 with_requirements: false,
                             },
-                            "Queue it on Downloads",
+                            tr("Queue it on Downloads"),
                             k,
                         )),
                         _ => standing_badge(st, k),
                     })
             }))
     });
-    let facts = (!shown.stats.is_empty() || !shown.facts.is_empty()).then(|| {
+    let facts = (!shown.stats.is_empty() || shown.has_facts()).then(|| {
         let mut f = col()
             .key("workshop-facts")
             .w_full()
@@ -1624,7 +1646,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                     .w_full()
                     .gap(8.0)
                     .child(
-                        text(label.clone())
+                        text(tr(label))
                             .font(k.ty.small)
                             .color(k.c.text_muted)
                             .grow(1.0),
@@ -1634,9 +1656,8 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
         }
         f.children(
             shown
-                .facts
-                .iter()
-                .map(|t| text(t.clone()).font(k.ty.small).color(k.c.text_muted)),
+                .facts()
+                .map(|t| text(t).font(k.ty.small).color(k.c.text_muted)),
         )
     });
     let dlc = (!shown.dlc.is_empty()).then(|| {
@@ -1695,12 +1716,11 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
         }))
         .children(shots)
         .children(requires)
-        .children(shown.unknown_said.as_ref().map(|u| {
-            text(u.clone())
-                .font(k.ty.small)
-                .color(k.c.warning.fg)
-                .wrap()
-        }))
+        .children(
+            shown
+                .unknown_said()
+                .map(|u| text(u).font(k.ty.small).color(k.c.warning.fg).wrap()),
+        )
         .children(dlc)
         .children(description)
         .children(facts)

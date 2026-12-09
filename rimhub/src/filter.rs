@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use rimstack_core::base::translate::named;
 use rimstack_core::mods::list::Mod;
 
 use crate::app::App;
@@ -37,57 +38,69 @@ pub const IN_LIST: &str = "in:list:";
 
 /// What the filter menu offers, in its order. Every one is a word `Filter::parse` knows.
 pub const WORDS: &[Word] = &[
-    word(NEW, "New", "installed since the game was last started"),
-    word("is:workshop", "From the Workshop", "from the Workshop"),
-    word("is:local", "Local", "in the game's Mods folder"),
-    word("is:git", "Git checkout", "a git checkout"),
-    word("has:code", "Has code", "ships compiled code"),
+    word(
+        NEW,
+        named("New"),
+        named("installed since the game was last started"),
+    ),
+    word(
+        "is:workshop",
+        named("From the Workshop"),
+        named("from the Workshop"),
+    ),
+    word(
+        "is:local",
+        named("Local"),
+        named("in the game's Mods folder"),
+    ),
+    word("is:git", named("Git checkout"), named("a git checkout")),
+    word("has:code", named("Has code"), named("ships compiled code")),
     word(
         "is:outdated",
-        "Outdated",
-        "doesn't list the installed game version",
+        named("Outdated"),
+        named("doesn't list the installed game version"),
     ),
     word(
         "is:recent",
-        "Updated this week",
-        "updated by Steam in the last week",
+        named("Updated this week"),
+        named("updated by Steam in the last week"),
     ),
     word(
         MISSING_DEPS,
-        "Missing requirements",
-        "needs a mod that isn't installed",
+        named("Missing requirements"),
+        named("needs a mod that isn't installed"),
     ),
-    word(NOTE, "With a note", "has your note or tags"),
+    word(NOTE, named("With a note"), named("has your note or tags")),
     word(
         "is:duplicate",
-        "Installed twice",
-        "installed more than once",
+        named("Installed twice"),
+        named("installed more than once"),
     ),
     word(
         "is:changed",
-        "Changed",
-        "moved or activated since the last save",
+        named("Changed"),
+        named("moved or activated since the last save"),
     ),
     word(
         IN_SEARCH,
-        "Found by Find",
-        "has matches in Find in files' last search",
+        named("Found by Find"),
+        named("has matches in Find in files' last search"),
     ),
 ];
 
 /// The words that take a value after the colon, for `--describe` and the filter's help.
 pub const VALUED: &[(&str, &str)] = &[
-    ("author:", "by this author"),
-    ("tag:", "has this tag"),
-    ("version:", "the newest game version it lists"),
+    ("author:", named("by this author")),
+    ("tag:", named("has this tag")),
+    ("version:", named("the newest game version it lists")),
     (
         "older:",
-        "last updated on the Workshop this many years ago or more",
+        named("last updated on the Workshop this many years ago or more"),
     ),
-    ("patches:", "patches this method of the game"),
-    (IN_LIST, "in this kept list (spaces written as -)"),
-    ("is:active", "the load order only"),
-    ("is:inactive", "the inactive list only"),
+    ("patches:", named("patches this method of the game")),
+    (IN_LIST, named("in this kept list (spaces written as -)")),
+    ("is:active", named("the load order only")),
+    ("is:inactive", named("the inactive list only")),
 ];
 
 /// A list's name as `in:list:` takes it: lower case, spaces as `-`.

@@ -18,6 +18,7 @@
 //!
 //! A finished mod is read with the library's own scan, so it shows as the lists show any mod.
 
+use crate::language::tr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -59,8 +60,9 @@ impl Real {
     }
 
     fn local_mods(&self) -> Result<PathBuf, String> {
-        self.mods_folder()
-            .ok_or_else(|| "The game's folder isn't known, so there's nowhere to put mods".into())
+        self.mods_folder().ok_or_else(|| {
+            tr("The game's folder isn't known, so there's nowhere to put mods").into()
+        })
     }
 
     fn by_steamcmd(
@@ -89,7 +91,7 @@ impl Real {
         let fresh = fetched.first().map_err(|e| e.to_string())?;
         // Stopping here leaves nothing behind: the scratch copy goes with `fetched`.
         if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled".into());
+            return Err(tr("Cancelled").into());
         }
         said(Update::Installing);
         let put =
@@ -119,41 +121,42 @@ impl Real {
                 // The check offers only checkouts in the game's Mods folder; nothing else is
                 // pulled, whatever a script asks.
                 if !folder.starts_with(&local) || folder == local {
-                    return Err(
-                        "Only a Git checkout in the game's Mods folder can be updated here".into(),
-                    );
+                    return Err(tr(
+                        "Only a Git checkout in the game's Mods folder can be updated here",
+                    )
+                    .into());
                 }
                 let head = git::update(&folder).map_err(|e| e.to_string())?;
-                Ok((folder, format!("Pulled from Git: {head}")))
+                Ok((folder, crate::tr!("Pulled from Git: {}", head)))
             }
             _ if job.steam_subscription => {
                 let workshop = self
                     .paths
                     .workshop
                     .clone()
-                    .ok_or("Steam's Workshop folder wasn't found")?;
+                    .ok_or(tr("Steam's Workshop folder wasn't found"))?;
                 std::env::current_exe().map_err(|e| e.to_string())?;
                 let mut ask = self.steamworks(&format!("download:{}", job.source));
                 let ran = rimstack_core::base::program::run(
                     &mut ask,
                     rimstack_core::base::program::NETWORK,
                 )
-                .map_err(|e| format!("Steam was not asked: {e}"))?;
+                .map_err(|e| crate::tr!("Steam was not asked: {}", e))?;
                 if !ran.status.success() {
                     let why = String::from_utf8_lossy(&ran.stderr).trim().to_string();
-                    return Err(format!("Steam didn't start the update: {why}"));
+                    return Err(crate::tr!("Steam didn't start the update: {}", why));
                 }
                 Ok((
                     workshop.join(&job.source),
-                    "Steam was asked to download the update".into(),
+                    tr("Steam was asked to download the update").into(),
                 ))
             }
             _ => {
                 let steamcmd = redownload::steamcmd(&self.own).ok_or(
-                    "Downloading a local copy again needs SteamCMD: put it in RimHub's steamcmd folder or on PATH",
+                    tr("Downloading a local copy again needs SteamCMD: put it in RimHub's steamcmd folder or on PATH"),
                 )?;
                 let folder = self.by_steamcmd(&steamcmd, job, said, cancel)?;
-                Ok((folder, "Downloaded again by SteamCMD".into()))
+                Ok((folder, tr("Downloaded again by SteamCMD").into()))
             }
         }
     }
@@ -180,16 +183,16 @@ impl Real {
         cancel: &AtomicBool,
     ) -> Result<PathBuf, String> {
         let workshop = self.paths.workshop.clone().ok_or(
-            "Install SteamCMD, or Steam with RimWorld, to download Workshop mods: neither was found",
+            tr("Install SteamCMD, or Steam with RimWorld, to download Workshop mods: neither was found"),
         )?;
         std::env::current_exe().map_err(|e| e.to_string())?;
         let mut ask = self.steamworks(&format!("subscribe:{}", job.source));
         let ran =
             rimstack_core::base::program::run(&mut ask, rimstack_core::base::program::NETWORK)
-                .map_err(|e| format!("Steam was not asked: {e}"))?;
+                .map_err(|e| crate::tr!("Steam was not asked: {}", e))?;
         if !ran.status.success() {
             let why = String::from_utf8_lossy(&ran.stderr).trim().to_string();
-            return Err(format!("Steam didn't subscribe: {why}"));
+            return Err(crate::tr!("Steam didn't subscribe: {}", why));
         }
         // Steam downloads into `workshop/downloads/<game>/<id>`, then moves it to the content
         // folder the library reads.
@@ -201,12 +204,13 @@ impl Real {
         let started = Instant::now();
         while !arrived.join("About").is_dir() {
             if cancel.load(Ordering::Relaxed) {
-                return Err("Stopped waiting; Steam keeps the subscription".into());
+                return Err(tr("Stopped waiting; Steam keeps the subscription").into());
             }
             if started.elapsed() > STEAM_WAIT {
-                return Err(
-                    "Subscribed, but Steam hasn't downloaded it yet. Open Steam to see why".into(),
-                );
+                return Err(tr(
+                    "Subscribed, but Steam hasn't downloaded it yet. Open Steam to see why",
+                )
+                .into());
             }
             let have = downloading.as_deref().map_or(0, folder_size);
             said(Update::Progress(share(have, job.size)));
@@ -269,7 +273,7 @@ impl Downloader for Real {
             Kind::Git => {
                 let local = self.local_mods()?;
                 let folder = git::clone(&job.source, &local).map_err(|e| e.to_string())?;
-                (folder, "Cloned into the game's Mods folder")
+                (folder, tr("Cloned into the game's Mods folder"))
             }
             _ => match (!job.steam_subscription)
                 .then(|| redownload::steamcmd(&self.own))
@@ -277,11 +281,11 @@ impl Downloader for Real {
             {
                 Some(steamcmd) => (
                     self.by_steamcmd(&steamcmd, job, said, cancel)?,
-                    "Downloaded by SteamCMD into the game's Mods folder",
+                    tr("Downloaded by SteamCMD into the game's Mods folder"),
                 ),
                 None => (
                     self.by_steam(job, said, cancel)?,
-                    "Subscribed: Steam keeps it up to date",
+                    tr("Subscribed: Steam keeps it up to date"),
                 ),
             },
         };
@@ -298,12 +302,12 @@ impl Downloader for Real {
 
     fn unsubscribe(&self, ids: &[String]) -> Unsubscribed {
         if let Err(e) = std::env::current_exe() {
-            return Unsubscribed::refused(format!("Steam was not asked: {e}"));
+            return Unsubscribed::refused(crate::tr!("Steam was not asked: {}", e));
         }
         let mut ask = self.steamworks(&format!("unsubscribe:{}", ids.join(",")));
         match rimstack_core::base::program::run(&mut ask, rimstack_core::base::program::NETWORK) {
             Ok(ran) => read_child(&ran.stdout, &ran.stderr, ran.status.success()),
-            Err(e) => Unsubscribed::refused(format!("Steam was not asked: {e}")),
+            Err(e) => Unsubscribed::refused(crate::tr!("Steam was not asked: {}", e)),
         }
     }
 }
@@ -321,7 +325,7 @@ pub fn read_child(stdout: &[u8], stderr: &[u8], succeeded: bool) -> Unsubscribed
         .collect();
     let said = String::from_utf8_lossy(stderr).trim().to_string();
     let problem = (!succeeded).then(|| match said.is_empty() {
-        true => "Steam didn't unsubscribe, and didn't say why".to_string(),
+        true => tr("Steam didn't unsubscribe, and didn't say why").to_string(),
         false => said,
     });
     Unsubscribed { accepted, problem }
@@ -334,7 +338,9 @@ fn read_mod(
     source: Source,
     version: Option<&str>,
 ) -> Result<rimstack_core::mods::list::Mod, String> {
-    let parent = folder.parent().ok_or("The mod's folder has no parent")?;
+    let parent = folder
+        .parent()
+        .ok_or(tr("The mod's folder has no parent"))?;
     let root = ModRoot {
         path: parent.to_path_buf(),
         source,
@@ -348,7 +354,7 @@ fn read_mod(
         .inactive
         .first()
         .cloned()
-        .ok_or_else(|| format!("{} isn't a mod the game can read", folder.display()))
+        .ok_or_else(|| crate::tr!("{} isn't a mod the game can read", folder.display()))
 }
 
 fn share(have: u64, of: Option<u64>) -> Option<f32> {
@@ -395,7 +401,7 @@ pub fn steamworks_request() -> Option<i32> {
             .game
             .as_deref()
             .and_then(steamworks::library)
-            .ok_or("the game's Steam library was not found")?;
+            .ok_or(tr("the game's Steam library was not found"))?;
         steamworks::act(&library, action, &ids, |id| {
             if action == steamworks::Action::Unsubscribe {
                 println!("unsubscribed:{id}");

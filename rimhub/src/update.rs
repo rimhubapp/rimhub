@@ -1,5 +1,6 @@
 //! GitHub's release manifest and cargo-packager's minisign installer signatures.
 
+use crate::language::tr;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -68,10 +69,10 @@ pub struct GitHubReleases {
 impl GitHubReleases {
     pub fn new() -> Result<Self, String> {
         if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-            return Err("In-app updates are available for Windows x64".into());
+            return Err(tr("In-app updates are available for Windows x64").into());
         }
         let public_key = decode_key(PUBLIC_KEY)
-            .map_err(|_| "Updates are unavailable in this build".to_owned())?;
+            .map_err(|_| tr("Updates are unavailable in this build").to_owned())?;
         Ok(Self { public_key })
     }
 }
@@ -79,7 +80,7 @@ impl GitHubReleases {
 impl UpdateSource for GitHubReleases {
     fn latest(&self) -> Result<Option<Release>, String> {
         let manifest = fetch(MANIFEST_URL, MANIFEST_LIMIT, Duration::from_secs(30))
-            .map_err(|e| format!("Couldn't check GitHub for updates: {e}"))?;
+            .map_err(|e| crate::tr!("Couldn't check GitHub for updates: {}", e))?;
         parse_manifest(&manifest)
     }
 
@@ -89,13 +90,13 @@ impl UpdateSource for GitHubReleases {
             INSTALLER_LIMIT,
             Duration::from_secs(15 * 60),
         )
-        .map_err(|e| format!("Couldn't download the update: {e}"))?;
+        .map_err(|e| crate::tr!("Couldn't download the update: {}", e))?;
         verify(&self.public_key, release, &bytes)?;
         Ok(bytes)
     }
 
     fn install(&self, bytes: Vec<u8>) -> Result<(), String> {
-        start_installer(&bytes).map_err(|e| format!("Couldn't start the installer: {e}"))
+        start_installer(&bytes).map_err(|e| crate::tr!("Couldn't start the installer: {}", e))
     }
 }
 
@@ -123,7 +124,7 @@ fn fetch(url: &str, limit: u64, timeout: Duration) -> Result<Vec<u8>, String> {
 
 fn parse_manifest(bytes: &[u8]) -> Result<Option<Release>, String> {
     let manifest: RemoteRelease = serde_json::from_slice(bytes)
-        .map_err(|e| format!("The update information is invalid: {e}"))?;
+        .map_err(|e| crate::tr!("The update information is invalid: {}", e))?;
     if !should_offer(&manifest.version) {
         return Ok(None);
     }
@@ -140,7 +141,9 @@ fn parse_manifest(bytes: &[u8]) -> Result<Option<Release>, String> {
             .download_url(TARGET)
             .is_ok_and(|url| url.as_str() == release.installer_url())
     {
-        return Err("The update information does not point to RimHub's Windows installer".into());
+        return Err(
+            tr("The update information does not point to RimHub's Windows installer").into(),
+        );
     }
     Ok(Some(release))
 }
@@ -154,7 +157,7 @@ fn decode_key(encoded: &str) -> Result<PublicKey, minisign_verify::Error> {
 }
 
 fn verify(key: &PublicKey, release: &Release, bytes: &[u8]) -> Result<(), String> {
-    let invalid = || "The installer signature doesn't match this RimHub release".to_owned();
+    let invalid = || tr("The installer signature doesn't match this RimHub release").to_owned();
     let signature = STANDARD.decode(&release.signature).map_err(|_| invalid())?;
     let signature = std::str::from_utf8(&signature).map_err(|_| invalid())?;
     let signature = Signature::decode(signature).map_err(|_| invalid())?;

@@ -66,7 +66,7 @@ pub fn order_menu(s: &App, m: Menu) -> Menu {
         .fold(m, |m, key| {
             let on = now.map(|(k, _)| k) == key;
             let by = inactive::then(now, key);
-            let mut item = MenuItem::new(inactive::label(key))
+            let mut item = MenuItem::new(tr(inactive::label(key)))
                 .key(format!(
                     "menu-order-{}",
                     key.map_or("category", |k| k.key())
@@ -77,7 +77,7 @@ pub fn order_menu(s: &App, m: Menu) -> Menu {
                     act(s, Action::InactiveOrder { by: by.clone() });
                 });
             if let (true, Some((key, down))) = (on, now) {
-                item = item.shortcut(inactive::way(key, down));
+                item = item.shortcut(tr(inactive::way(key, down)));
             }
             if key.is_none() {
                 item = item.description(tr("Under headings"));
@@ -98,11 +98,11 @@ pub fn filter_menu(s: &App, mut m: Menu) -> Menu {
             filter::NEW => Some(s.inactive.new.len()).filter(|n| *n > 0),
             _ => None,
         };
-        let mut item = MenuItem::new(w.label)
+        let mut item = MenuItem::new(tr(w.label))
             .key(format!("menu-word-{}", word.replace(':', "-")))
             .checked(on)
             .shortcut(word)
-            .help(capital(w.about))
+            .help(capital(tr(w.about)))
             .on_select(move |s: &mut App| {
                 let text = filter::toggled(s.mods.filter(), word);
                 set_filter(s, text);
@@ -176,8 +176,8 @@ fn categories(s: &App) -> Vec<MenuEntry> {
         ))
     };
     let mut out = vec![
-        all("Open every category", "inactive-expand", false),
-        all("Collapse every category", "inactive-collapse", true),
+        all(tr("Open every category"), "inactive-expand", false),
+        all(tr("Collapse every category"), "inactive-collapse", true),
         MenuEntry::Separator,
     ];
     for category in Category::ALL {
@@ -471,9 +471,13 @@ pub fn reference_chip(s: &App, k: &Kit) -> Option<El> {
     Some(word_chip(
         "inactive-reference",
         tr!("{} in {}", n, name),
-        format!(
-            "{n} inactive mod{} {name} has: show only them ({word})",
-            super::plural(n)
+        crate::tr_count!(
+            n,
+            "{} inactive mod {} has: show only them ({})",
+            "{} inactive mods {} has: show only them ({})",
+            n,
+            name,
+            word
         ),
         word,
         on,

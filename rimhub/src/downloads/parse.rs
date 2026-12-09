@@ -2,6 +2,7 @@
 //! own readers decide which (`workshop::ids_in`, `git::links_in`), so RimHub and RimStack agree
 //! on what a link is.
 
+use rimstack_core::base::translate::named;
 use rimstack_core::rimworld::workshop;
 use rimstack_core::sources::git;
 use serde::Serialize;
@@ -24,11 +25,11 @@ pub enum Standing {
 impl Standing {
     pub fn label(self) -> &'static str {
         match self {
-            Standing::New => "New",
-            Standing::Installed => "Installed",
-            Standing::Repeated => "Duplicate",
-            Standing::Queued => "In the queue",
-            Standing::Unknown => "Not on Steam",
+            Standing::New => named("New"),
+            Standing::Installed => named("Installed"),
+            Standing::Repeated => named("Duplicate"),
+            Standing::Queued => named("In the queue"),
+            Standing::Unknown => named("Not on Steam"),
         }
     }
 }

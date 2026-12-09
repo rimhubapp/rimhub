@@ -142,9 +142,13 @@ impl Said {
     /// One sentence, as RimStack says it.
     pub fn sentence(&self) -> String {
         match self.verdict {
-            None | Some(Verdict::Unreadable) => "Can't be read".into(),
-            Some(Verdict::Same) => "Same mods, same order as the load order".into(),
-            Some(Verdict::Differs) => "Loads with the current load order".into(),
+            None | Some(Verdict::Unreadable) => crate::language::tr("Can't be read").into(),
+            Some(Verdict::Same) => {
+                crate::language::tr("Same mods, same order as the load order").into()
+            }
+            Some(Verdict::Differs) => {
+                crate::language::tr("Loads with the current load order").into()
+            }
             Some(Verdict::Breaks) => {
                 let missing = self.not_installed + self.not_active;
                 let mut parts = Vec::new();
@@ -152,7 +156,7 @@ impl Said {
                     parts.push(missing_said(missing, self.not_installed));
                 }
                 if self.other_game {
-                    parts.push("saved with another game version".into());
+                    parts.push(crate::language::tr("saved with another game version").into());
                 }
                 let said = parts.join("; ");
                 let mut chars = said.chars();
@@ -208,14 +212,16 @@ fn missing_shown(missing: usize, not_installed: usize) -> String {
 
 /// Each mod the save lacks counted once, with why it's lacking.
 pub fn missing_said(missing: usize, not_installed: usize) -> String {
-    let head = format!(
-        "{missing} mod{} missing",
-        crate::ui::plural(missing).to_owned()
-    );
+    let head = crate::tr_n!(missing, "{} mod missing", "{} mods missing");
     match (not_installed, missing - not_installed) {
-        (_, 0) => format!("{head}, not installed"),
-        (0, _) => format!("{head}, not active"),
-        (absent, inactive) => format!("{head}: {absent} not installed, {inactive} not active"),
+        (_, 0) => crate::tr!("{}, not installed", head),
+        (0, _) => crate::tr!("{}, not active", head),
+        (absent, inactive) => crate::tr!(
+            "{}: {} not installed, {} not active",
+            head,
+            absent,
+            inactive
+        ),
     }
 }
 

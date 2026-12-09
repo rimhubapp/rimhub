@@ -7,7 +7,7 @@ use crate::tr;
 use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 
-use super::{act, lucide, plural};
+use super::{act, lucide};
 use crate::app::{Action, App};
 use crate::hunt::{Backup, Hunt};
 use crate::workbench::{Inspector, View};
@@ -20,8 +20,8 @@ pub fn view(s: &App, k: &Kit) -> El {
         return super::empty::state(
             "hunt-idle",
             &lucide::SEARCH,
-            "No mod hunt under way",
-            Some("Start one from the load order's ⋯ menu or Ctrl+K"),
+            tr("No mod hunt under way"),
+            Some(tr("Start one from the load order's ⋯ menu or Ctrl+K")),
             k,
         );
     };
@@ -133,19 +133,21 @@ fn asking(s: &App, h: &Hunt, k: &Kit) -> El {
                 )
                 .child(el().grow(1.0))
                 .child(
-                    text(format!("about {left} round{} left", plural(left)))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted),
+                    text(crate::tr_n!(
+                        left,
+                        "about {} round left",
+                        "about {} rounds left"
+                    ))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
                 ),
         )
         .child(progress(h, k))
         .child(
-            text(format!(
-                "{} suspect{} left. This round switches {} mod{} off; the rest stay on.",
-                suspects.len(),
-                plural(suspects.len()),
-                off.len(),
-                plural(off.len())
+            text(tr!(
+                "{} left. This round switches {} off; the rest stay on.",
+                crate::tr_n!(suspects.len(), "{} suspect", "{} suspects"),
+                crate::tr_n!(off.len(), "{} mod", "{} mods")
             ))
             .font(k.ty.small)
             .color(k.c.text_muted)
@@ -162,14 +164,18 @@ fn asking(s: &App, h: &Hunt, k: &Kit) -> El {
         .min_w(0.0)
         .wrap()
     } else if unsaved || s.is_saving() {
-        Button::new(if s.is_saving() { "Saving…" } else { "Save" })
-            .icon(&lucide::SAVE)
-            .variant(ButtonVariant::Submit)
-            .control_size(ControlSize::Small)
-            .disabled(s.is_saving())
-            .on_press(|s: &mut App| act(s, Action::Save))
-            .build(k)
-            .key("hunt-save")
+        Button::new(if s.is_saving() {
+            tr("Saving…")
+        } else {
+            tr("Save")
+        })
+        .icon(&lucide::SAVE)
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Small)
+        .disabled(s.is_saving())
+        .on_press(|s: &mut App| act(s, Action::Save))
+        .build(k)
+        .key("hunt-save")
     } else {
         row()
             .key("hunt-saved")
@@ -194,14 +200,14 @@ fn asking(s: &App, h: &Hunt, k: &Kit) -> El {
         .gap(8.0)
         .flex_wrap()
         .child(button(
-            "Still broken",
+            tr("Still broken"),
             "hunt-broken",
             ButtonVariant::Neutral,
             Action::HuntAnswer { works: false },
             k,
         ))
         .child(button(
-            "Works now",
+            tr("Works now"),
             "hunt-works",
             ButtonVariant::Neutral,
             Action::HuntAnswer { works: true },
@@ -213,19 +219,19 @@ fn asking(s: &App, h: &Hunt, k: &Kit) -> El {
         .gap(14.0)
         .child(step(
             1,
-            "Save this round",
-            "Writes this round's load order to ModsConfig.xml.",
+            tr("Save this round"),
+            tr("Writes this round's load order to ModsConfig.xml."),
             save,
             k,
         ))
         .child(step(
             2,
-            "Play and look",
-            "Don't load or save a colony during a round: the main menu or a new test colony shows whether it breaks.",
+            tr("Play and look"),
+            tr("Don't load or save a colony during a round: the main menu or a new test colony shows whether it breaks."),
             play,
             k,
         ))
-        .child(step(3, "How did it go?", "", answers, k));
+        .child(step(3, tr("How did it go?"), "", answers, k));
     col()
         .w_full()
         .gap(18.0)
@@ -233,7 +239,7 @@ fn asking(s: &App, h: &Hunt, k: &Kit) -> El {
         .children(backup(s, h, k))
         .child(steps)
         .child(el().key("hunt-stop-row").child(button(
-            "Stop and put my list back",
+            tr("Stop and put my list back"),
             "hunt-cancel",
             ButtonVariant::GhostMuted,
             Action::HuntCancel,
@@ -249,7 +255,7 @@ fn backup(s: &App, h: &Hunt, k: &Kit) -> Option<El> {
         Backup::None if s.game.is_none() => (
             &lucide::INFO,
             k.c.text_faint,
-            "Made-up mods have no saves. With your game, the newest save is copied before a hunt begins."
+            tr("Made-up mods have no saves. With your game, the newest save is copied before a hunt begins.")
                 .to_string(),
         ),
         Backup::None => return None,
@@ -379,7 +385,7 @@ fn ended(s: &App, h: &Hunt, k: &Kit) -> El {
     let name = |uid: u32| s.mods.get(uid).map_or_else(String::new, |m| m.name.clone());
     let as_was = |variant| {
         button(
-            "My list as it was",
+            tr("My list as it was"),
             "hunt-cancel",
             variant,
             Action::HuntCancel,
@@ -402,9 +408,13 @@ fn ended(s: &App, h: &Hunt, k: &Kit) -> El {
                     .center_y()
                     .child(icon(&lucide::CHECK, 14.0).color(k.c.success.fg))
                     .child(
-                        text(format!("Found in {rounds} round{}", plural(rounds)))
-                            .font(k.ty.small_medium)
-                            .color(k.c.success.fg),
+                        text(crate::tr_n!(
+                            rounds,
+                            "Found in {} round",
+                            "Found in {} rounds"
+                        ))
+                        .font(k.ty.small_medium)
+                        .color(k.c.success.fg),
                     ),
             )
             .child(
@@ -426,7 +436,7 @@ fn ended(s: &App, h: &Hunt, k: &Kit) -> El {
                     .gap(8.0)
                     .flex_wrap()
                     .child(button(
-                        "My list without it",
+                        tr("My list without it"),
                         "hunt-without",
                         ButtonVariant::Submit,
                         Action::HuntDropFound,
@@ -529,7 +539,7 @@ pub fn header_count(s: &App) -> Option<String> {
     let h = s.hunt.as_ref()?;
     Some(match (h.asking(), h.found()) {
         (true, _) => tr!("round {}", h.round()),
-        (false, Some(_)) => "found".into(),
+        (false, Some(_)) => tr("found").into(),
         (false, None) => tr("can't narrow further").into(),
     })
 }

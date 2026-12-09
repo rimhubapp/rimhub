@@ -19,6 +19,7 @@ mod store;
 mod unsubscribing;
 mod wiring;
 
+use rimstack_core::base::translate::named;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -59,11 +60,11 @@ pub enum Kind {
 impl Kind {
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Workshop => "Workshop",
-            Kind::Item => "Item",
-            Kind::Collection => "Collection",
+            Kind::Workshop => named("Workshop"),
+            Kind::Item => named("Item"),
+            Kind::Collection => named("Collection"),
             Kind::Git => "Git",
-            Kind::Unsubscribe => "Unsubscribe",
+            Kind::Unsubscribe => named("Unsubscribe"),
         }
     }
 }
@@ -108,15 +109,15 @@ impl State {
 
     pub fn label(&self) -> &'static str {
         match self {
-            State::Queued => "Queued",
-            State::Resolving => "Resolving",
-            State::Downloading { .. } => "Downloading",
-            State::Installing => "Installing",
-            State::Unsubscribing => "Asking Steam",
-            State::Tidying => "Tidying",
-            State::Done => "Done",
-            State::Failed { .. } => "Failed",
-            State::Cancelled => "Cancelled",
+            State::Queued => named("Queued"),
+            State::Resolving => named("Resolving"),
+            State::Downloading { .. } => named("Downloading"),
+            State::Installing => named("Installing"),
+            State::Unsubscribing => named("Asking Steam"),
+            State::Tidying => named("Tidying"),
+            State::Done => named("Done"),
+            State::Failed { .. } => named("Failed"),
+            State::Cancelled => named("Cancelled"),
         }
     }
 }
@@ -714,7 +715,7 @@ fn cancel(s: &mut App, id: u32) -> Result<String, String> {
             )
             .into());
         }
-        e.note = "Stopping…".into();
+        e.note = crate::language::tr("Stopping…").into();
         if let Some((_, stop)) = &d.busy {
             stop.store(true, Ordering::Relaxed);
         }
@@ -1017,7 +1018,10 @@ fn resolved(d: &mut Downloads, id: u32) {
     let Some(found) = d.known.get(&source).cloned() else {
         if let Some(e) = d.entry_mut(id) {
             e.state = State::Failed {
-                why: "Steam doesn't know this item: removed, private, or not a RimWorld mod".into(),
+                why: crate::language::tr(
+                    "Steam doesn't know this item: removed, private, or not a RimWorld mod",
+                )
+                .into(),
             };
         }
         return;

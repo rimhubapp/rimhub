@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+use rimstack_core::base::translate::named;
 use rimstack_core::kept::copies::Copies;
 use rimstack_core::kept::updates::{self, LastCheck, Remote as Said};
 use rimstack_core::mods::library::{Library, ModId};
@@ -101,20 +102,20 @@ pub enum Via {
 impl Via {
     pub fn label(self) -> &'static str {
         match self {
-            Via::Git => "Git",
-            Via::SteamCmd | Via::Linked => "SteamCMD",
-            Via::Steam => "Workshop",
-            Via::Watched => "Watched",
+            Via::Git => named("Git"),
+            Via::SteamCmd | Via::Linked => named("SteamCMD"),
+            Via::Steam => named("Workshop"),
+            Via::Watched => named("Watched"),
         }
     }
 
     /// What its button does.
     pub fn verb(self) -> &'static str {
         match self {
-            Via::Git => "Pull",
-            Via::SteamCmd | Via::Linked => "Re-download",
-            Via::Steam => "Update",
-            Via::Watched => "Download",
+            Via::Git => named("Pull"),
+            Via::SteamCmd | Via::Linked => named("Re-download"),
+            Via::Steam => named("Update"),
+            Via::Watched => named("Download"),
         }
     }
 }
@@ -873,8 +874,10 @@ pub fn made_up(app: &mut App) {
         unchecked.push(Unchecked {
             mod_id: Some(ModId::new(uid, 0)),
             name: name(uid),
-            problem: tr("Git couldn't reach the remote: Could not resolve host: example.org")
-                .into(),
+            problem: tr!(
+                "Git couldn't reach the remote: {}",
+                "Could not resolve host: example.org"
+            ),
         });
     }
     available.push(Available {

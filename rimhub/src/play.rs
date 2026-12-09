@@ -12,8 +12,9 @@ use crate::app::App;
 use crate::game::Game;
 
 const BACKUPS: usize = 5;
-const STARTING: &str = "Starting RimWorld…";
-const HEADLESS: &str = "RimWorld can only be launched from a live window.";
+const STARTING: &str = rimstack_core::base::translate::named("Starting RimWorld…");
+const HEADLESS: &str =
+    rimstack_core::base::translate::named("RimWorld can only be launched from a live window.");
 type LaunchResult = Result<String, String>;
 
 // The desktop binary has one App. Keep the pending result on its window thread so Play and
@@ -61,7 +62,7 @@ fn ready_game(app: &App) -> Result<&Game, String> {
 
 fn live_waker(app: &App) -> Result<Waker, String> {
     if cfg!(test) || rune::is_headless() {
-        return Err(HEADLESS.into());
+        return Err(crate::language::tr(HEADLESS).into());
     }
     app.waker
         .clone()
@@ -84,7 +85,7 @@ fn queue(job: Job, launcher: impl Launcher + Send + 'static, waker: Waker) -> La
             })
             .map_err(|why| crate::tr!("Could not schedule the RimWorld launch. {}", why))?;
         *pending = Some(rx);
-        Ok(STARTING.into())
+        Ok(crate::language::tr(STARTING).into())
     })
 }
 

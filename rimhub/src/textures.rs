@@ -32,6 +32,7 @@
 //! Made-up mods have no folders, so they get made-up textures and pictures drawn in memory; every
 //! action works on those without touching the disk.
 
+use rimstack_core::base::translate::named;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -77,8 +78,8 @@ impl Part {
 
     pub fn label(self) -> &'static str {
         match self {
-            Part::Conflicts => "Conflicts",
-            Part::Dds => "DDS files",
+            Part::Conflicts => named("Conflicts"),
+            Part::Dds => named("DDS files"),
         }
     }
 
@@ -106,9 +107,9 @@ impl Look {
 
     pub fn label(self) -> &'static str {
         match self {
-            Look::SideBySide => "Side by side",
-            Look::Difference => "Difference",
-            Look::Wipe => "Slider",
+            Look::SideBySide => named("Side by side"),
+            Look::Difference => named("Difference"),
+            Look::Wipe => named("Slider"),
         }
     }
 
@@ -386,14 +387,14 @@ pub enum Work {
 impl Work {
     pub fn said(self) -> &'static str {
         match self {
-            Work::Reading => "Reading textures",
-            Work::Converting => "Converting textures",
-            Work::Removing => "Removing converted DDS files",
-            Work::Checking => "Checking every DDS file",
-            Work::Comparing => "Comparing each DDS with its PNG",
-            Work::Deleting => "Deleting spare DDS files",
-            Work::SettingAside => "Setting DDS files aside",
-            Work::Keeping => "Keeping textures",
+            Work::Reading => crate::language::tr("Reading textures"),
+            Work::Converting => crate::language::tr("Converting textures"),
+            Work::Removing => crate::language::tr("Removing converted DDS files"),
+            Work::Checking => crate::language::tr("Checking every DDS file"),
+            Work::Comparing => crate::language::tr("Comparing each DDS with its PNG"),
+            Work::Deleting => crate::language::tr("Deleting spare DDS files"),
+            Work::SettingAside => crate::language::tr("Setting DDS files aside"),
+            Work::Keeping => crate::language::tr("Keeping textures"),
         }
     }
 }
@@ -478,6 +479,7 @@ enum Heard {
 #[derive(Default)]
 struct Worked {
     said: String,
+    problem: bool,
     found: Option<Found>,
     /// Close the found list on show (its files are gone).
     close_found: bool,
@@ -964,7 +966,7 @@ fn landed_work(app: &mut App, worked: Worked) -> String {
     if worked.rescan {
         app.textures.stale = true;
     }
-    if worked.said.starts_with("Not ") || worked.said.contains("could not") {
+    if worked.problem {
         app.textures.problem = Some(worked.said.clone());
     }
     worked.said
@@ -1220,12 +1222,13 @@ fn pick_pair(app: &mut App, first: &str, then: &str) -> Result<String, String> {
     choose_pair(app, at);
     let pair = &app.textures.pairs()[at];
     let names = name_of(app);
-    Ok(crate::tr!(
-        "{} and {}: {} texture{} both ship",
+    Ok(crate::tr_count!(
+        pair.textures.len(),
+        "{} and {}: {} texture both ship",
+        "{} and {}: {} textures both ship",
         names(pair.earlier),
         names(pair.later),
-        pair.textures.len(),
-        crate::ui::plural(pair.textures.len())
+        pair.textures.len()
     ))
 }
 
@@ -1429,6 +1432,7 @@ fn kept(files: &Files, chosen: &[Shared], earlier_wins: bool, said: String) -> W
                 .map_err(|e| e.to_string())
         });
     let written_ok = written.is_ok();
+    let problem = done.is_err() || !written_ok;
     let said = match (done, written) {
         (Ok(()), Ok(())) => said,
         (Err(e), _) => crate::tr!("Not every texture was kept: {}", e),
@@ -1437,6 +1441,7 @@ fn kept(files: &Files, chosen: &[Shared], earlier_wins: bool, said: String) -> W
     let record = written_ok.then_some(record);
     Worked {
         said,
+        problem,
         hidden,
         record,
         ..Worked::default()
@@ -1750,6 +1755,7 @@ fn converted(files: &Files, mods: &[ModIn], tell: &Tell, stop: &AtomicBool) -> W
     let (mut made, mut failed) = (0, 0);
     if let Err(e) = std::fs::create_dir_all(&files.own) {
         return Worked {
+            problem: true,
             said: crate::tr!(
                 "Not converted: {} can't be made: {}",
                 files.own.display(),
@@ -1772,6 +1778,7 @@ fn converted(files: &Files, mods: &[ModIn], tell: &Tell, stop: &AtomicBool) -> W
             Ok(outcome) => outcome,
             Err(problem) => {
                 return Worked {
+                    problem: true,
                     said: crate::tr!("Not converted: {}", problem),
                     rescan: true,
                     ..Worked::default()
@@ -1783,6 +1790,7 @@ fn converted(files: &Files, mods: &[ModIn], tell: &Tell, stop: &AtomicBool) -> W
         if let Err(problem) = manifest.write(&files.manifest_file()) {
             outcome.parts.discard();
             return Worked {
+                problem: true,
                 said: crate::tr!(
                     "Not converted: the list of the DDS files RimHub made could not be saved: {}",
                     problem
@@ -1805,6 +1813,7 @@ fn converted(files: &Files, mods: &[ModIn], tell: &Tell, stop: &AtomicBool) -> W
     };
     Worked {
         said,
+        problem: failed > 0,
         ..Worked::default()
     }
 }
@@ -1850,6 +1859,7 @@ fn remove(app: &mut App, uids: Vec<u32>) -> Result<String, String> {
                     .write(&files.manifest_file())
                     .map_err(|e| e.to_string())
             });
+        let problem = written.is_err();
         let said = match written {
             Ok(()) => crate::tr_n!(
                 removed,
@@ -1864,6 +1874,7 @@ fn remove(app: &mut App, uids: Vec<u32>) -> Result<String, String> {
         };
         tell.send(Heard::Worked(Worked {
             said,
+            problem,
             rescan: true,
             ..Worked::default()
         }));
@@ -2167,6 +2178,7 @@ fn set_aside(app: &mut App) -> Result<String, String> {
         };
         tell.send(Heard::Worked(Worked {
             said,
+            problem: failed > 0,
             found: Some(again),
             rescan: true,
             ..Worked::default()
@@ -2213,14 +2225,15 @@ fn delete_spare(app: &mut App) -> Result<String, String> {
             bytes_said(freed)
         );
         if !left.is_empty() {
-            said += &crate::tr!(
-                "; {} file{} had changed or could not be deleted",
+            said += &crate::tr_n!(
                 left.len(),
-                crate::ui::plural(left.len())
+                "; {} file had changed or could not be deleted",
+                "; {} files had changed or could not be deleted"
             );
         }
         tell.send(Heard::Worked(Worked {
             said,
+            problem: !left.is_empty(),
             close_found: true,
             rescan: true,
             ..Worked::default()
@@ -2239,10 +2252,11 @@ fn ask(app: &mut App, ask: Ask) -> Result<String, String> {
                 )
                 .into());
             }
-            crate::tr!(
-                "Delete {} DDS file{} made by RimHub or RimStack? The PNG files stay",
-                crate::ui::logs::thousands(n),
-                crate::ui::plural(n)
+            crate::tr_count!(
+                n,
+                "Delete {} DDS file made by RimHub or RimStack? The PNG files stay",
+                "Delete {} DDS files made by RimHub or RimStack? The PNG files stay",
+                crate::ui::logs::thousands(n)
             )
         }
         Ask::SetAside => {
@@ -2394,10 +2408,9 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                         .picked_row()
                         .ok_or(crate::language::tr("No such mod"))?;
                     crate::tr!(
-                        "{}: {} texture{}, {}",
+                        "{}: {}, {}",
                         names(app, uid),
-                        row.sum.textures,
-                        crate::ui::plural(row.sum.textures),
+                        crate::tr_n!(row.sum.textures, "{} texture", "{} textures"),
                         row.state().label().to_lowercase()
                     )
                 }

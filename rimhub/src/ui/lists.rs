@@ -9,7 +9,7 @@ use rune_kit::{
     TextArea, TextInput,
 };
 
-use super::{act, icons, plural};
+use super::{act, icons};
 use crate::app::{Action, App};
 use crate::lists::{Kept, Origin};
 
@@ -36,7 +36,7 @@ pub fn act_copying(s: &mut App, action: Action, tx: &mut Tx) {
 
 pub fn count(s: &App) -> String {
     let n = s.lists.kept.len();
-    format!("{n} list{}", plural(n))
+    crate::tr_n!(n, "{} list", "{} lists")
 }
 
 pub fn body(s: &App, k: &Kit) -> El {
@@ -215,7 +215,7 @@ fn item(s: &App, l: &Kept, k: &Kit) -> El {
                         .truncate(),
                 )
                 .child(
-                    text(format!("{n} mod{}", plural(n)))
+                    text(crate::tr_n!(n, "{} mod", "{} mods"))
                         .font(k.ty.small)
                         .color(k.c.text_faint),
                 ),
@@ -254,16 +254,12 @@ fn missing(s: &App, k: &Kit) -> Option<El> {
             .fill(k.c.warning.bg)
             .border(1.0, k.c.warning.border)
             .child(
-                text(format!(
-                    "{} mod{} in {list} {} not installed, so {} left out:",
+                text(crate::tr_count!(
                     gone.len(),
-                    plural(gone.len()),
-                    if gone.len() == 1 { "is" } else { "are" },
-                    if gone.len() == 1 {
-                        "it was"
-                    } else {
-                        "they were"
-                    },
+                    "{} mod in {} is not installed, so it was left out:",
+                    "{} mods in {} are not installed, so they were left out:",
+                    gone.len(),
+                    list
                 ))
                 .font(k.ty.small_medium)
                 .color(k.c.warning.fg)

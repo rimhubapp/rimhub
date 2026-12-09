@@ -951,7 +951,7 @@ pub struct App {
     pub skipped: HashSet<u32>,
     /// The last thing that happened, said in the status bar.
     pub notice: String,
-    pub source: String,
+    pub source: rimstack_core::base::sentence::Sentence,
     /// While the layout is being customized: the layout as it was, for Cancel to put back.
     pub customizing: Option<DockLayout<Panel>>,
     /// The setup an import replaced, for `SetupUndo`.
@@ -1054,7 +1054,9 @@ impl App {
         }
         let mut app = App::with(
             Mods::new(active, inactive),
-            "2,300 made-up mods (--installed reads yours)",
+            rimstack_core::base::sentence::Sentence::named(
+                "2,300 made-up mods (--installed reads yours)",
+            ),
         );
         app.demo_deps = true;
         crate::notes::made_up(&mut app);
@@ -1067,7 +1069,7 @@ impl App {
         app
     }
 
-    pub fn with(mods: Mods, source: impl Into<String>) -> App {
+    pub fn with(mods: Mods, source: impl Into<rimstack_core::base::sentence::Sentence>) -> App {
         let selected = mods.list(Side::Active).first().copied();
         let community = crate::community::CommunityData::made_up(&mods);
         App {
@@ -1156,7 +1158,7 @@ impl App {
         let started = std::time::Instant::now();
         let game = Game::read_with(overrides)?;
         let library = &game.library;
-        let source = format!(
+        let source = rimstack_core::say!(
             "{} active, {} inactive, read in {} ms",
             library.active.len(),
             library.inactive.len(),
@@ -1170,7 +1172,8 @@ impl App {
         app.community = Default::default();
         // Nor made-up Workshop items; `workshop::attach` gives a window the real sources.
         app.workshop = crate::workshop::Workshop::new(crate::workshop::Mode::Off(
-            "The Workshop browser works only in the window".into(),
+            rimstack_core::base::translate::named("The Workshop browser works only in the window")
+                .into(),
         ));
         Ok(app)
     }
@@ -2072,7 +2075,9 @@ impl App {
             Some(waker) => {
                 let (tx, rx) = channel();
                 let waker = waker.clone();
+                let locale = crate::language::current_locale();
                 std::thread::spawn(move || {
+                    crate::language::install(Some(locale));
                     let _ = tx.send(save());
                     waker();
                 });

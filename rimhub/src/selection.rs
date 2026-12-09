@@ -12,6 +12,7 @@
 //! The bulk actions (`ActivateMods`, `DeactivateMods`, `MoveModsBefore`) change the load order in
 //! one undo step, whatever the number of mods.
 
+use crate::language::tr;
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -133,14 +134,14 @@ pub fn tidy(s: &mut App) {
 /// Mods named for a bulk action, by uid, each once, in the order named.
 fn named_all(s: &App, names: &[String]) -> Result<Vec<u32>, String> {
     if names.is_empty() {
-        return Err("Name at least one mod".into());
+        return Err(tr("Name at least one mod").into());
     }
     let mut seen = HashSet::new();
     let mut uids = Vec::new();
     for name in names {
         let uid = s
             .find(name)
-            .ok_or_else(|| format!("no mod is named {name:?}"))?;
+            .ok_or_else(|| crate::tr!("no mod is named {}", format!("{:?}", name)))?;
         if seen.insert(uid) {
             uids.push(uid);
         }
@@ -156,7 +157,7 @@ fn name_of(s: &App, uid: u32) -> String {
 fn said(s: &App, uids: &[u32]) -> String {
     match uids {
         [one] => name_of(s, *one),
-        many => format!("{} mods", many.len()),
+        many => crate::tr_n!(many.len(), "{} mod", "{} mods"),
     }
 }
 
@@ -178,9 +179,9 @@ fn set(s: &mut App, first: u32, uids: Vec<u32>) {
 
 fn count_said(s: &App) -> String {
     match chosen(s).as_slice() {
-        [] => "Nothing selected".into(),
-        [one] => format!("Selected {}", name_of(s, *one)),
-        many => format!("{} mods selected", many.len()),
+        [] => tr("Nothing selected").into(),
+        [one] => crate::tr!("Selected {}", name_of(s, *one)),
+        many => crate::tr_n!(many.len(), "{} mod selected", "{} mods selected"),
     }
 }
 
@@ -237,7 +238,10 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::SelectAll { side } => {
             let all = shown(s, *side);
             if all.is_empty() {
-                return Err(format!("No {} mods are shown", side.key()));
+                return Err(match side {
+                    Side::Active => tr("No active mods are shown").into(),
+                    Side::Inactive => tr("No inactive mods are shown").into(),
+                });
             }
             let first = s.selected.filter(|u| all.contains(u)).unwrap_or(all[0]);
             set(s, first, all);
@@ -245,7 +249,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::SelectClear => {
             if !is_many(s) {
-                return Ok("Only one mod is selected".into());
+                return Ok(tr("Only one mod is selected").into());
             }
             s.selection.clear();
             Ok(count_said(s))
@@ -256,17 +260,17 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .filter(|&u| side_of(s, u) == Some(Side::Inactive))
                 .collect();
             if uids.is_empty() {
-                return Ok("They're already in the load order".into());
+                return Ok(tr("They're already in the load order").into());
             }
             s.mods.activate_many_before(&uids, None, false, false);
             s.dep_prompt = None;
             let needed = s.deps().all_needed_inactive(&s.mods).len();
-            let mut said = format!("Added {} to the load order", said(s, &uids));
+            let mut said = crate::tr!("Added {} to the load order", said(s, &uids));
             if needed > 0 {
-                said += &format!(
-                    "; {needed} mod{} the load order needs {} still inactive",
-                    crate::ui::plural(needed),
-                    if needed == 1 { "is" } else { "are" }
+                said += &crate::tr_n!(
+                    needed,
+                    "; {} mod the load order needs is still inactive",
+                    "; {} mods the load order needs are still inactive"
                 );
             }
             Ok(said)
@@ -277,7 +281,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .filter(|&u| side_of(s, u) == Some(Side::Active))
                 .collect();
             if uids.is_empty() {
-                return Ok("They're already inactive".into());
+                return Ok(tr("They're already inactive").into());
             }
             let leaving: HashSet<u32> = uids.iter().copied().collect();
             let mut need = HashSet::new();
@@ -293,13 +297,13 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             }
             s.mods.deactivate_many(&uids);
             s.dep_prompt = None;
-            let mut said = format!("Removed {} from the load order", said(s, &uids));
+            let mut said = crate::tr!("Removed {} from the load order", said(s, &uids));
             if !need.is_empty() {
                 let n = need.len();
-                said += &format!(
-                    "; {n} active mod{} still need{} them",
-                    crate::ui::plural(n),
-                    if n == 1 { "s" } else { "" }
+                said += &crate::tr_n!(
+                    n,
+                    "; {} active mod still needs them",
+                    "; {} active mods still need them"
                 );
             }
             Ok(said)
@@ -308,15 +312,15 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             let uids = named_all(s, mods)?;
             let target = s
                 .find(before)
-                .ok_or_else(|| format!("no mod is named {before:?}"))?;
+                .ok_or_else(|| crate::tr!("no mod is named {}", format!("{:?}", before)))?;
             if s.mods.place(target).map(|(side, _)| side) != Some(Side::Active) {
-                return Err(format!("{before} isn't in the load order"));
+                return Err(crate::tr!("{} isn't in the load order", before));
             }
             if !s.mods.move_many_before(&uids, Some(target)) {
-                return Err(format!("They're already just before {before}"));
+                return Err(crate::tr!("They're already just before {}", before));
             }
             s.dep_prompt = None;
-            Ok(format!("Moved {} before {before}", said(s, &uids)))
+            Ok(crate::tr!("Moved {} before {}", said(s, &uids), before))
         }
         _ => unreachable!("only selection actions reach here"),
     }

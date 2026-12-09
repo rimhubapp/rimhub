@@ -20,7 +20,7 @@ use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, TextInput,
 };
 
-use super::{act, empty, lucide, plural, surfaces};
+use super::{act, empty, lucide, surfaces};
 use crate::app::{Action, App};
 use crate::textures::{
     Ask, DdsRow, FoundKind, FoundLine, Keep, Line, Look, NO_CONVERSION, Pair, Part, Shared,
@@ -41,7 +41,7 @@ const DDS_W: f32 = 104.0;
 /// The panel header's count (only shown when Textures shares a screen with other panels).
 pub fn count(s: &App) -> Option<String> {
     let n = s.textures.scan.as_ref()?.pairs.len();
-    Some(format!("{n} pair{}", plural(n)))
+    Some(crate::tr_n!(n, "{} pair", "{} pairs"))
 }
 
 /// Brings the picked conflict or DDS row into view after the selection moved.
@@ -130,8 +130,8 @@ pub fn body(s: &App, k: &Kit) -> El {
             None => empty::state(
                 "textures-empty",
                 &lucide::IMAGE,
-                "The textures aren't read yet",
-                Some("Every mod's textures are counted, and the ones two active mods both ship are found."),
+                tr("The textures aren't read yet"),
+                Some(tr("Every mod's textures are counted, and the ones two active mods both ship are found.")),
                 k,
             )
             .child(read_button(s, k)),
@@ -233,9 +233,10 @@ fn header(s: &App, k: &Kit) -> El {
             let n = t.pairs().len();
             match n {
                 0 => tr("No two active mods share a texture").to_string(),
-                n => format!(
-                    "{n} pair{} of active mods share textures; the later one's is used",
-                    plural(n)
+                n => crate::tr_n!(
+                    n,
+                    "{} pair of active mods share textures; the later one's is used",
+                    "{} pairs of active mods share textures; the later one's is used"
                 ),
             }
         }
@@ -251,7 +252,7 @@ fn header(s: &App, k: &Kit) -> El {
         }
     };
     let stopped = t.scan.as_ref().is_some_and(|s| s.stopped).then(|| {
-        Badge::new("Stopped early")
+        Badge::new(tr("Stopped early"))
             .variant(BadgeVariant::Warning)
             .build(k)
     });
@@ -277,7 +278,7 @@ fn header(s: &App, k: &Kit) -> El {
         .gap(12.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(tabs("textures-parts", "Textures", parts, k))
+        .child(tabs("textures-parts", tr("Textures"), parts, k))
         .child(
             text(summary)
                 .key("textures-summary")
@@ -332,14 +333,15 @@ fn confirm(s: &App, ask: Ask, k: &Kit) -> El {
             let made: usize = rows.iter().map(|r| r.made()).sum();
             let mods = rows.iter().filter(|r| r.made() > 0).count();
             (
-                format!(
-                    "Delete {} DDS file{} made by RimHub or RimStack ({mods} mod{})? The PNG files stay, and they can be converted again.",
+                crate::tr_count!(
+                    made,
+                    "Delete {} DDS file made by RimHub or RimStack ({})? The PNG files stay, and they can be converted again.",
+                    "Delete {} DDS files made by RimHub or RimStack ({})? The PNG files stay, and they can be converted again.",
                     thousands(made),
-                    plural(made),
-                    plural(mods)
+                    crate::tr_n!(mods, "{} mod", "{} mods")
                 ),
                 None,
-                "Delete them",
+                tr("Delete them"),
                 true,
             )
         }
@@ -347,14 +349,15 @@ fn confirm(s: &App, ask: Ask, k: &Kit) -> El {
             let found = t.found.as_ref();
             let n = found.map_or(0, |f| f.files());
             (
-                format!(
-                    "Set {n} DDS file{} aside? Each is renamed to .dds.rimstack-bad inside its own mod's folder, so the game loads the mod's own texture instead.",
-                    plural(n)
+                crate::tr_n!(
+                    n,
+                    "Set {} DDS file aside? Each is renamed to .dds.rimstack-bad inside its own mod's folder, so the game loads the mod's own texture instead.",
+                    "Set {} DDS files aside? Each is renamed to .dds.rimstack-bad inside its own mod's folder, so the game loads the mod's own texture instead."
                 ),
                 found
                     .and_then(|f| f.first_file())
                     .map(|p| p.display().to_string()),
-                "Set aside",
+                tr("Set aside"),
                 false,
             )
         }
@@ -362,14 +365,15 @@ fn confirm(s: &App, ask: Ask, k: &Kit) -> El {
             let found = t.found.as_ref();
             let n = found.map_or(0, |f| f.files());
             (
-                format!(
-                    "Delete {n} DDS file{}? Each shows the same picture as the PNG beside it, which stays, and the game makes its own copy from the PNG. Steam brings a mod's files back when it updates or checks the mod.",
-                    plural(n)
+                crate::tr_n!(
+                    n,
+                    "Delete {} DDS file? Each shows the same picture as the PNG beside it, which stays, and the game makes its own copy from the PNG. Steam brings a mod's files back when it updates or checks the mod.",
+                    "Delete {} DDS files? Each shows the same picture as the PNG beside it, which stays, and the game makes its own copy from the PNG. Steam brings a mod's files back when it updates or checks the mod."
                 ),
                 found
                     .and_then(|f| f.first_file())
                     .map(|p| p.display().to_string()),
-                "Delete them",
+                tr("Delete them"),
                 true,
             )
         }
@@ -457,8 +461,8 @@ fn conflicts(s: &App, k: &Kit) -> El {
         return empty::state(
             "textures-no-conflicts",
             &lucide::CHECK,
-            "No two active mods ship the same texture",
-            Some("When two do, the game uses the one from the mod that loads later. They'd be listed here, side by side."),
+            tr("No two active mods ship the same texture"),
+            Some(tr("When two do, the game uses the one from the mod that loads later. They'd be listed here, side by side.")),
             k,
         )
         .child(
@@ -527,9 +531,9 @@ fn pair_list(s: &App, k: &Kit) -> El {
             .gap(10.0)
             .padding(16.0)
             .child(
-                text(format!(
-                    "No texture or mod's name holds {:?}",
-                    t.filter.text
+                text(crate::tr!(
+                    "No texture or mod's name holds {}",
+                    format!("{:?}", t.filter.text)
                 ))
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
@@ -595,7 +599,11 @@ fn pair_row(s: &App, p: usize, k: &Kit) -> El {
     let mut r = row()
         .key(format!("textures-pair-{p}"))
         .role("option")
-        .label(format!("{later} over {earlier}, {n} texture{}", plural(n)))
+        .label(format!(
+            "{}, {}",
+            tr!("{} over {}", later, earlier),
+            crate::tr_n!(n, "{} texture", "{} textures")
+        ))
         .a11y_selected(open)
         .expanded(open)
         .w_full()
@@ -662,7 +670,7 @@ fn texture_row(s: &App, p: usize, at: usize, k: &Kit) -> El {
     };
     let picked = t.pair == Some(p) && t.texture == Some(at);
     let badge = shared.keeps_earlier().then(|| {
-        Badge::new("Earlier kept")
+        Badge::new(tr("Earlier kept"))
             .variant(BadgeVariant::Warning)
             .build(k)
     });
@@ -737,8 +745,8 @@ fn compare(s: &App, k: &Kit) -> El {
         return side.child(empty::state(
             "textures-none-picked",
             &lucide::IMAGE,
-            "Pick a texture",
-            Some("Both mods' versions show here, side by side."),
+            tr("Pick a texture"),
+            Some(tr("Both mods' versions show here, side by side.")),
             k,
         ));
     };
@@ -747,7 +755,7 @@ fn compare(s: &App, k: &Kit) -> El {
         .map(|look| {
             (
                 format!("textures-look-{}", look.key()),
-                look.label().to_string(),
+                tr(look.label()).to_string(),
                 t.look == look,
                 Action::TexturesLook { look },
             )
@@ -770,7 +778,7 @@ fn compare(s: &App, k: &Kit) -> El {
                 .truncate(),
         )
         .child(el().grow(1.0))
-        .child(tabs("textures-looks", "Show", looks, k));
+        .child(tabs("textures-looks", tr("Show"), looks, k));
     let middle = match t.look {
         Look::SideBySide => row()
             .key("textures-sides")
@@ -810,9 +818,9 @@ fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> E
         false => tr!("Loads later{}", at),
     };
     let status = match (used, hidden) {
-        (true, _) => Badge::new("Used").variant(BadgeVariant::Success),
-        (false, true) => Badge::new("Set aside").variant(BadgeVariant::Neutral),
-        (false, false) => Badge::new("Not used").variant(BadgeVariant::Neutral),
+        (true, _) => Badge::new(tr("Used")).variant(BadgeVariant::Success),
+        (false, true) => Badge::new(tr("Set aside")).variant(BadgeVariant::Neutral),
+        (false, false) => Badge::new(tr("Not used")).variant(BadgeVariant::Neutral),
     };
     let pixels = source_picture(s, pair, shared, earlier)
         .and_then(|pixels| s.textures.framed(&pixels, None));
@@ -900,8 +908,8 @@ fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> E
                         .build(k)
                         .key(format!("textures-use-{which}"))
                         .help(match earlier {
-                            true => "Use the earlier mod's: the later one's file is renamed (set aside), so it can be put back",
-                            false => "Use the later mod's, as the game does by itself: its file is put back",
+                            true => tr("Use the earlier mod's: the later one's file is renamed (set aside), so it can be put back"),
+                            false => tr("Use the later mod's, as the game does by itself: its file is put back"),
                         }),
                 ),
         )
@@ -1037,10 +1045,10 @@ fn view_bar(s: &App, k: &Kit) -> El {
     let view = s.textures.view;
     let wipe = s.textures.look == Look::Wipe;
     let hint = match (wipe, view.zoom > 1.0) {
-        (true, true) => "Drag the line to compare, elsewhere to pan · scroll to zoom",
-        (true, false) => "Drag across the picture to move the line · scroll to zoom",
-        (false, true) => "Drag the picture to pan · scroll to zoom",
-        (false, false) => "Scroll over a picture to zoom in",
+        (true, true) => tr("Drag the line to compare, elsewhere to pan · scroll to zoom"),
+        (true, false) => tr("Drag across the picture to move the line · scroll to zoom"),
+        (false, true) => tr("Drag the picture to pan · scroll to zoom"),
+        (false, false) => tr("Scroll over a picture to zoom in"),
     };
     row()
         .key("textures-view-bar")
@@ -1055,7 +1063,7 @@ fn view_bar(s: &App, k: &Kit) -> El {
                 .range(1.0..=crate::textures::MOST_ZOOM)
                 .step(0.25)
                 .width(110.0)
-                .label("Zoom")
+                .label(tr("Zoom"))
                 .value_text(format!("{:.2}×", view.zoom))
                 .control_size(ControlSize::Small)
                 .on_change(|s: &mut App, scale, _| {
@@ -1071,22 +1079,24 @@ fn view_bar(s: &App, k: &Kit) -> El {
         )
         .children(wipe.then(|| {
             Slider::new("textures-split", view.split)
-                .label("Divider")
-                .value_text(format!("{:.0}% earlier", view.split * 100.0))
+                .label(tr("Divider"))
+                .value_text(tr!("{}% earlier", format!("{:.0}", view.split * 100.0)))
                 .width(110.0)
                 .control_size(ControlSize::Small)
                 .on_change(|s: &mut App, at, _| act(s, Action::TexturesSplit { at }))
                 .build(k)
         }))
         .child(
-            Button::new("Reset view")
+            Button::new(tr("Reset view"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(view == crate::textures::TextureView::default())
                 .on_press(|s: &mut App| act(s, Action::TexturesResetView))
                 .build(k)
                 .key("textures-reset-view")
-                .help("Show the whole picture, with the slider's line in the middle"),
+                .help(tr(
+                    "Show the whole picture, with the slider's line in the middle",
+                )),
         )
         .child(
             text(hint)
@@ -1123,7 +1133,7 @@ fn wipe(s: &App, pair: &Pair, shared: &Shared, k: &Kit) -> El {
             Some(pixels) => picture_view(
                 s,
                 WIPE_PICTURE,
-                format!(
+                crate::tr!(
                     "{} from {} left of the line, {} right of it",
                     shared.name,
                     name(s, pair.earlier),
@@ -1131,7 +1141,7 @@ fn wipe(s: &App, pair: &Pair, shared: &Shared, k: &Kit) -> El {
                 ),
                 &pixels,
             ),
-            None => missing_picture(WIPE_PICTURE, "Loading previews…", k),
+            None => missing_picture(WIPE_PICTURE, tr("Loading previews…"), k),
         },
         _ => missing_picture(WIPE_PICTURE, tr("Preview unavailable"), k),
     };
@@ -1157,7 +1167,11 @@ fn wipe(s: &App, pair: &Pair, shared: &Shared, k: &Kit) -> El {
                     .font(k.ty.small)
                     .color(k.c.text_base),
             )
-            .children(used.then(|| Badge::new("Used").variant(BadgeVariant::Success).build(k)))
+            .children(used.then(|| {
+                Badge::new(tr("Used"))
+                    .variant(BadgeVariant::Success)
+                    .build(k)
+            }))
     };
     col()
         .key("textures-wipe")
@@ -1187,14 +1201,14 @@ fn difference(s: &App, pair: &Pair, k: &Kit) -> El {
         Some((_, Ok(d))) => {
             let said = match d.differing {
                 0 => tr("The two pictures are the same").to_string(),
-                n => format!(
-                    "{} of {} pixels differ ({:.1}%), shown as in {}{}",
+                n => crate::tr!(
+                    "{} of {} pixels differ ({}%), shown as in {}{}",
                     thousands(n as usize),
                     thousands(d.total as usize),
-                    100.0 * n as f64 / d.total.max(1) as f64,
+                    format!("{:.1}", 100.0 * n as f64 / d.total.max(1) as f64),
                     name(s, pair.later),
                     if d.stretched {
-                        "; the two are different sizes, so the first was stretched"
+                        tr("; the two are different sizes, so the first was stretched")
                     } else {
                         ""
                     }
@@ -1379,9 +1393,13 @@ fn dds_summary(s: &App, k: &Kit) -> El {
     }
     if waiting > 0 {
         chips.push(
-            Badge::new(format!("{waiting} mod{} to convert", plural(waiting)))
-                .variant(BadgeVariant::Warning)
-                .build(k),
+            Badge::new(crate::tr_n!(
+                waiting,
+                "{} mod to convert",
+                "{} mods to convert"
+            ))
+            .variant(BadgeVariant::Warning)
+            .build(k),
         );
     }
     if stale > 0 && converts {
@@ -1391,7 +1409,7 @@ fn dds_summary(s: &App, k: &Kit) -> El {
                 .build(k),
         );
     }
-    let mods_tabs = [(false, "Active mods"), (true, "All mods")]
+    let mods_tabs = [(false, tr("Active mods")), (true, tr("All mods"))]
         .into_iter()
         .map(|(on, said)| {
             (
@@ -1470,7 +1488,7 @@ fn dds_summary(s: &App, k: &Kit) -> El {
                 .help(tr("Deletes the .dds files RimHub or RimStack made, inside the mods' folders. Files they didn't make are not touched."))
         }))
         .child(el().grow(1.0))
-        .child(tabs("textures-mods", "Mods", mods_tabs, k));
+        .child(tabs("textures-mods", tr("Mods"), mods_tabs, k));
     let progress =
         converts.then(|| {
             let part = if total > 0 {
@@ -1553,7 +1571,7 @@ fn table_head(k: &Kit) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .child(cell("Textures", COUNT_W, k))
+        .child(cell(tr("Textures"), COUNT_W, k))
         .child(cell("PNG", SIZE_W, k))
         .child(cell("DDS", DDS_W, k))
 }
@@ -1566,8 +1584,8 @@ fn dds_rows(s: &App, k: &Kit) -> El {
             "textures-no-rows",
             &lucide::IMAGE,
             match t.all_mods {
-                true => "No mod has textures",
-                false => "No active mod has textures",
+                true => tr("No mod has textures"),
+                false => tr("No active mod has textures"),
             },
             None,
             k,
@@ -1658,10 +1676,9 @@ fn dds_row(s: &App, r: &DdsRow, usual: Option<State>, k: &Kit) -> El {
         .key(format!("textures-row-{uid}"))
         .role("option")
         .label(format!(
-            "{}, {} texture{}, {}",
+            "{}, {}, {}",
             r.name,
-            r.sum.textures,
-            plural(r.sum.textures),
+            crate::tr_n!(r.sum.textures, "{} texture", "{} textures"),
             state.label()
         ))
         .a11y_selected(picked)
@@ -1743,29 +1760,28 @@ fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
     let t = &s.textures;
     let converts = t.converts();
     let busy = t.is_running();
-    let files = |n: usize| format!("{n} file{}", plural(n));
+    let files = |n: usize| crate::tr_n!(n, "{} file", "{} files");
     let mut made = files(r.made());
     if r.sum.made_bytes > 0 {
         made += &format!(", {}", bytes_said(r.sum.made_bytes));
     }
     let facts = [
-        ("Made by RimHub or RimStack", made, false),
-        ("Not made by them", files(r.sum.shipped), false),
+        (tr("Made by RimHub or RimStack"), made, false),
+        (tr("Not made by them"), files(r.sum.shipped), false),
         (
-            "Source PNG changed since",
+            tr("Source PNG changed since"),
             files(r.sum.out_of_date),
             r.sum.out_of_date > 0,
         ),
-        ("No DDS yet", files(r.sum.not_converted()), false),
+        (tr("No DDS yet"), files(r.sum.not_converted()), false),
     ];
     let mut about = format!(
-        "{} texture{}, {}",
-        r.sum.textures,
-        plural(r.sum.textures),
+        "{}, {}",
+        crate::tr_n!(r.sum.textures, "{} texture", "{} textures"),
         r.state().label().to_lowercase()
     );
     if !r.active {
-        about += ", not active";
+        about += tr(", not active");
     }
     let uid = r.uid;
     let skipped = r.skipped;
@@ -1773,9 +1789,9 @@ fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
     if converts {
         buttons = buttons.child(
             Button::new(if r.sum.out_of_date > 0 {
-                "Rebuild"
+                tr("Rebuild")
             } else {
-                "Convert"
+                tr("Convert")
             })
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
@@ -1812,9 +1828,9 @@ fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
     if converts {
         buttons = buttons.child(
             Button::new(if skipped {
-                "Stop skipping"
+                tr("Stop skipping")
             } else {
-                "Skip this mod"
+                tr("Skip this mod")
             })
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
@@ -1866,7 +1882,7 @@ fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
                 .wrap(),
         )
         .child(text(about).font(k.ty.small).color(k.c.text_muted).wrap())
-        .child(heading("CONVERTED FILES", k))
+        .child(heading(tr("CONVERTED FILES"), k))
         .child(facts)
         .child(buttons)
 }
@@ -1880,7 +1896,7 @@ fn found(s: &App, k: &Kit) -> El {
     let busy = t.is_running();
     let (title, deed) = match f.kind {
         FoundKind::Refused => (
-            "ALL MODS: DDS FILES TO SET ASIDE",
+            tr("ALL MODS: DDS FILES TO SET ASIDE"),
             Button::new(tr("Set all aside…"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
@@ -1891,7 +1907,7 @@ fn found(s: &App, k: &Kit) -> El {
                 .help(tr("Renames each to .dds.rimstack-bad, so the game loads the mod's own texture instead.")),
         ),
         FoundKind::Spare => (
-            "WORKSHOP MODS: DDS FILES THAT REPEAT THEIR PNG",
+            tr("WORKSHOP MODS: DDS FILES THAT REPEAT THEIR PNG"),
             Button::new(tr("Delete them…"))
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Small)
@@ -1911,8 +1927,12 @@ fn found(s: &App, k: &Kit) -> El {
     let n = f.files();
     let said = match (n, f.kind) {
         (0, _) => tr("None").to_string(),
-        (n, FoundKind::Spare) => format!("{n} file{}, {}", plural(n), bytes_said(f.bytes())),
-        (n, FoundKind::Refused) => format!("{n} file{}", plural(n)),
+        (n, FoundKind::Spare) => format!(
+            "{}, {}",
+            crate::tr_n!(n, "{} file", "{} files"),
+            bytes_said(f.bytes())
+        ),
+        (n, FoundKind::Refused) => crate::tr_n!(n, "{} file", "{} files"),
     };
     let lines = f.lines();
     let count = lines.len();
@@ -2000,7 +2020,7 @@ fn found_line(s: &App, line: FoundLine, k: &Kit) -> El {
             let group = &f.groups[g];
             let open = f.open.contains(&g);
             let n = group.items.len();
-            let mut counted = format!("{n} file{}", plural(n));
+            let mut counted = crate::tr_n!(n, "{} file", "{} files");
             if let Some(bytes) = group.bytes {
                 counted += &format!(", {}", bytes_said(bytes));
             }

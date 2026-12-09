@@ -7,6 +7,7 @@
 //! [`Watch`] sits between the Steam source and the network and remembers a refusal (401 or 403),
 //! so a refused key falls back to the database and says why, as in RimStack.
 
+use crate::language::tr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -89,7 +90,7 @@ impl Vault for Memory {
 }
 
 fn unavailable() -> String {
-    "No credential store is available to keep the key in".into()
+    tr("No credential store is available to keep the key in").into()
 }
 
 #[cfg(target_os = "linux")]
@@ -110,7 +111,7 @@ fn open() -> keyring_core::Result<Arc<keyring_core::api::CredentialStore>> {
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn open() -> keyring_core::Result<Arc<keyring_core::api::CredentialStore>> {
     Err(keyring_core::Error::NotSupportedByStore(
-        "no credential store on this system".to_string(),
+        tr("no credential store on this system").to_string(),
     ))
 }
 
@@ -131,16 +132,18 @@ fn within<T: Send + 'static>(
     ask: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let (tx, rx) = std::sync::mpsc::channel();
+    let locale = crate::language::current_locale();
     let started = std::thread::Builder::new()
         .name("credential store".into())
         .spawn(move || {
+            crate::language::install(Some(locale));
             let _ = tx.send(ask());
         });
     if started.is_err() {
         return Err(unavailable());
     }
     rx.recv_timeout(PATIENCE)
-        .unwrap_or_else(|_| Err("The credential store did not answer".into()))
+        .unwrap_or_else(|_| Err(tr("The credential store did not answer").into()))
 }
 
 /// Never the problem's own text: a store's error could, in principle, echo what it was given.

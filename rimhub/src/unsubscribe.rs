@@ -10,6 +10,8 @@
 //! Steam *confirmed* are moved to the Recycle Bin by [`tidy`] (never deleted outright), and only
 //! a real folder directly inside the game's Workshop content folder, named by that item's id.
 
+use crate::language::tr;
+use rimstack_core::base::translate::named;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -85,7 +87,7 @@ pub fn available(s: &App, uid: u32) -> bool {
 fn reachable(s: &App) -> Result<(), String> {
     if s.game.is_some() && (s.waker.is_none() || rune::is_headless()) {
         return Err(
-            "Unsubscribing runs only in the window: headless runs never reach Steam".into(),
+            tr("Unsubscribing runs only in the window: headless runs never reach Steam").into(),
         );
     }
     Ok(())
@@ -98,7 +100,7 @@ fn resolve(s: &App, mods: &[String]) -> (Vec<Target>, Vec<String>) {
     let mut seen = HashSet::new();
     for name in mods {
         let Some(uid) = s.find(name) else {
-            refused.push(format!("No mod is named {name:?}."));
+            refused.push(crate::tr!("No mod is named {}.", format!("{:?}", name)));
             continue;
         };
         if !seen.insert(uid) {
@@ -106,13 +108,14 @@ fn resolve(s: &App, mods: &[String]) -> (Vec<Target>, Vec<String>) {
         }
         let shown = s.mods.get(uid).map_or(name.as_str(), |m| m.name.as_str());
         let Some(workshop) = workshop_id(s, uid) else {
-            refused.push(format!(
-                "{shown} isn't from the Steam Workshop, so there's nothing to unsubscribe from."
+            refused.push(crate::tr!(
+                "{} isn't from the Steam Workshop, so there's nothing to unsubscribe from.",
+                shown
             ));
             continue;
         };
         if s.mods.is_hidden(uid) || crate::downloads::is_unsubscribing(s, &workshop) {
-            refused.push(format!("{shown} is already being unsubscribed."));
+            refused.push(crate::tr!("{} is already being unsubscribed.", shown));
             continue;
         }
         targets.push(Target {
@@ -130,20 +133,20 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::UnsubscribeConfirm => {
             let targets = std::mem::take(&mut s.unsubscribe.asked);
             if targets.is_empty() {
-                return Err("Choose the Workshop mods to unsubscribe from first.".into());
+                return Err(tr("Choose the Workshop mods to unsubscribe from first.").into());
             }
             // Asked before something changed: only those still there and not yet going.
             let names: Vec<String> = targets.iter().map(|t| format!("#{}", t.uid)).collect();
             let (now, _) = resolve(s, &names);
             let targets: Vec<Target> = targets.into_iter().filter(|t| now.contains(t)).collect();
             if targets.is_empty() {
-                return Err("Those mods are no longer there to unsubscribe from.".into());
+                return Err(tr("Those mods are no longer there to unsubscribe from.").into());
             }
             start(s, targets)
         }
         Action::UnsubscribeCancel => {
             s.unsubscribe.asked.clear();
-            Ok("Kept your Workshop subscriptions.".into())
+            Ok(tr("Kept your Workshop subscriptions.").into())
         }
         _ => unreachable!("only unsubscribe actions reach here"),
     }
@@ -151,7 +154,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
 
 fn ask(s: &mut App, mods: &[String]) -> Result<String, String> {
     if mods.is_empty() {
-        return Err("Choose the Workshop mods to unsubscribe from.".into());
+        return Err(tr("Choose the Workshop mods to unsubscribe from.").into());
     }
     reachable(s)?;
     let (targets, refused) = resolve(s, mods);
@@ -178,7 +181,7 @@ fn ask(s: &mut App, mods: &[String]) -> Result<String, String> {
         many => crate::tr!("Unsubscribe from {} mods", many.len()),
     };
     let mut lines = vec![
-        crate::language::tr(
+        tr(
             "Steam must be running. It unsubscribes, and any folder Steam leaves behind is \
              moved to the Recycle Bin.",
         )
@@ -203,15 +206,17 @@ fn ask(s: &mut App, mods: &[String]) -> Result<String, String> {
         setting: Some(SETTING),
         title,
         lines,
-        go_label: "Unsubscribe",
+        go_label: named("Unsubscribe"),
         danger: true,
         go: Action::UnsubscribeConfirm,
         cancel: Action::UnsubscribeCancel,
         dont_ask: false,
     });
-    Ok(format!(
-        "Confirm unsubscribing from {n} mod{}.{left_out}",
-        crate::ui::plural(n)
+    Ok(crate::tr_n!(
+        n,
+        "Confirm unsubscribing from {} mod.{}",
+        "Confirm unsubscribing from {} mods.{}",
+        left_out
     ))
 }
 
@@ -242,9 +247,10 @@ fn start(s: &mut App, targets: Vec<Target>) -> Result<String, String> {
     if !s.downloads.is_busy() && !s.notice.is_empty() && s.waker.is_none() {
         return Ok(std::mem::take(&mut s.notice));
     }
-    Ok(format!(
-        "Unsubscribing from {n} mod{}: see Downloads",
-        crate::ui::plural(n)
+    Ok(crate::tr_n!(
+        n,
+        "Unsubscribing from {} mod: see Downloads",
+        "Unsubscribing from {} mods: see Downloads"
     ))
 }
 
@@ -267,7 +273,7 @@ pub fn tidy(
             if !there(id) {
                 return (
                     id.clone(),
-                    Ok("Unsubscribed; Steam removed its folder".into()),
+                    Ok(tr("Unsubscribed; Steam removed its folder").into()),
                 );
             }
             let said = match leftover(workshop, id) {
@@ -278,7 +284,7 @@ pub fn tidy(
                 ),
                 Some(path) => match bin(&path) {
                     Ok(()) => {
-                        Ok("Unsubscribed; the folder Steam left is in the Recycle Bin".into())
+                        Ok(tr("Unsubscribed; the folder Steam left is in the Recycle Bin").into())
                     }
                     Err(e) => Err(format!(
                         "Unsubscribed, but the folder Steam left couldn't be moved to the \

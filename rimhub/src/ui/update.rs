@@ -9,7 +9,7 @@ use crate::layout::Screen;
 use crate::update_actions::Phase;
 
 fn button(key: &str, label: &str, enabled: bool, action: Action, k: &Kit) -> El {
-    Button::new(tr(label))
+    Button::new(label)
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(!enabled)
@@ -82,25 +82,29 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
             .center_y()
             .child(button(
                 "update-dismiss",
-                "Later",
+                tr("Later"),
                 true,
                 Action::UpdateDismiss,
                 k,
             ))
             .child(button(
                 "update-details",
-                "What's new",
+                tr("What's new"),
                 true,
                 Action::SettingsOpen,
                 k,
             ))
             .child(
-                Button::new(tr(if failed { "Try again" } else { "Update" }))
-                    .variant(ButtonVariant::Submit)
-                    .control_size(ControlSize::Small)
-                    .on_press(|s: &mut App| act(s, Action::UpdateInstall))
-                    .build(k)
-                    .key("update-install"),
+                Button::new(if failed {
+                    tr("Try again")
+                } else {
+                    tr("Update")
+                })
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::UpdateInstall))
+                .build(k)
+                .key("update-install"),
             )
     });
     Some(
@@ -173,7 +177,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
                 )
                 .child(button(
                     "settings-update-check",
-                    "Check now",
+                    tr("Check now"),
                     supported && idle,
                     Action::UpdateCheck,
                     k,

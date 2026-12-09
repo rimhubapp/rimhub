@@ -3,6 +3,7 @@
 //! Rebuilt lazily whenever `Mods::revision()` changes (never per frame or per row) so both
 //! list panes, tooltips, Details -> Load order, Issues, and Play draw from one shared truth.
 
+use rimstack_core::base::translate::named;
 use std::collections::{HashMap, HashSet};
 
 use rimstack_core::mods::list::Category;
@@ -51,14 +52,14 @@ impl Relation {
 
     pub fn label(self) -> &'static str {
         match self {
-            Relation::Upstream => "Required by selection",
-            Relation::UpstreamOutOfOrder => "Required by selection (out of order)",
-            Relation::UpstreamInactiveActiveSel => "Required by active selection (inactive)",
-            Relation::UpstreamInactiveInactiveSel => "Will be pulled in by selection",
-            Relation::Downstream => "Requires selection",
-            Relation::DownstreamOutOfOrder => "Requires selection (loads before it)",
-            Relation::Incompatible => "Incompatible with selection",
-            Relation::BrokenRule => "Out of order with selection",
+            Relation::Upstream => named("Required by selection"),
+            Relation::UpstreamOutOfOrder => named("Required by selection (out of order)"),
+            Relation::UpstreamInactiveActiveSel => named("Required by active selection (inactive)"),
+            Relation::UpstreamInactiveInactiveSel => named("Will be pulled in by selection"),
+            Relation::Downstream => named("Requires selection"),
+            Relation::DownstreamOutOfOrder => named("Requires selection (loads before it)"),
+            Relation::Incompatible => named("Incompatible with selection"),
+            Relation::BrokenRule => named("Out of order with selection"),
         }
     }
 }
@@ -579,8 +580,9 @@ impl DepGraph {
                         kind: "missing",
                         uid,
                         // The Workshop's name, when its database knows the package ID.
-                        text: format!(
-                            "{me} needs {} (not installed)",
+                        text: crate::tr!(
+                            "{} needs {} (not installed)",
+                            me,
                             mods.workshop_name(&req.package_id)
                                 .map_or(req.name.as_str(), |w| w.name.as_str())
                         ),
@@ -588,12 +590,12 @@ impl DepGraph {
                     ReqStatus::Inactive => out.push(Problem {
                         kind: "inactive_req",
                         uid,
-                        text: format!("{me} needs {} (inactive)", req.name),
+                        text: crate::tr!("{} needs {} (inactive)", me, req.name),
                     }),
                     ReqStatus::OutOfOrder { at } => out.push(Problem {
                         kind: "dep_order",
                         uid,
-                        text: format!("{me} requires {} (#{} loads later)", req.name, at + 1),
+                        text: crate::tr!("{} requires {} (#{} loads later)", me, req.name, at + 1),
                     }),
                     ReqStatus::ActiveOk => {}
                 }
@@ -603,7 +605,7 @@ impl DepGraph {
                     out.push(Problem {
                         kind: "incompatible",
                         uid,
-                        text: format!("{me} is incompatible with {}", name_of(clash)),
+                        text: crate::tr!("{} is incompatible with {}", me, name_of(clash)),
                     });
                 }
             }
@@ -617,7 +619,7 @@ impl DepGraph {
                     out.push(Problem {
                         kind: "dep_order",
                         uid,
-                        text: format!("{me} {verb} {}", rule.other_name),
+                        text: crate::tr!("{} {} {}", me, verb, rule.other_name),
                     });
                 }
             }

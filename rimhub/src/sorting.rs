@@ -1,6 +1,7 @@
 //! Sort, shown before it is kept: the order `rimstack-core` works out from the mods' own rules
 //! (requirements, load-after and load-before) and their categories, with the reason for each move.
 
+use crate::language::tr;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -162,7 +163,7 @@ impl Pending {
                 drop(send);
                 waker();
             })
-            .map_err(|_| "Could not start checking mod files".to_owned())?;
+            .map_err(|_| tr("Could not start checking mod files").to_owned())?;
         Ok(Self { scan, result })
     }
 }

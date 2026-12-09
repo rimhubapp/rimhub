@@ -6,6 +6,7 @@
 //! under another name and moves it into place, and refuses when the file changed outside since it
 //! was read. RimHub refuses on its own while RimWorld is running.
 
+use crate::language::tr;
 use std::path::{Path, PathBuf};
 
 use rimstack_core::mods::library::Library;
@@ -60,9 +61,9 @@ impl Game {
                     .map(|dir| dir.join("workshop/content").join(paths::APP_ID))
             });
         }
-        let config = found
-            .mods_config()
-            .ok_or("RimWorld's settings folder was not found. Set RIMSTACK_CONFIG to it.")?;
+        let config = found.mods_config().ok_or(tr(
+            "RimWorld's settings folder was not found. Set RIMSTACK_CONFIG to it.",
+        ))?;
         let mod_stamp = crate::live::mod_stamp(&found);
         let mut library = rimstack_core::mods::library::load(&found).map_err(|e| e.to_string())?;
         crate::inactive::steam_facts(&mut library, &found);
@@ -117,7 +118,9 @@ impl Saving {
         if let Some(dir) = &self.game_dir
             && maintenance::game_running(dir, &self.home)
         {
-            return Err("RimWorld is running. Close the game before saving the load order.".into());
+            return Err(
+                tr("RimWorld is running. Close the game before saving the load order.").into(),
+            );
         }
         modsconfig::write(&self.config, &self.ids, &self.expected).map_err(|e| e.to_string())?;
         Ok(self.ids)

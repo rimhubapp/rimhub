@@ -5,6 +5,7 @@
 //! The tree is plain serde data, so the same JSON a user's layout is kept in can be written by
 //! hand, by a script, or by an agent (`--layout <file>`), and is printed by `--describe`.
 
+use rimstack_core::base::translate::named;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -58,20 +59,20 @@ impl Panel {
 
     pub fn title(self) -> &'static str {
         match self {
-            Panel::Workshop => "Workshop",
-            Panel::Inactive => "Inactive mods",
-            Panel::Active => "Load order",
-            Panel::Details => "Details",
-            Panel::Swipe => "Mod Swipe",
-            Panel::Overview => "Overview",
-            Panel::Sort => "Sort preview",
-            Panel::Lists => "Lists",
-            Panel::Downloads => "Downloads",
-            Panel::Settings => "Settings",
-            Panel::Logs => "Logs",
-            Panel::Saves => "Saves",
-            Panel::Find => "Find in files",
-            Panel::Textures => "Textures",
+            Panel::Workshop => named("Workshop"),
+            Panel::Inactive => named("Inactive mods"),
+            Panel::Active => named("Load order"),
+            Panel::Details => named("Details"),
+            Panel::Swipe => named("Mod Swipe"),
+            Panel::Overview => named("Overview"),
+            Panel::Sort => named("Sort preview"),
+            Panel::Lists => named("Lists"),
+            Panel::Downloads => named("Downloads"),
+            Panel::Settings => named("Settings"),
+            Panel::Logs => named("Logs"),
+            Panel::Saves => named("Saves"),
+            Panel::Find => named("Find in files"),
+            Panel::Textures => named("Textures"),
         }
     }
 
@@ -101,37 +102,37 @@ impl Panel {
 
     pub fn blurb(self) -> &'static str {
         match self {
-            Panel::Inactive => "Installed mods that are not in the load order, by category.",
+            Panel::Inactive => named("Installed mods that are not in the load order, by category."),
             Panel::Active => {
-                "The load order. Drag a mod to move it; drop one from Inactive to add it."
+                named("The load order. Drag a mod to move it; drop one from Inactive to add it.")
             }
-            Panel::Details => "The selected mod.",
-            Panel::Swipe => "Review inactive mods one at a time: Left skips, Right adds.",
-            Panel::Overview => "Counts per category and what needs a look.",
-            Panel::Sort => {
-                "Every move Sort would make, with its reason. Nothing changes until you keep it."
-            }
-            Panel::Lists => {
-                "Load orders kept under a name: load one, or share it as text RimStack and RimSort read."
-            }
-            Panel::Downloads => {
-                "Paste Workshop links, collections or Git links; see what they are, then download them."
-            }
-            Panel::Settings => "Theme, text size, motion, and about RimHub.",
+            Panel::Details => named("The selected mod."),
+            Panel::Swipe => named("Review inactive mods one at a time: Left skips, Right adds."),
+            Panel::Overview => named("Counts per category and what needs a look."),
+            Panel::Sort => named(
+                "Every move Sort would make, with its reason. Nothing changes until you keep it.",
+            ),
+            Panel::Lists => named(
+                "Load orders kept under a name: load one, or share it as text RimStack and RimSort read.",
+            ),
+            Panel::Downloads => named(
+                "Paste Workshop links, collections or Git links; see what they are, then download them.",
+            ),
+            Panel::Settings => named("Theme, text size, motion, and about RimHub."),
             Panel::Logs => {
-                "The game's log: its errors grouped, the mod each points at, the whole log."
+                named("The game's log: its errors grouped, the mod each points at, the whole log.")
             }
-            Panel::Saves => {
-                "The game's saves: which mods each used, and what's missing or different now."
-            }
-            Panel::Find => {
-                "Text searched for in mods' files: every match by mod and file, with the lines around it."
-            }
-            Panel::Workshop => {
-                "The Steam Workshop searched: open an item, queue it and what it needs on Downloads."
-            }
+            Panel::Saves => named(
+                "The game's saves: which mods each used, and what's missing or different now.",
+            ),
+            Panel::Find => named(
+                "Text searched for in mods' files: every match by mod and file, with the lines around it.",
+            ),
+            Panel::Workshop => named(
+                "The Steam Workshop searched: open an item, queue it and what it needs on Downloads.",
+            ),
             Panel::Textures => {
-                "Textures two mods both ship, side by side, and each mod's DDS files."
+                named("Textures two mods both ship, side by side, and each mod's DDS files.")
             }
         }
     }
@@ -159,9 +160,9 @@ impl Preset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Preset::Workbench => "Workbench",
-            Preset::Focus => "Focus",
-            Preset::Mirrored => "Mirrored",
+            Preset::Workbench => named("Workbench"),
+            Preset::Focus => named("Focus"),
+            Preset::Mirrored => named("Mirrored"),
         }
     }
 
@@ -175,9 +176,11 @@ impl Preset {
 
     pub fn blurb(self) -> &'static str {
         match self {
-            Preset::Workbench => "Inactive mods, the load order and the inspector side by side",
-            Preset::Focus => "The load order and the inspector, nothing else",
-            Preset::Mirrored => "The inspector on the left, both mod lists on the right",
+            Preset::Workbench => {
+                named("Inactive mods, the load order and the inspector side by side")
+            }
+            Preset::Focus => named("The load order and the inspector, nothing else"),
+            Preset::Mirrored => named("The inspector on the left, both mod lists on the right"),
         }
     }
 
@@ -253,15 +256,15 @@ impl Screen {
 
     pub fn title(self) -> &'static str {
         match self {
-            Screen::Workshop => "Workshop",
-            Screen::Mods => "Mods",
-            Screen::Downloads => "Downloads",
-            Screen::Lists => "Lists",
-            Screen::Logs => "Logs",
-            Screen::Saves => "Saves",
-            Screen::Find => "Find in files",
-            Screen::Textures => "Textures",
-            Screen::Settings => "Settings",
+            Screen::Workshop => named("Workshop"),
+            Screen::Mods => named("Mods"),
+            Screen::Downloads => named("Downloads"),
+            Screen::Lists => named("Lists"),
+            Screen::Logs => named("Logs"),
+            Screen::Saves => named("Saves"),
+            Screen::Find => named("Find in files"),
+            Screen::Textures => named("Textures"),
+            Screen::Settings => named("Settings"),
         }
     }
 

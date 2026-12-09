@@ -113,7 +113,7 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .scroll_bar(k),
         )
         .child(hint);
-    Dialog::new("palette-dialog", "Command palette")
+    Dialog::new("palette-dialog", tr("Command palette"))
         .header(false)
         .width(640.0)
         .fit()

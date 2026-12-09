@@ -536,7 +536,10 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                     let list = named(app, name)?;
                     (format!("{:?}", list.name), list.ids.clone())
                 }
-                None => ("The load order".to_string(), active_ids(app)),
+                None => (
+                    crate::language::tr("The load order").to_string(),
+                    active_ids(app),
+                ),
             };
             let n = ids.len();
             app.lists.exported = Some(listing(app, &ids));

@@ -9,10 +9,15 @@
 //! (`Action::AskBefore`) take a key out again.
 
 use crate::app::{Action, App};
+use crate::language::tr;
+use rimstack_core::base::translate::named;
 
 /// The settings a confirmation can be told to skip: the key kept in `Prefs::dont_ask`, and the
 /// switch in Settings that brings the confirmation back.
-pub const SETTINGS: &[(&str, &str)] = &[(crate::unsubscribe::SETTING, "Ask before unsubscribing")];
+pub const SETTINGS: &[(&str, &str)] = &[(
+    crate::unsubscribe::SETTING,
+    named("Ask before unsubscribing"),
+)];
 
 /// A question waiting for the player.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,8 +49,9 @@ fn known(what: &str) -> Result<&'static str, String> {
         .map(|(key, _)| *key)
         .ok_or_else(|| {
             let keys: Vec<&str> = SETTINGS.iter().map(|(key, _)| *key).collect();
-            format!(
-                "Nothing called {what:?} asks first; try {}",
+            crate::tr!(
+                "Nothing called {} asks first; try {}",
+                format!("{:?}", what),
                 keys.join(", ")
             )
         })
@@ -57,19 +63,22 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             let ask = s
                 .confirm
                 .as_mut()
-                .ok_or("Nothing is waiting for an answer")?;
+                .ok_or(tr("Nothing is waiting for an answer"))?;
             if ask.setting.is_none() {
-                return Err("This question is always asked".into());
+                return Err(tr("This question is always asked").into());
             }
             ask.dont_ask = *on;
             Ok(match on {
-                true => "This won't be asked again once you confirm",
-                false => "This will be asked again next time",
+                true => tr("This won't be asked again once you confirm"),
+                false => tr("This will be asked again next time"),
             }
             .into())
         }
         Action::ConfirmYes => {
-            let ask = s.confirm.take().ok_or("Nothing is waiting for an answer")?;
+            let ask = s
+                .confirm
+                .take()
+                .ok_or(tr("Nothing is waiting for an answer"))?;
             if ask.dont_ask
                 && let Some(key) = ask.setting
                 && s.settings.prefs.dont_ask.insert(key.to_owned())
@@ -79,7 +88,10 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.run(&ask.go)
         }
         Action::ConfirmNo => {
-            let ask = s.confirm.take().ok_or("Nothing is waiting for an answer")?;
+            let ask = s
+                .confirm
+                .take()
+                .ok_or(tr("Nothing is waiting for an answer"))?;
             s.run(&ask.cancel)
         }
         Action::AskBefore { what, on } => {
@@ -95,7 +107,11 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             if changed {
                 s.settings.changed();
             }
-            Ok(format!("{label}: {}", if *on { "on" } else { "off" }))
+            Ok(crate::tr!(
+                "{}: {}",
+                tr(label),
+                if *on { tr("on") } else { tr("off") }
+            ))
         }
         _ => unreachable!("only confirmation actions reach here"),
     }

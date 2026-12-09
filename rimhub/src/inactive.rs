@@ -17,6 +17,7 @@
 //! `has:note`, `is:missing-deps`, `in:list:<name>`) and the reference list's mark, and hands
 //! them to `Mods`.
 
+use rimstack_core::base::translate::named;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -48,35 +49,35 @@ pub const REFERENCE: &str = "ref:list";
 
 pub fn label(key: Option<SortKey>) -> &'static str {
     match key {
-        None => "Category",
-        Some(SortKey::Name) => "Name",
-        Some(SortKey::Author) => "Author",
-        Some(SortKey::Version) => "Version",
-        Some(SortKey::PackageId) => "Package ID",
-        Some(SortKey::Updated) => "Updated",
-        Some(SortKey::Downloaded) => "Date added",
-        Some(SortKey::Size) => "Size",
-        Some(_) => "Other",
+        None => named("Category"),
+        Some(SortKey::Name) => named("Name"),
+        Some(SortKey::Author) => named("Author"),
+        Some(SortKey::Version) => named("Version"),
+        Some(SortKey::PackageId) => named("Package ID"),
+        Some(SortKey::Updated) => named("Updated"),
+        Some(SortKey::Downloaded) => named("Date added"),
+        Some(SortKey::Size) => named("Size"),
+        Some(_) => named("Other"),
     }
 }
 
 /// Which way an order runs, in words: "A to Z", "newest first".
 pub fn way(key: SortKey, descending: bool) -> &'static str {
     match (key, descending) {
-        (SortKey::Updated | SortKey::Downloaded, true) => "newest first",
-        (SortKey::Updated | SortKey::Downloaded, false) => "oldest first",
-        (SortKey::Size, true) => "largest first",
-        (SortKey::Size, false) => "smallest first",
-        (_, false) => "A to Z",
-        (_, true) => "Z to A",
+        (SortKey::Updated | SortKey::Downloaded, true) => named("newest first"),
+        (SortKey::Updated | SortKey::Downloaded, false) => named("oldest first"),
+        (SortKey::Size, true) => named("largest first"),
+        (SortKey::Size, false) => named("smallest first"),
+        (_, false) => named("A to Z"),
+        (_, true) => named("Z to A"),
     }
 }
 
 /// The order shown, in words: "Category", "Updated, newest first".
 pub fn said(order: Option<(SortKey, bool)>) -> String {
     match order {
-        None => label(None).into(),
-        Some((key, down)) => format!("{}, {}", label(Some(key)), way(key, down)),
+        None => tr(label(None)).into(),
+        Some((key, down)) => format!("{}, {}", tr(label(Some(key))), tr(way(key, down))),
     }
 }
 
@@ -443,7 +444,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.mods.set_inactive_by(order);
             app.settings.prefs.inactive_order = columns::kept(order);
             app.settings.changed();
-            Ok(format!(
+            Ok(crate::tr!(
                 "Inactive mods ordered by {}",
                 said(order).to_lowercase()
             ))

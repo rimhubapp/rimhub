@@ -14,7 +14,7 @@ use rune_kit::{
 };
 
 use super::panels::{field, hue, or_dash};
-use super::{act, icons, lucide, open_pending, plural, surfaces};
+use super::{act, icons, lucide, open_pending, surfaces};
 use crate::app::{Action, App};
 use crate::deps::{ModDeps, ReqStatus};
 use crate::images::HERO;
@@ -240,7 +240,7 @@ fn order(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El {
         let mut parts = Vec::new();
         let blockers = d.missing_count + d.inactive_req_count + d.incompatible_active.len();
         if blockers > 0 {
-            parts.push(format!("{blockers} blocker{}", plural(blockers)));
+            parts.push(crate::tr_n!(blockers, "{} blocker", "{} blockers"));
         }
         let orders = d.order_req_count + d.broken_rule_count;
         if orders > 0 {
@@ -359,7 +359,7 @@ fn order(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El {
         .key("details-order")
         .w_full()
         .gap(12.0)
-        .child(field("Position", place, k))
+        .child(field(tr("Position"), place, k))
         .children(verdict)
         .children(requires_section)
         .children(active_clashes)
@@ -375,10 +375,10 @@ fn files(m: &Mod, info: &Info, k: &Kit) -> El {
         .key("details-files")
         .w_full()
         .gap(10.0)
-        .child(field("Package ID", or_dash(&m.id), k))
-        .child(field("Version", or_dash(&m.version), k))
+        .child(field(tr("Package ID"), or_dash(&m.id), k))
+        .child(field(tr("Version"), or_dash(&m.version), k))
         .child(field(
-            "Folder",
+            tr("Folder"),
             info.folder
                 .as_ref()
                 .map_or("—".into(), |p| p.display().to_string()),
@@ -386,10 +386,12 @@ fn files(m: &Mod, info: &Info, k: &Kit) -> El {
         ))
         .children(
             info.size
-                .map(|b| field("Size", sizes::of_bytes(b).to_string(), k)),
+                .map(|b| field(tr("Size"), sizes::of_bytes(b).to_string(), k)),
         )
-        .children(info.updated.map(|at| field("Updated", date(at), k)))
-        .children((!info.source.is_empty()).then(|| field("From", info.source.to_owned(), k)))
+        .children(info.updated.map(|at| field(tr("Updated"), date(at), k)))
+        .children(
+            (!info.source.is_empty()).then(|| field(tr("From"), tr(info.source).to_owned(), k)),
+        )
 }
 
 /// The colour and hover note for the newest game version a mod lists, when it's older than the
@@ -430,7 +432,7 @@ fn badges(m: &Mod, info: &Info, tone: Option<(rune::Color, String)>, k: &Kit) ->
     if !info.source.is_empty() {
         badges = badges.child(Badge::new(info.source).build(k));
     }
-    for (on, label) in [(m.git, "Git"), (m.code, "Has code")] {
+    for (on, label) in [(m.git, "Git"), (m.code, tr("Has code"))] {
         if on {
             badges = badges.child(Badge::new(label).build(k));
         }
@@ -475,7 +477,7 @@ fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El 
     // Play stays the window's one filled Submit button; Activate uses a subtle accent border.
     let toggle = if side == Some(Side::Active) {
         let label = if dep_count > 0 {
-            format!("Deactivate ({dep_count} dep{})", plural(dep_count))
+            crate::tr_n!(dep_count, "Deactivate ({} dep)", "Deactivate ({} deps)")
         } else {
             tr("Deactivate").into()
         };
@@ -553,8 +555,8 @@ fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El 
     }
     if side == Some(Side::Active) {
         for (glyph, by, label) in [
-            (&icons::ARROW_UP, -1, "Load earlier"),
-            (&icons::ARROW_DOWN, 1, "Load later"),
+            (&icons::ARROW_UP, -1, tr("Load earlier")),
+            (&icons::ARROW_DOWN, 1, tr("Load later")),
         ] {
             let name = name.clone();
             actions = actions.child(
@@ -650,14 +652,14 @@ fn requires_block(s: &App, sel_uid: u32, d: &ModDeps, k: &Kit) -> El {
     let mut rows_col = col().gap(2.0);
     for (i, req) in d.requires.iter().enumerate() {
         let (tone, note) = match req.status {
-            ReqStatus::NotInstalled => (k.c.danger.fg, "missing".to_string()),
+            ReqStatus::NotInstalled => (k.c.danger.fg, tr("missing").to_string()),
             ReqStatus::Inactive => (
                 if sel_active {
                     k.c.danger.fg
                 } else {
                     k.c.info.fg
                 },
-                "inactive".to_string(),
+                tr("inactive").to_string(),
             ),
             ReqStatus::OutOfOrder { at } => (k.c.warning.fg, tr!("#{} · after", at + 1)),
             ReqStatus::ActiveOk => {
@@ -873,7 +875,7 @@ fn clashes_block(s: &App, d: &ModDeps, active_only: bool, k: &Kit) -> El {
                     .truncate(),
             )
             .child(
-                text(pos.map_or("inactive".into(), |p| format!("#{p}")))
+                text(pos.map_or(tr("inactive").into(), |p| format!("#{p}")))
                     .font(k.ty.small)
                     .color(if active_only {
                         k.c.danger.fg
@@ -1028,9 +1030,10 @@ fn required_by_block(s: &App, sel_uid: u32, sel_pos: Option<usize>, d: &ModDeps,
     }
     if inactive_n > 0 {
         c = c.child(
-            text(format!(
-                "{inactive_n} inactive mod{} also require this",
-                plural(inactive_n)
+            text(crate::tr_n!(
+                inactive_n,
+                "{} inactive mod also require this",
+                "{} inactive mods also require this"
             ))
             .font(k.ty.text_xsmall)
             .color(k.c.text_faint)
@@ -1143,9 +1146,10 @@ fn rules_block(sel_uid: u32, _sel_pos: Option<usize>, d: &ModDeps, k: &Kit) -> E
                 .gap(2.0)
                 .child(heading(&tr!("Loads after ({})", after_rows.len()), k))
                 .children((deduped > 0).then(|| {
-                    text(format!(
-                        "{deduped} requirement{} above also load first",
-                        plural(deduped)
+                    text(crate::tr_n!(
+                        deduped,
+                        "{} requirement above also load first",
+                        "{} requirements above also load first"
                     ))
                     .font(k.ty.text_xsmall)
                     .color(k.c.text_faint)
@@ -1169,9 +1173,9 @@ fn rules_block(sel_uid: u32, _sel_pos: Option<usize>, d: &ModDeps, k: &Kit) -> E
 fn legacy_requires(needs: &[crate::info::Need], k: &Kit) -> El {
     let rows = needs.iter().enumerate().map(|(i, need)| {
         let (tone, note) = match (need.uid, need.side) {
-            (None, _) => (k.c.danger.fg, "not installed"),
+            (None, _) => (k.c.danger.fg, tr("not installed")),
             (Some(_), Some(Side::Active)) => (k.c.success.fg, "active"),
-            (Some(_), _) => (k.c.warning.fg, "not active"),
+            (Some(_), _) => (k.c.warning.fg, tr("not active")),
         };
         let line = row()
             .key(format!("details-need-{i}"))
@@ -1215,7 +1219,7 @@ fn legacy_requires(needs: &[crate::info::Need], k: &Kit) -> El {
         .key("details-needs")
         .w_full()
         .gap(2.0)
-        .child(heading("Requires", k))
+        .child(heading(tr("Requires"), k))
         .children(rows)
 }
 

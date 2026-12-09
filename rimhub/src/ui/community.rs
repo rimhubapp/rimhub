@@ -46,12 +46,12 @@ pub fn settings(s: &App, k: &Kit) -> El {
     let fetching = s.community.is_fetching();
     let any = Database::ALL.iter().any(|&d| s.community.has(d));
     let label = match (fetching, any) {
-        (true, _) => "Downloading…",
-        (false, true) => "Download again",
-        (false, false) => "Download",
+        (true, _) => tr("Downloading…"),
+        (false, true) => tr("Download again"),
+        (false, false) => tr("Download"),
     };
     let all_off = Database::ALL.iter().all(|d| off.contains(d));
-    let fetch = Button::new(tr(label))
+    let fetch = Button::new(label)
         .icon(&lucide::DOWNLOAD)
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
@@ -83,9 +83,10 @@ pub fn settings(s: &App, k: &Kit) -> El {
         0 => {
             tr("Your own load rules outrank both. Add one from a mod's Load order tab.").to_owned()
         }
-        n => format!(
-            "You have {n} load rule{} of your own: they outrank both. See them in a mod's Load order tab.",
-            super::plural(n)
+        n => crate::tr_n!(
+            n,
+            "You have {} load rule of your own: they outrank both. See them in a mod's Load order tab.",
+            "You have {} load rules of your own: they outrank both. See them in a mod's Load order tab."
         ),
     };
     // RimSort's own rules, offered only when RimSort keeps some (found once, at start).
@@ -94,7 +95,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
         setting_row(
             tr("RimSort's own rules").into(),
             tr("Rules you made in RimSort. Importing adds the ones you don't have here; yours stay."),
-            Button::new(tr(if importing { "Importing…" } else { "Import" }))
+            Button::new(if importing { tr("Importing…") } else { tr("Import") })
                 .icon(&lucide::DOWNLOAD)
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
@@ -385,7 +386,7 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
                     .label(tr!("Move to keep your rule with {}", other_name))
             });
         let (first, then) = (first.clone(), then.clone());
-        let what = if after { "After" } else { "Before" };
+        let what = if after { tr("After") } else { tr("Before") };
         row()
             .key(format!("details-yours-{i}"))
             .w_full()
@@ -473,8 +474,12 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
         None => row()
             .gap(4.0)
             .flex_wrap()
-            .child(add("Load after…", Pick::After, "details-yours-after"))
-            .child(add("Load before…", Pick::Before, "details-yours-before")),
+            .child(add(tr("Load after…"), Pick::After, "details-yours-after"))
+            .child(add(
+                tr("Load before…"),
+                Pick::Before,
+                "details-yours-before",
+            )),
     };
     let title = match rows.len() {
         0 => tr("YOUR RULES").to_owned(),

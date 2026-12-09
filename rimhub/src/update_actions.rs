@@ -137,9 +137,11 @@ fn start(
         .ok_or(tr("Update checks are unavailable in this session"))?;
     let (send, receive) = channel();
     let waker = app.waker.clone();
+    let locale = crate::language::current_locale();
     std::thread::Builder::new()
         .name("rimhub-update".into())
         .spawn(move || {
+            crate::language::install(Some(locale));
             let result = work(source.as_ref());
             let _ = send.send(result);
             if let Some(waker) = waker {
@@ -253,7 +255,7 @@ impl UpdateSource for Demo {
     }
 
     fn download(&self, _: &Release) -> Result<Vec<u8>, String> {
-        Err("The demo has no installer".into())
+        Err(tr("The demo has no installer").into())
     }
 
     fn install(&self, _: Vec<u8>) -> Result<(), String> {
@@ -292,7 +294,7 @@ mod tests {
         fn download(&self, _: &Release) -> Result<Vec<u8>, String> {
             self.downloads.fetch_add(1, Ordering::Relaxed);
             if self.reject_download {
-                return Err("The signature is invalid".into());
+                return Err(tr("The signature is invalid").into());
             }
             Ok(vec![42])
         }

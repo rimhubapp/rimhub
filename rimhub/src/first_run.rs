@@ -12,6 +12,7 @@
 //! made-up mods a release shows when it found no game. Made-up runs look nowhere: they get
 //! made-up folders.
 
+use rimstack_core::base::translate::named;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -27,16 +28,25 @@ use crate::tr;
 /// Each step's name and what it means, as RimStack words them.
 pub const STEPS: [(&str, &str); 5] = [
     (
-        "Found",
-        "Found automatically; choose a folder if one is wrong or missing",
+        named("Found"),
+        named("Found automatically; choose a folder if one is wrong or missing"),
     ),
     (
-        "Community data",
-        "Downloaded on Start, and again only when you ask",
+        named("Community data"),
+        named("Downloaded on Start, and again only when you ask"),
     ),
-    ("Sorting", "What Sort follows besides each mod's own rules"),
-    ("Appearance", "Changeable in Settings at any time"),
-    ("Start", "Nothing is written to the game before Save"),
+    (
+        named("Sorting"),
+        named("What Sort follows besides each mod's own rules"),
+    ),
+    (
+        named("Appearance"),
+        named("Changeable in Settings at any time"),
+    ),
+    (
+        named("Start"),
+        named("Nothing is written to the game before Save"),
+    ),
 ];
 
 /// A folder the game is found by.
@@ -65,8 +75,8 @@ impl Folder {
     pub fn title(self) -> &'static str {
         match self {
             Folder::Game => "RimWorld",
-            Folder::Workshop => "Workshop mods",
-            Folder::Config => "Config and saves",
+            Folder::Workshop => named("Workshop mods"),
+            Folder::Config => named("Config and saves"),
         }
     }
 }
@@ -276,9 +286,10 @@ fn made_up(folders: &Folders, missing: bool, (active, inactive): (usize, usize))
         ),
         mods: match &config {
             Some(_) => Ok((active, inactive)),
-            None => Err(
-                "RimWorld's settings folder was not found. Choose Config and saves above.".into(),
-            ),
+            None => Err(crate::language::tr(
+                "RimWorld's settings folder was not found. Choose Config and saves above.",
+            )
+            .into()),
         },
         config,
         git: Some("2.47.1".into()),
@@ -441,7 +452,7 @@ fn adopt(s: &mut App, game: Game) -> String {
     s.mods = mods;
     s.live = Default::default();
     s.game = Some(game);
-    s.source = said.clone();
+    s.source = said.clone().into();
     s.demo_deps = false;
     s.sort = None;
     s.community = Default::default();
