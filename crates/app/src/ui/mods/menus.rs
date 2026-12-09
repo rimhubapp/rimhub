@@ -476,7 +476,11 @@ impl Mods {
                 )
             }
             _ => (
-                put(&say!("Unsubscribe from {} mods", ids.len())),
+                put(&say_n!(
+                    ids.len(),
+                    "Unsubscribe from {} mod",
+                    "Unsubscribe from {} mods"
+                )),
                 vec![Line::Text(put(&say!(
                     "Steam must be running. It unsubscribes and then deletes the selected Workshop folders."
                 )))],
