@@ -171,6 +171,8 @@ impl App {
             load_after: other(29).into_iter().collect(),
             load_before: Vec::new(),
             incompatible: Vec::new(),
+            // A few made-up mods stand in for Workshop ones, to show what that adds to Details.
+            workshop: (uid % 7 == 2).then(|| format!("29{uid:08}")),
             size: Some(u64::from(uid % 97 + 1) * 412_337),
             updated: Some(1_700_000_000 + u64::from(uid) * 86_400 * 3),
             ..Info::default()
@@ -199,10 +201,10 @@ impl App {
             .to_owned();
         let info = self.info(uid).unwrap_or_default();
         let item = match (info.workshop, info.source) {
-            (Some(item), _) if !item.is_empty() => item,
             (_, "Made-up") => {
                 return Err(crate::tr!("{} is made up: it has no Workshop page", name));
             }
+            (Some(item), _) if !item.is_empty() => item,
             _ => return Err(crate::tr!("{} isn't from the Steam Workshop", name)),
         };
         self.opening.push(Opening::Page(self.workshop_url(&item)));

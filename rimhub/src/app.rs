@@ -1033,6 +1033,15 @@ pub enum Action {
         mods: Vec<String>,
         on: bool,
     },
+    /// Reads the named Workshop mod's change notes from its Workshop page, off the window's
+    /// thread (Details' "Latest changes" card).
+    LatestFetch {
+        name: String,
+    },
+    /// Opens or closes the category choices under Details' "Filed under".
+    DetailsFiling {
+        open: bool,
+    },
     /// Selects the mods `side` shows that aren't selected, and drops those that are (Ctrl+I).
     SelectInvert {
         side: Side,
@@ -1134,6 +1143,12 @@ pub struct App {
     pub yours: crate::yours::Yours,
     /// Your notes on mods.
     pub notes: crate::notes::Notes,
+    /// What Details read off the selected mod's files.
+    pub facts: crate::facts::Facts,
+    /// Change notes fetched for Details' "Latest changes" card.
+    pub latest: crate::latest::Latest,
+    /// Why the installed mods could not be read, when they could not (the made-up ones show).
+    pub unread: Option<String>,
     /// Textures set aside inside mods.
     pub hidden: crate::hidden::SetAside,
     /// Mods installed more than once, worked out when the mods change.
@@ -1213,6 +1228,9 @@ impl App {
             yours: Default::default(),
             hunt_keeper: Default::default(),
             notes: Default::default(),
+            facts: Default::default(),
+            latest: Default::default(),
+            unread: None,
             hidden: Default::default(),
             copies: Default::default(),
             copy_removal: Default::default(),
@@ -2117,6 +2135,15 @@ impl App {
             | Action::UserRulePick { .. }
             | Action::UserRuleFix { .. }
             | Action::UserRulesImport => return crate::yours::run(self, action),
+            Action::LatestFetch { .. } => return crate::latest::run(self, action),
+            Action::DetailsFiling { open } => {
+                self.facts.filing = *open;
+                if *open {
+                    tr("Pick the category it is filed under").into()
+                } else {
+                    tr("Category choices closed").into()
+                }
+            }
             Action::ModColour { .. }
             | Action::ModGroupAsk { .. }
             | Action::ModGroup { .. }
@@ -2374,6 +2401,7 @@ impl App {
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves() | crate::live::poll(self);
         let changed = changed | crate::mod_updates::poll(self);
+        let changed = changed | crate::facts::poll(self) | crate::latest::poll(self);
         let changed = changed | crate::local_copy::poll(self);
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::textures::poll(self);

@@ -369,8 +369,14 @@ mod tests {
 
         app.apply(&Action::Undo).unwrap();
         app.apply(&Action::Sort).unwrap();
-        woke.recv_timeout(Duration::from_secs(5)).unwrap();
-        app.poll();
+        // Other work (Details reading the selected mod) wakes the window too.
+        for _ in 0..20 {
+            woke.recv_timeout(Duration::from_secs(5)).unwrap();
+            app.poll();
+            if app.sort.is_some() {
+                break;
+            }
+        }
         let preview = app.sort.as_ref().unwrap();
         assert_eq!(preview.order, reference);
         assert_eq!(preview.order, [1, 0]);
@@ -379,8 +385,13 @@ mod tests {
         app.apply(&Action::SortCancel).unwrap();
         fs::remove_file(root.join(patch)).unwrap();
         app.apply(&Action::Sort).unwrap();
-        woke.recv_timeout(Duration::from_secs(5)).unwrap();
-        app.poll();
+        for _ in 0..20 {
+            woke.recv_timeout(Duration::from_secs(5)).unwrap();
+            app.poll();
+            if app.notice.contains("Already sorted") {
+                break;
+            }
+        }
         assert!(app.sort.is_none());
         assert!(app.notice.contains("Already sorted"));
     }

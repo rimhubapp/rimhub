@@ -13,6 +13,7 @@ use rune_kit::{
     ScrollBar,
 };
 
+use super::cards;
 use super::panels::{field, hue, or_dash};
 use super::{act, icons, lucide, open_pending, surfaces};
 use crate::app::{Action, App};
@@ -27,16 +28,7 @@ const MOST_BLOCKS: usize = 160;
 
 pub fn details(s: &App, k: &Kit) -> El {
     let Some((uid, m)) = s.selected.and_then(|u| s.mods.get(u).map(|m| (u, m))) else {
-        return col()
-            .key("details-empty")
-            .w_full()
-            .center()
-            .padding(24.0)
-            .child(
-                text(tr("Select a mod to see it here"))
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted),
-            );
+        return super::overview::body(s, k);
     };
     let info = s.info(uid).unwrap_or_default();
     let dep_snap = s.deps().of(uid).clone();
@@ -94,9 +86,9 @@ pub fn details(s: &App, k: &Kit) -> El {
         },
     );
     let body = match tab {
-        DetailsTab::About => about(m, &info, k),
+        DetailsTab::About => about(s, uid, m, &info, k),
         DetailsTab::Order => order(s, uid, m, &info, &dep_snap, k),
-        DetailsTab::Files => files(m, &info, k).children(super::marks::files(s, uid, k)),
+        DetailsTab::Files => files(s, uid, m, &info, k).children(super::marks::files(s, uid, k)),
     };
     col()
         .key("details")
@@ -204,20 +196,34 @@ fn identity(s: &App, m: &Mod, info: &Info, k: &Kit) -> El {
         )
 }
 
-/// What the mod says about itself.
-fn about(_m: &Mod, info: &Info, k: &Kit) -> El {
+/// What the mod says about itself: any warning about its game version, its description, a few
+/// facts about it, and (for a Workshop mod) its latest changes.
+fn about(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
     let blocks = markup::blocks(&info.description);
-    col()
-        .key("details-about")
+    let description = col()
+        .key("details-about-text")
         .w_full()
         .gap(8.0)
-        // Tags are your note's, shown with it under the badges.
         .children(blocks.is_empty().then(|| {
             text(tr("This mod doesn't describe itself."))
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
         }))
-        .children(blocks.iter().take(MOST_BLOCKS).map(|b| block(b, k)))
+        .children(blocks.iter().take(MOST_BLOCKS).map(|b| block(b, k)));
+    col()
+        .key("details-about")
+        .w_full()
+        .gap(10.0)
+        .children(cards::version_card(s, uid, m, k))
+        .child(cards::card(
+            "details-description",
+            tr("Description"),
+            None,
+            description,
+            k,
+        ))
+        .child(cards::facts(s, uid, m, s.facts.of(uid), k))
+        .children(cards::latest_card(s, uid, info, k))
 }
 
 /// Where it loads and what it needs, depends on it, loads around, and clashes with.
@@ -367,23 +373,18 @@ fn order(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El {
         .children(rules_section)
         .child(super::community::your_rules(s, uid, k))
         .children(inactive_clashes)
+        .children(cards::detected(s, uid, k))
 }
 
 /// Where it is on disk and what it is.
-fn files(m: &Mod, info: &Info, k: &Kit) -> El {
+fn files(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
     col()
         .key("details-files")
         .w_full()
         .gap(10.0)
         .child(field(tr("Package ID"), or_dash(&m.id), k))
         .child(field(tr("Version"), or_dash(&m.version), k))
-        .child(field(
-            tr("Folder"),
-            info.folder
-                .as_ref()
-                .map_or("—".into(), |p| p.display().to_string()),
-            k,
-        ))
+        .child(cards::folder_line(uid, info, k))
         .children(
             info.size
                 .map(|b| field(tr("Size"), sizes::of_bytes(b).to_string(), k)),
@@ -392,6 +393,7 @@ fn files(m: &Mod, info: &Info, k: &Kit) -> El {
         .children(
             (!info.source.is_empty()).then(|| field(tr("From"), tr(info.source).to_owned(), k)),
         )
+        .child(cards::file_sections(s, s.facts.of(uid), k))
 }
 
 /// The colour and hover note for the newest game version a mod lists, when it's older than the

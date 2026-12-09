@@ -2,6 +2,7 @@
 //! panels (each with its own controls in its header), and a status bar. Every interactive element has a stable key and an accessible name, so
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
+mod cards;
 mod chrome;
 mod community;
 mod confirm;
@@ -21,6 +22,7 @@ pub mod logs;
 mod lucide;
 mod marks;
 mod menus;
+mod overview;
 mod palette;
 pub mod panels;
 mod play;

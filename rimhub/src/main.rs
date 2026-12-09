@@ -25,6 +25,7 @@ mod copies;
 mod copy_removal;
 mod deps;
 mod downloads;
+mod facts;
 mod filter;
 mod find;
 mod first_run;
@@ -37,6 +38,7 @@ mod images;
 mod inactive;
 mod info;
 mod language;
+mod latest;
 mod launches;
 mod layout;
 mod lists;
@@ -116,6 +118,28 @@ fn stand_in_game(s: &mut App) {
         std::path::PathBuf::from("ModsConfig.xml"),
         Default::default(),
     ));
+}
+
+/// A made-up Workshop mod in the load order that the game version warns about, selected, with
+/// the facts of its files read.
+fn details_scene(s: &mut App, tab: workbench::DetailsTab) {
+    let active = s.mods.list(model::Side::Active).to_vec();
+    let pick = active
+        .iter()
+        .copied()
+        .find(|&u| u % 7 == 2 && s.mods.get(u).is_some_and(|m| s.mods.is_advisory(m)))
+        .or_else(|| active.iter().copied().find(|&u| u % 7 == 2))
+        .unwrap_or(2);
+    act_all(
+        s,
+        &[
+            Action::Select {
+                name: format!("#{pick}"),
+            },
+            Action::DetailsTab { tab },
+        ],
+    );
+    facts::poll(s);
 }
 
 /// Unsaved changes, and a sort that would move mods.
@@ -629,6 +653,48 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("keyboard", |s| act_all(s, &[Action::ShortcutsOpen])),
+    // Details of a made-up Workshop mod, a tab each, and the overview when nothing is selected.
+    ("details-about", |s| {
+        details_scene(s, workbench::DetailsTab::About);
+        s.latest.notes.insert(
+            "29".to_owned() + &format!("{:08}", s.selected.unwrap_or(0)),
+            vec![
+                rimstack_core::sources::changes::Note {
+                    time: 1_731_000_000,
+                    text: "Fixed the tick rate on big colonies and added a setting to turn the new alerts off.".into(),
+                },
+                rimstack_core::sources::changes::Note {
+                    time: 1_726_000_000,
+                    text: "Compatible with 1.5.".into(),
+                },
+            ],
+        );
+    }),
+    ("details-about-fetch", |s| {
+        details_scene(s, workbench::DetailsTab::About);
+        act_all(s, &[Action::DetailsFiling { open: true }]);
+    }),
+    ("details-order", |s| {
+        details_scene(s, workbench::DetailsTab::Order)
+    }),
+    ("details-files", |s| {
+        details_scene(s, workbench::DetailsTab::Files)
+    }),
+    ("overview", |s| {
+        act_all(
+            s,
+            &[
+                Action::Select { name: "#2".into() },
+                Action::Activate { name: "#1".into() },
+            ],
+        );
+        s.selected = None;
+    }),
+    ("overview-unread", |s| {
+        s.unread =
+            Some("RimWorld's folder wasn't found: no game or Workshop folder was set.".into());
+        s.selected = None;
+    }),
     ("details-rich", |s| {
         act_all(
             s,

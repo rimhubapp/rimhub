@@ -58,6 +58,7 @@ pub fn startup() -> App {
             // A windowed release has no console, so the status bar says why.
             let mut app = App::demo();
             app.source = rimstack_core::say!("Made-up mods: {}", why);
+            app.unread = Some(why);
             app
         })
     } else {
@@ -486,6 +487,9 @@ pub fn describe(app: &App) -> Value {
             {"do": "mod_group_cancel"},
             {"do": "mod_untag", "mods": [active], "tag": "Late game"},
             {"do": "mod_version_ignore", "mods": [active], "on": true},
+            {"do": "latest_fetch", "name": active},
+            {"do": "details_filing", "open": true},
+            {"do": "mod_copy", "name": active, "what": "folder"},
             {"do": "mod_menu", "name": active},
             {"do": "tag_menu", "side": "active", "name": active},
             {"do": "tag_fold", "side": "active", "name": active},
