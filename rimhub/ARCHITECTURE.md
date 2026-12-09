@@ -223,10 +223,10 @@ with Activate all (`new_activate`, one undo step) and Mark as seen (`new_seen`; 
   and virtual rows need no `App`. A text neither table has shows in English. Virtual lists put
   the language in their `virtual_rows_version` so a switch rebuilds them. RimHub's own wordings
   live in `languages/<name>.json`; `language::tests` checks each keeps its English's `{}` places.
-  Not yet translated: action notices in the status bar (their sentences are built in `app.rs`
-  and the feature modules), mod and Workshop text, theme names, and most RimHub-only texts
-  outside Settings, the first run and the workbench's chrome, which show in English until
-  `languages/` has them.
+  `App::apply` installs the language too, so action messages are translated when they are
+  built. Every catalog covers every literal the UI passes (`reports_literal_translation_coverage`);
+  text built without `tr` (the load-order picker, the unsubscribe failure) still shows in English.
+  Mod and Workshop content and theme names show as supplied.
 - **Settings is a screen, not a tab.** `Panel::Settings` lives on `Screen::Settings`, opened by
   the toolbar's gear; it never shows in the tray, and Ctrl+Tab steps only `Screen::TABS`.
 - **Inspectors share the right-hand slot.** `Panel::Details` renders `Details`, `Issues`, `Sort` preview or the Mod hunt in place so the load order never narrows; if `Details` is closed, `Panel::Sort` docks beside the load order transiently and closes when kept or cancelled.
