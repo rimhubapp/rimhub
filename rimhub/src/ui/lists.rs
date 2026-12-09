@@ -3,13 +3,13 @@
 
 use crate::language::tr;
 use crate::tr;
-use rune::{El, ScrollSpec, Tx, col, el, row, text};
+use rune::{El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{
     Badge, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar,
     TextArea, TextInput,
 };
 
-use super::{act, icons};
+use super::{act, icons, lucide};
 use crate::app::{Action, App};
 use crate::lists::{Kept, Origin};
 
@@ -135,6 +135,8 @@ pub fn body(s: &App, k: &Kit) -> El {
             .child(rows)
             .children(empty)
             .children(super::reference::comparison(s, k))
+            .children(earlier(s, k))
+            .children(journal(s, k))
             .child(el().w_full().h(1.0).fill(k.c.border_weak))
             .child(import(s, k))
             .scroll_bar(k),
@@ -341,4 +343,146 @@ fn import_name(s: &App) -> String {
         })
         .find(|name| s.lists.find(name).is_none())
         .unwrap_or_default()
+}
+
+/// Earlier load orders shown, newest first; the rest are kept but not listed.
+const EARLIER_SHOWN: usize = 6;
+/// Journal entries shown, newest first.
+const JOURNAL_SHOWN: usize = 20;
+
+fn heading(said: &str, k: &Kit) -> El {
+    text(said.to_string())
+        .font(k.ty.small_medium)
+        .color(k.c.text_muted)
+}
+
+/// A quiet row: what, then when, then its one button.
+fn history_row(key: String, label: String, k: &Kit) -> El {
+    row()
+        .key(key)
+        .role("listitem")
+        .label(label)
+        .w_full()
+        .pl(10.0)
+        .pr(4.0)
+        .py(2.0)
+        .gap(8.0)
+        .radius(6.0)
+        .center_y()
+        .hover(k.c.hover)
+}
+
+/// The load orders kept before a save, sort, list or hunt, each with Restore.
+fn earlier(s: &App, k: &Kit) -> Option<El> {
+    let kept = &s.history.kept.earlier;
+    if kept.is_empty() {
+        return None;
+    }
+    let rows = kept.iter().rev().take(EARLIER_SHOWN).map(|e| {
+        let when = crate::launches::moment(e.at);
+        let mods = crate::tr_n!(e.ids.len(), "{} mod", "{} mods");
+        let id = e.id;
+        let restore = Button::new(tr("Restore"))
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| act(s, Action::EarlierRestore { id }))
+            .build(k)
+            .key(format!("earlier-restore-{id}"))
+            .label(tr!("Restore the load order from {}", when))
+            .help(tr(
+                "Put this load order back (undo takes it back; Save writes it)",
+            ));
+        history_row(
+            format!("earlier-{id}"),
+            format!("{}, {}, {}", e.why.said(), when, mods),
+            k,
+        )
+        .child(
+            text(e.why.said())
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(text(mods).font(k.ty.small).color(k.c.text_faint))
+        .child(el().grow(1.0))
+        .child(text(when).font(k.ty.small).color(k.c.text_faint))
+        .child(restore)
+    });
+    Some(
+        col()
+            .key("earlier")
+            .role("list")
+            .label(tr("Earlier"))
+            .w_full()
+            .gap(2.0)
+            .child(heading(tr("Earlier"), k))
+            .children(rows),
+    )
+}
+
+/// A journal entry's icon, by the name its writer gave; a clock for any other.
+fn glyph(name: &str) -> &'static Icon {
+    match name {
+        "sort" => &lucide::SORT,
+        "save" => &lucide::SAVE,
+        "image" => &lucide::IMAGE,
+        "download" => &lucide::DOWNLOAD,
+        "list" => &lucide::LIST,
+        _ => &lucide::CLOCK,
+    }
+}
+
+/// What RimHub changed, newest first, each with Take back when its writer can.
+fn journal(s: &App, k: &Kit) -> Option<El> {
+    let kept = &s.history.kept.journal;
+    if kept.is_empty() {
+        return None;
+    }
+    let rows = kept.iter().rev().take(JOURNAL_SHOWN).map(|e| {
+        let when = crate::launches::moment(e.at);
+        let id = e.id;
+        let take_back = s.history.takes_back(e).then(|| {
+            Button::new(tr("Take back"))
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| act(s, Action::HistoryTakeBack { id }))
+                .build(k)
+                .key(format!("journal-take-back-{id}"))
+                .label(tr!("Take back: {}", e.what))
+        });
+        let taken = e.taken_back.then(|| {
+            text(tr("Taken back"))
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+        });
+        history_row(format!("journal-{id}"), format!("{}, {}", e.what, when), k)
+            .child(icon(glyph(&e.icon), 13.0).color(k.c.icon_muted))
+            .child(
+                text(e.what.clone())
+                    .font(k.ty.ui)
+                    .color(match e.taken_back {
+                        true => k.c.text_faint,
+                        false => k.c.text_base,
+                    })
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(el().grow(1.0))
+            .child(text(when).font(k.ty.small).color(k.c.text_faint))
+            .children(taken)
+            .children(take_back)
+    });
+    Some(
+        col()
+            .key("journal")
+            .role("list")
+            .label(tr("What RimHub changed"))
+            .w_full()
+            .gap(2.0)
+            .child(heading(tr("What RimHub changed"), k))
+            .children(rows),
+    )
 }
