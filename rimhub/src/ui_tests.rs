@@ -787,3 +787,69 @@ fn picking_a_language_in_settings_relabels_the_window_at_once() {
     );
     crate::language::install(None);
 }
+
+/// The filter's terms as a person meets them: typed with a space after, they become pills; a
+/// pill's × takes just it out; Backspace in the empty box takes the last one; the New tab shows
+/// only the new mods and All shows every one again.
+#[test]
+fn filter_terms_become_pills_and_the_new_tab_filters_the_new_mods() {
+    use rune::{Key, KeyEvent};
+    let mut rt = runtime(App::demo());
+    let mut t = 2.0;
+    let mut tick = |rt: &mut Runtime<App>| {
+        rt.frame(t / 60.0);
+        t += 1.0;
+        rt.settle_all();
+    };
+    assert!(
+        rt.find("inactive-tabs").is_some(),
+        "new mods bring the tabs"
+    );
+    rt.click("filter");
+    tick(&mut rt);
+    rt.paste("is:workshop ");
+    tick(&mut rt);
+    rt.paste("has:code ");
+    tick(&mut rt);
+    rt.paste("fluffy");
+    tick(&mut rt);
+    assert_eq!(rt.state.filter_pills, ["is:workshop", "has:code"]);
+    assert_eq!(rt.state.filter.text, "fluffy");
+    let pills = rect(&rt, "filter-pills");
+    let header = rect(&rt, "panel-inactive-header");
+    assert!(pills[1] >= header[1] + header[3], "under the header");
+    rect(&rt, "filter-pill-1");
+
+    rt.click("filter-pill-0");
+    tick(&mut rt);
+    assert_eq!(rt.state.filter_pills, ["has:code"]);
+    assert_eq!(rt.state.filter.text, "fluffy");
+
+    rt.click("filter");
+    tick(&mut rt);
+    for _ in 0.."fluffy".len() + 1 {
+        rt.key(KeyEvent {
+            key: Key::Backspace,
+            mods: Default::default(),
+        });
+        tick(&mut rt);
+    }
+    assert_eq!(rt.state.filter.text, "");
+    assert!(rt.state.filter_pills.is_empty(), "Backspace took the pill");
+    assert!(rt.find("filter-pills").is_none());
+
+    let new = crate::inactive::new_inactive(&rt.state).len();
+    rt.click("inactive-tab-new");
+    tick(&mut rt);
+    assert!(crate::inactive::showing_new(&rt.state));
+    assert_eq!(rt.state.mods.matched(Side::Inactive), new);
+    assert!(
+        rt.find("filter-pills").is_none(),
+        "the tab says is:new already"
+    );
+    assert!(rt.find("inactive-new-activate").is_some());
+    rt.click("inactive-tab-all");
+    tick(&mut rt);
+    assert!(!crate::inactive::showing_new(&rt.state));
+    assert_eq!(rt.state.mods.filter(), "");
+}

@@ -28,6 +28,14 @@ Tests and `--actions` do the same. Nothing else mutates `App`. The only exceptio
 view state: clicking to select, typing in the filter, the Lists fields or the palette, picking a
 list in the Lists panel, collapsing a category heading, and divider ratios while dragging.
 
+The Mods filter is its terms (`is:new`, `author:ann`: anything `filter::is_term` reads as more
+than plain text) held as pills in `App::filter_pills`, and the plain text in the box after them;
+`Mods` gets the two joined (`filter::compose`). Typing a term and a space lifts it into a pill
+(`filter::lift`, view state like the rest of typing); taking one out is `filter_remove`, and
+Backspace in the empty box takes the last. The Inactive panel's All / New tabs show whenever an
+inactive mod is new (`seen.txt`, as RimStack keeps it): New is the `is:new` pill (`new_show`),
+with Activate all (`new_activate`, one undo step) and Mark as seen (`new_seen`; Play does it too).
+
 ## Modules
 
 | File | Holds | Depends on |

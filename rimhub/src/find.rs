@@ -1752,8 +1752,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             let n = found.len();
             s.mods.set_searched(found);
             s.show(Screen::Mods);
-            s.filter = TextEdit::new(crate::model::IN_SEARCH);
-            s.mods.set_filter(crate::model::IN_SEARCH);
+            crate::filter::set(s, crate::model::IN_SEARCH);
             tr_n!(
                 n,
                 "Showing the {} mod with matches ({}): clear the filter to see every mod",
@@ -2397,7 +2396,8 @@ mod tests {
         assert!(!found.is_empty());
         go(&mut a, Action::FindShowMods);
         assert_eq!(a.screen, Screen::Mods);
-        assert_eq!(a.filter.text, crate::model::IN_SEARCH);
+        assert_eq!(a.filter_pills, [crate::model::IN_SEARCH]);
+        assert_eq!(a.filter.text, "");
         assert_eq!(a.mods.filter(), crate::model::IN_SEARCH);
         let shown: HashSet<u32> = a
             .mods

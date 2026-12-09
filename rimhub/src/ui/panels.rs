@@ -71,6 +71,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         .fill(surface)
         .clip_rounded(0.0)
         .children(header)
+        .children(super::inactive::strip(s, p, k))
         .child(body.grow(1.0).min_h(0.0))
 }
 
@@ -139,17 +140,19 @@ fn header(s: &App, p: Panel, k: &Kit) -> El {
 /// The filter both lists share: in Inactive's header, or the load order's when Inactive is
 /// closed. Ctrl+F reaches it from anywhere on the Mods screen.
 pub fn filter(s: &App, k: &Kit) -> El {
+    // With terms already in the filter (shown as pills under the header), typing adds to them.
+    let placeholder = match s.filter_pills.is_empty() {
+        true => tr("Filter mods (Ctrl+F)"),
+        false => tr("Add to the filter (Ctrl+F)"),
+    };
     let mut input = TextInput::new(&s.filter)
-        .placeholder(tr("Filter mods (Ctrl+F)"))
+        .placeholder(placeholder)
         .label(tr("Filter both lists"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(None)
         .on_edit(|s: &mut App| &mut s.filter)
-        .on_change(|s: &mut App, _: &mut Tx| {
-            let text = s.filter.text.clone();
-            s.mods.set_filter(&text);
-            crate::inactive::sync(s);
-        });
+        .on_change(|s: &mut App, _: &mut Tx| crate::filter::typed(s))
+        .on_key(|s: &mut App, ev: &rune::KeyEvent, _: &mut Tx| super::inactive::filter_key(s, ev));
     if !s.filter.text.is_empty() {
         input = input.clear_button();
     }
@@ -181,7 +184,6 @@ fn inactive_header(s: &App, key: String, k: &Kit) -> El {
         .child(count(count_of(s, Side::Inactive), k).key("inactive-count"))
         .child(el().w(4.0))
         .child(filter(s, k).grow(1.0).min_w(60.0))
-        .children(super::inactive::new_chip(s, k))
         .children(super::inactive::reference_chip(s, k))
         .child(super::inactive::order_trigger(s, k))
         .child(menus::trigger(s, menus::CATEGORIES, categories, k))
