@@ -642,6 +642,18 @@ pub const SCENES: &[Scene] = &[
     // Made-up updates waiting: a checkout behind, an outdated SteamCMD copy, a Workshop mod,
     // a watched item, and a checkout Git couldn't reach.
     ("downloads-updates", mod_updates::remote::scene),
+    // The same with the inactive mods and the Git list opened, and one Steam update sent.
+    ("downloads-updates-open", mod_updates::remote::scene_open),
+    // Steam wasn't running: the update Steam was asked for wasn't done.
+    ("downloads-updates-steam", mod_updates::remote::scene_steam),
+    // Nothing waiting, but a checkout that can't be pulled, copies of unknown version and
+    // unlisted ones, and every checkout.
+    ("downloads-updates-cards", mod_updates::remote::scene_cards),
+    // Unlisted copies and every checkout, with nothing else to say.
+    (
+        "downloads-updates-listed",
+        mod_updates::remote::scene_listed,
+    ),
     (
         "downloads-updates-checking",
         mod_updates::remote::scene_checking,
