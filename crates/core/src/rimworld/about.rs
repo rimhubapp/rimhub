@@ -332,7 +332,12 @@ Second line.</description>
         assert_eq!(locate(dir.path()), None);
         std::fs::create_dir(dir.path().join("about")).unwrap();
         std::fs::write(dir.path().join("about/ABOUT.XML"), "").unwrap();
-        assert_eq!(locate(dir.path()), Some(dir.path().join("about/ABOUT.XML")));
+        // Where case does not matter the usual spelling opens it too, so compare the files.
+        let real = |path: PathBuf| dunce::canonicalize(path).unwrap();
+        assert_eq!(
+            locate(dir.path()).map(real),
+            Some(real(dir.path().join("about/ABOUT.XML")))
+        );
     }
 
     #[test]
