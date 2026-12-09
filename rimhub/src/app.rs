@@ -418,6 +418,25 @@ pub enum Action {
     },
     /// Queues every installed mod's waiting update.
     ModUpdateAll,
+    /// Queues the waiting updates of one list on the Updates screen: Steam's, SteamCMD's or
+    /// Git's. Nothing is updated until this or `mod_update` is asked.
+    ModUpdateGroup {
+        group: crate::mod_updates::remote::Group,
+    },
+    /// Downloads again, with SteamCMD, the copies whose version isn't known, so their updates
+    /// are found from then on.
+    ModUpdatesTrack,
+    /// Opens or folds a part of the Updates screen: `steam-inactive`, `steamcmd-inactive` or
+    /// `git`.
+    ModUpdatesFold {
+        section: String,
+    },
+    /// Starts Steam (`steam://open/main`), which the updates it was asked for wait on.
+    ModUpdatesStartSteam,
+    /// Shows a mod from the Updates screen in the load order and selects it.
+    ModUpdatesShow {
+        name: String,
+    },
     /// Picks the language RimHub is shown in, by tag: `en`, `de`, `es`, `fr`, `it`, `pl`,
     /// `pt`, `ru` or `ko`.
     LanguageSet {
@@ -1141,6 +1160,10 @@ fn journal_writers() -> crate::history::History {
     let mut history = crate::history::History::default();
     history.register(crate::lists::ORDER, crate::lists::take_back_order);
     history.register(crate::textures::JOURNAL, crate::textures::take_back);
+    history.register(
+        crate::mod_updates::applied::JOURNAL,
+        crate::mod_updates::applied::take_back,
+    );
     history
 }
 
@@ -1958,7 +1981,14 @@ impl App {
             | Action::ModUpdatesAuto { .. }
             | Action::ModUpdatesEvery { .. }
             | Action::ModUpdate { .. }
-            | Action::ModUpdateAll => return crate::mod_updates::remote::run(self, action),
+            | Action::ModUpdateAll
+            | Action::ModUpdateGroup { .. }
+            | Action::ModUpdatesTrack
+            | Action::ModUpdatesFold { .. }
+            | Action::ModUpdatesStartSteam
+            | Action::ModUpdatesShow { .. } => {
+                return crate::mod_updates::remote::run(self, action);
+            }
             Action::DownloadsPaste { .. }
             | Action::DownloadsSubscribe { .. }
             | Action::DownloadsStart

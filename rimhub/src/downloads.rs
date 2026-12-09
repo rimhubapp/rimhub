@@ -183,6 +183,16 @@ pub struct Job {
 pub struct Landed {
     pub m: Mod,
     pub note: String,
+    /// A Git pull: the commit the checkout was on and the one it's on now, in full.
+    pub pulled: Option<Pulled>,
+}
+
+/// What a Git pull changed, for the journal and its take-back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pulled {
+    pub folder: PathBuf,
+    pub from: String,
+    pub to: String,
 }
 
 /// How far a running download is.
@@ -382,6 +392,23 @@ impl Downloads {
         }
         self.changed(true);
         true
+    }
+
+    /// A made-up update that failed, for scenes: queued as an update, then refused with `why`.
+    pub fn made_up_failed(
+        &mut self,
+        kind: Kind,
+        source: &str,
+        title: &str,
+        by_steam: bool,
+        why: &str,
+    ) {
+        if self.queue_update(kind, source, title, by_steam)
+            && let Some(e) = self.entries.last_mut()
+        {
+            e.state = State::Failed { why: why.into() };
+            e.note.clear();
+        }
     }
 
     /// Reads the paste again and marks each line new, installed, repeated or already queued.
@@ -978,6 +1005,10 @@ fn updated(s: &mut App, id: u32, got: Result<Landed, String>, stopped: bool) {
     };
     let uid = got.as_ref().ok().and_then(|landed| s.find(&landed.m.id));
     let succeeded = got.is_ok();
+    let (by_steam, pulled) = (
+        s.downloads.entry(id).is_some_and(|e| e.steam_subscription),
+        got.as_ref().ok().and_then(|landed| landed.pulled.clone()),
+    );
     if let Some(e) = s.downloads.entry_mut(id) {
         match got {
             Ok(landed) => {
@@ -999,7 +1030,7 @@ fn updated(s: &mut App, id: u32, got: Result<Landed, String>, stopped: bool) {
     s.downloads.changed(true);
     if succeeded {
         s.notice = crate::tr!("Updated {}", title);
-        crate::mod_updates::remote::updated(s, kind, &source);
+        crate::mod_updates::remote::updated(s, kind, &source, &title, by_steam, pulled);
     }
 }
 

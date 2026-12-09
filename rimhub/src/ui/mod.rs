@@ -32,6 +32,7 @@ mod settings;
 mod shortcuts;
 pub mod textures;
 pub mod update;
+mod updates;
 pub mod workshop;
 
 use crate::language::tr;

@@ -261,6 +261,37 @@ pub fn update(mod_root: &Path) -> Result<String> {
     )
 }
 
+/// The commit the checkout is on, in full.
+pub fn head(mod_root: &Path) -> Result<String> {
+    ran(
+        in_checkout(mod_root)?.args(["rev-parse", "HEAD"]),
+        crate::base::program::LOCAL,
+    )
+}
+
+/// True when the checkout has no local changes, tracked or not.
+pub fn is_clean(mod_root: &Path) -> Result<bool> {
+    let said = ran(
+        in_checkout(mod_root)?.args(["status", "--porcelain"]),
+        crate::base::program::LOCAL,
+    )?;
+    Ok(said.is_empty())
+}
+
+/// Puts the checkout back on `commit` (a hexadecimal commit id). `--hard` would discard local
+/// changes, so callers confirm `is_clean` and the `head` they expect first.
+pub fn reset_to(mod_root: &Path, commit: &str) -> Result<()> {
+    let hex = (4..=64).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hex {
+        return Err(Error::refused(said!("{} is not a commit", commit)));
+    }
+    ran(
+        in_checkout(mod_root)?.args(["reset", "--hard", "--quiet", commit]),
+        crate::base::program::LOCAL,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -13,6 +13,7 @@ use crate::layout::Screen;
 use crate::model::Side;
 use crate::tr_n;
 
+pub mod applied;
 pub mod remote;
 
 const MOST_ASKED: usize = 40;

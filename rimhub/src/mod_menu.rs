@@ -306,6 +306,18 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
         ));
     }
 
+    // An update the last check found, for a mod of any source (Steam, SteamCMD or Git). It waits
+    // until the player presses it. A Git checkout has its own entry below, which doesn't need a
+    // check first.
+    let mut update = Vec::new();
+    if !m.git && crate::mod_updates::remote::waiting_for(s, uid) {
+        update.push(item(
+            "update",
+            tr("Update"),
+            Action::ModUpdate { name: name.clone() },
+        ));
+    }
+
     let mut git = Vec::new();
     if m.git {
         git.extend([
@@ -414,6 +426,7 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
             },
         )));
     }
+    workshop.extend(update);
     joined(vec![
         vec![moving],
         opening,

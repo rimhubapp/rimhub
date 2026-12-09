@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 use rimstack_core::mods::library;
 use rimstack_core::rimworld::paths::{self, ModRoot, Paths, Source};
 use rimstack_core::rimworld::{steamworks, workshop};
-use rimstack_core::sources::{git, redownload};
+use rimstack_core::sources::{git, maintenance, redownload};
 
-use super::{Downloader, Found, Job, Kind, Landed, Unsubscribed, Update};
+use super::{Downloader, Found, Job, Kind, Landed, Pulled, Unsubscribed, Update};
 
 /// How long a subscribed item may take to arrive before the row gives up waiting.
 const STEAM_WAIT: Duration = Duration::from_secs(20 * 60);
@@ -36,6 +36,7 @@ const STEAM_WAIT: Duration = Duration::from_secs(20 * 60);
 pub struct Real {
     paths: Paths,
     own: PathBuf,
+    home: PathBuf,
     /// `steamcmd-copies.json`, RimStack's record of what SteamCMD put in the Mods folder.
     copies: Option<PathBuf>,
 }
@@ -48,6 +49,7 @@ impl Real {
         let paths = paths::detect(&home, overrides);
         Some(Real {
             paths,
+            home,
             own: super::store::own_folder()?,
             copies: crate::mod_updates::remote::data_dir()
                 .map(|dir| dir.join("steamcmd-copies.json")),
@@ -113,8 +115,14 @@ impl Real {
         job: &Job,
         said: &(dyn Fn(Update) + Sync),
         cancel: &AtomicBool,
-    ) -> Result<(PathBuf, String), String> {
+    ) -> Result<(PathBuf, String, Option<Pulled>), String> {
         let local = self.local_mods()?;
+        // Nothing in the game's folders changes while it's running.
+        if let Some(game) = &self.paths.game
+            && maintenance::game_running(game, &self.home)
+        {
+            return Err(tr("RimWorld is running. Close the game before updating mods.").into());
+        }
         match job.kind {
             Kind::Git => {
                 let folder = PathBuf::from(&job.source);
@@ -126,8 +134,19 @@ impl Real {
                     )
                     .into());
                 }
+                let from = git::head(&folder).map_err(|e| e.to_string())?;
                 let head = git::update(&folder).map_err(|e| e.to_string())?;
-                Ok((folder, crate::tr!("Pulled from Git: {}", head)))
+                let to = git::head(&folder).map_err(|e| e.to_string())?;
+                let pulled = Pulled {
+                    folder: folder.clone(),
+                    from,
+                    to,
+                };
+                Ok((
+                    folder,
+                    crate::tr!("Pulled from Git: {}", head),
+                    Some(pulled),
+                ))
             }
             _ if job.steam_subscription => {
                 let workshop = self
@@ -149,6 +168,7 @@ impl Real {
                 Ok((
                     workshop.join(&job.source),
                     tr("Steam was asked to download the update").into(),
+                    None,
                 ))
             }
             _ => {
@@ -156,7 +176,7 @@ impl Real {
                     tr("Downloading a local copy again needs SteamCMD: put it in RimHub's steamcmd folder or on PATH"),
                 )?;
                 let folder = self.by_steamcmd(&steamcmd, job, said, cancel)?;
-                Ok((folder, tr("Downloaded again by SteamCMD").into()))
+                Ok((folder, tr("Downloaded again by SteamCMD").into(), None))
             }
         }
     }
@@ -262,13 +282,13 @@ impl Downloader for Real {
     ) -> Result<Landed, String> {
         let (folder, note) = match job.kind {
             _ if job.update => {
-                let (folder, note) = self.update(job, said, cancel)?;
+                let (folder, note, pulled) = self.update(job, said, cancel)?;
                 let source = match folder.starts_with(self.local_mods().unwrap_or_default()) {
                     true => Source::Local,
                     false => Source::Workshop,
                 };
                 let m = read_mod(&folder, source, self.paths.game_version.as_deref())?;
-                return Ok(Landed { m, note });
+                return Ok(Landed { m, note, pulled });
             }
             Kind::Git => {
                 let local = self.local_mods()?;
@@ -295,6 +315,7 @@ impl Downloader for Real {
         };
         let m = read_mod(&folder, source, self.paths.game_version.as_deref())?;
         Ok(Landed {
+            pulled: None,
             m,
             note: note.into(),
         })
