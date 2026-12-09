@@ -129,7 +129,13 @@ impl Downloader for Fake {
         m.workshop = job.kind != Kind::Git;
         m.git = job.kind == Kind::Git;
         m.local = job.kind == Kind::Git;
+        let pulled = (job.update && job.kind == Kind::Git).then(|| super::Pulled {
+            folder: std::path::PathBuf::from(&job.source),
+            from: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".into(),
+            to: "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432".into(),
+        });
         Ok(Landed {
+            pulled,
             m,
             note: match job.kind {
                 _ if job.update => tr("Updated (made up)").into(),

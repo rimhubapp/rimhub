@@ -29,7 +29,7 @@ use rimstack_core::mods::library::{Library, ModId};
 use rimstack_core::rimworld::workshop::{self, Details, Version};
 use rimstack_core::sources::downloads::{self, OnDisk, Origin};
 use rimstack_core::sources::{git, rimsort_steamcmd};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::app::{Action, App};
 use crate::downloads::Kind;
@@ -109,6 +109,16 @@ impl Via {
         }
     }
 
+    /// The list it's in on the Updates screen; a watched item that isn't installed has none.
+    pub fn group(self) -> Option<Group> {
+        match self {
+            Via::Git => Some(Group::Git),
+            Via::SteamCmd | Via::Linked => Some(Group::SteamCmd),
+            Via::Steam => Some(Group::Steam),
+            Via::Watched => None,
+        }
+    }
+
     /// What its button does.
     pub fn verb(self) -> &'static str {
         match self {
@@ -119,6 +129,19 @@ impl Via {
         }
     }
 }
+
+/// The ways an installed mod is updated, each a list on the Updates screen with its own Update
+/// all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    Steam,
+    SteamCmd,
+    Git,
+}
+
+/// The parts of the Updates screen that fold, by the name an action gives.
+pub const FOLDS: [&str; 3] = ["steam-inactive", "steamcmd-inactive", "git"];
 
 /// One mod with a newer version upstream.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -147,6 +170,31 @@ pub struct Unchecked {
     pub problem: String,
 }
 
+/// A copy the check names without an update: its version isn't known, or Steam doesn't say.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Listed {
+    /// The Workshop id.
+    pub id: String,
+    #[serde(skip)]
+    pub mod_id: Option<ModId>,
+    pub name: String,
+    pub active: bool,
+}
+
+/// A Git checkout in the Mods folder and what Git said of it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Checkout {
+    /// The checkout's folder.
+    pub id: String,
+    #[serde(skip)]
+    pub mod_id: Option<ModId>,
+    pub name: String,
+    pub active: bool,
+    /// Commits behind its remote; `None` when Git hasn't been asked or couldn't be.
+    pub behind: Option<u64>,
+    pub problem: Option<String>,
+}
+
 /// What the last check found.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Report {
@@ -158,6 +206,11 @@ pub struct Report {
     pub checkouts: usize,
     /// Copies in the Mods folder whose version isn't known (put there by hand or another tool).
     pub untracked: usize,
+    /// Those copies, to show; and the ones Steam doesn't answer for (unlisted by their authors).
+    pub unknown: Vec<Listed>,
+    pub unlisted: Vec<Listed>,
+    /// Every checkout in the Mods folder.
+    pub git: Vec<Checkout>,
     /// Why Steam wasn't answered this time; the last answer still shows.
     pub problem: Option<String>,
 }
@@ -184,6 +237,13 @@ pub struct Remote {
     /// When the next check by itself is due; worked out again when the choice changes.
     pub next_at: Option<Instant>,
     pub report: Report,
+    /// Workshop ids Steam was asked to download an update of this run, shown "Sent to Steam"
+    /// until a check finds them current.
+    pub asked: BTreeSet<String>,
+    /// The folds the player opened (`FOLDS`).
+    pub open: BTreeSet<String>,
+    /// A Git pull being taken back, on a thread.
+    pub(super) taking: Option<Receiver<super::applied::Taken>>,
 }
 
 impl Remote {
@@ -209,7 +269,7 @@ pub fn attach(app: &mut App, headless: bool) {
 }
 
 /// The installed mod of each `uid` in the lists, and back.
-fn installed(app: &App) -> HashMap<ModId, (u32, bool)> {
+pub fn installed(app: &App) -> HashMap<ModId, (u32, bool)> {
     Side::ALL
         .into_iter()
         .flat_map(|side| {
@@ -354,8 +414,106 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             crate::downloads::start_queue(app)?;
             Ok(tr_n!(queued, "Updating {} mod", "Updating {} mods"))
         }
+        Action::ModUpdateGroup { group } => {
+            let rows: Vec<Available> = shown(app)
+                .into_iter()
+                .filter(|s| s.row.via.group() == Some(*group))
+                .map(|s| s.row.clone())
+                .collect();
+            if rows.is_empty() {
+                return Err(tr("No mod in that list has an update waiting").into());
+            }
+            let queued = rows.iter().filter(|row| queue(app, row).is_ok()).count();
+            if queued == 0 {
+                return Err(tr("Those updates are queued already").into());
+            }
+            crate::downloads::start_queue(app)?;
+            Ok(tr_n!(queued, "Updating {} mod", "Updating {} mods"))
+        }
+        Action::ModUpdatesTrack => {
+            let rows = app.mod_updates.remote.report.unknown.clone();
+            if rows.is_empty() {
+                return Err(tr("Every copy's version is known").into());
+            }
+            let queued = rows
+                .iter()
+                .filter(|row| {
+                    app.downloads
+                        .queue_update(Kind::Item, &row.id, &row.name, false)
+                })
+                .count();
+            if queued == 0 {
+                return Err(tr("Those downloads are queued already").into());
+            }
+            crate::downloads::start_queue(app)?;
+            Ok(tr_n!(
+                queued,
+                "Downloading {} mod again with SteamCMD",
+                "Downloading {} mods again with SteamCMD"
+            ))
+        }
+        Action::ModUpdatesFold { section } => {
+            if !FOLDS.contains(&section.as_str()) {
+                return Err(tr!("Choose one of {}", FOLDS.join(", ")));
+            }
+            let open = &mut app.mod_updates.remote.open;
+            let now = open.insert(section.clone());
+            if !now {
+                open.remove(section);
+            }
+            Ok(match now {
+                true => tr("Showing more of the list").into(),
+                false => tr("Folded the list").into(),
+            })
+        }
+        Action::ModUpdatesStartSteam => {
+            app.opening
+                .push(crate::info::Opening::Page("steam://open/main".into()));
+            Ok(tr("Starting Steam. Press Update again once it's running").into())
+        }
+        Action::ModUpdatesShow { name } => {
+            let uid = app
+                .find(name)
+                .ok_or_else(|| tr!("{} isn't among your mods", name))?;
+            app.show(crate::layout::Screen::Mods);
+            let side = app.mods.place(uid).map(|(side, _)| side);
+            let panel = match side {
+                Some(Side::Active) => crate::layout::Panel::Active,
+                _ => crate::layout::Panel::Inactive,
+            };
+            app.run(&Action::Open { panel })?;
+            app.run(&Action::Select {
+                name: format!("#{uid}"),
+            })
+        }
         _ => unreachable!("only mod update actions reach the update check"),
     }
+}
+
+/// The row of this mod, if the last check found an update for it.
+pub fn waiting_for(app: &App, uid: u32) -> bool {
+    shown(app).iter().any(|s| s.uid == Some(uid))
+}
+
+/// Why the last update of this source didn't go through, when it didn't.
+pub fn refused(app: &App, source: &str) -> Option<String> {
+    let entry = app
+        .downloads
+        .entries
+        .iter()
+        .rev()
+        .find(|e| e.update && e.source == source)?;
+    match &entry.state {
+        crate::downloads::State::Failed { why } => Some(why.clone()),
+        _ => None,
+    }
+}
+
+/// Steam was asked to update and couldn't be: it isn't running, as far as RimHub can tell.
+pub fn steam_waits(app: &App) -> bool {
+    shown(app)
+        .iter()
+        .any(|s| s.row.via == Via::Steam && refused(app, &s.row.id).is_some())
 }
 
 /// The row an action names: `#uid`, a mod's name or package ID, or a watched item's id.
@@ -388,12 +546,38 @@ fn queue(app: &mut App, row: &Available) -> Result<(), String> {
     }
 }
 
-/// An update from the queue landed: the row goes, and a pulled checkout is kept as caught up.
-pub fn updated(app: &mut App, kind: Kind, source: &str) {
+/// An update from the queue landed: it's written in the journal, its row goes (a Steam one stays,
+/// "Sent to Steam", until a check finds the new version), and a pulled checkout is kept as
+/// caught up.
+pub fn updated(
+    app: &mut App,
+    kind: Kind,
+    source: &str,
+    title: &str,
+    by_steam: bool,
+    pulled: Option<crate::downloads::Pulled>,
+) {
+    let row = app
+        .mod_updates
+        .remote
+        .report
+        .available
+        .iter()
+        .find(|row| row.id == source)
+        .cloned();
+    super::applied::log(app, kind, title, by_steam, row.as_ref(), pulled);
     let remote = &mut app.mod_updates.remote;
-    remote.report.available.retain(|row| row.id != source);
+    remote.report.unknown.retain(|n| n.id != source);
+    if by_steam {
+        remote.asked.insert(source.to_owned());
+    } else {
+        remote.report.available.retain(|row| row.id != source);
+    }
     if kind != Kind::Git {
         return;
+    }
+    if let Some(checkout) = remote.report.git.iter_mut().find(|c| c.id == source) {
+        checkout.behind = Some(0);
     }
     let Some(dir) = remote.dir.clone() else {
         return;
@@ -679,12 +863,22 @@ impl Job {
             })
             .collect();
         let mut unchecked = Vec::new();
+        let mut git = Vec::new();
         let checkouts = self.checkouts();
         for (id, m) in &checkouts {
-            let Some(said) = kept.checkouts.get(m.path.to_string_lossy().as_ref()) else {
+            let said = kept.checkouts.get(m.path.to_string_lossy().as_ref());
+            let name = m.display_name().to_string();
+            git.push(Checkout {
+                id: m.path.to_string_lossy().into_owned(),
+                mod_id: Some(*id),
+                name: name.clone(),
+                active: self.active.contains(id),
+                behind: said.and_then(|said| said.behind),
+                problem: said.and_then(|said| said.problem.clone()),
+            });
+            let Some(said) = said else {
                 continue;
             };
-            let name = m.display_name().to_string();
             if let Some(problem) = &said.problem {
                 unchecked.push(Unchecked {
                     mod_id: Some(*id),
@@ -704,15 +898,31 @@ impl Job {
                 });
             }
         }
+        let unknown = downloads::untracked(&copies, known, &kept.unanswered);
         Report {
             checked: kept.checked,
             available,
             unchecked,
             checkouts: checkouts.len(),
-            untracked: downloads::untracked(&copies, known, &kept.unanswered).len(),
+            untracked: unknown.len(),
+            unknown: listed(&unknown),
+            unlisted: listed(&downloads::unanswered([&items, &copies], &kept.unanswered)),
+            git,
             problem: None,
         }
     }
+}
+
+fn listed(named: &[downloads::Named]) -> Vec<Listed> {
+    named
+        .iter()
+        .map(|n| Listed {
+            id: n.id.clone(),
+            mod_id: Some(n.mod_id),
+            name: n.name.clone(),
+            active: n.active,
+        })
+        .collect()
 }
 
 /// The Workshop ids of the copies in the game's Mods folder.
@@ -739,6 +949,8 @@ fn land(app: &mut App) -> bool {
     let remote = &mut app.mod_updates.remote;
     remote.pending = None;
     remote.report = checked.report;
+    let waiting: BTreeSet<&String> = remote.report.available.iter().map(|r| &r.id).collect();
+    remote.asked.retain(|id| waiting.contains(id));
     if !checked.asked {
         return true;
     }
@@ -789,7 +1001,7 @@ fn land(app: &mut App) -> bool {
 /// Called from `App::poll`: reads the kept answer back once, starts a check by itself when one
 /// is due, and lands what a check found.
 pub fn poll(app: &mut App) -> bool {
-    let changed = land(app);
+    let changed = land(app) | super::applied::land(app);
     if app.waker.is_none() || app.mod_updates.remote.checking() {
         return changed;
     }
@@ -870,6 +1082,12 @@ pub fn made_up(app: &mut App) {
     if let Some(&uid) = inactive.first() {
         add(Via::Steam, uid, false, 0, "2009463081".into());
     }
+    if let Some(&uid) = active.first() {
+        add(Via::Steam, uid, true, 0, "2009463075".into());
+    }
+    if let Some(&uid) = inactive.get(2) {
+        add(Via::SteamCmd, uid, false, 0, "2009463090".into());
+    }
     if let Some(&uid) = inactive.get(1) {
         unchecked.push(Unchecked {
             mod_id: Some(ModId::new(uid, 0)),
@@ -890,12 +1108,47 @@ pub fn made_up(app: &mut App) {
         have: at - 20 * day,
         now: at - 2 * day,
     });
+    let listed = |uid: Option<&u32>, id: &str| {
+        uid.map(|&uid| Listed {
+            id: id.into(),
+            mod_id: Some(ModId::new(uid, 0)),
+            name: name(uid),
+            active: active.contains(&uid),
+        })
+    };
+    let unknown: Vec<Listed> = listed(active.get(3), "2009463101").into_iter().collect();
+    let unlisted: Vec<Listed> = listed(inactive.get(3), "2009463102").into_iter().collect();
+    let checkout = |uid: Option<&u32>, behind: Option<u64>, problem: Option<String>| {
+        uid.map(|&uid| Checkout {
+            id: format!("Mods/{}", name(uid)),
+            mod_id: Some(ModId::new(uid, 0)),
+            name: name(uid),
+            active: active.contains(&uid),
+            behind,
+            problem,
+        })
+    };
+    let git: Vec<Checkout> = [
+        checkout(active.get(1), Some(3), None),
+        checkout(active.get(4), Some(0), None),
+        checkout(
+            inactive.get(1),
+            None,
+            unchecked.first().map(|u| u.problem.clone()),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     app.mod_updates.remote.report = Report {
         checked: Some(now() - 5 * 60),
         available,
         unchecked,
-        checkouts: 2,
-        untracked: 0,
+        checkouts: git.len(),
+        untracked: unknown.len(),
+        unknown,
+        unlisted,
+        git,
         problem: None,
     };
 }
@@ -904,6 +1157,90 @@ pub fn made_up(app: &mut App) {
 pub fn scene(app: &mut App) {
     made_up(app);
     app.show(crate::layout::Screen::Downloads);
+}
+
+/// The `downloads-updates-open` scene: the folds open, and Steam asked about its first update.
+pub fn scene_open(app: &mut App) {
+    scene(app);
+    app.mod_updates
+        .remote
+        .open
+        .extend(FOLDS.iter().map(|f| f.to_string()));
+    if let Some(row) = app
+        .mod_updates
+        .remote
+        .report
+        .available
+        .iter()
+        .find(|r| r.via == Via::Steam && r.active)
+    {
+        let id = row.id.clone();
+        app.mod_updates.remote.asked.insert(id);
+    }
+}
+
+/// The `downloads-updates-steam` scene: Steam was asked, and wasn't running.
+pub fn scene_steam(app: &mut App) {
+    scene(app);
+    let asked: Vec<(String, String)> = app
+        .mod_updates
+        .remote
+        .report
+        .available
+        .iter()
+        .filter(|r| r.via == Via::Steam)
+        .map(|r| (r.id.clone(), r.name.clone()))
+        .collect();
+    for (id, name) in asked {
+        app.downloads.made_up_failed(
+            Kind::Item,
+            &id,
+            &name,
+            true,
+            &tr!(
+                "Steam didn't start the update: {}",
+                "Steam is not running, or does not own the game"
+            ),
+        );
+    }
+}
+
+/// The `downloads-updates-cards` scene: what needs the player, a copy of unknown version, an
+/// unlisted one and every checkout, with no update waiting.
+pub fn scene_cards(app: &mut App) {
+    scene(app);
+    let git: Vec<(String, String)> = app
+        .mod_updates
+        .remote
+        .report
+        .available
+        .iter()
+        .filter(|r| r.via == Via::Git)
+        .map(|r| (r.id.clone(), r.name.clone()))
+        .collect();
+    for (id, name) in git {
+        app.downloads.made_up_failed(
+            Kind::Git,
+            &id,
+            &name,
+            false,
+            "Not possible to fast-forward, aborting.",
+        );
+    }
+    let remote = &mut app.mod_updates.remote;
+    remote.report.available.retain(|r| r.via == Via::Git);
+    remote.open.insert("git".into());
+}
+
+/// The `downloads-updates-listed` scene: unlisted copies and every checkout, nothing else.
+pub fn scene_listed(app: &mut App) {
+    scene(app);
+    let remote = &mut app.mod_updates.remote;
+    remote.report.available.clear();
+    remote.report.unchecked.clear();
+    remote.report.unknown.clear();
+    remote.report.untracked = 0;
+    remote.open.insert("git".into());
 }
 
 /// The `downloads-updates-checking` scene: a check under way, the last answer still showing.
@@ -931,6 +1268,12 @@ pub fn describe(app: &App) -> serde_json::Value {
         })).collect::<Vec<_>>(),
         "unchecked": r.report.unchecked,
         "untracked": r.report.untracked,
+        "sent_to_steam": r.asked,
+        "steam_waits": steam_waits(app),
+        "open": r.open,
+        "unknown": r.report.unknown,
+        "unlisted": r.report.unlisted,
+        "git": r.report.git,
     })
 }
 

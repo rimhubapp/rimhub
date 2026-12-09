@@ -1,6 +1,8 @@
 use super::*;
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use rimstack_core::rimworld::paths::Paths;
 
@@ -174,7 +176,7 @@ fn a_check_finds_a_checkout_behind_an_old_copy_an_old_workshop_mod_and_a_watched
 
     // A pulled checkout is kept as caught up, and read back so at the next start.
     let checkout = by(Via::Git).row.id.clone();
-    updated(&mut app, Kind::Git, &checkout);
+    updated(&mut app, Kind::Git, &checkout, "Tribal", false, None);
     assert!(shown_of(&app, Via::Git).is_none());
     let kept = LastCheck::read(&tmp.path().join("RimHub/updates.json"));
     assert_eq!(kept.checkouts[&checkout].behind, Some(0));
@@ -254,7 +256,7 @@ fn made_up_updates_go_through_the_downloads_queue_and_leave_the_list() {
     let mut app = App::demo();
     app.apply(&Action::ModUpdatesCheck).unwrap();
     let rows = shown(&app);
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 6);
     let git = rows.iter().find(|s| s.row.via == Via::Git).unwrap();
     let (name, folder) = (git.name(), git.row.id.clone());
 
@@ -269,12 +271,20 @@ fn made_up_updates_go_through_the_downloads_queue_and_leave_the_list() {
     assert_eq!(entry.state, crate::downloads::State::Done);
     assert!(shown_of(&app, Via::Git).is_none());
 
-    // The rest at once; the watched item isn't installed, so it isn't among them.
+    // The rest at once; the watched item isn't installed, so it isn't among them. A Steam
+    // update only asks Steam, so its row stays, "Sent to Steam", until a check finds it done.
     app.apply(&Action::ModUpdateAll).unwrap();
-    assert!(app.notice.contains('2'), "{}", app.notice);
-    assert_eq!(shown(&app).len(), 1);
-    assert_eq!(shown(&app)[0].row.via, Via::Watched);
-    let watched = shown(&app)[0].name();
+    assert!(app.notice.contains('4'), "{}", app.notice);
+    let left: Vec<Via> = shown(&app).iter().map(|s| s.row.via).collect();
+    assert_eq!(left.iter().filter(|v| **v == Via::Steam).count(), 2);
+    assert_eq!(left.iter().filter(|v| **v == Via::Watched).count(), 1);
+    assert_eq!(left.len(), 3);
+    assert_eq!(app.mod_updates.remote.asked.len(), 2);
+    let watched = shown(&app)
+        .iter()
+        .find(|s| s.row.via == Via::Watched)
+        .unwrap()
+        .name();
     app.apply(&Action::ModUpdate { name: watched }).unwrap();
     assert!(
         app.downloads
@@ -288,6 +298,293 @@ fn made_up_updates_go_through_the_downloads_queue_and_leave_the_list() {
         })
         .unwrap_err();
     assert!(why.contains("no update waiting"), "{why}");
+}
+
+#[test]
+fn nothing_updates_until_the_player_asks_and_each_list_has_its_own_update_all() {
+    let mut app = App::demo();
+    app.apply(&Action::ModUpdatesCheck).unwrap();
+    assert!(app.downloads.entries.is_empty(), "a check only shows");
+    assert!(app.history.kept.journal.is_empty());
+
+    app.apply(&Action::ModUpdateGroup {
+        group: Group::SteamCmd,
+    })
+    .unwrap();
+    let queued: Vec<_> = app.downloads.entries.iter().map(|e| e.update).collect();
+    assert_eq!(queued, [true, true], "both SteamCMD copies, nothing else");
+    assert!(app.downloads.entries.iter().all(|e| !e.steam_subscription));
+    assert_eq!(shown(&app).len(), 4);
+    let again = app
+        .apply(&Action::ModUpdateGroup {
+            group: Group::SteamCmd,
+        })
+        .unwrap_err();
+    assert!(again.contains("No mod in that list"), "{again}");
+}
+
+#[test]
+fn every_applied_update_is_in_the_journal_with_its_source_and_old_and_new() {
+    let mut app = App::demo();
+    app.apply(&Action::ModUpdatesCheck).unwrap();
+    app.apply(&Action::ModUpdateGroup {
+        group: Group::Steam,
+    })
+    .unwrap();
+    app.apply(&Action::ModUpdateGroup {
+        group: Group::SteamCmd,
+    })
+    .unwrap();
+    app.apply(&Action::ModUpdateGroup { group: Group::Git })
+        .unwrap();
+    let journal = app.history.kept.journal.clone();
+    assert_eq!(journal.len(), 5);
+    let said = |needle: &str| -> Vec<&crate::history::Entry> {
+        journal.iter().filter(|e| e.what.contains(needle)).collect()
+    };
+    for entry in said("Steam") {
+        if entry.what.contains("SteamCMD") {
+            continue;
+        }
+        assert!(
+            entry.what.contains("Workshop") && entry.what.contains(" → "),
+            "{}",
+            entry.what
+        );
+        assert!(entry.undo.is_null(), "Steam updates are only recorded");
+    }
+    assert_eq!(said("with SteamCMD").len(), 2);
+    assert!(said("with SteamCMD").iter().all(|e| e.undo.is_null()));
+    let git = said("from Git");
+    assert_eq!(git.len(), 1);
+    assert!(git[0].what.contains("1a2b3c4 → 9f8e7d6"), "{}", git[0].what);
+    assert!(app.history.takes_back(git[0]));
+    assert!(
+        journal
+            .iter()
+            .all(|e| e.kind == crate::mod_updates::applied::JOURNAL)
+    );
+
+    // Made-up mods have nothing on disk: taking the pull back only marks it.
+    let id = git[0].id;
+    app.apply(&Action::HistoryTakeBack { id }).unwrap();
+    assert!(app.history.entry(id).unwrap().taken_back);
+    assert!(app.apply(&Action::HistoryTakeBack { id }).is_err());
+}
+
+/// A real checkout in the temp folder, cloned from a local remote that then moved one commit on:
+/// the folder, the commit it was on, and the one a pull leaves.
+fn pulled_checkout(root: &Path) -> (PathBuf, String, String) {
+    let remote = root.join("remote");
+    fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "--quiet", "-b", "main"]);
+    fs::write(remote.join("a.txt"), "one").unwrap();
+    git(&remote, &["add", "."]);
+    git(&remote, &["commit", "--quiet", "-m", "first"]);
+    let mods = root.join("Mods");
+    fs::create_dir_all(&mods).unwrap();
+    git(
+        &mods,
+        &["clone", "--quiet", remote.to_str().unwrap(), "Tool"],
+    );
+    let folder = mods.join("Tool");
+    let from = git::head(&folder).unwrap();
+    fs::write(remote.join("a.txt"), "two").unwrap();
+    git(&remote, &["commit", "--quiet", "-am", "second"]);
+    git::update(&folder).unwrap();
+    let to = git::head(&folder).unwrap();
+    assert_ne!(from, to);
+    (folder, from, to)
+}
+
+fn noted_pull(app: &mut App, folder: &Path, from: &str, to: &str) -> u64 {
+    // As `applied::log` writes it for an installed game.
+    let undo = serde_json::json!({"folder": folder, "from": from, "to": to});
+    app.history.note(
+        crate::mod_updates::applied::JOURNAL,
+        "download",
+        "Pulled Tool from Git".into(),
+        undo,
+    )
+}
+
+#[test]
+fn a_pull_is_taken_back_only_while_the_checkout_is_clean_and_where_the_pull_left_it() {
+    if !git_here() {
+        eprintln!("git isn't installed: skipped");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (folder, from, to) = pulled_checkout(tmp.path());
+    let mut app = App::demo();
+    let id = noted_pull(&mut app, &folder, &from, &to);
+
+    // Changes of its own: refused, and nothing is touched or marked.
+    fs::write(folder.join("mine.txt"), "mine").unwrap();
+    let said = app.apply(&Action::HistoryTakeBack { id }).unwrap_err();
+    assert!(said.contains("changes of its own"), "{said}");
+    assert_eq!(git::head(&folder).unwrap(), to);
+    assert!(!app.history.entry(id).unwrap().taken_back);
+    fs::remove_file(folder.join("mine.txt")).unwrap();
+
+    // Moved on since the pull: refused.
+    fs::write(folder.join("a.txt"), "three").unwrap();
+    git(&folder, &["commit", "--quiet", "-am", "mine"]);
+    let moved = git::head(&folder).unwrap();
+    let said = app.apply(&Action::HistoryTakeBack { id }).unwrap_err();
+    assert!(said.contains("moved on"), "{said}");
+    assert_eq!(git::head(&folder).unwrap(), moved);
+    assert!(!app.history.entry(id).unwrap().taken_back);
+    git(&folder, &["reset", "--quiet", "--hard", &to]);
+
+    // As the pull left it: back to the old commit, and only now marked taken back.
+    app.apply(&Action::HistoryTakeBack { id }).unwrap();
+    assert_eq!(git::head(&folder).unwrap(), from);
+    assert!(app.history.entry(id).unwrap().taken_back);
+}
+
+#[test]
+fn a_take_back_on_a_thread_marks_the_entry_only_when_its_job_has_worked() {
+    if !git_here() {
+        eprintln!("git isn't installed: skipped");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (folder, from, to) = pulled_checkout(tmp.path());
+    let mut app = App::demo();
+    let id = noted_pull(&mut app, &folder, &from, &to);
+    let woke = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = woke.clone();
+    app.waker = Some(std::sync::Arc::new(move || {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst)
+    }));
+    app.apply(&Action::HistoryTakeBack { id }).unwrap();
+    assert!(
+        !app.history.entry(id).unwrap().taken_back,
+        "not marked while the job is running"
+    );
+    let busy = app.apply(&Action::HistoryTakeBack { id }).unwrap_err();
+    assert!(busy.contains("already"), "{busy}");
+    let start = Instant::now();
+    while app.mod_updates.remote.taking.is_some() && start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+        crate::mod_updates::applied::land(&mut app);
+    }
+    assert!(woke.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(app.history.entry(id).unwrap().taken_back);
+    assert_eq!(git::head(&folder).unwrap(), from);
+}
+
+#[test]
+fn a_refused_steam_update_says_so_and_steam_not_running_shows() {
+    let mut app = App::demo();
+    app.apply(&Action::ModUpdatesCheck).unwrap();
+    assert!(!steam_waits(&app));
+    let row = shown(&app)
+        .iter()
+        .find(|s| s.row.via == Via::Steam)
+        .map(|s| (s.name(), s.row.id.clone()))
+        .unwrap();
+    app.downloads.made_up_failed(
+        Kind::Item,
+        &row.1,
+        "Made-up",
+        true,
+        "Steam didn't start the update: Steam is not running",
+    );
+    assert!(steam_waits(&app));
+    assert!(refused(&app, &row.1).unwrap().contains("not running"));
+    assert!(refused(&app, "nothing").is_none());
+    app.apply(&Action::ModUpdatesStartSteam).unwrap();
+    assert!(app.opening.iter().any(|o| matches!(
+        o,
+        crate::info::Opening::Page(url) if url == "steam://open/main"
+    )));
+}
+
+#[test]
+fn the_screens_folds_copies_and_show_are_actions() {
+    let mut app = App::demo();
+    app.apply(&Action::ModUpdatesCheck).unwrap();
+    assert!(
+        app.mod_updates.remote.open.is_empty(),
+        "inactive mods are collapsed"
+    );
+    app.apply(&Action::ModUpdatesFold {
+        section: "steam-inactive".into(),
+    })
+    .unwrap();
+    assert!(app.mod_updates.remote.open.contains("steam-inactive"));
+    app.apply(&Action::ModUpdatesFold {
+        section: "steam-inactive".into(),
+    })
+    .unwrap();
+    assert!(app.mod_updates.remote.open.is_empty());
+    assert!(
+        app.apply(&Action::ModUpdatesFold {
+            section: "other".into()
+        })
+        .is_err()
+    );
+
+    // A copy whose version isn't known is downloaded again through the queue, and then isn't
+    // listed; an unlisted one is only shown.
+    let report = &app.mod_updates.remote.report;
+    assert_eq!((report.unknown.len(), report.unlisted.len()), (1, 1));
+    assert_eq!(report.git.len(), 3);
+    let unknown = report.unknown[0].id.clone();
+    app.apply(&Action::ModUpdatesTrack).unwrap();
+    assert!(
+        app.downloads
+            .entries
+            .iter()
+            .any(|e| e.source == unknown && e.update && !e.steam_subscription)
+    );
+    assert!(app.mod_updates.remote.report.unknown.is_empty());
+    assert!(app.apply(&Action::ModUpdatesTrack).is_err());
+
+    let uid = app.mods.list(crate::model::Side::Inactive)[3];
+    app.apply(&Action::ModUpdatesShow {
+        name: format!("#{uid}"),
+    })
+    .unwrap();
+    assert_eq!(app.selected, Some(uid));
+}
+
+#[test]
+fn the_mod_menu_offers_update_for_a_mod_with_one_waiting_of_any_source() {
+    let mut app = App::demo();
+    let steam_cmd = {
+        app.apply(&Action::ModUpdatesCheck).unwrap();
+        let row = shown(&app);
+        row.iter()
+            .find(|s| s.row.via == Via::SteamCmd)
+            .unwrap()
+            .uid
+            .unwrap()
+    };
+    let entries = crate::mod_menu::mod_entries(&app, steam_cmd);
+    let update = entries.iter().find_map(|e| match e {
+        crate::mod_menu::Entry::Item(i) if i.id == "update" => Some(i.clone()),
+        _ => None,
+    });
+    let update = update.expect("a mod with an update waiting has Update in its menu");
+    assert_eq!(
+        update.action,
+        Action::ModUpdate {
+            name: format!("#{steam_cmd}")
+        }
+    );
+    app.apply(&update.action).unwrap();
+    assert!(app.downloads.entries.iter().any(|e| e.update));
+    // One with nothing waiting has none.
+    let other = app.mods.list(crate::model::Side::Active)[7];
+    let entries = crate::mod_menu::mod_entries(&app, other);
+    assert!(
+        !entries
+            .iter()
+            .any(|e| matches!(e, crate::mod_menu::Entry::Item(i) if i.id == "update"))
+    );
 }
 
 #[test]
@@ -356,4 +653,71 @@ fn the_downloads_card_checks_and_updates_with_pointer_controls() {
     rt.frame(3.0 / 60.0);
     assert!(shown_of(&rt.state, Via::Git).is_none());
     assert!(rt.state.downloads.entries.iter().any(|e| e.update));
+}
+
+#[test]
+fn describe_lists_each_update_action_in_a_form_that_runs() {
+    let described = crate::agent::describe(&App::demo());
+    let listed = described["actions"].as_array().unwrap();
+    for name in [
+        "mod_update_group",
+        "mod_updates_track",
+        "mod_updates_fold",
+        "mod_updates_start_steam",
+        "mod_updates_show",
+    ] {
+        let example = listed
+            .iter()
+            .find(|a| a["do"] == name)
+            .unwrap_or_else(|| panic!("{name} is described"));
+        serde_json::from_value::<Action>(example.clone())
+            .unwrap_or_else(|e| panic!("{name} doesn't read back: {e}"));
+    }
+    let state = &described["mod_updates"];
+    for field in ["sent_to_steam", "steam_waits", "unknown", "unlisted", "git"] {
+        assert!(state.get(field).is_some(), "{field}");
+    }
+}
+
+#[test]
+fn the_updates_screen_has_keyed_groups_and_cards_and_updates_only_on_a_press() {
+    let mut app = App::demo();
+    scene_open(&mut app);
+    let mut rt = rune::Runtime::new(
+        app,
+        crate::ui::view,
+        (1440.0, 880.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.settle_all();
+    for key in [
+        "downloads-updates-steam",
+        "downloads-updates-steam-all",
+        "downloads-updates-steamcmd-all",
+        "downloads-updates-git-all",
+        "downloads-updates-steam-inactive",
+        "downloads-git",
+        "downloads-git-fold",
+    ] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
+    assert!(
+        rt.state.downloads.entries.is_empty(),
+        "showing updates nothing"
+    );
+    rt.click("downloads-updates-steamcmd-all");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state
+            .downloads
+            .entries
+            .iter()
+            .filter(|e| e.update)
+            .count(),
+        2
+    );
+    rt.click("downloads-updates-steam-inactive");
+    rt.frame(2.0 / 60.0);
+    assert!(!rt.state.mod_updates.remote.open.contains("steam-inactive"));
 }
