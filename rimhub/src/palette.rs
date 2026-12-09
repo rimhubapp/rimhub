@@ -6,8 +6,10 @@ use rune::TextEdit;
 use rune_kit::headless::score_combobox_match;
 
 use crate::app::{Action, App};
+use crate::language::tr;
 use crate::layout::{Panel, Preset};
 use crate::model::Side;
+use crate::tr;
 
 /// Mods shown for a query at most: past that, typing more narrows it down faster than scrolling.
 const MODS_SHOWN: usize = 30;
@@ -490,7 +492,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 query: edit,
                 ..State::default()
             };
-            Ok("Type to find a command or a mod; Enter runs it".into())
+            Ok(tr("Type to find a command or a mod; Enter runs it").into())
         }
         Action::PaletteClose => {
             s.palette.open = false;
@@ -501,7 +503,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             let picked = found
                 .get(at.unwrap_or(0))
                 .cloned()
-                .ok_or_else(|| format!("Nothing in the palette matches {query:?}"))?;
+                .ok_or_else(|| tr!("Nothing in the palette matches {}", format!("{query:?}")))?;
             s.palette.open = false;
             match picked.run {
                 Run::Act(a) => {
@@ -511,7 +513,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 Run::GoTo(uid) => go_to(s, uid),
             }
         }
-        _ => Err("Not a palette action".into()),
+        _ => Err(tr("Not a palette action").into()),
     }
 }
 
@@ -537,7 +539,7 @@ pub fn go_to(s: &mut App, uid: u32) -> Result<String, String> {
         }
     }
     s.palette.reveal = place;
-    Ok(format!("Selected {name}"))
+    Ok(tr!("Selected {}", name))
 }
 
 #[cfg(test)]

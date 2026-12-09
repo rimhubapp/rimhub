@@ -5,8 +5,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Action, App};
+use crate::language::tr;
 use crate::layout::{Panel, Screen};
 use crate::model::{self, Side};
+use crate::{tr, tr_n};
 
 /// What the right-hand inspector shows when no sort is on show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,33 +98,33 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     Ok(match action {
         Action::Customize => {
             if s.customizing.is_some() {
-                return Ok("Already customizing the layout".into());
+                return Ok(tr("Already customizing the layout").into());
             }
             s.customizing = Some(s.layout.clone());
-            "Customizing: drag a title bar to move a panel, or pick a preset. Done keeps it, Escape puts it back".into()
+            tr("Customizing: drag a title bar to move a panel, or pick a preset. Done keeps it, Escape puts it back").into()
         }
         Action::CustomizeDone => {
             s.customizing
                 .take()
-                .ok_or("The layout isn't being customized")?;
+                .ok_or(tr("The layout isn't being customized"))?;
             s.layout_changed();
-            "Layout kept".into()
+            tr("Layout kept").into()
         }
         Action::CustomizeCancel => {
             let was = s
                 .customizing
                 .take()
-                .ok_or("The layout isn't being customized")?;
+                .ok_or(tr("The layout isn't being customized"))?;
             s.layout = was;
             s.layout_changed();
-            "Layout put back as it was".into()
+            tr("Layout put back as it was").into()
         }
         Action::Play => {
             if s.game.is_none() {
-                return Err(
-                    "These are made-up mods, so there's no RimWorld to start: run RimHub with --installed to play"
-                        .into(),
-                );
+                return Err(tr(
+                    "These are made-up mods, so there's no RimWorld to start: run RimHub with --installed to play",
+                )
+                .into());
             }
             let (errors, _) = s.issues();
             if !errors.is_empty() {
@@ -133,9 +135,10 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 s.selected = Some(first);
                 s.palette.reveal = s.mods.reveal(first);
                 s.dep_prompt = Some(crate::deps::DepPrompt::PlayBlocked { count, first });
-                return Ok(format!(
-                    "{count} blocking issue{} before launch — review Issues or Launch anyway",
-                    crate::ui::plural(count)
+                return Ok(tr_n!(
+                    count,
+                    "{} blocking issue before launch — review Issues or Launch anyway",
+                    "{} blocking issues before launch — review Issues or Launch anyway"
                 ));
             }
             crate::play::launch(s)?
@@ -157,43 +160,43 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.settings.prefs.patch_hints = *on;
             s.settings.changed();
             if *on {
-                "Sort uses patch hints"
+                tr("Sort uses patch hints")
             } else {
-                "Sort skips patch hints"
+                tr("Sort skips patch hints")
             }
             .into()
         }
         Action::ModRows { density } => {
             s.settings.prefs.mod_rows = *density;
             s.settings.changed();
-            format!("{} mod rows", density.label())
+            tr!("{} mod rows", tr(density.label()))
         }
         Action::WorkshopDestination { steam } => {
             s.settings.prefs.workshop_in_steam = *steam;
             s.settings.changed();
-            format!(
-                "Open Workshop pages in {}",
-                if *steam { "Steam" } else { "the browser" }
-            )
+            if *steam {
+                tr("Open Workshop pages in Steam").into()
+            } else {
+                tr("Open Workshop pages in the browser").into()
+            }
         }
         Action::Inspect { view } => {
             if *view == Inspector::Hunt && s.hunt.is_none() {
-                return Err(
-                    "There's no mod hunt under way: start one from the load order's ⋯ menu".into(),
-                );
+                return Err(tr(
+                    "There's no mod hunt under way: start one from the load order's ⋯ menu",
+                )
+                .into());
             }
             s.inspector = *view;
             match view {
-                Inspector::Details => "Details of the selected mod".into(),
-                Inspector::Hunt => "The mod hunt".into(),
+                Inspector::Details => tr("Details of the selected mod").into(),
+                Inspector::Hunt => tr("The mod hunt").into(),
                 Inspector::Issues => {
                     let (errors, advisories) = s.issues();
-                    format!(
-                        "{} error{} and {} advisor{} in the load order",
-                        errors.len(),
-                        crate::ui::plural(errors.len()),
-                        advisories.len(),
-                        if advisories.len() == 1 { "y" } else { "ies" }
+                    tr!(
+                        "{} and {} in the load order",
+                        tr_n!(errors.len(), "{} error", "{} errors"),
+                        tr_n!(advisories.len(), "{} advisory", "{} advisories")
                     )
                 }
             }
@@ -201,7 +204,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::DetailsTab { tab } => {
             s.details_tab = *tab;
             s.inspector = Inspector::Details;
-            format!("Details: {}", tab.label())
+            tr!("Details: {}", tr(tab.label()))
         }
         Action::IssueStep { by } => {
             let (errors, advisories) = s.issues();
@@ -213,7 +216,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             let mut uids: Vec<u32> = list.iter().map(|p| p.uid).collect();
             uids.dedup();
             if uids.is_empty() {
-                return Err("Nothing in the load order needs a look".into());
+                return Err(tr("Nothing in the load order needs a look").into());
             }
             let n = uids.len() as isize;
             let at = s
@@ -239,54 +242,59 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .find(|p| p.uid == uid)
                 .map(|p| p.text.clone())
                 .unwrap_or_default();
-            format!("{} of {n}: {why}", at + 1)
+            tr!("{} of {}: {}", at + 1, n, why)
         }
         Action::IgnoreAdvisories { on } => {
             let game = s.mods.current_game();
             s.settings.set_ignored_version(on.then(|| game.clone()));
             if *on {
-                format!("Mods that don't list RimWorld {game} no longer show as advisories")
+                tr!(
+                    "Mods that don't list RimWorld {} no longer show as advisories",
+                    game
+                )
             } else {
-                format!("Mods that don't list RimWorld {game} show as advisories again")
+                tr!(
+                    "Mods that don't list RimWorld {} show as advisories again",
+                    game
+                )
             }
         }
         Action::IssuesAdvisoriesToggle => {
             s.advisories_expanded = !s.advisories_expanded;
             if s.advisories_expanded {
-                "Expanded version advisories".into()
+                tr("Expanded version advisories").into()
             } else {
-                "Collapsed version advisories".into()
+                tr("Collapsed version advisories").into()
             }
         }
         Action::CollapseAll { side, collapsed } => {
             s.mods.set_all_collapsed(*side, *collapsed);
-            let what = match side {
-                Side::Active => "load order",
-                Side::Inactive => "inactive mods",
-            };
-            match collapsed {
-                true => format!("Every category of the {what} collapsed"),
-                false => format!("Every category of the {what} opened"),
+            match (side, collapsed) {
+                (Side::Active, true) => tr("Every category of the load order collapsed"),
+                (Side::Active, false) => tr("Every category of the load order opened"),
+                (Side::Inactive, true) => tr("Every category of the inactive mods collapsed"),
+                (Side::Inactive, false) => tr("Every category of the inactive mods opened"),
             }
+            .into()
         }
         Action::LogsShowInMods => {
             let name = s
                 .logs
                 .selected_group()
                 .and_then(|g| g.mods.first().cloned())
-                .ok_or("Select an error group that points at a mod")?;
+                .ok_or(tr("Select an error group that points at a mod"))?;
             go_to_blamed(s, &name)?;
-            format!("Selected {name}, which the error points at")
+            tr!("Selected {}, which the error points at", name)
         }
         Action::LogsGoToMod { name } => {
             go_to_blamed(s, name)?;
-            format!("Selected {name}")
+            tr!("Selected {}", name)
         }
         Action::LogsCopyTrace => {
             let g = s
                 .logs
                 .selected_group()
-                .ok_or("Select an error group to copy its trace")?;
+                .ok_or(tr("Select an error group to copy its trace"))?;
             // RimStack's report: the error, its trace, the game and the likely mod, so it can be
             // pasted to a mod's author as it is.
             let game = format!(
@@ -315,9 +323,9 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 g.line + 1
             );
             s.clipboard = Some(text);
-            "Copied the error, its stack trace and the mod it points at".into()
+            tr("Copied the error, its stack trace and the mod it points at").into()
         }
-        _ => return Err("Not a workbench action".into()),
+        _ => return Err(tr("Not a workbench action").into()),
     })
 }
 
@@ -325,7 +333,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
 fn go_to_blamed(s: &mut App, name: &str) -> Result<(), String> {
     let uid = s
         .find(name)
-        .ok_or_else(|| format!("{name} isn't installed"))?;
+        .ok_or_else(|| tr!("{} isn't installed", name))?;
     s.show(Screen::Mods);
     s.inspector = Inspector::Details;
     crate::palette::go_to(s, uid)?;

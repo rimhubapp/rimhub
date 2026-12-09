@@ -27,7 +27,9 @@ use rimstack_core::mods::list::{Mod, SortKey};
 
 use crate::app::{Action, App};
 use crate::filter::{self, Filter};
+use crate::language::tr;
 use crate::model::Side;
+use crate::tr_n;
 
 /// The keys the Inactive list can be ordered by, in the menu's order (RimStack's, without the
 /// load order's own: group, activated, load time).
@@ -438,11 +440,11 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 app.mods.set_filter(&text);
             }
             Ok(match had {
-                0 => "No mod was new".into(),
-                n => format!("{n} new mod{} marked as seen", crate::ui::plural(n)),
+                0 => tr("No mod was new").into(),
+                n => tr_n!(n, "{} new mod marked as seen", "{} new mods marked as seen"),
             })
         }
-        _ => Err("Not an Inactive list action".into()),
+        _ => Err(tr("Not an Inactive list action").into()),
     }
 }
 

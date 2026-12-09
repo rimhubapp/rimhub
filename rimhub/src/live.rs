@@ -8,6 +8,7 @@ use rimstack_core::base::watch::{Stamps, Watcher};
 use rimstack_core::mods::library::Library;
 use rimstack_core::rimworld::{modsconfig, paths::Paths};
 
+use crate::language::tr;
 use crate::{app::App, game::Game, model::Side};
 
 #[derive(Default)]
@@ -196,7 +197,7 @@ pub fn poll(app: &mut App) -> bool {
             && game.mod_stamp != update.stamp
         {
             take_library(app, fresh, update.stamp);
-            app.notice = "Installed mods refreshed".into();
+            app.notice = tr("Installed mods refreshed").into();
         }
         changed = true;
     }
@@ -252,14 +253,14 @@ fn refresh(app: &mut App, old: Option<&Library>, use_disk: bool) {
 
 pub fn resolve(app: &mut App, use_disk: bool) -> Result<String, String> {
     if app.is_saving() {
-        return Err("Wait for the current save to finish.".into());
+        return Err(tr("Wait for the current save to finish.").into());
     }
     let ids = app
         .live
         .outside
         .take()
-        .ok_or("No outside load order is available.")?;
-    let game = app.game.as_mut().ok_or("No installed game is open.")?;
+        .ok_or(tr("No outside load order is available."))?;
+    let game = app.game.as_mut().ok_or(tr("No installed game is open."))?;
     game.saved_ids = ids;
     refresh(app, None, use_disk);
     Ok(if use_disk {

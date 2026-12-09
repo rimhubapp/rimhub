@@ -552,7 +552,7 @@ fn sorting(s: &App, k: &Kit) -> Vec<El> {
                 community,
                 row().w_full().px(12.0).py(6.0).child(
                     Checkbox::new(s.settings.prefs.patch_hints)
-                        .label("Use patch hints to suggest load order")
+                        .label(tr("Use patch hints to suggest load order"))
                         .on_toggle(|s: &mut App| {
                             act(
                                 s,

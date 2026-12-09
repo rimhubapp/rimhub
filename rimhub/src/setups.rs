@@ -11,9 +11,11 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
 use crate::app::App;
+use crate::language::tr;
 use crate::layout::{self, Workspace};
 use crate::prefs::Nav;
 use crate::theme::ThemeName;
+use crate::tr;
 
 /// Serde's default for `include_theme` on import: a sharer's theme comes along unless refused.
 pub fn yes() -> bool {
@@ -66,10 +68,10 @@ impl Setup {
 pub fn decode(text: &str) -> Result<Setup, String> {
     let text = text.trim();
     if text.is_empty() {
-        return Err("Paste a RimHub setup code first".into());
+        return Err(tr("Paste a RimHub setup code first").into());
     }
     if text.len() > MOST {
-        return Err("That's too long to be a RimHub setup".into());
+        return Err(tr("That's too long to be a RimHub setup").into());
     }
     let json = match text.find(PREFIX) {
         Some(at) => {
@@ -90,12 +92,13 @@ pub fn decode(text: &str) -> Result<Setup, String> {
                     serde_json::from_str::<serde_json::Value>(&json).ok()?;
                     Some(json)
                 })
-                .ok_or("That setup code is cut short or damaged")?
+                .ok_or(tr("That setup code is cut short or damaged"))?
         }
         None if text.starts_with('{') => text.to_owned(),
         None => {
-            return Err(format!(
-                "That isn't a RimHub setup: a code starts with {PREFIX}"
+            return Err(tr!(
+                "That isn't a RimHub setup: a code starts with {}",
+                PREFIX
             ));
         }
     };
@@ -140,25 +143,29 @@ pub fn apply(app: &mut App, setup: Setup, with_theme: bool) -> Result<String, St
         themed = app.settings.set_theme(theme).is_ok();
     }
     app.setup_before = Some(before);
-    let name = if setup.name.is_empty() {
-        "the setup".to_string()
-    } else {
-        format!("\"{}\"", setup.name)
-    };
-    Ok(format!(
-        "Applied {name}{}; Undo setup puts yours back",
-        if themed { " with its theme" } else { "" }
-    ))
+    let name = &setup.name;
+    Ok(match (name.is_empty(), themed) {
+        (true, false) => tr("Applied the setup; Undo setup puts yours back").into(),
+        (true, true) => tr("Applied the setup with its theme; Undo setup puts yours back").into(),
+        (false, false) => tr!("Applied \"{}\"; Undo setup puts yours back", name),
+        (false, true) => tr!(
+            "Applied \"{}\" with its theme; Undo setup puts yours back",
+            name
+        ),
+    })
 }
 
 pub fn undo(app: &mut App) -> Result<String, String> {
-    let before = app.setup_before.take().ok_or("No imported setup to undo")?;
+    let before = app
+        .setup_before
+        .take()
+        .ok_or(tr("No imported setup to undo"))?;
     app.customizing = None;
     app.restore_workspace(before.workspace);
     app.layout_changed();
     app.settings.set_nav(before.nav);
     let _ = app.settings.set_theme(before.theme);
-    Ok("Your setup is back".into())
+    Ok(tr("Your setup is back").into())
 }
 
 #[cfg(test)]
