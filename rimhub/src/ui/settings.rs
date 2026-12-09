@@ -253,12 +253,12 @@ pub fn body(s: &App, k: &Kit) -> El {
 
 pub(super) fn mod_rows(s: &App, key: &str, k: &Kit) -> El {
     SegmentedControl::new(
-        &ModRows::ALL.map(|density| density.label().to_owned()),
+        &ModRows::ALL.map(|density| tr(density.label()).to_owned()),
         ModRows::ALL
             .iter()
             .position(|&density| density == s.settings.prefs.mod_rows),
     )
-    .label("Mod rows")
+    .label(tr("Mod rows"))
     .fit()
     .on_pick(|s: &mut App, i, _: &mut Tx| {
         act(
@@ -274,10 +274,10 @@ pub(super) fn mod_rows(s: &App, key: &str, k: &Kit) -> El {
 
 pub(super) fn workshop_destination(s: &App, key: &str, k: &Kit) -> El {
     SegmentedControl::new(
-        &["Browser".to_owned(), "Steam".to_owned()],
+        &[tr("Browser").to_owned(), "Steam".to_owned()],
         Some(usize::from(s.settings.prefs.workshop_in_steam)),
     )
-    .label("Open Workshop pages in")
+    .label(tr("Open Workshop pages in"))
     .fit()
     .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::WorkshopDestination { steam: i == 1 }))
     .build(k)

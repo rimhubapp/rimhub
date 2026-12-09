@@ -8,6 +8,8 @@ use rune::Tx;
 use semver::Version;
 
 use crate::app::{Action, App};
+use crate::language::tr;
+use crate::tr;
 use crate::update::{GitHubReleases, Release, UpdateSource, should_offer};
 
 const STARTUP_DELAY: Duration = Duration::from_secs(5);
@@ -71,7 +73,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::UpdateAuto { on } => {
             if *on && !app.updates.supported() {
-                return Err("Update checks are unavailable in this session".into());
+                return Err(tr("Update checks are unavailable in this session").into());
             }
             if app.settings.prefs.check_updates != *on {
                 app.settings.prefs.check_updates = *on;
@@ -79,31 +81,34 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 app.updates.next_check = on.then(|| Instant::now() + STARTUP_DELAY);
             }
             Ok(if *on {
-                "Automatic update checks enabled".into()
+                tr("Automatic update checks enabled").into()
             } else {
-                "Automatic update checks disabled".into()
+                tr("Automatic update checks disabled").into()
             })
         }
         Action::UpdateCheck => {
             check(app, true, Instant::now())?;
-            Ok("Checking for updates…".into())
+            Ok(tr("Checking for updates…").into())
         }
         Action::UpdateInstall => {
             let release = app
                 .updates
                 .available
                 .clone()
-                .ok_or("No update is available")?;
+                .ok_or(tr("No update is available"))?;
             ready_to_install(app)?;
             start(app, Phase::Downloading, move |source| {
                 Done::Downloaded(source.download(&release))
             })?;
-            Ok("Downloading the update…".into())
+            Ok(tr("Downloading the update…").into())
         }
         Action::UpdateDismiss => {
-            let release = app.updates.notice().ok_or("No update notice is showing")?;
+            let release = app
+                .updates
+                .notice()
+                .ok_or(tr("No update notice is showing"))?;
             app.updates.dismissed = Some(release.version.clone());
-            Ok("Update notice dismissed".into())
+            Ok(tr("Update notice dismissed").into())
         }
         _ => unreachable!("only update actions reach the updater"),
     }
@@ -111,7 +116,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
 
 fn ready_to_install(app: &App) -> Result<(), String> {
     if app.is_saving() || app.game.is_some() && app.mods.changes() > 0 {
-        Err("Save or revert your load order changes before installing the update".into())
+        Err(tr("Save or revert your load order changes before installing the update").into())
     } else {
         Ok(())
     }
@@ -124,12 +129,12 @@ fn start(
 ) -> Result<(), String> {
     let updates = &mut app.updates;
     if updates.phase != Phase::Idle {
-        return Err("An update is already in progress".into());
+        return Err(tr("An update is already in progress").into());
     }
     let source = updates
         .source
         .clone()
-        .ok_or("Update checks are unavailable in this session")?;
+        .ok_or(tr("Update checks are unavailable in this session"))?;
     let (send, receive) = channel();
     let waker = app.waker.clone();
     std::thread::Builder::new()
@@ -141,7 +146,7 @@ fn start(
                 waker();
             }
         })
-        .map_err(|why| format!("Couldn't start update work: {why}"))?;
+        .map_err(|why| tr!("Couldn't start update work: {}", why))?;
     updates.phase = phase;
     updates.work = Some(receive);
     Ok(())
@@ -185,7 +190,7 @@ pub fn poll(app: &mut App) -> bool {
                     app.updates.status = why.clone();
                     app.notice = why;
                 }
-                Err(_) => app.updates.status = "Update work stopped unexpectedly".into(),
+                Err(_) => app.updates.status = tr("Update work stopped unexpectedly").into(),
             }
         }
     }
@@ -210,7 +215,7 @@ fn finish_check(app: &mut App, result: Result<Option<Release>, String>, manual: 
                 }
                 String::new()
             } else {
-                "You're up to date".into()
+                tr("You're up to date").into()
             };
         }
         Err(why) if manual => updates.status = why,
@@ -218,7 +223,7 @@ fn finish_check(app: &mut App, result: Result<Option<Release>, String>, manual: 
     }
     if manual {
         app.notice = if updates.available.is_some() && updates.status.is_empty() {
-            "Update available".into()
+            tr("Update available").into()
         } else {
             updates.status.clone()
         };

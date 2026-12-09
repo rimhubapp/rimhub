@@ -14,9 +14,11 @@ use rune_kit::shell::{DockDropTarget, DockEdge, DockLayout};
 use serde::{Deserialize, Serialize};
 
 use crate::game::Game;
+use crate::language::tr;
 use crate::layout::{self, Panel, Preset, Screen};
 use crate::model::{Mods, Row, Side};
 use crate::sorting;
+use crate::{tr, tr_count, tr_n};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -1014,7 +1016,7 @@ impl App {
 
     fn named(&self, name: &str) -> Result<u32, String> {
         self.find(name)
-            .ok_or_else(|| format!("no mod is named {name:?}"))
+            .ok_or_else(|| tr!("No mod is named {}", format!("{name:?}")))
     }
 
     /// The next inactive mod Mod Swipe offers: the shown inactive rows, in order, less those
@@ -1038,6 +1040,8 @@ impl App {
     }
 
     pub fn apply(&mut self, action: &Action) -> Result<(), String> {
+        // Messages are worded as they're made, in the language the player chose.
+        crate::language::install(self.settings.prefs.language.as_deref());
         let said = self.run(action);
         // The filter's words and marks that need the rest of the app follow every change.
         crate::inactive::sync(self);
@@ -1047,7 +1051,7 @@ impl App {
 
     fn run(&mut self, action: &Action) -> Result<String, String> {
         if self.updates.closing() {
-            return Err("The update installer is starting".into());
+            return Err(tr("The update installer is starting").into());
         }
         // A sort on show was worked out from the list as it was: a change to the list drops it.
         let edits = matches!(
@@ -1078,7 +1082,7 @@ impl App {
                 self.selected = Some(uid);
                 self.deps_dependents_expanded = false;
                 self.palette.reveal = self.mods.reveal(uid);
-                format!("Selected {name}")
+                tr!("Selected {}", name)
             }
             Action::Activate { name } | Action::Deactivate { name } | Action::Toggle { name } => {
                 let uid = self.named(name)?;
@@ -1090,7 +1094,10 @@ impl App {
                 let now = self.mods.place(uid).map(|(s, _)| s);
                 let to = want.unwrap_or_else(|| now.unwrap_or(Side::Inactive).other());
                 if now == Some(to) {
-                    return Ok(format!("{name} is already {}", to.key()));
+                    return Ok(match to {
+                        Side::Active => tr!("{} is already active", name),
+                        Side::Inactive => tr!("{} is already inactive", name),
+                    });
                 }
                 match to {
                     Side::Active => {
@@ -1120,7 +1127,7 @@ impl App {
                         } else {
                             None
                         };
-                        format!("Added {name} to the load order")
+                        tr!("Added {} to the load order", name)
                     }
                     Side::Inactive => {
                         let dependents = self.deps().breaking_active_dependents(&self.mods, uid);
@@ -1131,15 +1138,18 @@ impl App {
                                 target: uid,
                                 dependents,
                             });
-                            return Ok(format!(
-                                "{name} is required by {count} active mod{}: choose how to deactivate",
-                                crate::ui::plural(count)
+                            return Ok(tr_count!(
+                                count,
+                                "{} is required by {} active mod: choose how to deactivate",
+                                "{} is required by {} active mods: choose how to deactivate",
+                                name,
+                                count
                             ));
                         }
                         self.mods.move_to(uid, Side::Inactive, None);
                         self.selected = Some(uid);
                         self.dep_prompt = None;
-                        format!("Removed {name} from the load order")
+                        tr!("Removed {} from the load order", name)
                     }
                 }
             }
@@ -1162,13 +1172,19 @@ impl App {
                 self.selected = Some(uid);
                 self.dep_prompt = None;
                 if !changed {
-                    return Ok(format!("{name} already has all requirements active"));
+                    return Ok(tr!("{} already has all requirements active", name));
                 }
                 if needed.is_empty() {
-                    format!("Added {name} to the load order")
+                    tr!("Added {} to the load order", name)
                 } else {
                     let n = needed.len();
-                    format!("Activated {name} + {n} requirement{}", crate::ui::plural(n))
+                    tr_count!(
+                        n,
+                        "Activated {} + {} requirement",
+                        "Activated {} + {} requirements",
+                        name,
+                        n
+                    )
                 }
             }
             Action::DeactivateWithDependents { name } => {
@@ -1180,11 +1196,14 @@ impl App {
                 self.selected = Some(uid);
                 self.dep_prompt = None;
                 if count == 0 {
-                    format!("Removed {name} from the load order")
+                    tr!("Removed {} from the load order", name)
                 } else {
-                    format!(
-                        "Removed {name} and {count} dependent{}",
-                        crate::ui::plural(count)
+                    tr_count!(
+                        count,
+                        "Removed {} and {} dependent",
+                        "Removed {} and {} dependents",
+                        name,
+                        count
                     )
                 }
             }
@@ -1193,17 +1212,17 @@ impl App {
                 let active = self.mods.place(uid).is_some_and(|(s, _)| s == Side::Active);
                 self.dep_prompt = None;
                 if !active {
-                    return Ok(format!("{name} is already inactive"));
+                    return Ok(tr!("{} is already inactive", name));
                 }
                 self.mods.move_to(uid, Side::Inactive, None);
                 self.selected = Some(uid);
-                format!("Removed {name} from the load order")
+                tr!("Removed {} from the load order", name)
             }
             Action::ActivateAllNeeded => {
                 let needed = self.deps().all_needed_inactive(&self.mods);
                 if needed.is_empty() {
                     self.dep_prompt = None;
-                    return Ok("All requirements of active mods are already active".into());
+                    return Ok(tr("All requirements of active mods are already active").into());
                 }
                 let n = needed.len();
                 let prior = self.mods.undo_len();
@@ -1236,25 +1255,25 @@ impl App {
                 }
                 self.mods.squash_undo_since(prior);
                 self.dep_prompt = None;
-                format!("Activated {n} needed mod{}", crate::ui::plural(n))
+                tr_n!(n, "Activated {} needed mod", "Activated {} needed mods")
             }
             Action::MoveBefore { name, before } => {
                 let (uid, target) = (self.named(name)?, self.named(before)?);
                 if !self.mods.move_to(uid, Side::Active, Some(target)) {
-                    return Err(format!("{name} is already there"));
+                    return Err(tr!("{} is already there", name));
                 }
                 self.selected = Some(uid);
                 self.dep_prompt = None;
-                format!("Moved {name} before {before}")
+                tr!("Moved {} before {}", name, before)
             }
             Action::MoveAfter { name, after } => {
                 let (uid, target) = (self.named(name)?, self.named(after)?);
                 if !self.mods.move_after(uid, target) {
-                    return Err(format!("{name} already loads after {after}"));
+                    return Err(tr!("{} already loads after {}", name, after));
                 }
                 self.selected = Some(uid);
                 self.dep_prompt = None;
-                format!("Moved {name} after {after}")
+                tr!("Moved {} after {}", name, after)
             }
             Action::FixModIssues { name } => {
                 let uid = self.named(name)?;
@@ -1315,24 +1334,24 @@ impl App {
                     changed |= self.mods.move_to(uid, Side::Active, Some(before_uid));
                 }
                 if !changed {
-                    return Ok(format!("No automatic fixes needed for {name}"));
+                    return Ok(tr!("No automatic fixes needed for {}", name));
                 }
                 self.mods.squash_undo_since(base_len);
                 self.selected = Some(uid);
                 self.dep_prompt = None;
-                format!("Fixed dependency and order issues for {name}")
+                tr!("Fixed dependency and order issues for {}", name)
             }
             Action::FindDependency { package_id } => {
                 self.clipboard = Some(package_id.clone());
                 self.downloads.paste = TextEdit::new(package_id.as_str());
                 self.show(Screen::Downloads);
-                format!("Copied {package_id} and opened Downloads")
+                tr!("Copied {} and opened Downloads", package_id)
             }
             Action::SelectRelated { by } => {
-                let sel = self.selected.ok_or("Select a mod first")?;
+                let sel = self.selected.ok_or(tr("Select a mod first"))?;
                 let related = self.deps().related_uids(sel);
                 if related.is_empty() {
-                    return Err("Selected mod has no installed dependencies or clashes".into());
+                    return Err(tr("Selected mod has no installed dependencies or clashes").into());
                 }
                 let target = if *by < 0 {
                     related[related.len() - 1]
@@ -1342,31 +1361,35 @@ impl App {
                 self.deps_dependents_expanded = false;
                 crate::palette::go_to(self, target)?;
                 let label = self.mods.get(target).map_or("", |m| m.name.as_str());
-                format!("Selected related mod {label}")
+                tr!("Selected related mod {}", label)
             }
             Action::DismissPrompt => {
                 self.dep_prompt = None;
-                "Dismissed prompt".into()
+                tr("Dismissed prompt").into()
             }
             Action::DepsDependentsToggle => {
                 self.deps_dependents_expanded = !self.deps_dependents_expanded;
                 if self.deps_dependents_expanded {
-                    "Showing all active dependents".into()
+                    tr("Showing all active dependents").into()
                 } else {
-                    "Showing top active dependents".into()
+                    tr("Showing top active dependents").into()
                 }
             }
             Action::Nudge { name, by } => {
                 let uid = self.named(name)?;
                 if !self.mods.nudge(uid, *by) {
-                    return Err(format!("{name} can't move further"));
+                    return Err(tr!("{} can't move further", name));
                 }
-                format!("Moved {name} {}", if *by < 0 { "up" } else { "down" })
+                if *by < 0 {
+                    tr!("Moved {} up", name)
+                } else {
+                    tr!("Moved {} down", name)
+                }
             }
             Action::Filter { text } => {
                 self.filter = TextEdit::new(text.as_str());
                 self.mods.set_filter(text);
-                format!(
+                tr!(
                     "{} active and {} inactive mods match",
                     self.mods.matched(Side::Active),
                     self.mods.matched(Side::Inactive)
@@ -1374,22 +1397,22 @@ impl App {
             }
             Action::Undo => {
                 if !self.mods.undo() {
-                    return Err("Nothing to undo".into());
+                    return Err(tr("Nothing to undo").into());
                 }
                 self.dep_prompt = None;
-                "Undone".into()
+                tr("Undone").into()
             }
             Action::Redo => {
                 if !self.mods.redo() {
-                    return Err("Nothing to redo".into());
+                    return Err(tr("Nothing to redo").into());
                 }
                 self.dep_prompt = None;
-                "Redone".into()
+                tr("Redone").into()
             }
             Action::Preset { preset } => {
                 self.show(Screen::Mods);
                 self.set_layout(preset.layout());
-                format!("{} layout", preset.label())
+                tr!("{} layout", tr(preset.label()))
             }
             Action::Screen { screen } => {
                 self.show(*screen);
@@ -1402,22 +1425,22 @@ impl App {
                 if *screen == Screen::Textures {
                     crate::textures::wanted(self);
                 }
-                format!("{} tab", screen.title())
+                tr!("{} tab", tr(screen.title()))
             }
             Action::Open { panel } => {
                 if self.layout.contains(panel) {
-                    return Ok(format!("{} is already open", panel.title()));
+                    return Ok(tr!("{} is already open", tr(panel.title())));
                 }
                 self.layout.dock_at_root(*panel, DockEdge::Right, 0.3);
                 self.layout_changed();
-                format!("Opened {}", panel.title())
+                tr!("Opened {}", tr(panel.title()))
             }
             Action::Close { panel } => {
                 if !self.layout.remove(panel) {
-                    return Err(format!("{} is not open", panel.title()));
+                    return Err(tr!("{} is not open", tr(panel.title())));
                 }
                 self.layout_changed();
-                format!("Closed {}; it waits in the tray above", panel.title())
+                tr!("Closed {}; it waits in the tray above", tr(panel.title()))
             }
             Action::Dock {
                 panel,
@@ -1436,33 +1459,33 @@ impl App {
             Action::Maximize { panel } => {
                 if !self.layout.toggle_maximize(*panel) {
                     self.layout_changed();
-                    return Ok(format!("Restored {}", panel.title()));
+                    return Ok(tr!("Restored {}", tr(panel.title())));
                 }
                 self.layout_changed();
-                format!(
+                tr!(
                     "{} fills the window; double-click its title to restore",
-                    panel.title()
+                    tr(panel.title())
                 )
             }
             Action::Restore => {
-                self.layout.restore().ok_or("Nothing is maximized")?;
+                self.layout.restore().ok_or(tr("Nothing is maximized"))?;
                 self.layout_changed();
-                "Restored the layout".into()
+                tr("Restored the layout").into()
             }
             Action::SwipeSkip => {
-                let uid = self.swipe_next().ok_or("Nothing left to swipe")?;
+                let uid = self.swipe_next().ok_or(tr("Nothing left to swipe"))?;
                 self.skipped.insert(uid);
                 self.selected = self.swipe_next().or(Some(uid));
-                format!(
+                tr!(
                     "Skipped {}",
                     self.mods.get(uid).map_or("", |m| m.name.as_str())
                 )
             }
             Action::SwipeAdd => {
-                let uid = self.swipe_next().ok_or("Nothing left to swipe")?;
+                let uid = self.swipe_next().ok_or(tr("Nothing left to swipe"))?;
                 self.mods.move_to(uid, Side::Active, None);
                 self.selected = self.swipe_next().or(Some(uid));
-                format!(
+                tr!(
                     "Added {} to the load order",
                     self.mods.get(uid).map_or("", |m| m.name.as_str())
                 )
@@ -1472,16 +1495,16 @@ impl App {
             Action::KeepMyOrder => return crate::live::resolve(self, false),
             Action::Revert => {
                 if !self.mods.revert() {
-                    return Err("Nothing to revert: the load order is as saved".into());
+                    return Err(tr("Nothing to revert: the load order is as saved").into());
                 }
                 self.dep_prompt = None;
-                "Back to the saved load order (undo takes it back)".into()
+                tr("Back to the saved load order (undo takes it back)").into()
             }
             Action::Sort => {
                 // The preview docks beside the load order, which is on the Mods tab.
                 self.show(Screen::Mods);
                 if self.sort_scan.is_some() {
-                    return Ok("Checking mod files for load rules…".into());
+                    return Ok(tr("Checking mod files for load rules…").into());
                 }
                 let scan = self
                     .game
@@ -1491,7 +1514,7 @@ impl App {
                     (Some(scan), Some(waker)) => {
                         self.sort = None;
                         self.sort_scan = Some(sorting::Pending::start(scan, waker.clone())?);
-                        "Checking mod files for load rules…".into()
+                        tr("Checking mod files for load rules…").into()
                     }
                     (scan, _) => {
                         let rules = scan.map_or_else(Vec::new, |scan| scan.read());
@@ -1500,7 +1523,7 @@ impl App {
                 }
             }
             Action::SortApply => {
-                let preview = self.sort.take().ok_or("No sort on show")?;
+                let preview = self.sort.take().ok_or(tr("No sort on show"))?;
                 let n = preview.moves.len();
                 self.mods
                     .set_active_order(preview.order, &preview.categories);
@@ -1508,17 +1531,18 @@ impl App {
                     self.layout.remove(&Panel::Sort);
                 }
                 self.dep_prompt = None;
-                format!(
-                    "Sorted: {n} mod{} moved (undo takes it back)",
-                    crate::ui::plural(n)
+                tr_n!(
+                    n,
+                    "Sorted: {} mod moved (undo takes it back)",
+                    "Sorted: {} mods moved (undo takes it back)"
                 )
             }
             Action::SortCancel => {
-                self.sort.take().ok_or("No sort on show")?;
+                self.sort.take().ok_or(tr("No sort on show"))?;
                 if self.layout.contains(&Panel::Sort) {
                     self.layout.remove(&Panel::Sort);
                 }
-                "Sort dropped: nothing moved".into()
+                tr("Sort dropped: nothing moved").into()
             }
             Action::SetupExport {
                 name,
@@ -1528,7 +1552,9 @@ impl App {
                     crate::setups::Setup::of(self, name.as_deref().unwrap_or(""), *include_theme)
                         .encode();
                 self.clipboard = Some(code);
-                return Ok("Copied your setup code: paste it anywhere to share this layout".into());
+                return Ok(
+                    tr("Copied your setup code: paste it anywhere to share this layout").into(),
+                );
             }
             Action::SetupImport {
                 text,
@@ -1558,7 +1584,7 @@ impl App {
             | Action::LogsCopyTrace => return crate::workbench::run(self, action),
             Action::SwipeRestart => {
                 self.skipped.clear();
-                "Mod Swipe starts over".into()
+                tr("Mod Swipe starts over").into()
             }
             Action::ListSave { .. }
             | Action::ListLoad { .. }
@@ -1585,7 +1611,11 @@ impl App {
             | Action::DownloadsClearFinished => return crate::downloads::run(self, action),
             Action::LanguageSet { locale } => {
                 let language = crate::language::find(locale).ok_or_else(|| {
-                    format!("{} isn't translated into \"{locale}\"", crate::brand::NAME)
+                    tr!(
+                        "{} isn't translated into \"{}\"",
+                        crate::brand::NAME,
+                        locale
+                    )
                 })?;
                 self.settings.prefs.language = Some(language.locale.to_owned());
                 self.settings.changed();
@@ -1603,15 +1633,17 @@ impl App {
                     self.layout = Screen::Settings.default_layout();
                     self.layout_changed();
                 }
-                "Settings: theme, text size and motion".into()
+                tr("Settings: theme, text size and motion").into()
             }
             Action::LogsOpen { path } => {
                 let source = match (path, &self.game) {
                     (Some(path), _) => crate::logs::Source::File(PathBuf::from(path)),
                     (None, Some(game)) => crate::logs::Source::Game(game.settings_dir()),
                     (None, None) => {
-                        return Err("These are made-up mods with no game log: give a path, or try a sample log"
-                            .into());
+                        return Err(tr(
+                            "These are made-up mods with no game log: give a path, or try a sample log",
+                        )
+                        .into());
                     }
                 };
                 self.open_log(source)?
@@ -1644,10 +1676,10 @@ impl App {
             Action::FirstRunStart => crate::first_run::start(self)?,
             Action::SettingsClose => {
                 if self.screen != Screen::Settings {
-                    return Err("Settings is not open".into());
+                    return Err(tr("Settings is not open").into());
                 }
                 self.show(Screen::Mods);
-                "Closed Settings".into()
+                tr("Closed Settings").into()
             }
             Action::HuntStart
             | Action::HuntAnswer { .. }
@@ -1760,20 +1792,19 @@ impl App {
 
     fn save(&mut self) -> Result<String, String> {
         if self.copy_removal.busy() {
-            return Err("Wait for the local copy to finish moving to the Recycle Bin.".into());
+            return Err(tr("Wait for the local copy to finish moving to the Recycle Bin.").into());
         }
-        let game = self
-            .game
-            .as_ref()
-            .ok_or("These are made-up mods: start with --installed to save yours")?;
+        let game = self.game.as_ref().ok_or(tr(
+            "These are made-up mods: start with --installed to save yours",
+        ))?;
         if self.saving.is_some() {
-            return Err("Already saving".into());
+            return Err(tr("Already saving").into());
         }
         if self.live.outside.is_some() || self.live.unavailable {
-            return Err("Resolve the outside change to ModsConfig.xml before saving.".into());
+            return Err(tr("Resolve the outside change to ModsConfig.xml before saving.").into());
         }
         if self.mods.changes() == 0 {
-            return Ok("Nothing to save".into());
+            return Ok(tr("Nothing to save").into());
         }
         let job = game.saving(self.mods.active_ids());
         let uids = self.mods.list(Side::Active).to_vec();
@@ -1794,7 +1825,7 @@ impl App {
                     waker();
                 });
                 self.saving = Some(rx);
-                Ok("Saving…".into())
+                Ok(tr("Saving…").into())
             }
             None => Ok(self.saved(save()?)),
         }
@@ -1806,12 +1837,12 @@ impl App {
         if let Some(game) = &mut self.game {
             game.saved_ids = saved.ids;
             let backup = crate::game::backup_of(&game.config);
-            return format!(
+            return tr!(
                 "Saved ModsConfig.xml (the previous one is kept as {})",
                 backup.file_name().unwrap_or_default().to_string_lossy()
             );
         }
-        "Saved".into()
+        tr("Saved").into()
     }
 
     pub fn is_saving(&self) -> bool {
@@ -1830,7 +1861,7 @@ impl App {
         let n = preview.moves.len();
         if n == 0 {
             self.sort = None;
-            return "Already sorted: nothing would move".into();
+            return tr("Already sorted: nothing would move").into();
         }
         self.sort = Some(preview);
         // The inspector shows the preview in place, so the load order keeps its width.
@@ -1843,9 +1874,10 @@ impl App {
                 self.layout.dock_at_root(Panel::Sort, DockEdge::Right, 0.35);
             }
         }
-        format!(
-            "Sort would move {n} mod{}: keep it or cancel",
-            crate::ui::plural(n)
+        tr_n!(
+            n,
+            "Sort would move {} mod: keep it or cancel",
+            "Sort would move {} mods: keep it or cancel"
         )
     }
 
@@ -1866,11 +1898,11 @@ impl App {
             .and_then(|g| sorting::Scan::of(&self.mods, g));
         self.notice = match result {
             Ok(rules) if current.as_ref() == Some(pending.scan.as_ref()) => self.show_sort(&rules),
-            Ok(_) => {
-                "The active mods changed while checking files. Sort again to check the new order."
-                    .into()
-            }
-            Err(_) => "Could not check mod files. Sort again to retry.".into(),
+            Ok(_) => tr(
+                "The active mods changed while checking files. Sort again to check the new order.",
+            )
+            .into(),
+            Err(_) => tr("Could not check mod files. Sort again to retry.").into(),
         };
         true
     }
@@ -1909,7 +1941,7 @@ impl App {
         self.saving = None;
         self.notice = match result {
             Ok(ids) => self.saved(ids),
-            Err(why) => format!("Not saved: {why}"),
+            Err(why) => tr!("Not saved: {}", why),
         };
         true
     }
@@ -1937,7 +1969,7 @@ impl App {
     /// Reads a log for the Logs panel and opens the panel if it's closed.
     fn open_log(&mut self, source: crate::logs::Source) -> Result<String, String> {
         if self.logs.is_reading() {
-            return Err("Already reading a log".into());
+            return Err(tr("Already reading a log").into());
         }
         // Every mod, the load order's with their code: an error can name an inactive mod by its
         // package ID, but only a loaded mod's code can be in a trace.
@@ -1973,20 +2005,20 @@ impl App {
     ) -> Result<String, String> {
         let outcome = self.layout.apply_drop(panel, target, 0.5);
         if !outcome.changed() {
-            return Err(format!("{} stays where it is", panel.title()));
+            return Err(tr!("{} stays where it is", tr(panel.title())));
         }
         self.layout_changed();
         Ok(match outcome {
             rune_kit::shell::DockOutcome::Replaced { previous } => {
-                format!(
+                tr!(
                     "{} took {}'s place; {} waits in the tray",
-                    panel.title(),
-                    previous.title(),
-                    previous.title()
+                    tr(panel.title()),
+                    tr(previous.title()),
+                    tr(previous.title())
                 )
             }
-            rune_kit::shell::DockOutcome::Swapped => format!("Swapped {}", panel.title()),
-            _ => format!("Docked {}", panel.title()),
+            rune_kit::shell::DockOutcome::Swapped => tr!("Swapped {}", tr(panel.title())),
+            _ => tr!("Docked {}", tr(panel.title())),
         })
     }
 
@@ -2381,6 +2413,18 @@ mod tests {
             Some("fr")
         );
         assert_eq!(crate::prefs::parse("{}").0.language, None);
+    }
+
+    #[test]
+    fn action_messages_are_worded_in_the_chosen_language() {
+        let mut a = App::demo();
+        a.settings.prefs.language = Some("de".into());
+        let why = a.apply(&Action::Undo).unwrap_err();
+        assert_eq!(why, "Nichts zum Rückgängigmachen");
+        a.apply(&Action::SwipeRestart).unwrap();
+        assert_eq!(a.notice, "Mod Swipe beginnt von vorn");
+        a.settings.prefs.language = None;
+        assert_eq!(a.apply(&Action::Undo).unwrap_err(), "Nothing to undo");
     }
 
     #[test]

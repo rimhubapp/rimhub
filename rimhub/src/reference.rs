@@ -15,7 +15,9 @@ use rimstack_core::rimworld::saves;
 use serde::Serialize;
 
 use crate::app::{Action, App};
+use crate::language::tr;
 use crate::model::Side;
+use crate::{tr, tr_count};
 
 #[derive(Default)]
 pub struct Reference {
@@ -75,7 +77,7 @@ fn sides(app: &App, name: &str, with: Option<&str>) -> Result<[(String, Vec<Stri
         app.lists
             .find(name)
             .map(|k| (k.name.clone(), k.ids.clone()))
-            .ok_or_else(|| format!("No list is named {name:?}"))
+            .ok_or_else(|| tr!("No list is named {}", format!("{name:?}")))
     };
     let right = match with {
         Some(other) => list(other)?,
@@ -216,16 +218,16 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 .as_deref()
                 .is_some_and(|w| w.trim().eq_ignore_ascii_case(name.trim()))
             {
-                return Err("Pick another list to compare it with".into());
+                return Err(tr("Pick another list to compare it with").into());
             }
             app.reference.compare = Some((left.0.clone(), with.as_ref().map(|_| right.0.clone())));
             app.reference.show_all = false;
-            let c = compared(app).ok_or("Nothing to compare")?;
+            let c = compared(app).ok_or(tr("Nothing to compare"))?;
             let lower = |n: &str| match n {
-                LOAD_ORDER => "the load order".to_string(),
+                LOAD_ORDER => tr("the load order").to_string(),
                 n => n.to_string(),
             };
-            Ok(format!(
+            Ok(tr!(
                 "{} against {}: {} only in {}, {} only in {}, {} in both{}",
                 c.left,
                 lower(&c.right),
@@ -236,32 +238,32 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 c.both,
                 match c.moved.len() {
                     0 => String::new(),
-                    n => format!(", {n} in another place"),
+                    n => tr!(", {} in another place", n),
                 }
             ))
         }
         Action::ListCompareClose => match app.reference.compare.take() {
-            Some(_) => Ok("Comparison closed".into()),
-            None => Err("No lists are being compared".into()),
+            Some(_) => Ok(tr("Comparison closed").into()),
+            None => Err(tr("No lists are being compared").into()),
         },
         Action::ListCompareShowAll { on } => {
             app.reference.show_all = *on;
             Ok(if *on {
-                "Showing every mod".into()
+                tr("Showing every mod").into()
             } else {
-                format!("Showing the first {LISTED}")
+                tr!("Showing the first {}", LISTED)
             })
         }
         Action::ListReference { name } => {
             let Some(name) = name else {
                 app.reference.list = None;
                 crate::inactive::sync(app);
-                return Ok("No reference list: Inactive marks nothing".into());
+                return Ok(tr("No reference list: Inactive marks nothing").into());
             };
             let list = app
                 .lists
                 .find(name)
-                .ok_or_else(|| format!("No list is named {name:?}"))?;
+                .ok_or_else(|| tr!("No list is named {}", format!("{name:?}")))?;
             let shown = list.name.clone();
             app.reference.list = Some(shown.clone());
             crate::inactive::sync(app);
@@ -272,13 +274,16 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 .iter()
                 .filter(|&&u| app.mods.is_marked(crate::inactive::REFERENCE, u))
                 .count();
-            Ok(format!(
-                "Reference: {shown}. {inactive} of its {n} installed mod{} {} inactive, marked in Inactive",
-                crate::ui::plural(n),
-                if inactive == 1 { "is" } else { "are" }
+            Ok(tr_count!(
+                n,
+                "Reference: {}. {} of its {} installed mod inactive, marked in Inactive",
+                "Reference: {}. {} of its {} installed mods inactive, marked in Inactive",
+                shown,
+                inactive,
+                n
             ))
         }
-        _ => Err("Not a reference action".into()),
+        _ => Err(tr("Not a reference action").into()),
     }
 }
 

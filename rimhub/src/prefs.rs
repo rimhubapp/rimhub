@@ -9,7 +9,9 @@ use std::time::{Duration, SystemTime};
 use rune::Waker;
 use serde::{Deserialize, Serialize};
 
+use crate::language::tr;
 use crate::theme::{self, Theme, ThemeName};
+use crate::tr;
 
 pub const UI_SCALES: [f32; 5] = [0.85, 1.0, 1.15, 1.3, 1.5];
 
@@ -195,7 +197,7 @@ impl Settings {
     pub fn set_nav(&mut self, nav: Nav) -> String {
         self.prefs.nav = nav;
         self.changed();
-        format!("Navigation: {}", nav.label().to_lowercase())
+        tr!("Navigation: {}", tr(nav.label()).to_lowercase())
     }
 
     /// Hides (or, with `None`, shows again) the version advisories for `version`.
@@ -226,41 +228,41 @@ impl Settings {
 
     pub fn set_theme(&mut self, name: ThemeName) -> Result<String, String> {
         if name == ThemeName::Own && self.own.is_none() {
-            return Err(format!(
+            return Err(tr!(
                 "There's no theme.json in the {} folder to use",
                 crate::brand::FOLDER
             ));
         }
         self.prefs.theme = name;
         self.changed();
-        Ok(format!("Theme: {}", self.theme().label))
+        Ok(tr!("Theme: {}", self.theme().label))
     }
 
     pub fn set_text_scale(&mut self, scale: f32) -> Result<String, String> {
         if !(0.7..=1.5).contains(&scale) {
-            return Err("Text size goes from 70% to 150%".into());
+            return Err(tr("Text size goes from 70% to 150%").into());
         }
         self.prefs.text_scale = scale;
         self.changed();
-        Ok(format!("Text size {}%", (scale * 100.0).round()))
+        Ok(tr!("Text size {}%", (scale * 100.0).round()))
     }
 
     pub fn set_ui_scale(&mut self, scale: f32) -> Result<String, String> {
         if !(0.75..=2.0).contains(&scale) {
-            return Err("Interface size goes from 75% to 200%".into());
+            return Err(tr("Interface size goes from 75% to 200%").into());
         }
         self.prefs.ui_scale = scale;
         self.changed();
-        Ok(format!("Interface size {}%", (scale * 100.0).round()))
+        Ok(tr!("Interface size {}%", (scale * 100.0).round()))
     }
 
     pub fn set_reduce_motion(&mut self, on: bool) -> String {
         self.prefs.reduce_motion = on;
         self.changed();
         if on {
-            "Motion reduced: panels and controls no longer animate".into()
+            tr("Motion reduced: panels and controls no longer animate").into()
         } else {
-            "Motion as the system has it".into()
+            tr("Motion as the system has it").into()
         }
     }
 

@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::App;
 use crate::game::Game;
+use crate::language::tr;
 use crate::model::Side;
+use crate::tr;
 
 /// Each step's name and what it means, as RimStack words them.
 pub const STEPS: [(&str, &str); 5] = [
@@ -319,65 +321,70 @@ pub fn show(s: &mut App, step: Option<usize>) -> String {
         }
     }
     let at = s.first_run.as_ref().map_or(0, |f| f.step);
-    format!("Setup, step {} of {}: {}", at + 1, STEPS.len(), STEPS[at].0)
+    tr!(
+        "Setup, step {} of {}: {}",
+        at + 1,
+        STEPS.len(),
+        tr(STEPS[at].0)
+    )
 }
 
 pub fn step(s: &mut App, step: usize) -> Result<String, String> {
-    let f = s.first_run.as_mut().ok_or("The setup isn't showing")?;
+    let f = s.first_run.as_mut().ok_or(tr("The setup isn't showing"))?;
     if step >= STEPS.len() {
-        return Err(format!("The setup has steps 0 to {}", STEPS.len() - 1));
+        return Err(tr!("The setup has steps 0 to {}", STEPS.len() - 1));
     }
     f.step = step;
-    Ok(format!(
+    Ok(tr!(
         "Setup, step {} of {}: {}",
         step + 1,
         STEPS.len(),
-        STEPS[step].0
+        tr(STEPS[step].0)
     ))
 }
 
 /// Takes `path` for `folder` (`None`: back to the one found) and looks again.
 pub fn folder(s: &mut App, folder: Folder, path: Option<String>) -> Result<String, String> {
     if s.first_run.is_none() {
-        return Err("The setup isn't showing".into());
+        return Err(tr("The setup isn't showing").into());
     }
     let path = path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
     s.settings.prefs.folders.set(folder, path.clone());
     s.settings.changed();
     look_again(s);
     Ok(match path {
-        Some(path) => format!("{}: {path}", folder.title()),
-        None => format!("{}: found automatically", folder.title()),
+        Some(path) => tr!("{}: {}", tr(folder.title()), path),
+        None => tr!("{}: found automatically", tr(folder.title())),
     })
 }
 
 /// Ends the setup: kept as done, the game it found put in place, and the community data
 /// fetched when any database is on.
 pub fn start(s: &mut App) -> Result<String, String> {
-    let f = s.first_run.as_ref().ok_or("The setup isn't showing")?;
+    let f = s.first_run.as_ref().ok_or(tr("The setup isn't showing"))?;
     // Its answer would be about folders that have since changed.
     if f.is_looking() {
-        return Err("Still looking for the game: Start when it's found".into());
+        return Err(tr("Still looking for the game: Start when it's found").into());
     }
     let swaps = f.found.as_ref().is_some_and(|found| found.read.is_some());
     if swaps {
         // Putting another game in place drops what's on show: never mid-save or mid-hunt, and
         // never over edits the player hasn't saved.
         if s.is_saving() {
-            return Err("Wait for the save to finish, then Start".into());
+            return Err(tr("Wait for the save to finish, then Start").into());
         }
         if s.hunt.is_some() {
-            return Err("A mod hunt is under way: end it first (its view, Stop)".into());
+            return Err(tr("A mod hunt is under way: end it first (its view, Stop)").into());
         }
         if s.mods.changes() > 0 && s.game.is_some() {
-            return Err("Save or revert the load order's changes first".into());
+            return Err(tr("Save or revert the load order's changes first").into());
         }
     }
-    let mut f = s.first_run.take().ok_or("The setup isn't showing")?;
+    let mut f = s.first_run.take().ok_or(tr("The setup isn't showing"))?;
     let real = f.is_real();
     s.show(crate::layout::Screen::Mods);
     let read = f.found.as_mut().and_then(|found| found.read.take());
-    let mut said = "Setup done".to_string();
+    let mut said = tr("Setup done").to_string();
     if let Some(game) = read {
         // A different config or game folder, or a different set of installed mods (a Workshop
         // folder chosen), means a different library.
@@ -390,7 +397,7 @@ pub fn start(s: &mut App) -> Result<String, String> {
             said = adopt(s, game);
         }
     } else if real && s.game.is_none() {
-        said = "Setup done. RimWorld wasn't found, so these are made-up mods: choose its folders in Setup (Ctrl+K, then Setup)".into();
+        said = tr("Setup done. RimWorld wasn't found, so these are made-up mods: choose its folders in Setup (Ctrl+K, then Setup)").into();
     }
     // Kept as done only for a real game: a debug window's made-up setup mustn't hide the setup
     // from the release build that shares the settings file.
@@ -423,7 +430,7 @@ pub fn settle_old_settings(s: &mut App) -> bool {
 /// Puts the game the setup read in place of the mods on show.
 fn adopt(s: &mut App, game: Game) -> String {
     let library = &game.library;
-    let said = format!(
+    let said = tr!(
         "Setup done: {} active, {} inactive mods read",
         library.active.len(),
         library.inactive.len()
