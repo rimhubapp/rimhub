@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
+use rune::{Color, El, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use super::{act, lucide, surfaces};
@@ -705,9 +705,6 @@ pub fn card_of(s: &App, k: &Kit) -> El {
                 .key("downloads-updates-list")
                 .w_full()
                 .gap(10.0)
-                .max_h(300.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
                 .children(parts)
         }))
 }

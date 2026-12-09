@@ -1077,3 +1077,23 @@ fn ctrl_arrows_on_a_column_heading_move_the_column() {
     let version = rect(&rt, "active-column-version");
     assert!(version[0] < author[0], "the heading moved");
 }
+
+#[test]
+fn every_updates_section_is_laid_out_in_full_and_the_screen_scrolls_to_them() {
+    let mut app = App::demo();
+    crate::mod_updates::remote::scene_cards(&mut app);
+    let mut rt = Runtime::new(app, crate::ui::view, (900.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    let list = rect(&rt, "downloads-updates-list");
+    let last = rect(&rt, "downloads-unlisted");
+    assert!(
+        list[3] > 300.0,
+        "no fixed box around the sections: {list:?}"
+    );
+    assert!(last[1] + last[3] <= list[1] + list[3] + 1.0);
+    let add = rect(&rt, "downloads-top");
+    assert!(add[1] >= list[1] + list[3], "adding comes after them");
+    assert!(add[3] >= 400.0, "and keeps its height: {add:?}");
+}
