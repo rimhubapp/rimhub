@@ -409,14 +409,14 @@ fn needs_you(s: &App, k: &Kit, uids: &HashMap<ModId, (u32, bool)>) -> Option<El>
     let r = &s.mod_updates.remote.report;
     let uid_of = |id: Option<ModId>| id.and_then(|id| uids.get(&id)).map(|&(uid, _)| uid);
     let mut body = Vec::new();
-    for item in remote::shown(s).iter().filter(|i| i.row.via == Via::Git) {
-        if let Some(why) = remote::refused(s, &item.row.id) {
+    for c in r.git.iter().filter(|c| c.behind != Some(0)) {
+        if let Some(why) = remote::refused(s, &c.id) {
             body.push(named_line(
                 k,
                 format!("downloads-needs-{}", body.len()),
-                &item.row.name,
+                &c.name,
                 Some(tr!("Can't be brought up to date: {}", why)),
-                item.uid,
+                uid_of(c.mod_id),
                 Some(k.c.danger.fg),
             ));
         }

@@ -721,3 +721,44 @@ fn the_updates_screen_has_keyed_groups_and_cards_and_updates_only_on_a_press() {
     rt.frame(2.0 / 60.0);
     assert!(!rt.state.mod_updates.remote.open.contains("steam-inactive"));
 }
+
+#[test]
+fn a_refused_pull_is_still_said_after_a_restart_until_the_checkout_is_current() {
+    if !git_here() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = installed(tmp.path());
+    app.mod_updates.remote.ask = Some(Arc::new(Fixed(Ok(Vec::new()))));
+    app.apply(&Action::ModUpdatesCheck).unwrap();
+    let checkout = app.mod_updates.remote.report.git[0].id.clone();
+    let file = tmp.path().join("RimHub/updates.json");
+    let kept = || LastCheck::read(&file).checkouts[&checkout].refused.clone();
+    let why = "Not possible to fast-forward, aborting.";
+    let fail = |app: &mut App| crate::downloads::fail_update(app, Kind::Git, &checkout, why);
+
+    fail(&mut app);
+    assert_eq!(kept().as_deref(), Some(why));
+    // As after a restart: an empty queue, and the report read back from the file.
+    app.downloads.entries.clear();
+    app.mod_updates.remote.report = Default::default();
+    start(&mut app, false);
+    assert_eq!(refused(&app, &checkout).as_deref(), Some(why));
+    // The remote moving further on doesn't mend the checkout.
+    let other = tmp.path().join("other");
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "Third"]);
+    git(&other, &["push", "-q", "origin", "HEAD:main"]);
+    app.apply(&Action::ModUpdatesCheck).unwrap();
+    assert_eq!(app.mod_updates.remote.report.git[0].behind, Some(2));
+    assert_eq!(refused(&app, &checkout).as_deref(), Some(why));
+
+    updated(&mut app, Kind::Git, &checkout, "Roads", false, None);
+    assert_eq!((kept(), refused(&app, &checkout)), (None, None));
+
+    // Pulled by hand: the next check finds it current and forgets the refusal.
+    fail(&mut app);
+    git(Path::new(&checkout), &["pull", "-q", "--ff-only"]);
+    app.downloads.entries.clear();
+    app.apply(&Action::ModUpdatesCheck).unwrap();
+    assert_eq!((kept(), refused(&app, &checkout)), (None, None));
+}

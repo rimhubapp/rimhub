@@ -1031,7 +1031,21 @@ fn updated(s: &mut App, id: u32, got: Result<Landed, String>, stopped: bool) {
     if succeeded {
         s.notice = crate::tr!("Updated {}", title);
         crate::mod_updates::remote::updated(s, kind, &source, &title, by_steam, pulled);
+    } else if kind == Kind::Git
+        && let Some(State::Failed { why }) = s.downloads.entry(id).map(|e| e.state.clone())
+    {
+        crate::mod_updates::remote::pull_refused(s, &source, &why);
     }
+}
+
+/// An update that ran and failed with `why`, landed as the worker's would be.
+#[cfg(test)]
+pub(crate) fn fail_update(s: &mut App, kind: Kind, source: &str, why: &str) {
+    assert!(s.downloads.queue_update(kind, source, "Made-up", false));
+    let entry = s.downloads.entries.last_mut().unwrap();
+    entry.state = State::Resolving;
+    let id = entry.id;
+    land(s, Msg::Fetched(id, Box::new(Err(why.into()))));
 }
 
 fn folder_of(d: &Downloads, id: u32) -> String {
