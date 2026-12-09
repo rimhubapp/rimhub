@@ -298,6 +298,16 @@ pub enum Action {
     /// Marks every installed mod as seen, so none is "New" until more are installed (Play does
     /// this when the game starts).
     NewSeen,
+    /// Takes one term (a pill: `is:new`, `author:ann`) out of the Mods filter, leaving the rest.
+    FilterRemove {
+        word: String,
+    },
+    /// The Inactive panel's New tab: `on` shows only the new mods (`is:new`), off shows all.
+    NewShow {
+        on: bool,
+    },
+    /// Activates every new inactive mod, each where its rules put it, as one undo step.
+    NewActivate,
     /// Opens the command palette, with `query` typed in.
     PaletteOpen {
         #[serde(default)]
@@ -929,6 +939,9 @@ pub struct App {
     /// `crate::selection`); a selection without `selected` in it counts as just `selected`.
     pub selection: Vec<u32>,
     pub filter: TextEdit,
+    /// The Mods filter's terms (`is:new`, `author:ann`), shown as pills beside the box; the box
+    /// holds only the plain text after them (`crate::filter::split`).
+    pub filter_pills: Vec<String>,
     /// The layout of the tab showing; the other tabs' wait in `stashed`.
     pub layout: DockLayout<Panel>,
     pub screen: Screen,
@@ -1075,6 +1088,7 @@ impl App {
             selected,
             selection: Vec::new(),
             filter: TextEdit::new(""),
+            filter_pills: Vec::new(),
             layout: Preset::Workbench.layout(),
             screen: Screen::Mods,
             stashed: Default::default(),
@@ -1570,8 +1584,7 @@ impl App {
                 }
             }
             Action::Filter { text } => {
-                self.filter = TextEdit::new(text.as_str());
-                self.mods.set_filter(text);
+                crate::filter::set(self, text);
                 tr!(
                     "{} active and {} inactive mods match",
                     self.mods.matched(Side::Active),
@@ -1781,7 +1794,11 @@ impl App {
             | Action::ListCompareClose
             | Action::ListCompareShowAll { .. }
             | Action::ListReference { .. } => return crate::reference::run(self, action),
-            Action::InactiveOrder { .. } | Action::NewSeen => {
+            Action::InactiveOrder { .. }
+            | Action::NewSeen
+            | Action::FilterRemove { .. }
+            | Action::NewShow { .. }
+            | Action::NewActivate => {
                 return crate::inactive::run(self, action);
             }
             Action::PaletteOpen { .. } | Action::PaletteClose | Action::PaletteRun { .. } => {

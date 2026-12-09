@@ -473,6 +473,8 @@ pub fn describe(app: &App) -> Value {
             {"do": "mod_group_ask", "mods": [active]},
             {"do": "mod_group", "mods": [active], "tag": "Late game"},
             {"do": "mod_group_cancel"},
+            {"do": "filter_remove", "word": "!is:workshop"},
+            {"do": "new_show", "on": true}, {"do": "new_show", "on": false}, {"do": "new_activate"},
     ]);
     if let (Some(all), serde_json::Value::Array(more)) = (actions.as_array_mut(), more) {
         all.extend(more);
@@ -499,6 +501,7 @@ pub fn describe(app: &App) -> Value {
         "selected_relations": selected_relations,
         "prompt": prompt,
         "filter": app.mods.filter(),
+        "filter_pills": app.filter_pills,
         "customizing": app.is_customizing(),
         "inspector": format!("{:?}", app.view()),
         "appearance": app.settings.prefs,
@@ -590,7 +593,7 @@ pub fn describe(app: &App) -> Value {
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],
             "community": ["settings-community", "settings-community-fetch", "settings-db-rules", "settings-db-works-on", "settings-db-replacements", "settings-db-names", "settings-community-problem", "settings-yours-import"],
-            "inactive": ["inactive-new", "inactive-reference", "menu-order-<category|name|author|version|package|updated|downloaded|size>",
+            "inactive": ["inactive-tabs", "inactive-tab-all", "inactive-tab-new", "inactive-new-activate", "inactive-new-seen", "panel-<p>-strip", "filter-pills", "filter-pill-<n>", "filter-pills-clear", "inactive-reference", "menu-order-<category|name|author|version|package|updated|downloaded|size>",
                          "menu-word-<word, : as ->", "menu-word-reference", "menu-categories", "menu-new-seen", "menu-filter-clear",
                          "mod-<uid>-new", "mod-<uid>-reference"],
             "lists_reference": ["lists-reference", "menu-reference-none", "menu-reference-<n>", "lists-compare-<name>",

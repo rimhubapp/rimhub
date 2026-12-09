@@ -1,16 +1,17 @@
-//! The Inactive panel's order and filter menus, its "new" and reference chips, and the quiet
-//! marks on its rows ("New", in the reference list). The logic is in `crate::inactive`,
+//! The Inactive panel's order and filter menus, its All / New tabs, the filter's pills, its
+//! reference chip, and the quiet marks on its rows ("New", in the reference list). The logic is in `crate::inactive`,
 //! `crate::filter` and `crate::reference`; this only builds actions.
 
 use crate::language::tr;
 use crate::tr;
-use rune::{El, Icon, icon, row, text};
+use rune::{Color, El, Icon, icon, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuEntry, MenuItem};
 
 use super::{act, icons, lucide, menus};
 use crate::app::{Action, App};
 use crate::filter::{self, WORDS};
 use crate::inactive::{self, KEYS, REFERENCE};
+use crate::layout::Panel;
 use crate::model::Side;
 
 /// Lucide's arrow-down-up, for the Inactive list's order.
@@ -225,28 +226,235 @@ fn word_chip(key: &str, said: String, help: String, word: String, on: bool, k: &
         })
 }
 
-/// "3 new" in Inactive's header while any are new: it shows only them (RimStack's `is:new`).
-pub fn new_chip(s: &App, k: &Kit) -> Option<El> {
-    let n = s
-        .mods
-        .list(Side::Inactive)
+/// What sits under the header of the panel holding the filter: Inactive's All / New tabs while
+/// any inactive mod is new, and the filter's terms as pills. `None` when there's neither.
+pub fn strip(s: &App, p: Panel, k: &Kit) -> Option<El> {
+    let holds_filter = match p {
+        Panel::Inactive => true,
+        Panel::Active => !s.layout.contains(&Panel::Inactive),
+        _ => false,
+    };
+    if !holds_filter || s.is_customizing() {
+        return None;
+    }
+    let tabs = (p == Panel::Inactive).then(|| new_tabs(s, k)).flatten();
+    // The New tab says `is:new` already; a pill beside it would say it twice.
+    let pills: Vec<(usize, &String)> = s
+        .filter_pills
         .iter()
-        .filter(|&&u| s.mods.is_marked(filter::NEW, u))
-        .count();
-    (n > 0).then(|| {
-        let on = filter::has_word(s.mods.filter(), filter::NEW);
-        word_chip(
-            "inactive-new",
-            tr!("{} new", n),
-            format!(
-                "{n} inactive mod{} installed since the game was last started: show only them (is:new)",
-                super::plural(n)
-            ),
-            filter::NEW.to_string(),
-            on,
-            k,
-        )
-    })
+        .enumerate()
+        .filter(|(_, w)| tabs.is_none() || *w != filter::NEW)
+        .collect();
+    let pills = (!pills.is_empty()).then(|| pill_row(&pills, k));
+    if tabs.is_none() && pills.is_none() {
+        return None;
+    }
+    Some(
+        rune::col()
+            .key(format!("panel-{}-strip", p.key()))
+            .w_full()
+            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+            .children(tabs)
+            .children(pills),
+    )
+}
+
+/// All / New: picking New shows only the mods installed since the game was last started
+/// (RimStack's "n new" chip), with a way to activate them all or mark them seen.
+fn new_tabs(s: &App, k: &Kit) -> Option<El> {
+    let n = inactive::new_inactive(s).len();
+    if n == 0 {
+        return None;
+    }
+    let showing = inactive::showing_new(s);
+    let all = s.mods.list(Side::Inactive).len();
+    // Small text tabs rather than a segmented control: the strip costs the list less than one
+    // row, so the Inactive list keeps RimStack's density while the tabs show.
+    let tab = |key: &str, said: String, count: String, on: bool, count_ink: Color, help: String| {
+        let ink = match on {
+            true => k.c.text_strong,
+            false => k.c.text_muted,
+        };
+        row()
+            .key(key.to_string())
+            .role("tab")
+            .label(format!("{said} {count}"))
+            .checked(on)
+            .focusable(true)
+            .h(22.0)
+            .px(8.0)
+            .gap(5.0)
+            .center_y()
+            .radius(5.0)
+            // A wash of the text's own colour, so the picked tab reads in every theme (the
+            // contrast theme's borders are as light as its text).
+            .fill(if on {
+                k.c.text_strong.alpha(0.12)
+            } else {
+                Color::TRANSPARENT
+            })
+            .border(
+                1.0,
+                if on {
+                    k.c.border_strong
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
+            .hover(k.c.text_strong.alpha(0.08))
+            .child(text(said).font(k.ty.small_medium).color(ink))
+            .child(text(count).font(k.ty.small).color(count_ink))
+            .help(help)
+    };
+    let all_tab = tab(
+        "inactive-tab-all",
+        tr("All").to_string(),
+        super::logs::thousands(all),
+        !showing,
+        if showing {
+            k.c.text_faint
+        } else {
+            k.c.text_strong
+        },
+        tr("Every inactive mod").to_string(),
+    )
+    .on_press(|s: &mut App| act(s, Action::NewShow { on: false }));
+    // The New count in the success colour: something arrived since the game last ran.
+    let new_tab = tab(
+        "inactive-tab-new",
+        tr("New").to_string(),
+        n.to_string(),
+        showing,
+        k.c.success.fg,
+        tr("Installed since the game was last started from RimHub. Starting the game marks them seen.")
+            .to_string(),
+    )
+    .on_press(|s: &mut App| act(s, Action::NewShow { on: true }));
+    let tabs = row()
+        .key("inactive-tabs")
+        .role("tablist")
+        .label(tr("Inactive mods to show"))
+        .gap(2.0)
+        .center_y()
+        .child(all_tab)
+        .child(new_tab);
+    let mut out = row()
+        .key("inactive-tabs-row")
+        .w_full()
+        .px(8.0)
+        .py(2.0)
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .child(tabs);
+    // As RimStack offers it: only while the filter is just `is:new`, so every new mod is in view
+    // and "all" means what the list shows.
+    let only_new = s.filter_pills.len() == 1 && s.filter.text.trim().is_empty();
+    if showing && only_new {
+        out = out.child(
+            rune_kit::Button::new(tr!("Activate all {}", n))
+                .icon(&lucide::PLUS)
+                .variant(rune_kit::ButtonVariant::Submit)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::NewActivate))
+                .build(k)
+                .key("inactive-new-activate")
+                .help(tr(
+                    "Each goes where its rules put it in the load order. One Undo takes them all back.",
+                )),
+        );
+    }
+    if showing {
+        out = out.child(
+                rune_kit::Button::new(tr("Mark as seen"))
+                    .icon(&lucide::CHECK)
+                    .variant(rune_kit::ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::NewSeen))
+                    .build(k)
+                    .key("inactive-new-seen")
+                    .help(tr(
+                        "Nothing is new until more mods are installed (starting the game does this too)",
+                    )),
+            );
+    }
+    Some(out)
+}
+
+/// The filter's terms, each a pill whose × takes just it out; they wrap onto more lines when the
+/// panel is narrow.
+fn pill_row(pills: &[(usize, &String)], k: &Kit) -> El {
+    let (fg, bg) = (k.c.success.fg, k.c.success.bg);
+    let mut out = row()
+        .key("filter-pills")
+        .role("group")
+        .label(tr("Filter terms"))
+        .w_full()
+        .px(10.0)
+        .py(5.0)
+        .gap(4.0)
+        .center_y()
+        .flex_wrap();
+    for &(at, word) in pills {
+        let remove = word.clone();
+        out = out.child(
+            row()
+                .key(format!("filter-pill-{at}"))
+                .role("button")
+                .label(tr!("Remove {} from the filter", word))
+                .focusable(true)
+                .h(22.0)
+                .pl(8.0)
+                .pr(5.0)
+                .gap(4.0)
+                .center_y()
+                .radius(11.0)
+                .fill(bg)
+                .border(1.0, fg.alpha(0.45))
+                .hover(fg.alpha(0.22))
+                .child(text(word.clone()).font(k.ty.text_xsmall_medium).color(fg))
+                .child(icon(&icons::CLOSE, 10.0).color(fg))
+                .help(tr("Remove"))
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::FilterRemove {
+                            word: remove.clone(),
+                        },
+                    )
+                }),
+        );
+    }
+    out.child(
+        row()
+            .key("filter-pills-clear")
+            .role("button")
+            .label(tr("Clear filter"))
+            .focusable(true)
+            .h(22.0)
+            .px(6.0)
+            .center_y()
+            .radius(5.0)
+            .hover(k.c.border_weak)
+            .child(
+                text(tr("Clear filter"))
+                    .font(k.ty.text_xsmall_medium)
+                    .color(k.c.text_muted),
+            )
+            .on_press(|s: &mut App| set_filter(s, String::new())),
+    )
+}
+
+/// Backspace in an empty filter box takes the last pill out, as RimStack's does.
+pub fn filter_key(s: &mut App, ev: &rune::KeyEvent) -> bool {
+    if ev.key != rune::Key::Backspace || !s.filter.text.is_empty() {
+        return false;
+    }
+    let Some(word) = s.filter_pills.last().cloned() else {
+        return false;
+    };
+    act(s, Action::FilterRemove { word });
+    true
 }
 
 /// The reference list's chip: how many of its mods are inactive, and a way to see only them.

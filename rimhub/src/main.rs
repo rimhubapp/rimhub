@@ -306,6 +306,41 @@ pub const SCENES: &[Scene] = &[
             }],
         )
     }),
+    // The filter's terms as pills under Inactive's header, the plain words left in the box.
+    ("filter-pills", |s| {
+        act_all(
+            s,
+            &[Action::Filter {
+                text: "is:workshop has:code !is:git !is:outdated older:1 weapons".into(),
+            }],
+        )
+    }),
+    // Inactive closed: the pills follow the filter into the load order's header.
+    ("filter-pills-active", |s| {
+        act_all(
+            s,
+            &[
+                Action::Close {
+                    panel: Panel::Inactive,
+                },
+                Action::Filter {
+                    text: "is:new !has:code fluffy".into(),
+                },
+            ],
+        )
+    }),
+    // The New tab picked, beside a pill: only new, code-free mods, with Activate all.
+    ("inactive-new-pills", |s| {
+        act_all(
+            s,
+            &[
+                Action::NewShow { on: true },
+                Action::Filter {
+                    text: "is:new !has:code".into(),
+                },
+            ],
+        )
+    }),
     // Two lists compared: what's only in each and what moved.
     ("lists-compare", |s| {
         lists_pair(s);

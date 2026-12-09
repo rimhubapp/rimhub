@@ -496,7 +496,15 @@ fn dependencies_density_lens_minimap_guard_and_inline_fixes() {
                 && let Some(key) = e.key.as_deref()
                 && key.ends_with("-dep")
             {
-                let fits_active = inside(e.rect, p_act) || inside(e.rect, p_inact);
+                // A row at or past the list's bottom edge (laid out ahead of scrolling) is
+                // clipped by its scroll view: only the part that shows has to fit.
+                let shown = |p: [f32; 4]| {
+                    let edge = p[1] + p[3];
+                    let top = e.rect[1].min(edge);
+                    let bottom = (e.rect[1] + e.rect[3]).min(edge);
+                    [e.rect[0], top, e.rect[2], (bottom - top).max(0.0)]
+                };
+                let fits_active = inside(shown(p_act), p_act) || inside(shown(p_inact), p_inact);
                 assert!(
                     fits_active,
                     "{key} at {w}x{h} must fit inside panel: {:?}",

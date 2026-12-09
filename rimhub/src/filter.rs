@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use rimstack_core::mods::list::Mod;
 
+use crate::app::App;
 use crate::model::{IN_SEARCH, Mods, Side, rule_key};
 
 /// A word the filter takes on its own, with what the menu calls it and what it keeps.
@@ -111,6 +112,115 @@ pub fn has_word(filter: &str, word: &str) -> bool {
     filter
         .split_whitespace()
         .any(|w| w.eq_ignore_ascii_case(word))
+}
+
+/// Whether the filter bar shows `word` as a pill: any word the filter reads as more than plain
+/// text, with or without `!` in front (RimStack's `offers::is_term`). A word missing its value
+/// (`author:`) or with one the filter can't read (`older:soon`) stays plain text.
+pub fn is_term(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    let bare = lower.strip_prefix('!').unwrap_or(&lower);
+    !bare.is_empty() && !matches!(term(bare), Term::Text(_))
+}
+
+/// A whole filter as the bar shows it: its terms as pills, in order and once each, and the plain
+/// text left for the box.
+pub fn split(text: &str) -> (Vec<String>, String) {
+    let mut pills: Vec<String> = Vec::new();
+    let mut typed: Vec<&str> = Vec::new();
+    for word in text.split_whitespace() {
+        if !is_term(word) {
+            typed.push(word);
+        } else if !pills.iter().any(|p| p.eq_ignore_ascii_case(word)) {
+            pills.push(word.to_lowercase());
+        }
+    }
+    (pills, typed.join(" "))
+}
+
+/// The whole filter from its pills and what's typed after them.
+pub fn compose(pills: &[String], typed: &str) -> String {
+    let typed = typed.trim();
+    let mut words: Vec<&str> = pills.iter().map(String::as_str).collect();
+    if !typed.is_empty() {
+        words.push(typed);
+    }
+    words.join(" ")
+}
+
+/// What typing in the box does, as RimStack's filter does it: every finished word (one a space
+/// follows) the filter reads as a term becomes a pill; the word still being typed stays in the
+/// box. The box's new text when a word was lifted out of it.
+pub fn lift(pills: &mut Vec<String>, typed: &str) -> Option<String> {
+    let words: Vec<&str> = typed.split(' ').collect();
+    let last = words.len().saturating_sub(1);
+    let finished = |at: usize, w: &str| at < last && is_term(w);
+    if !words.iter().enumerate().any(|(at, w)| finished(at, w)) {
+        return None;
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        if !finished(at, word) {
+            kept.push(word);
+        } else if !pills.iter().any(|p| p.eq_ignore_ascii_case(word)) {
+            pills.push(word.to_lowercase());
+        }
+    }
+    // A lifted word leaves its space behind: one space between what's left is enough.
+    let rest: Vec<&str> = kept
+        .iter()
+        .enumerate()
+        .filter(|(at, w)| !w.is_empty() || *at + 1 == kept.len())
+        .map(|(_, w)| *w)
+        .collect();
+    Some(rest.join(" ").trim_start().to_string())
+}
+
+/// Puts `text` in the Mods filter: its terms as pills, the rest in the box, both lists filtered.
+pub fn set(app: &mut App, text: &str) {
+    let (pills, typed) = split(text);
+    app.filter_pills = pills;
+    // In place, so a focused box keeps its focus (a new `TextEdit` starts unfocused).
+    app.filter.replace_text(typed);
+    apply(app);
+}
+
+/// The box was typed in (view state, as typing is): finished terms become pills.
+pub fn typed(app: &mut App) {
+    if let Some(rest) = lift(&mut app.filter_pills, &app.filter.text) {
+        app.filter.replace_text(rest);
+    }
+    apply(app);
+    crate::inactive::sync(app);
+}
+
+/// Takes one pill out, leaving what's typed as it is. Whether it was there.
+pub fn remove(app: &mut App, word: &str) -> bool {
+    let before = app.filter_pills.len();
+    app.filter_pills
+        .retain(|p| !p.eq_ignore_ascii_case(word.trim()));
+    let removed = app.filter_pills.len() != before;
+    if removed {
+        apply(app);
+    }
+    removed
+}
+
+/// Adds one pill (once), leaving what's typed as it is.
+pub fn add(app: &mut App, word: &str) {
+    if !app
+        .filter_pills
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case(word))
+    {
+        app.filter_pills.push(word.to_lowercase());
+        apply(app);
+    }
+}
+
+fn apply(app: &mut App) {
+    let text = compose(&app.filter_pills, &app.filter.text);
+    app.mods.set_filter(&text);
 }
 
 const YEAR_SECS: u64 = 365 * 24 * 3600;
@@ -417,6 +527,38 @@ mod tests {
         let now = [5, 1, 2, 3, 4, 9];
         let got = changed(&now, &saved);
         assert_eq!(got, HashSet::from([5, 9]));
+    }
+
+    #[test]
+    fn terms_become_pills_and_plain_words_stay_typed() {
+        assert!(is_term("is:new") && is_term("!IS:Workshop") && is_term("author:ann"));
+        assert!(is_term("older:2") && is_term("in:list:medieval-run") && is_term("is:active"));
+        assert!(!is_term("author:") && !is_term("older:soon") && !is_term("fluffy"));
+        assert!(!is_term("!") && !is_term(""));
+        let (pills, typed) = split("fluffy is:new  weapons !has:code is:new");
+        assert_eq!(pills, ["is:new", "!has:code"]);
+        assert_eq!(typed, "fluffy weapons");
+        assert_eq!(compose(&pills, " fluffy "), "is:new !has:code fluffy");
+        assert_eq!(compose(&[], ""), "");
+    }
+
+    #[test]
+    fn typing_lifts_a_term_only_once_a_space_finishes_it() {
+        let mut pills = Vec::new();
+        assert_eq!(lift(&mut pills, "is:new"), None);
+        assert_eq!(lift(&mut pills, "fluffy"), None);
+        assert_eq!(lift(&mut pills, "is:new ").as_deref(), Some(""));
+        assert_eq!(pills, ["is:new"]);
+        assert_eq!(
+            lift(&mut pills, "fluffy author:ann hats").as_deref(),
+            Some("fluffy hats")
+        );
+        assert_eq!(pills, ["is:new", "author:ann"]);
+        // A term already a pill isn't added twice; a plain word stays, its space kept.
+        assert_eq!(lift(&mut pills, "IS:NEW x").as_deref(), Some("x"));
+        assert_eq!(lift(&mut pills, "x is:git ").as_deref(), Some("x "));
+        assert_eq!(pills, ["is:new", "author:ann", "is:git"]);
+        assert_eq!(lift(&mut pills, "author: x"), None);
     }
 
     #[test]

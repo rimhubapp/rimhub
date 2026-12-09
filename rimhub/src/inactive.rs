@@ -29,7 +29,7 @@ use crate::app::{Action, App};
 use crate::filter::{self, Filter};
 use crate::language::tr;
 use crate::model::Side;
-use crate::tr_n;
+use crate::{tr, tr_n};
 
 /// The keys the Inactive list can be ordered by, in the menu's order (RimStack's, without the
 /// load order's own: group, activated, load time).
@@ -383,6 +383,22 @@ pub fn sync(app: &mut App) {
     }
 }
 
+/// The new mods still inactive, in the Inactive list's order: what the New tab counts and
+/// "Activate all" takes (RimStack's `fresh`).
+pub fn new_inactive(app: &App) -> Vec<u32> {
+    app.mods
+        .list(Side::Inactive)
+        .iter()
+        .copied()
+        .filter(|&u| app.mods.is_marked(filter::NEW, u))
+        .collect()
+}
+
+/// Whether the filter shows only the new mods: the New tab is the one picked.
+pub fn showing_new(app: &App) -> bool {
+    app.filter_pills.iter().any(|p| p == filter::NEW)
+}
+
 fn all_uids(app: &App) -> impl Iterator<Item = u32> + '_ {
     Side::ALL
         .into_iter()
@@ -434,15 +450,45 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::NewSeen => {
             let had = see_all(app);
-            if filter::has_word(app.mods.filter(), filter::NEW) {
-                let text = filter::toggled(app.mods.filter(), filter::NEW);
-                app.filter = rune::TextEdit::new(text.as_str());
-                app.mods.set_filter(&text);
-            }
+            // Nothing is new now, so the New tab's filter would show nothing.
+            filter::remove(app, filter::NEW);
             Ok(match had {
                 0 => tr("No mod was new").into(),
                 n => tr_n!(n, "{} new mod marked as seen", "{} new mods marked as seen"),
             })
+        }
+        Action::FilterRemove { word } => {
+            if !filter::remove(app, word) {
+                return Err(tr!("The filter has no {}", word.trim()));
+            }
+            Ok(tr!("Took {} out of the filter", word.trim().to_lowercase()))
+        }
+        Action::NewShow { on: true } => {
+            let n = new_inactive(app).len();
+            if n == 0 {
+                return Err(tr("No inactive mod is new").into());
+            }
+            filter::add(app, filter::NEW);
+            Ok(tr_n!(
+                n,
+                "Showing the {} new mod",
+                "Showing the {} new mods"
+            ))
+        }
+        Action::NewShow { on: false } => {
+            filter::remove(app, filter::NEW);
+            Ok(tr("Showing every mod").into())
+        }
+        Action::NewActivate => {
+            let new = new_inactive(app);
+            if new.is_empty() {
+                return Err(tr("No inactive mod is new").into());
+            }
+            // The list changes, so a sort on show no longer fits it (as `App::run` does for
+            // `ActivateMods`).
+            app.sort = None;
+            let mods = new.iter().map(|u| format!("#{u}")).collect();
+            crate::selection::run(app, &Action::ActivateMods { mods })
         }
         _ => Err(tr("Not an Inactive list action").into()),
     }
@@ -451,6 +497,82 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filter_puts_its_terms_in_pills_and_each_comes_out_alone() {
+        let mut a = App::demo();
+        a.apply(&Action::Filter {
+            text: "Fluffy is:workshop !has:code author:".into(),
+        })
+        .unwrap();
+        assert_eq!(a.filter_pills, ["is:workshop", "!has:code"]);
+        assert_eq!(a.filter.text, "Fluffy author:");
+        assert_eq!(a.mods.filter(), "is:workshop !has:code fluffy author:");
+        a.apply(&Action::FilterRemove {
+            word: "!HAS:CODE".into(),
+        })
+        .unwrap();
+        assert_eq!(a.filter_pills, ["is:workshop"]);
+        assert_eq!(a.filter.text, "Fluffy author:", "what's typed stays");
+        assert_eq!(a.mods.filter(), "is:workshop fluffy author:");
+        assert!(
+            a.apply(&Action::FilterRemove {
+                word: "is:git".into()
+            })
+            .is_err()
+        );
+        // Typing, as the box does it: a term becomes a pill once a space finishes it.
+        a.filter = rune::TextEdit::new("Fluffy is:local");
+        filter::typed(&mut a);
+        assert_eq!(a.filter_pills, ["is:workshop"]);
+        a.filter = rune::TextEdit::new("Fluffy is:local ");
+        filter::typed(&mut a);
+        assert_eq!(a.filter_pills, ["is:workshop", "is:local"]);
+        assert_eq!(a.filter.text, "Fluffy ");
+        assert_eq!(a.mods.filter(), "is:workshop is:local fluffy");
+    }
+
+    #[test]
+    fn the_new_tab_shows_activates_and_sees_the_new_mods() {
+        let mut a = App::demo();
+        let new = new_inactive(&a);
+        assert!(!new.is_empty(), "made-up mods have some new");
+        a.apply(&Action::Filter {
+            text: "!has:code".into(),
+        })
+        .unwrap();
+        a.apply(&Action::NewShow { on: true }).unwrap();
+        assert!(showing_new(&a));
+        assert_eq!(a.filter_pills, ["!has:code", "is:new"]);
+        a.apply(&Action::NewShow { on: false }).unwrap();
+        assert_eq!(a.filter_pills, ["!has:code"], "All leaves the other pills");
+
+        a.apply(&Action::Filter {
+            text: String::new(),
+        })
+        .unwrap();
+        a.apply(&Action::NewShow { on: true }).unwrap();
+        assert_eq!(a.mods.matched(Side::Inactive), new.len());
+        let undo = a.mods.undo_len();
+        a.apply(&Action::NewActivate).unwrap();
+        assert!(new_inactive(&a).is_empty());
+        assert!(new.iter().all(|&u| {
+            a.mods
+                .place(u)
+                .is_some_and(|(side, _)| side == Side::Active)
+        }));
+        assert_eq!(a.mods.undo_len(), undo + 1, "one undo step");
+        assert!(a.apply(&Action::NewActivate).is_err());
+        assert!(a.apply(&Action::NewShow { on: true }).is_err());
+        a.apply(&Action::Undo).unwrap();
+        assert_eq!(new_inactive(&a), new);
+
+        // Seen: nothing is new, and the New filter goes with it.
+        a.apply(&Action::NewSeen).unwrap();
+        assert!(new_inactive(&a).is_empty());
+        assert!(!showing_new(&a));
+        assert!(a.filter_pills.is_empty());
+    }
 
     #[test]
     fn picking_a_key_again_turns_it_and_category_is_the_default() {
