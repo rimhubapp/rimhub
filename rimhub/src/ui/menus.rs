@@ -2,7 +2,7 @@
 //! panel header, the top bar), and its open surface at the window's root, so a menu opened from
 //! a clipped panel isn't clipped with it. Which menu is open is view state (`App::menu`).
 
-use rune::{El, PointerPress, PopupItem, PopupMenu, Tx};
+use rune::{El, PopupItem, PopupMenu, Tx};
 use rune_kit::{Kit, Menu, MenuItem};
 
 use super::{act, lucide};
@@ -37,125 +37,73 @@ pub fn toggle(s: &mut App, key: &'static str) {
     s.menu = if s.menu == Some(key) { None } else { Some(key) };
 }
 
-pub fn mod_context(s: &mut App, uid: u32, press: PointerPress, tx: &mut Tx) {
-    let Some((side, _)) = s.mods.place(uid) else {
+/// A mod's menu (right-click, the Menu key, Shift+F10): its entries are built in `mod_menu`,
+/// where they can be read without a window; this draws them as a pop-up anchored at `anchor`.
+pub fn mod_context(s: &mut App, uid: u32, anchor: impl Into<rune::PopupAnchor>, tx: &mut Tx) {
+    popup(crate::mod_menu::mod_entries(s, uid), anchor, tx);
+}
+
+/// A tag heading's menu.
+pub fn tag_context(
+    s: &mut App,
+    side: Side,
+    first: u32,
+    anchor: impl Into<rune::PopupAnchor>,
+    tx: &mut Tx,
+) {
+    popup(crate::mod_menu::tag_entries(s, side, first), anchor, tx);
+}
+
+/// Opens the menu an action or a key asked for (`App::mod_menu`), anchored on its row. Runs from
+/// `open_pending`, which has the window's `Tx`; true when one was opened.
+pub fn open_wanted(s: &mut App, tx: &mut Tx) -> bool {
+    use crate::mod_menu::Wanted;
+    let Some(wanted) = s.mod_menu.wanted.take() else {
+        return false;
+    };
+    match wanted {
+        Wanted::Mod(uid) => mod_context(s, uid, format!("mod-{uid}"), tx),
+        Wanted::Tag(side, first) => {
+            tag_context(s, side, first, format!("{}-tag-{first}", side.key()), tx)
+        }
+    }
+    true
+}
+
+/// The entries as a pop-up; a pick runs the action of the entry it names.
+fn popup(entries: Vec<crate::mod_menu::Entry>, anchor: impl Into<rune::PopupAnchor>, tx: &mut Tx) {
+    use crate::mod_menu::Entry;
+    fn build(entries: &[Entry], picks: &mut Vec<(String, Action)>) -> PopupMenu {
+        let mut menu = PopupMenu::new();
+        for entry in entries {
+            menu = match entry {
+                Entry::Item(i) => {
+                    picks.push((i.id.clone(), i.action.clone()));
+                    menu.item(
+                        PopupItem::new(i.id.clone(), i.title.clone())
+                            .enabled(i.enabled)
+                            .checked(i.checked),
+                    )
+                }
+                Entry::Separator => menu.separator(),
+                Entry::Sub(title, inside) => {
+                    let inner = build(inside, picks);
+                    menu.submenu(title.clone(), inner)
+                }
+            };
+        }
+        menu
+    }
+    if entries.is_empty() {
         return;
-    };
-    let targets = crate::selection::chosen(s);
-    let targets = if targets.contains(&uid) {
-        targets
-    } else {
-        vec![uid]
-    };
-    let name = format!("#{uid}");
-    let mut entries = vec![(
-        "toggle",
-        if side == Side::Active {
-            tr("Deactivate this one")
-        } else {
-            tr("Activate")
-        },
-        Action::Toggle { name: name.clone() },
-    )];
-    if crate::community::replacement(s, uid).is_some() {
-        entries.push((
-            "replacement",
-            tr("Use this instead"),
-            Action::ReplacementOpen { name: name.clone() },
-        ));
     }
-    if s.has_ignored_warnings(uid) {
-        entries.push((
-            "warn-again",
-            tr("Warn again"),
-            Action::WarnAgain { name: name.clone() },
-        ));
-    }
-    entries.push((
-        "textures",
-        tr("Texture conflicts"),
-        Action::ModTextureConflicts { name: name.clone() },
-    ));
-    entries.push((
-        "group",
-        tr("Group under a new tag…"),
-        Action::ModGroupAsk {
-            mods: crate::selection::names(&targets),
-        },
-    ));
-    if crate::copy_removal::movable(s, &targets) > 0 {
-        entries.push((
-            "bin",
-            tr("Move to the Recycle Bin…"),
-            Action::RecycleAsk {
-                mods: crate::selection::names(&targets),
-            },
-        ));
-    }
-    let workshop: Vec<_> = targets
-        .iter()
-        .copied()
-        .filter(|&uid| crate::unsubscribe::available(s, uid))
-        .collect();
-    if crate::local_copy::available(s, uid) {
-        entries.push((
-            "copy-local",
-            tr("Copy to Local…"),
-            Action::CopyToLocal { name: name.clone() },
-        ));
-    }
-    if !workshop.is_empty() {
-        entries.push((
-            "unsubscribe",
-            tr("Unsubscribe…"),
-            Action::Unsubscribe {
-                mods: crate::selection::names(&workshop),
-            },
-        ));
-    } else if let Some(m) = s.mods.get(uid)
-        && let Some(id) = s
-            .mods
-            .workshop_name(&m.id)
-            .map(|w| w.workshop_id.clone())
-            .or_else(|| s.info(uid).and_then(|info| info.workshop))
-        && crate::downloads::can_subscribe(s, &id)
-    {
-        entries.push((
-            "subscribe",
-            tr("Subscribe in Steam"),
-            Action::DownloadsSubscribe { id },
-        ));
-    }
-    let menu = entries
-        .iter()
-        .fold(PopupMenu::new(), |menu, (id, title, _)| {
-            menu.item(PopupItem::new(*id, *title))
-        });
-    let mut colours = PopupMenu::new().item(PopupItem::new("colour-auto", tr("Automatic")));
-    let chosen = s.mods.get(uid).and_then(|m| s.mod_colour(m));
-    for colour in rimstack_core::mods::list::Category::ALL {
-        colours = colours.item(
-            PopupItem::new(format!("colour-{}", colour.key()), tr(colour.label()))
-                .checked(Some(colour) == chosen),
-        );
-    }
-    tx.popup_menu(
-        menu.submenu(tr("Mod colour"), colours),
-        press,
-        move |s: &mut App, picked, _| {
-            if let Some((_, _, action)) = entries.iter().find(|(id, _, _)| Some(*id) == picked) {
-                act(s, action.clone());
-            } else if let Some(colour) = picked.and_then(|item| item.strip_prefix("colour-")) {
-                act(
-                    s,
-                    Action::ModColour {
-                        name: name.clone(),
-                        colour: (colour != "auto").then(|| colour.to_owned()),
-                    },
-                );
-            }
-        },
-    );
+    let mut picks = Vec::new();
+    let menu = build(&entries, &mut picks);
+    tx.popup_menu(menu, anchor, move |s: &mut App, picked, _| {
+        if let Some((_, action)) = picks.iter().find(|(id, _)| Some(id.as_str()) == picked) {
+            act(s, action.clone());
+        }
+    });
 }
 
 pub(super) fn item(label: impl Into<String>, key: &str, action: Action) -> MenuItem {

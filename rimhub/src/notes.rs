@@ -136,6 +136,14 @@ impl App {
             .is_some_and(|note| note.version_ok || !note.ignored.is_empty())
     }
 
+    /// Whether the player set this mod's game version warning aside.
+    pub fn version_ok(&self, uid: u32) -> bool {
+        self.mods
+            .get(uid)
+            .and_then(|m| self.notes.kept.get(&rule_key(m)))
+            .is_some_and(|note| note.version_ok)
+    }
+
     /// The note on `uid`, when it has one that says something.
     pub fn note_of(&self, uid: u32) -> Option<&Note> {
         let m = self.mods.get(uid)?;
@@ -156,6 +164,13 @@ pub fn attach(s: &mut App) {
         })
         .collect();
     s.mods.set_tags(&tags);
+    version_ok(s);
+}
+
+/// Tells the lists which mods have their game version warning set aside.
+pub fn version_ok(s: &mut App) {
+    let keys = s.notes.kept.version_ok().map(str::to_owned).collect();
+    s.mods.set_version_ok(keys);
 }
 
 /// Two made-up notes, so the made-up mods show what a note looks like.
@@ -185,6 +200,65 @@ pub fn made_up(s: &mut App) {
         s.notes.kept.set(&rule_key(m), note);
     }
     attach(s);
+}
+
+/// The mods named by `names`, each once.
+fn named_mods(s: &App, names: &[String]) -> Result<Vec<u32>, String> {
+    if names.is_empty() {
+        return Err(tr("Name at least one mod").into());
+    }
+    let mut uids: Vec<u32> = Vec::new();
+    for name in names {
+        let uid = s
+            .find(name)
+            .ok_or_else(|| tr!("no mod is named {}", format!("{name:?}")))?;
+        if !uids.contains(&uid) {
+            uids.push(uid);
+        }
+    }
+    Ok(uids)
+}
+
+/// Takes `tag` off the notes of `uids`: how many had it, and the tag as written. Every copy of a
+/// mod shares its note, so a mod's other copies lose it too.
+fn untag(s: &mut App, uids: &[u32], tag: &str) -> Result<(usize, String), String> {
+    let keys: std::collections::BTreeSet<String> = uids
+        .iter()
+        .filter_map(|&u| s.mods.get(u).map(rule_key))
+        .filter(|key| !key.is_empty())
+        .collect();
+    let mut removed = 0;
+    for key in &keys {
+        let Some(mut note) = s.notes.kept.get(key).cloned() else {
+            continue;
+        };
+        if !note.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+            continue;
+        }
+        note.remove_tag(tag);
+        s.notes.kept.set(key, note);
+        removed += 1;
+    }
+    // Mods that had no note at all carry no tag in their rows either; the rest are redone.
+    let copies: Vec<(u32, Vec<String>)> = Side::ALL
+        .into_iter()
+        .flat_map(|side| s.mods.list(side).to_vec())
+        .filter_map(|u| {
+            let key = rule_key(s.mods.get(u)?);
+            keys.contains(&key).then(|| {
+                (
+                    u,
+                    s.notes
+                        .kept
+                        .get(&key)
+                        .map_or_else(Vec::new, |n| n.tags.clone()),
+                )
+            })
+        })
+        .collect();
+    s.mods.set_tags(&copies);
+    s.notes.changed()?;
+    Ok((removed, tag.to_owned()))
 }
 
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
@@ -256,8 +330,73 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             note.version_ok = false;
             note.ignored.clear();
             s.notes.kept.set(&key, note);
+            version_ok(s);
             s.notes.changed()?;
             Ok(tr!("Restored warnings for {}", name))
+        }
+        Action::ModVersionIgnore { mods, on } => {
+            let uids = named_mods(s, mods)?;
+            let keys: std::collections::BTreeSet<String> = uids
+                .iter()
+                .filter_map(|&u| s.mods.get(u).map(rule_key))
+                .filter(|key| !key.is_empty())
+                .collect();
+            for key in &keys {
+                let mut note = s.notes.kept.get(key).cloned().unwrap_or_default();
+                note.version_ok = *on;
+                s.notes.kept.set(key, note);
+            }
+            version_ok(s);
+            s.notes.changed()?;
+            let said = match uids.as_slice() {
+                [one] => s.mods.get(*one).map(|m| m.name.clone()).unwrap_or_default(),
+                many => crate::tr_n!(many.len(), "{} mod", "{} mods"),
+            };
+            Ok(if *on {
+                tr!("The game version of {} won't be warned about", said)
+            } else {
+                tr!("Warning about the game version of {} again", said)
+            })
+        }
+        Action::ModUntag { mods, tag } => {
+            let uids = named_mods(s, mods)?;
+            let (removed, said) = untag(s, &uids, tag)?;
+            Ok(match removed {
+                0 => tr!("None of those mods is under {}", said),
+                _ => tr!(
+                    "Took {} off {}",
+                    said,
+                    crate::tr_n!(removed, "{} mod", "{} mods")
+                ),
+            })
+        }
+        Action::TagTakeOff { side, name } => {
+            let uid = s
+                .find(name)
+                .ok_or_else(|| tr!("no mod is named {}", format!("{name:?}")))?;
+            let m = s.mods.get(uid).ok_or_else(|| tr("That mod is gone"))?;
+            let (category, tag) = (m.category, m.sub.clone());
+            if tag.is_empty() {
+                return Err(tr!("{} isn't under a tag", m.name));
+            }
+            // Every mod in that list under the tag in that category, as RimStack takes it off.
+            let under: Vec<u32> = s
+                .mods
+                .list(*side)
+                .iter()
+                .copied()
+                .filter(|&u| {
+                    s.mods
+                        .get(u)
+                        .is_some_and(|o| o.category == category && o.sub == tag)
+                })
+                .collect();
+            let (removed, _) = untag(s, &under, &tag)?;
+            Ok(tr!(
+                "Took {} off {}",
+                tag,
+                crate::tr_n!(removed, "{} mod", "{} mods")
+            ))
         }
         Action::NoteSet { name, text, tags } => {
             let uid = s

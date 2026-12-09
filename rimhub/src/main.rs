@@ -41,6 +41,7 @@ mod lists;
 mod live;
 mod local_copy;
 mod logs;
+mod mod_menu;
 mod mod_updates;
 mod model;
 mod notes;

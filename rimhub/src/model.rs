@@ -45,6 +45,13 @@ pub enum Row {
         count: usize,
         collapsed: bool,
     },
+    /// A tag's heading inside a category: `first` is the first mod under it (its `sub` is the
+    /// tag, its category the heading's), `count` the mods the tag holds in this run.
+    Sub {
+        first: u32,
+        count: usize,
+        collapsed: bool,
+    },
     Mod(u32),
 }
 
@@ -105,6 +112,8 @@ pub struct Mods {
     /// `[inactive, active]`; the active list is the load order.
     lists: [Vec<u32>; 2],
     collapsed: [HashSet<Category>; 2],
+    /// Tag headings folded away, by side, as RimStack folds them: by category and tag.
+    collapsed_subs: [HashSet<(Category, String)>; 2],
     filter: String,
     rows: [Vec<Row>; 2],
     /// Mods on each side the filter lets through.
@@ -121,6 +130,9 @@ pub struct Mods {
     /// Mods the community's works-on list says run on this game version without listing it
     /// (`rule_key`s): no advisory for them, as RimStack counts them.
     works_on: HashSet<String>,
+    /// Mods whose game version warning the player set aside (`rule_key`s, from their notes):
+    /// treated as the works-on list treats its mods.
+    version_ok: HashSet<String>,
     /// The mods with matches in Find in files' last search: what the `in:search` filter keeps,
     /// as RimStack's does.
     searched: HashSet<u32>,
@@ -159,6 +171,7 @@ impl Mods {
             saved: active.clone(),
             lists: [inactive, active],
             collapsed: Default::default(),
+            collapsed_subs: Default::default(),
             filter: String::new(),
             rows: Default::default(),
             matched: [0; 2],
@@ -167,6 +180,7 @@ impl Mods {
             revision: 0,
             game: MADE_UP_GAME,
             works_on: HashSet::new(),
+            version_ok: HashSet::new(),
             searched: HashSet::new(),
             workshop_names: Default::default(),
             inactive_by: None,
@@ -199,13 +213,31 @@ impl Mods {
     /// Whether `m` gets the "doesn't list this game" advisory: outdated, and not on the
     /// works-on list in use.
     pub fn is_advisory(&self, m: &Mod) -> bool {
-        self.is_outdated(&m.latest_game) && !self.works_on.contains(&rule_key(m))
+        self.is_outdated(&m.latest_game) && !self.trusted(m)
+    }
+
+    /// The works-on list or the player says `m` runs on this game version.
+    fn trusted(&self, m: &Mod) -> bool {
+        let key = rule_key(m);
+        self.works_on.contains(&key)
+            || (!self.version_ok.is_empty()
+                && self
+                    .version_ok
+                    .contains(&rimstack_core::rimworld::id::fold(&key)))
     }
 
     /// Whether `m` doesn't list the game but the works-on list says it works on it anyway: its
     /// row shows the version it lists in green instead of amber.
     pub fn works_anyway(&self, m: &Mod) -> bool {
-        self.is_outdated(&m.latest_game) && self.works_on.contains(&rule_key(m))
+        self.is_outdated(&m.latest_game) && self.trusted(m)
+    }
+
+    /// The mods whose game version warning the player set aside (`rule_key`s).
+    pub fn set_version_ok(&mut self, keys: HashSet<String>) {
+        if keys != self.version_ok {
+            self.version_ok = keys;
+            self.refresh();
+        }
     }
 
     /// The works-on list in use (empty when it's off or never downloaded); rows show it at once.
@@ -360,6 +392,32 @@ impl Mods {
         let set = &mut self.collapsed[side.index()];
         if !set.remove(&category) {
             set.insert(category);
+        }
+        self.refresh();
+    }
+
+    /// The tags mods in `category` are under, sorted, each once.
+    pub fn tags_in(&self, category: Category) -> Vec<String> {
+        let tags: std::collections::BTreeSet<&str> = Side::ALL
+            .into_iter()
+            .flat_map(|side| self.lists[side.index()].iter())
+            .filter(|&&u| !self.is_pending(u))
+            .map(|&u| &self.all[u as usize])
+            .filter(|m| m.category == category && !m.sub.is_empty())
+            .map(|m| m.sub.as_str())
+            .collect();
+        tags.into_iter().map(str::to_owned).collect()
+    }
+
+    /// Folds the tag heading over `first` (its mods hide), or opens it again.
+    pub fn toggle_sub(&mut self, side: Side, first: u32) {
+        let Some(m) = self.all.get(first as usize).filter(|m| !m.sub.is_empty()) else {
+            return;
+        };
+        let key = (m.category, m.sub.clone());
+        let set = &mut self.collapsed_subs[side.index()];
+        if !set.remove(&key) {
+            set.insert(key);
         }
         self.refresh();
     }
@@ -1035,7 +1093,11 @@ impl Mods {
     pub fn reveal(&mut self, uid: u32) -> Option<(Side, usize)> {
         let (side, _) = self.place(uid)?;
         let category = self.all[uid as usize].category;
-        if self.collapsed[side.index()].remove(&category) {
+        let tag = (category, self.all[uid as usize].sub.clone());
+        // `|` not `||`: both folds open, so the row shows.
+        if self.collapsed[side.index()].remove(&category)
+            | self.collapsed_subs[side.index()].remove(&tag)
+        {
             self.refresh();
         }
         let at = self.rows[side.index()]
@@ -1140,7 +1202,7 @@ impl Mods {
                         collapsed,
                     });
                     if !collapsed {
-                        rows.extend(shown.into_iter().map(Row::Mod));
+                        self.push_with_subs(side, category, &shown, &mut rows);
                     }
                 }
                 at = run_end;
@@ -1151,6 +1213,32 @@ impl Mods {
             let (rows, matched) = std::mem::take(&mut built[side.index()]);
             self.rows[side.index()] = rows;
             self.matched[side.index()] = matched;
+        }
+    }
+
+    /// One category's shown mods, each run under the same tag put under a tag heading (as
+    /// RimStack does): the load order's own order is never changed, only headed.
+    fn push_with_subs(&self, side: Side, category: Category, shown: &[u32], rows: &mut Vec<Row>) {
+        let mut at = 0;
+        while at < shown.len() {
+            let tag = &self.all[shown[at] as usize].sub;
+            let count = shown[at..]
+                .iter()
+                .take_while(|&&u| self.all[u as usize].sub == *tag)
+                .count();
+            let collapsed = !tag.is_empty()
+                && self.collapsed_subs[side.index()].contains(&(category, tag.clone()));
+            if !tag.is_empty() {
+                rows.push(Row::Sub {
+                    first: shown[at],
+                    count,
+                    collapsed,
+                });
+            }
+            if !collapsed {
+                rows.extend(shown[at..at + count].iter().copied().map(Row::Mod));
+            }
+            at += count;
         }
     }
 }

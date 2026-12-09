@@ -27,6 +27,7 @@ GLYPHS = [
     ("LIST", "list"),
     ("INFO", "info"),
     ("LAYERS", "layers"),
+    ("TAG", "tag"),
     ("SEARCH", "search"),
     ("CHECK", "check"),
     ("LINK", "link"),
@@ -104,7 +105,9 @@ GROUP = '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="r
 
 def inner(svg: str) -> str:
     body = re.sub(r"^\s*<svg[^>]*>", "", svg.strip())
-    return re.sub(r"</svg>\s*$", "", body).strip()
+    body = re.sub(r"</svg>\s*$", "", body).strip()
+    # Lucide's dots are filled black; they take the element's colour like the strokes do.
+    return body.replace('fill="#000"', 'fill="currentColor"')
 
 
 def lucide_rs() -> str:

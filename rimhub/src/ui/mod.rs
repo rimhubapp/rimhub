@@ -28,6 +28,7 @@ pub mod rows;
 pub mod saves;
 mod selection;
 mod settings;
+mod shortcuts;
 pub mod textures;
 pub mod update;
 pub mod workshop;
@@ -105,7 +106,9 @@ pub fn open_pending(s: &mut App, tx: &mut Tx) -> bool {
     // Text an action left for the clipboard (a setup code, a trace, a package ID), whichever
     // button, key or palette entry ran it.
     let copied = s.clipboard.take().map(|text| tx.copy(text)).is_some();
-    !queued.is_empty() || copied
+    // A mod's or a tag's menu asked for by an action or a key.
+    let menu = menus::open_wanted(s, tx);
+    !queued.is_empty() || copied || menu
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -135,6 +138,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     gallery::overlay(s, &k, &mut overlays);
     selection::recycle_question(s, &k, &mut overlays);
     confirm::overlay(s, &k, &mut overlays);
+    shortcuts::overlay(s, &k, &mut overlays);
     marks::group_overlay(s, &k, &mut overlays);
     let work = col()
         .key("workspace")
@@ -294,6 +298,21 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    // The Keyboard page: F1 anywhere, `?` outside a text field; Escape (or either key) puts it
+    // away.
+    let asks_keys = ev.key == Key::Function(1)
+        || (matches!(&ev.key, Key::Text(t) if t == "?") && !tx.text_focused());
+    if s.mod_menu.keys_open {
+        if asks_keys || ev.key == Key::Escape {
+            act(s, Action::ShortcutsClose);
+            return true;
+        }
+        return false;
+    }
+    if asks_keys {
+        act(s, Action::ShortcutsOpen);
+        return true;
+    }
     if ev.is_command('k') {
         let open = !s.palette.open;
         act(
@@ -449,6 +468,48 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             1
         };
         go(s, Action::SelectRelated { by }, tx);
+        return true;
+    }
+    // Ctrl+I: the mods the selection's list shows that aren't selected.
+    if ev.is_command('i') && !ev.mods.shift && shown {
+        let side = crate::selection::side(s).unwrap_or(Side::Active);
+        act(s, Action::SelectInvert { side });
+        return true;
+    }
+    // The Menu key or Shift+F10: the selected mod's menu, where it's drawn.
+    if (ev.key == Key::ContextMenu || (ev.key == Key::Function(10) && ev.mods.shift))
+        && shown
+        && let Some(uid) = s.selected
+    {
+        act(
+            s,
+            Action::ModMenu {
+                name: format!("#{uid}"),
+            },
+        );
+        reveal(s, tx, true);
+        open_pending(s, tx);
+        return true;
+    }
+    // T and N: the selected mod's tags and note, the caret in the field.
+    if let (Key::Text(t), true, Some(uid)) = (
+        &ev.key,
+        shown && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt,
+        s.selected,
+    ) && matches!(t.to_ascii_lowercase().as_str(), "t" | "n")
+    {
+        act(
+            s,
+            Action::NoteEdit {
+                name: format!("#{uid}"),
+            },
+        );
+        let field = if t.eq_ignore_ascii_case("t") {
+            "details-note-tags"
+        } else {
+            "details-note-text"
+        };
+        tx.focus_when_shown(field, true);
         return true;
     }
     // Ctrl+A: every mod the selection's list shows.

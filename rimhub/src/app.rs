@@ -929,6 +929,72 @@ pub enum Action {
     /// Adds an installed Workshop mod's Workshop pictures, asked of Steam now.
     GalleryWorkshop,
     GalleryClose,
+    /// Opens the mod menu of a mod (the Menu key, Shift+F10): its entries act on every chosen mod
+    /// when the mod is one of several chosen.
+    ModMenu {
+        name: String,
+    },
+    /// Opens the menu of the tag heading over the first mod `name` of its run in `side`'s list.
+    TagMenu {
+        side: Side,
+        name: String,
+    },
+    /// Folds (or opens) the tag heading over `name` in `side`'s list: its mods hide or show.
+    TagFold {
+        side: Side,
+        name: String,
+    },
+    /// Takes the tag of the heading over `name` off every mod in `side`'s list that's in the same
+    /// category under it (their notes keep their other tags).
+    TagTakeOff {
+        side: Side,
+        name: String,
+    },
+    /// Opens the page the mod's author gave (a web link only).
+    ModOpenPage {
+        name: String,
+    },
+    /// Opens the mod's Workshop page in the Steam client (`steam`) or the browser.
+    ModWorkshopPage {
+        name: String,
+        steam: bool,
+    },
+    /// Puts the mod's name, package ID or Workshop link on the clipboard.
+    ModCopy {
+        name: String,
+        what: crate::mod_menu::Copied,
+    },
+    /// Opens a Git checkout's repository page (its `origin`, read off the window's thread).
+    ModGitPage {
+        name: String,
+    },
+    /// Queues a fast-forward pull of a Git checkout in the game's Mods folder, through Downloads.
+    ModGitUpdate {
+        name: String,
+    },
+    /// Takes `tag` off the named mods' notes (a mod without it is left as it was).
+    ModUntag {
+        mods: Vec<String>,
+        tag: String,
+    },
+    /// Sets aside (`on`) or brings back the game version warning of each named mod; the rest of
+    /// the mod's warnings are left alone.
+    ModVersionIgnore {
+        mods: Vec<String>,
+        on: bool,
+    },
+    /// Selects the mods `side` shows that aren't selected, and drops those that are (Ctrl+I).
+    SelectInvert {
+        side: Side,
+    },
+    /// Shows or closes the Keyboard page (F1, `?`).
+    ShortcutsOpen,
+    ShortcutsClose,
+    /// Moves a column of the load order (Ctrl+Left, Ctrl+Right on its heading) `by` places.
+    ModColumnMove {
+        column: crate::prefs::ModColumn,
+        by: i32,
+    },
 }
 
 pub struct App {
@@ -963,6 +1029,8 @@ pub struct App {
     /// The open dropdown menu, by key (view state, like the palette's text).
     pub menu: Option<&'static str>,
     pub row_popup: Option<rune::PopupMenuRequest>,
+    /// Menus asked for by key or action, the Keyboard page, repository pages being read.
+    pub mod_menu: crate::mod_menu::State,
     pub local_copy: Option<crate::local_copy::Pending>,
     /// Text waiting for the window to put on the clipboard.
     pub clipboard: Option<String>,
@@ -1105,6 +1173,7 @@ impl App {
             advisories_expanded: true,
             menu: None,
             row_popup: None,
+            mod_menu: Default::default(),
             local_copy: None,
             clipboard: None,
             game: None,
@@ -1203,7 +1272,7 @@ impl App {
             })
     }
 
-    fn named(&self, name: &str) -> Result<u32, String> {
+    pub(crate) fn named(&self, name: &str) -> Result<u32, String> {
         self.find(name)
             .ok_or_else(|| tr!("No mod is named {}", format!("{name:?}")))
     }
@@ -1283,6 +1352,7 @@ impl App {
             | Action::SelectClear
             | Action::ActivateMods { .. }
             | Action::DeactivateMods { .. }
+            | Action::SelectInvert { .. }
             | Action::MoveModsBefore { .. } => return crate::selection::run(self, action),
             Action::Activate { name } | Action::Deactivate { name } | Action::Toggle { name } => {
                 let uid = self.named(name)?;
@@ -1958,9 +2028,23 @@ impl App {
             | Action::NoteSet { .. }
             | Action::NoteEdit { .. }
             | Action::NoteCancel
+            | Action::ModUntag { .. }
+            | Action::ModVersionIgnore { .. }
+            | Action::TagTakeOff { .. }
             | Action::WarnAgain { .. } => {
                 return crate::notes::run(self, action);
             }
+            Action::ModMenu { .. }
+            | Action::TagMenu { .. }
+            | Action::TagFold { .. }
+            | Action::ModOpenPage { .. }
+            | Action::ModWorkshopPage { .. }
+            | Action::ModCopy { .. }
+            | Action::ModGitPage { .. }
+            | Action::ModGitUpdate { .. }
+            | Action::ShortcutsOpen
+            | Action::ShortcutsClose
+            | Action::ModColumnMove { .. } => return crate::mod_menu::run(self, action),
             Action::HideFile { .. } | Action::UnhideFile { .. } | Action::UnhideAll { .. } => {
                 return crate::hidden::run(self, action);
             }
@@ -2190,6 +2274,7 @@ impl App {
                 }
                 None => false,
             };
+        let changed = changed | crate::mod_menu::poll(self);
         let changed = changed | crate::workshop::poll(self);
         let changed = changed | crate::gallery::poll(self) | self.poll_sort();
         let Some(rx) = &self.saving else {
