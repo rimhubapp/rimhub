@@ -11,8 +11,7 @@
 </p>
 
 > **Early days.** RimHub is under active development. It reads your mods and can save your load
-> order (keeping a backup every time), and shares `rimstack-core` with RimStack. See
-> [ROADMAP.md](rimhub/ROADMAP.md).
+> order (keeping a backup every time), and shares `rimstack-core` with RimStack.
 
 ## Arrange it your way
 
@@ -146,9 +145,7 @@ RimHub is built to be easy for people *and* coding agents to work on. Everything
 named action, every control has a stable key, and the whole window can be rendered and checked
 without a display.
 
-- [AGENTS.md](rimhub/AGENTS.md): how to work on RimHub (rules, the verify loop, the subagents).
 - [ARCHITECTURE.md](rimhub/ARCHITECTURE.md): how it fits together.
-- [ROADMAP.md](rimhub/ROADMAP.md): what's next, as self-contained work packages.
 
 ```sh
 cd rimhub

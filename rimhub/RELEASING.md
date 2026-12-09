@@ -29,7 +29,8 @@ install a build with the new public key manually.
 ## Create a release
 
 1. Set the stable version in `rimhub/Cargo.toml`, update `rimhub/Cargo.lock`,
-   and run the checks in `AGENTS.md`. Commit the version bump.
+   and run `cargo fmt --check`, `cargo clippy --all-targets` and `cargo test`
+   in `rimhub/`. Commit the version bump.
 2. Push a matching tag such as `v0.1.0` to `rimhubapp/rimhub`. The workflow
    builds the installer and attaches it, its `.sig`, and `latest.json` to a
    draft with generated release notes.

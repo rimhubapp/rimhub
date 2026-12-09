@@ -16,8 +16,7 @@ updates:
     commit-message:
       prefix: "Dependencies:"
 
-  # RimHub's own workspace. Rune is a git dependency pinned to a rev: bump it by hand
-  # (rimhub/AGENTS.md, "Dependencies").
+  # RimHub's own workspace. Rune is a git dependency pinned to a rev: bump it by hand.
   - package-ecosystem: cargo
     directory: /rimhub
     schedule:

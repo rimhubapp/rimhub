@@ -6,8 +6,12 @@ docs/
 .claude/
 .idea/
 prototypes/
-# RimHub keeps its agent instructions and project subagents in the repo,
-# but never anyone's personal Claude settings.
-!rimhub/CLAUDE.md
-!rimhub/.claude/
-rimhub/.claude/settings.local.json
+# RimHub's planning and agent notes stay local, never pushed.
+rimhub/ROADMAP.md
+rimhub/AGENTS.md
+rimhub/CLAUDE.md
+rimhub/.claude/
+rimhub/design/
+rimhub/design-gemini/
+rimhub/examples/
+rimhub/notes/
