@@ -93,6 +93,7 @@ pub fn queue(s: &mut App, items: &[(u32, String, String, String)]) -> usize {
             id,
             kind: Kind::Unsubscribe,
             steam_subscription: false,
+            update: false,
             source: workshop.clone(),
             title: title.clone(),
             state: State::Queued,

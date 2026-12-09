@@ -67,6 +67,13 @@ pub struct Prefs {
     pub dont_ask: std::collections::BTreeSet<String>,
     /// Questions the player ticked "Don't show this again" on; each is asked unless listed.
     pub not_asked: Vec<Asked>,
+    /// Installed mods are checked for updates by themselves (RimStack's `autoUpdates`): Steam is
+    /// asked about Workshop ids and Git about each checkout. Off until the player turns it on,
+    /// since RimHub uses the network only when asked.
+    pub mod_checks: bool,
+    /// Minutes between two of those checks (RimStack's `updateEvery`), one of
+    /// `mod_updates::remote::EVERY`.
+    pub mod_check_minutes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -209,6 +216,8 @@ impl Default for Prefs {
             workshop_in_steam: false,
             not_asked: Vec::new(),
             dont_ask: Default::default(),
+            mod_checks: false,
+            mod_check_minutes: 10,
         }
     }
 }
@@ -449,6 +458,8 @@ mod tests {
             workshop_in_steam: true,
             not_asked: vec![Asked::Recycle],
             dont_ask: ["unsubscribe".to_string()].into(),
+            mod_checks: true,
+            mod_check_minutes: 30,
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));
@@ -458,6 +469,8 @@ mod tests {
         assert_eq!(old.text_scale, 1.0);
         assert_eq!(old.nav, Nav::Rail, "settings that never chose get the rail");
         assert!(old.check_updates);
+        assert!(!old.mod_checks, "mod update checks wait to be turned on");
+        assert_eq!(old.mod_check_minutes, 10);
         assert!(
             old.asks(Asked::Recycle),
             "every question is asked until turned off"

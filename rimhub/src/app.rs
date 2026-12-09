@@ -358,6 +358,25 @@ pub enum Action {
         uid: u32,
     },
     ChangedFetchNotes,
+    /// Asks Steam and Git now whether installed mods have updates (Workshop mods, SteamCMD
+    /// copies, Git checkouts in the Mods folder, watched Workshop items).
+    ModUpdatesCheck,
+    /// Checks for mod updates by themselves, every `mod_check_minutes`, or only when asked.
+    ModUpdatesAuto {
+        on: bool,
+    },
+    /// Minutes between two checks by themselves: 1, 5, 10, 15, 30 or 60.
+    ModUpdatesEvery {
+        minutes: u64,
+    },
+    /// Updates one mod the check found behind, through the Downloads queue: pulls a checkout,
+    /// downloads a SteamCMD copy again, asks Steam to download its own, or downloads a watched
+    /// item. Named by `#uid`, name or package ID, or a watched item's Workshop id.
+    ModUpdate {
+        name: String,
+    },
+    /// Queues every installed mod's waiting update.
+    ModUpdateAll,
     /// Picks the language RimHub is shown in, by tag: `en`, `de`, `es`, `fr`, `it`, `pl`,
     /// `pt`, `ru` or `ko`.
     LanguageSet {
@@ -1769,6 +1788,11 @@ impl App {
             | Action::ChangedShow { .. }
             | Action::ChangedOpenNotes { .. }
             | Action::ChangedFetchNotes => return crate::mod_updates::run(self, action),
+            Action::ModUpdatesCheck
+            | Action::ModUpdatesAuto { .. }
+            | Action::ModUpdatesEvery { .. }
+            | Action::ModUpdate { .. }
+            | Action::ModUpdateAll => return crate::mod_updates::remote::run(self, action),
             Action::DownloadsPaste { .. }
             | Action::DownloadsSubscribe { .. }
             | Action::DownloadsStart

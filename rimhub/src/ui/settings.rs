@@ -275,6 +275,7 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .child(workshop_destination(s, "settings-workshop-destination", k))
                 .children(asks_first(s, k)),
         )
+        .child(super::downloads::update_settings(s, k))
         .child(super::community::settings(s, k))
         .child(section(tr("Motion"), &lucide::LAYERS, k).child(motion))
         .child(rule(k))

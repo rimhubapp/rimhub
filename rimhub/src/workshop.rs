@@ -608,7 +608,8 @@ pub fn window_effects(s: &mut App, tx: &mut rune::Tx) -> bool {
         return false;
     }
     let watched = &s.settings.prefs.workshop_watched;
-    if watched.is_empty() {
+    // With checks by themselves on, the app-wide update check asks about watched items too.
+    if watched.is_empty() || s.settings.prefs.mod_checks {
         s.workshop.watch_check_at = None;
         return false;
     }

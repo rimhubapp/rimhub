@@ -456,6 +456,9 @@ pub fn describe(app: &App) -> Value {
             {"do": "changed_page", "page": 1},
             {"do": "changed_show", "uid": 0}, {"do": "changed_open_notes", "uid": 0},
             {"do": "changed_fetch_notes"},
+            {"do": "mod_updates_check"}, {"do": "mod_updates_auto", "on": true},
+            {"do": "mod_updates_every", "minutes": 30},
+            {"do": "mod_update", "name": active}, {"do": "mod_update_all"},
             {"do": "downloads_subscribe", "id": "1234567890"},
             {"do": "warn_again", "name": active},
             {"do": "mod_texture_conflicts", "name": active},
@@ -514,6 +517,7 @@ pub fn describe(app: &App) -> Value {
         "exported": app.lists.exported,
         "palette": palette,
         "downloads": crate::downloads::describe(app),
+        "mod_updates": crate::mod_updates::remote::describe(app),
         "logs": app.logs.loaded.as_ref().map(|l| json!({
             "name": l.name, "lines": l.lines(), "shown": app.logs.rows(), "errors": l.errors,
             "warnings": l.warnings, "filter": app.logs.filter.text, "selected_line": app.logs.line.map(|n| n + 1),
