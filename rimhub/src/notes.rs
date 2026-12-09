@@ -11,6 +11,8 @@
 //!
 //! Notes name mods by `model::rule_key`: the package ID, or a made-up mod's name.
 
+use crate::language::tr;
+use crate::tr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -31,6 +33,9 @@ pub struct Notes {
     pub editing: Option<u32>,
     pub text: TextEdit,
     pub tags: TextEdit,
+    pub grouping: Option<Vec<String>>,
+    pub group_name: TextEdit,
+    pub colour_revision: u64,
     /// Writes off the window's thread, newest wins; `None` writes in place (tests).
     writer: Option<(Sender<Kept>, Receiver<String>)>,
 }
@@ -72,7 +77,7 @@ impl Notes {
                     kept = newer;
                 }
                 if let Err(why) = kept.write(&path) {
-                    let _ = said.send(format!("Your notes weren't kept: {why}"));
+                    let _ = said.send(why.to_string());
                 }
             }
         });
@@ -92,14 +97,17 @@ impl Notes {
             None => self
                 .kept
                 .write(path)
-                .map_err(|why| format!("Your notes weren't kept: {why}")),
+                .map_err(|why| tr!("Your notes weren't kept: {}", why)),
         }
     }
 
     /// A failed background write, said once.
     pub fn poll(&mut self) -> Option<String> {
         let (_, heard) = self.writer.as_ref()?;
-        heard.try_recv().ok()
+        heard
+            .try_recv()
+            .ok()
+            .map(|why| tr!("Your notes weren't kept: {}", why))
     }
 
     /// The note kept for a mod's key, when it says anything.
@@ -111,6 +119,23 @@ impl Notes {
 }
 
 impl App {
+    pub fn mod_colour(
+        &self,
+        m: &rimstack_core::mods::list::Mod,
+    ) -> Option<rimstack_core::mods::list::Category> {
+        self.notes
+            .kept
+            .get(&rule_key(m))
+            .and_then(|note| rimstack_core::mods::list::Category::from_kept(&note.category))
+    }
+
+    pub fn has_ignored_warnings(&self, uid: u32) -> bool {
+        self.mods
+            .get(uid)
+            .and_then(|m| self.notes.kept.get(&rule_key(m)))
+            .is_some_and(|note| note.version_ok || !note.ignored.is_empty())
+    }
+
     /// The note on `uid`, when it has one that says something.
     pub fn note_of(&self, uid: u32) -> Option<&Note> {
         let m = self.mods.get(uid)?;
@@ -164,14 +189,84 @@ pub fn made_up(s: &mut App) {
 
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     match action {
+        Action::ModColour { name, colour } => {
+            use rimstack_core::mods::list::Category;
+            let uid = s
+                .find(name)
+                .ok_or_else(|| tr!("no mod is named {}", name))?;
+            let m = s.mods.get(uid).ok_or_else(|| tr("That mod is gone"))?;
+            let key = rule_key(m);
+            let label = m.name.clone();
+            let colour = colour
+                .as_deref()
+                .map(|colour| {
+                    Category::from_kept(colour).ok_or_else(|| tr!("Unknown mod colour: {}", colour))
+                })
+                .transpose()?;
+            let mut note = s.notes.kept.get(&key).cloned().unwrap_or_default();
+            note.category = colour.map_or("", Category::key).into();
+            s.notes.kept.set(&key, note);
+            s.notes.colour_revision += 1;
+            s.notes.changed()?;
+            Ok(tr!("Updated colour for {}", label))
+        }
+        Action::ModGroupAsk { mods } => {
+            s.notes.grouping = Some(mods.clone());
+            s.notes.group_name = TextEdit::default();
+            Ok(tr("Name the new tag").into())
+        }
+        Action::ModGroup { mods, tag } => {
+            let tag = tag.trim();
+            if tag.is_empty() || tag.contains(',') {
+                return Err(tr("Enter one tag name").into());
+            }
+            let keys: std::collections::BTreeSet<_> = mods
+                .iter()
+                .map(|name| {
+                    s.find(name)
+                        .and_then(|uid| s.mods.get(uid))
+                        .map(rule_key)
+                        .filter(|key| !key.is_empty())
+                        .ok_or_else(|| tr!("no mod is named {}", name))
+                })
+                .collect::<Result<_, _>>()?;
+            for key in &keys {
+                let mut note = s.notes.kept.get(key).cloned().unwrap_or_default();
+                note.set_group(tag);
+                s.notes.kept.set(key, note);
+            }
+            attach(s);
+            s.notes.changed()?;
+            s.notes.grouping = None;
+            Ok(tr!("Grouped under {}", tag))
+        }
+        Action::ModGroupCancel => {
+            s.notes.grouping = None;
+            Ok(tr("Grouping cancelled").into())
+        }
+        Action::WarnAgain { name } => {
+            let uid = s
+                .find(name)
+                .ok_or_else(|| tr!("no mod is named {}", format!("{name:?}")))?;
+            let m = s.mods.get(uid).ok_or_else(|| tr("That mod is gone"))?;
+            let (key, name) = (rule_key(m), m.name.clone());
+            let Some(mut note) = s.notes.kept.get(&key).cloned() else {
+                return Ok(tr("No warnings are ignored for this mod").into());
+            };
+            note.version_ok = false;
+            note.ignored.clear();
+            s.notes.kept.set(&key, note);
+            s.notes.changed()?;
+            Ok(tr!("Restored warnings for {}", name))
+        }
         Action::NoteSet { name, text, tags } => {
             let uid = s
                 .find(name)
-                .ok_or_else(|| format!("no mod is named {name:?}"))?;
-            let m = s.mods.get(uid).ok_or("That mod is gone")?;
+                .ok_or_else(|| tr!("no mod is named {}", format!("{name:?}")))?;
+            let m = s.mods.get(uid).ok_or_else(|| tr("That mod is gone"))?;
             let (key, shown) = (rule_key(m), m.name.clone());
             if key.is_empty() {
-                return Err(format!("{shown} has no package ID to keep a note under"));
+                return Err(tr!("{} has no package ID to keep a note under", shown));
             }
             let before = s.notes.kept.get(&key).cloned().unwrap_or_default();
             let mut note = before.clone();
@@ -183,7 +278,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 s.notes.editing = None;
             }
             if note == before {
-                return Ok(format!("Your note on {shown} is as it was"));
+                return Ok(tr!("Your note on {} is as it was", shown));
             }
             let says_something = !note.text.is_empty() || !note.tags.is_empty();
             s.notes.kept.set(&key, note.clone());
@@ -197,14 +292,14 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.mods.set_tags(&copies);
             s.notes.changed()?;
             Ok(match says_something {
-                true => format!("Kept your note on {shown}"),
-                false => format!("Removed your note on {shown}"),
+                true => tr!("Kept your note on {}", shown),
+                false => tr!("Removed your note on {}", shown),
             })
         }
         Action::NoteEdit { name } => {
             let uid = s
                 .find(name)
-                .ok_or_else(|| format!("no mod is named {name:?}"))?;
+                .ok_or_else(|| tr!("no mod is named {}", format!("{name:?}")))?;
             crate::palette::go_to(s, uid)?;
             s.inspector = crate::workbench::Inspector::Details;
             let note = s.note_of(uid).cloned().unwrap_or_default();
@@ -212,11 +307,11 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.notes.tags = TextEdit::new(note.tags.join(", ").as_str());
             s.notes.editing = Some(uid);
             let shown = s.mods.get(uid).map_or("", |m| m.name.as_str());
-            Ok(format!("Writing a note on {shown}"))
+            Ok(tr!("Writing a note on {}", shown))
         }
         Action::NoteCancel => match s.notes.editing.take() {
-            Some(_) => Ok("Note left as it was".into()),
-            None => Err("No note is being written".into()),
+            Some(_) => Ok(tr("Note left as it was").into()),
+            None => Err(tr("No note is being written").into()),
         },
         _ => unreachable!("only the notes' actions reach here"),
     }
@@ -385,5 +480,104 @@ mod tests {
         let back = Notes::load(own, Some(&theirs));
         assert!(!back.from_rimstack);
         assert_eq!(back.kept.get(&key).unwrap().tags, ["keep"]);
+    }
+
+    #[test]
+    fn mod_colour_grouping_and_warn_again_update_notes_without_clobbering_other_fields() {
+        use rimstack_core::mods::list::Category;
+
+        let mut s = App::demo();
+        let uid_a = s.mods.list(Side::Active)[2];
+        let uid_b = s.mods.list(Side::Active)[3];
+        let (name_a, name_b) = (format!("#{uid_a}"), format!("#{uid_b}"));
+        let key_a = rule_key(s.mods.get(uid_a).unwrap());
+
+        s.notes.kept.set(
+            &key_a,
+            Note {
+                text: "Keep me".into(),
+                tags: vec!["existing".into()],
+                version_ok: true,
+                ignored: vec!["missing-dep".into()],
+                ..Note::default()
+            },
+        );
+        attach(&mut s);
+        assert!(s.has_ignored_warnings(uid_a));
+
+        assert!(
+            s.apply(&Action::ModColour {
+                name: name_a.clone(),
+                colour: Some("neon-pink".into()),
+            })
+            .is_err()
+        );
+        let rev_before = s.notes.colour_revision;
+        s.apply(&Action::ModColour {
+            name: name_a.clone(),
+            colour: Some("textures".into()),
+        })
+        .unwrap();
+        assert_eq!(s.notes.colour_revision, rev_before + 1);
+        assert_eq!(
+            s.mod_colour(s.mods.get(uid_a).unwrap()),
+            Some(Category::Textures)
+        );
+
+        s.apply(&Action::ModGroupAsk {
+            mods: vec![name_a.clone(), name_b.clone()],
+        })
+        .unwrap();
+        assert_eq!(
+            s.notes.grouping.as_deref(),
+            Some(&[name_a.clone(), name_b.clone()][..])
+        );
+        s.apply(&Action::ModGroupCancel).unwrap();
+        assert!(s.notes.grouping.is_none());
+
+        s.apply(&Action::ModGroupAsk {
+            mods: vec![name_a.clone(), name_b.clone()],
+        })
+        .unwrap();
+        assert!(
+            s.apply(&Action::ModGroup {
+                mods: vec![name_a.clone()],
+                tag: "two, tags".into(),
+            })
+            .is_err()
+        );
+        s.apply(&Action::ModGroup {
+            mods: vec![name_a.clone(), name_b.clone()],
+            tag: "  Late Game  ".into(),
+        })
+        .unwrap();
+        assert!(s.notes.grouping.is_none());
+        assert_eq!(s.mods.get(uid_a).unwrap().tags[0], "Late Game");
+        assert!(
+            s.mods
+                .get(uid_a)
+                .unwrap()
+                .tags
+                .contains(&"existing".to_string())
+        );
+        assert_eq!(s.mods.get(uid_b).unwrap().tags, ["Late Game"]);
+
+        s.apply(&Action::WarnAgain {
+            name: name_a.clone(),
+        })
+        .unwrap();
+        assert!(!s.has_ignored_warnings(uid_a));
+        assert_eq!(s.note_of(uid_a).unwrap().text, "Keep me");
+        assert_eq!(
+            s.mod_colour(s.mods.get(uid_a).unwrap()),
+            Some(Category::Textures)
+        );
+
+        s.apply(&Action::ModColour {
+            name: name_a,
+            colour: None,
+        })
+        .unwrap();
+        assert_eq!(s.mod_colour(s.mods.get(uid_a).unwrap()), None);
     }
 }

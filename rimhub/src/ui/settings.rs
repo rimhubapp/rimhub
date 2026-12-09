@@ -207,6 +207,29 @@ pub fn body(s: &App, k: &Kit) -> El {
                 ))
                 .child(section_label(tr("Mod rows"), k))
                 .child(mod_rows(s, "settings-mod-rows", k))
+                .child(section_label(tr("Load order columns"), k))
+                .child(
+                    row()
+                        .gap(20.0)
+                        .flex_wrap()
+                        .center_y()
+                        .children(crate::prefs::ModColumn::ALL.map(|column| {
+                            let label = tr(column.label());
+                            Switch::new(prefs.shows_column(column))
+                                .label(label)
+                                .on_toggle(move |s: &mut App| {
+                                    act(
+                                        s,
+                                        Action::ModColumn {
+                                            column,
+                                            on: !s.settings.prefs.shows_column(column),
+                                        },
+                                    );
+                                })
+                                .build(k)
+                                .key(format!("settings-column-{}", column.key()))
+                        })),
+                )
                 .child(row().child(customize)),
         )
         .child(

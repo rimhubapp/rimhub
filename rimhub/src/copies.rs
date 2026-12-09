@@ -298,25 +298,21 @@ pub fn palette(s: &App) -> Vec<crate::palette::Entry> {
     let Some((uid, m)) = s.selected.and_then(|u| s.mods.get(u).map(|m| (u, m))) else {
         return Vec::new();
     };
-    let entry = |label: String, a: Action| crate::palette::Entry {
-        group: "Selected mod",
-        label,
-        keys: &[],
-        run: crate::palette::Run::Act(a),
-    };
+    let entry = crate::palette::selected_command;
     let name = format!("#{uid}");
     let mut out = Vec::new();
     let label = match s.note_of(uid) {
-        Some(_) => format!("Edit your note on {}", m.name),
-        None => format!("Write a note on {}", m.name),
+        Some(_) => rimstack_core::say!("Edit your note on {}", m.name),
+        None => rimstack_core::say!("Write a note on {}", m.name),
     };
     out.push(entry(label, Action::NoteEdit { name: name.clone() }));
     let aside = s.set_aside(uid).len();
     if aside > 0 {
         out.push(entry(
-            format!(
-                "Put back {aside} set-aside texture{} of {}",
-                crate::ui::plural(aside),
+            rimstack_core::say_n!(
+                aside,
+                "Put back {} set-aside texture of {}",
+                "Put back {} set-aside textures of {}",
                 m.name
             ),
             Action::UnhideAll { name: name.clone() },
@@ -340,7 +336,11 @@ pub fn palette(s: &App) -> Vec<crate::palette::Entry> {
     picks.dedup();
     for pick in picks {
         out.push(entry(
-            format!("Use the copy of {} from the {}", m.name, s.copy_place(pick)),
+            rimstack_core::say!(
+                "Use the copy of {} from the {}",
+                m.name,
+                rimstack_core::base::sentence::Sentence::named(s.copy_place(pick)).inside()
+            ),
             Action::CopyUse {
                 name: format!("#{pick}"),
             },

@@ -7,13 +7,69 @@ use crate::language::tr;
 use crate::tr;
 use rune::{El, Icon, Tx, col, el, icon, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextArea, TextInput,
+    Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, TextArea,
+    TextInput,
 };
 
 use super::{act, go, icons, lucide, plural};
 use crate::app::{Action, App};
 use crate::model::Side;
 use crate::workbench::DetailsTab;
+
+pub fn group_overlay(s: &App, k: &Kit, overlays: &mut Vec<El>) {
+    let Some(mods) = &s.notes.grouping else {
+        return;
+    };
+    let mods = mods.clone();
+    let submit = move |s: &mut App| {
+        act(
+            s,
+            Action::ModGroup {
+                mods: mods.clone(),
+                tag: s.notes.group_name.text.clone(),
+            },
+        )
+    };
+    let enter = submit.clone();
+    Dialog::new("mod-group", tr("Group under a new tag"))
+        .width(400.0)
+        .fit()
+        .open(true)
+        .on_close(|s: &mut App| act(s, Action::ModGroupCancel))
+        .child(
+            col().w_full().padding(16.0).child(
+                TextInput::new(&s.notes.group_name)
+                    .placeholder(tr("Tag name"))
+                    .label(tr("Tag name"))
+                    .width(None)
+                    .autofocus()
+                    .on_edit(|s: &mut App| &mut s.notes.group_name)
+                    .on_submit(move |s: &mut App, _| enter(s))
+                    .build(k)
+                    .key("mod-group-name"),
+            ),
+        )
+        .footer(
+            row()
+                .padding(12.0)
+                .gap(8.0)
+                .justify_end()
+                .child(
+                    Button::new(tr("Cancel"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut App| act(s, Action::ModGroupCancel))
+                        .build(k)
+                        .key("mod-group-cancel"),
+                )
+                .child(
+                    Button::new(tr("Group"))
+                        .on_press(submit)
+                        .build(k)
+                        .key("mod-group-keep"),
+                ),
+        )
+        .build(k, overlays);
+}
 
 /// Lucide's sticky-note, for a mod you wrote a note on.
 pub static NOTE: Icon = Icon {

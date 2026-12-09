@@ -73,10 +73,10 @@ pub enum Related {
 impl Related {
     pub fn said(self, name: &str) -> String {
         match self {
-            Related::Requires => format!("Requirements of {name}"),
-            Related::NeededBy => format!("Mods that need {name}"),
-            Related::SameAuthor => format!("More by the author of {name}"),
-            Related::Collection => format!("In the collection {name}"),
+            Related::Requires => crate::tr!("Requirements of {}", name),
+            Related::NeededBy => crate::tr!("Mods that need {}", name),
+            Related::SameAuthor => crate::tr!("More by the author of {}", name),
+            Related::Collection => crate::tr!("In the collection {}", name),
         }
     }
 }
@@ -488,7 +488,7 @@ pub fn attach(s: &mut App, headless: bool) {
     }
     s.workshop = Workshop::new(match headless {
         true => Mode::Off(
-            "The Workshop browser works only in the window: headless runs never use the network"
+            crate::language::tr("The Workshop browser works only in the window: headless runs never use the network")
                 .into(),
         ),
         false => {
@@ -507,7 +507,9 @@ fn run_job(s: &mut App, job: impl FnOnce(Sender<Msg>) + Send + 'static) {
     let tx = s.workshop.tx.clone();
     match s.waker.clone() {
         Some(waker) => {
+            let locale = crate::language::current_locale();
             std::thread::spawn(move || {
+                crate::language::install(Some(locale));
                 job(tx);
                 waker();
             });
@@ -731,10 +733,14 @@ fn search(s: &mut App, offset: usize, append: bool) -> Result<String, String> {
     }
     let Some(source) = w.source() else {
         return Err(match w.reading {
-            Reading::Busy | Reading::Unread => {
-                "The Workshop database is still being read: search again in a moment".into()
-            }
-            _ => "Download the Workshop database first, or search Steam with a key".into(),
+            Reading::Busy | Reading::Unread => crate::language::tr(
+                "The Workshop database is still being read: search again in a moment",
+            )
+            .into(),
+            _ => crate::language::tr(
+                "Download the Workshop database first, or search Steam with a key",
+            )
+            .into(),
         });
     };
     w.settle_sort();
@@ -800,8 +806,8 @@ fn search(s: &mut App, offset: usize, append: bool) -> Result<String, String> {
         });
     });
     Ok(match (s.workshop.searching, text.trim()) {
-        (true, "") => "Searching the Workshop…".into(),
-        (true, t) => format!("Searching the Workshop for {t:?}…"),
+        (true, "") => crate::language::tr("Searching the Workshop…").into(),
+        (true, t) => crate::tr!("Searching the Workshop for {}…", format!("{t:?}")),
         (false, _) => found_said(&s.workshop),
     })
 }
@@ -835,7 +841,7 @@ fn found_said(w: &Workshop) -> String {
     match (&w.problem, &w.related) {
         (Some(why), _) => why.clone(),
         (None, Some((which, _, name))) => {
-            format!("{}: {}", which.said(name), w.sidebar_found(w.rows.len()))
+            crate::tr!("{}: {}", which.said(name), w.sidebar_found(w.rows.len()))
         }
         (None, None) => w.sidebar.found.clone(),
     }
@@ -843,14 +849,16 @@ fn found_said(w: &Workshop) -> String {
 
 impl Workshop {
     fn sidebar_found(&self, n: usize) -> String {
-        format!("{n} item{}", crate::ui::plural(n))
+        crate::tr_n!(n, "{} item", "{} items")
     }
 }
 
 /// A related list: what an item requires, what needs it, its author's others, a collection's.
 fn related(s: &mut App, which: Related, id: String) -> Result<String, String> {
     let w = &mut s.workshop;
-    let source = w.source().ok_or("There's nothing to search yet")?;
+    let source = w
+        .source()
+        .ok_or(crate::language::tr("There's nothing to search yet"))?;
     if w.related.is_none() {
         w.search_rows = w.rows.len();
     }
@@ -950,7 +958,9 @@ fn fetch_pictures(s: &mut App) {
 /// Opens an item in the details column: what the source knows at once, Steam's answer after.
 fn select(s: &mut App, id: String) -> Result<String, String> {
     let w = &mut s.workshop;
-    let source = w.source().ok_or("There's nothing to search yet")?;
+    let source = w
+        .source()
+        .ok_or(crate::language::tr("There's nothing to search yet"))?;
     if w.selected.as_deref() != Some(&id) {
         w.hero = None;
         w.shots.clear();
@@ -989,7 +999,7 @@ fn select(s: &mut App, id: String) -> Result<String, String> {
     });
     Ok(match &s.workshop.shown {
         Some(sh) if !s.workshop.opening => sh.title.clone(),
-        _ => format!("Opening {title}…"),
+        _ => crate::tr!("Opening {}…", title),
     })
 }
 
@@ -1064,7 +1074,10 @@ pub fn standing(s: &App, id: &str) -> Standing {
 /// Hands an item (and, asked, what it requires and isn't installed) to the Downloads queue,
 /// waiting for Download there. A collection is queued whole: Downloads opens it into its items.
 fn add(s: &mut App, id: String, with_requirements: bool) -> Result<String, String> {
-    let source = s.workshop.source().ok_or("There's nothing to search yet")?;
+    let source = s
+        .workshop
+        .source()
+        .ok_or(crate::language::tr("There's nothing to search yet"))?;
     let collection = s
         .workshop
         .shown
@@ -1082,10 +1095,10 @@ fn add(s: &mut App, id: String, with_requirements: bool) -> Result<String, Strin
         })
         .unwrap_or_else(|| id.clone());
     if installed(s, &id) && !with_requirements {
-        return Err(format!("{title} is already installed"));
+        return Err(crate::tr!("{} is already installed", title));
     }
     if queued(s, &id) && !with_requirements {
-        return Err(format!("{title} is already in the Downloads queue"));
+        return Err(crate::tr!("{} is already in the Downloads queue", title));
     }
     let mut items: Vec<(String, String)> = Vec::new();
     let mut unknown = 0;
@@ -1112,27 +1125,34 @@ fn add(s: &mut App, id: String, with_requirements: bool) -> Result<String, Strin
         items.push((id.clone(), title.clone()));
     }
     if items.is_empty() {
-        return Err(format!(
-            "{title} and what it requires are installed or queued already"
+        return Err(crate::tr!(
+            "{} and what it requires are installed or queued already",
+            title
         ));
     }
     let n = s.downloads.queue_workshop(&items, collection);
     let more = n.saturating_sub(1);
     let mut said = match (items.first().is_some_and(|(at, _)| *at == id), more) {
-        (true, 0) => format!("Queued {title} on Downloads"),
-        (true, m) => format!(
-            "Queued {title} and {m} mod{} it requires on Downloads",
-            crate::ui::plural(m)
+        (true, 0) => crate::tr!("Queued {} on Downloads", title),
+        (true, m) => crate::tr_count!(
+            m,
+            "Queued {} and {} mod it requires on Downloads",
+            "Queued {} and {} mods it requires on Downloads",
+            title,
+            m
         ),
-        (false, _) => format!(
-            "Queued {n} mod{} {title} requires on Downloads",
-            crate::ui::plural(n)
+        (false, _) => crate::tr_n!(
+            n,
+            "Queued {} mod {} requires on Downloads",
+            "Queued {} mods {} requires on Downloads",
+            title
         ),
     };
     if unknown > 0 {
-        said += &format!(
-            "; {unknown} requirement{} isn't in the database",
-            crate::ui::plural(unknown)
+        said += &crate::tr_n!(
+            unknown,
+            "; {} requirement isn't in the database",
+            "; {} requirements aren't in the database"
         );
     }
     Ok(said)
@@ -1146,19 +1166,18 @@ fn download_database(s: &mut App) -> Result<String, String> {
         Mode::Off(why) => return Err(why.clone()),
         Mode::MadeUp => {
             return Err(
-                "Made-up mods search made-up items: start with --installed to download the Workshop database"
+                crate::language::tr("Made-up mods search made-up items: start with --installed to download the Workshop database")
                     .into(),
             );
         }
         Mode::Window { .. } => {}
     }
     if w.downloading {
-        return Err("Already downloading the Workshop database".into());
+        return Err(crate::language::tr("Already downloading the Workshop database").into());
     }
-    let own = w
-        .own()
-        .map(Path::to_path_buf)
-        .ok_or("There's no folder to keep the database in: the system's data folder isn't known")?;
+    let own = w.own().map(Path::to_path_buf).ok_or(crate::language::tr(
+        "There's no folder to keep the database in: the system's data folder isn't known",
+    ))?;
     w.downloading = true;
     w.database_problem = None;
     let official = official_ids(s);
@@ -1179,7 +1198,7 @@ fn download_database(s: &mut App) -> Result<String, String> {
             let _ = tx.send(Msg::Database(read));
         }
     });
-    Ok("Downloading the Workshop database…".into())
+    Ok(crate::language::tr("Downloading the Workshop database…").into())
 }
 
 /// Checks the key with one cheap call to Steam, then keeps it in the credential store.
@@ -1189,10 +1208,10 @@ fn keep_key(s: &mut App, typed: String) -> Result<String, String> {
         return Err(why.clone());
     }
     let Some(key) = rimstack_core::rimworld::steamapi::ApiKey::new(&typed) else {
-        return Err("Type the key first".into());
+        return Err(crate::language::tr("Type the key first").into());
     };
     if w.key.checking {
-        return Err("Already checking a key".into());
+        return Err(crate::language::tr("Already checking a key").into());
     }
     w.key_input = TextEdit::new("");
     w.key.checking = true;
@@ -1213,16 +1232,17 @@ fn keep_key(s: &mut App, typed: String) -> Result<String, String> {
                 KeyCheck::Valid => vault
                     .set(key.reveal())
                     .map(|()| Arc::new(Steam::new(key, watch, index, mature)) as Arc<dyn Browse>),
-                KeyCheck::Invalid => Err("Steam refused this key".into()),
-                KeyCheck::Unreachable => {
-                    Err("Steam couldn't be reached to check the key, so it wasn't kept".into())
-                }
+                KeyCheck::Invalid => Err(crate::language::tr("Steam refused this key").into()),
+                KeyCheck::Unreachable => Err(crate::language::tr(
+                    "Steam couldn't be reached to check the key, so it wasn't kept",
+                )
+                .into()),
             }
         };
         let _ = tx.send(Msg::KeyKept(answer));
     });
     Ok(match s.workshop.key.checking {
-        true => "Checking the key with Steam…".into(),
+        true => crate::language::tr("Checking the key with Steam…").into(),
         false => key_said(&s.workshop),
     })
 }
@@ -1230,14 +1250,14 @@ fn keep_key(s: &mut App, typed: String) -> Result<String, String> {
 fn key_said(w: &Workshop) -> String {
     match (&w.key.note, w.key_mode()) {
         (Some(note), _) => note.clone(),
-        (None, true) => "Searching Steam with your key".into(),
-        (None, false) => "The key is forgotten".into(),
+        (None, true) => crate::language::tr("Searching Steam with your key").into(),
+        (None, false) => crate::language::tr("The key is forgotten").into(),
     }
 }
 
 fn forget_key(s: &mut App) -> Result<String, String> {
     if !s.settings.prefs.steam_key_kept && s.workshop.keyed.is_none() {
-        return Err("No key is kept".into());
+        return Err(crate::language::tr("No key is kept").into());
     }
     let vault = s.workshop.vault.clone();
     s.workshop.keyed = None;
@@ -1252,7 +1272,7 @@ fn forget_key(s: &mut App) -> Result<String, String> {
         let _ = tx.send(Msg::KeyForgotten(vault.delete()));
     });
     after_source_change(s);
-    Ok("Forgot the Steam key: searching the database".into())
+    Ok(crate::language::tr("Forgot the Steam key: searching the database").into())
 }
 
 /// The source changed (a key kept or forgotten, the database read): the results go again.
@@ -1290,8 +1310,10 @@ fn land(s: &mut App, msg: Msg) {
                     if w.watch.refused() {
                         w.key.refused = true;
                         w.key.note = Some(
-                            "Steam refused the key: searching the downloaded database instead"
-                                .into(),
+                            crate::language::tr(
+                                "Steam refused the key: searching the downloaded database instead",
+                            )
+                            .into(),
                         );
                     }
                     if append {
@@ -1337,7 +1359,9 @@ fn land(s: &mut App, msg: Msg) {
                 }
                 Ok(None) => {
                     s.workshop.shown = None;
-                    s.notice = "Neither the database nor Steam knows that item".into();
+                    s.notice =
+                        crate::language::tr("Neither the database nor Steam knows that item")
+                            .into();
                 }
                 Err(why) => s.notice = why,
             }
@@ -1374,7 +1398,7 @@ fn land(s: &mut App, msg: Msg) {
         }
         Msg::Swept(Ok(false)) => {}
         Msg::Swept(Err(why)) => {
-            s.notice = format!("Workshop refresh failed: {why}");
+            s.notice = crate::tr!("Workshop refresh failed: {}", why);
         }
         Msg::Watched { before, answer } => {
             let Ok(found) = answer else { return };
@@ -1397,10 +1421,10 @@ fn land(s: &mut App, msg: Msg) {
                 s.settings.changed();
             }
             if let [name] = updated.as_slice() {
-                s.notice = format!("{name} was updated on the Workshop");
+                s.notice = crate::tr!("{} was updated on the Workshop", name);
                 s.workshop.watch_notice = Some(s.notice.clone());
             } else if !updated.is_empty() {
-                s.notice = format!(
+                s.notice = crate::tr!(
                     "{} watched mods were updated on the Workshop",
                     updated.len()
                 );
@@ -1411,9 +1435,9 @@ fn land(s: &mut App, msg: Msg) {
             let w = &mut s.workshop;
             w.downloading = false;
             match got {
-                Ok(()) => s.notice = "Downloaded the Workshop database".into(),
+                Ok(()) => s.notice = crate::language::tr("Downloaded the Workshop database").into(),
                 Err(why) => {
-                    let said = format!("The Workshop database didn't download: {why}");
+                    let said = crate::tr!("The Workshop database didn't download: {}", why);
                     w.database_problem = Some(said.clone());
                     s.notice = said;
                 }
@@ -1453,7 +1477,7 @@ fn land(s: &mut App, msg: Msg) {
                         s.settings.prefs.steam_key_kept = true;
                         s.settings.changed();
                     }
-                    s.notice = "Kept the key: searching Steam with it".into();
+                    s.notice = crate::language::tr("Kept the key: searching Steam with it").into();
                 }
                 Err(why) => {
                     w.key.note = Some(why.clone());
@@ -1476,7 +1500,8 @@ fn land(s: &mut App, msg: Msg) {
                         s.settings.prefs.steam_key_kept = true;
                         s.settings.changed();
                     }
-                    s.notice = "Searching Steam with the key RimStack kept".into();
+                    s.notice =
+                        crate::language::tr("Searching Steam with the key RimStack kept").into();
                 }
                 // RimStack's entry is gone: the database is searched, as without a key.
                 Ok(None) => {}
@@ -1486,7 +1511,10 @@ fn land(s: &mut App, msg: Msg) {
         }
         Msg::KeyForgotten(done) => {
             if let Err(why) = done {
-                s.notice = format!("The key couldn't be removed from the credential store: {why}");
+                s.notice = crate::tr!(
+                    "The key couldn't be removed from the credential store: {}",
+                    why
+                );
             }
         }
     }
@@ -1539,15 +1567,16 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .iter()
                 .find(|o| o.id == sort.as_str())
                 .ok_or_else(|| match facets::sort_of(sort) {
-                    Some(_) => format!("This source can't sort by {sort}"),
-                    None => format!(
-                        "No sort is called {sort:?}: {}",
+                    Some(_) => crate::tr!("This source can't sort by {}", sort),
+                    None => crate::tr!(
+                        "No sort is called {}: {}",
+                        format!("{sort:?}"),
                         facets::sort_ids().join(", ")
                     ),
                 })?;
             s.workshop.wanted_sort = offer.id.to_string();
             let label = offer.label;
-            search(s, 0, false).map(|_| format!("Sorted by {}", label.to_lowercase()))
+            search(s, 0, false).map(|_| crate::tr!("Sorted by {}", label.to_lowercase()))
         }
         Action::WorkshopTag { tag, include } => {
             s.workshop.asked.picked.tag(tag, *include);
@@ -1561,12 +1590,12 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             match chip {
                 Some(chip) => {
                     if !s.workshop.asked.picked.clear(chip) {
-                        return Err(format!("No filter {chip:?} is in use"));
+                        return Err(crate::tr!("No filter {} is in use", format!("{chip:?}")));
                     }
                 }
                 None => {
                     if s.workshop.asked.picked == Picked::default() {
-                        return Err("No filter is in use".into());
+                        return Err(crate::language::tr("No filter is in use").into());
                     }
                     s.workshop.asked.picked = Picked::default();
                 }
@@ -1585,7 +1614,10 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 }
                 Switch::Collections => {
                     if !w.key_mode() {
-                        return Err("Collections are searched with a Steam key".into());
+                        return Err(crate::language::tr(
+                            "Collections are searched with a Steam key",
+                        )
+                        .into());
                     }
                     w.asked.collections = flip(w.asked.collections);
                 }
@@ -1599,8 +1631,8 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                         read_key(s);
                     }
                     return Ok(match mature {
-                        true => "Steam's adult content is shown".into(),
-                        false => "Steam's adult content is left out".into(),
+                        true => crate::language::tr("Steam's adult content is shown").into(),
+                        false => crate::language::tr("Steam's adult content is left out").into(),
                     });
                 }
             }
@@ -1609,7 +1641,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::WorkshopMore => {
             let w = &s.workshop;
             if !w.more || w.searching || w.related.is_some() {
-                return Err("There are no more results".into());
+                return Err(crate::language::tr("There are no more results").into());
             }
             let at = w.reached;
             search(s, at, true)
@@ -1623,7 +1655,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 w.shots.clear();
                 w.shot_urls.clear();
                 w.opening = false;
-                Ok("Closed the details".into())
+                Ok(crate::language::tr("Closed the details").into())
             }
             Some(id) => select(s, id.to_string()),
         },
@@ -1633,7 +1665,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::WorkshopBack => {
             if s.workshop.related.take().is_none() {
-                return Err("The search's results are showing already".into());
+                return Err(crate::language::tr("The search's results are showing already").into());
             }
             search(s, 0, false)
         }
@@ -1647,11 +1679,11 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::WorkshopWatch { id } => {
             let id = chosen(s, id)?;
             if !rimstack_core::rimworld::workshop::is_id(&id) {
-                return Err("Choose a Workshop mod to watch".into());
+                return Err(crate::language::tr("Choose a Workshop mod to watch").into());
             }
             let watched = &mut s.settings.prefs.workshop_watched;
             let notice = if watched.remove(&id).is_some() {
-                "Stopped watching this mod"
+                crate::language::tr("Stopped watching this mod")
             } else {
                 let updated = s
                     .workshop
@@ -1660,7 +1692,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                     .filter(|item| item.id == id)
                     .map_or(0, |item| item.updated);
                 watched.insert(id, updated);
-                "Watching this mod for updates"
+                crate::language::tr("Watching this mod for updates")
             };
             s.settings.changed();
             Ok(notice.into())
@@ -1668,7 +1700,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::WorkshopOpenPage { id, change_notes } => {
             let id = chosen(s, id)?;
             if !rimstack_core::rimworld::workshop::is_id(&id) {
-                return Err("Choose a valid Workshop item".into());
+                return Err(crate::language::tr("Choose a valid Workshop item").into());
             }
             let url = match change_notes {
                 true => {
@@ -1678,15 +1710,15 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             };
             s.opening.push(crate::info::Opening::Page(url));
             Ok(match change_notes {
-                true => "Opened the change notes on Steam".into(),
-                false => "Opened the Workshop page".into(),
+                true => crate::language::tr("Opened the change notes on Steam").into(),
+                false => crate::language::tr("Opened the Workshop page").into(),
             })
         }
         Action::WorkshopFilters { open } => {
             s.workshop.filters_open = *open;
             Ok(match open {
-                true => "Filters shown".into(),
-                false => "Filters hidden".into(),
+                true => crate::language::tr("Filters shown").into(),
+                false => crate::language::tr("Filters hidden").into(),
             })
         }
         Action::WorkshopDatabaseDownload => download_database(s),
@@ -1698,7 +1730,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             keep_key(s, typed)
         }
         Action::WorkshopKeyForget => forget_key(s),
-        _ => Err("Not a Workshop action".into()),
+        _ => Err(crate::language::tr("Not a Workshop action").into()),
     }
 }
 

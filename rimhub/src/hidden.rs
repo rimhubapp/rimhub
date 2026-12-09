@@ -14,6 +14,8 @@
 //! rename anything, and tests point `SetAside::at` at a temp dir. Made-up mods get made-up set-aside
 //! files kept in memory, and nothing touches the disk.
 
+use crate::language::tr;
+use crate::{tr, tr_n};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -81,7 +83,7 @@ fn within(folder: &Path, file: &str) -> Result<PathBuf, String> {
     let rel = Path::new(file.trim());
     let plain = rel.components().all(|c| matches!(c, Component::Normal(_)));
     if file.trim().is_empty() || !plain {
-        return Err(format!("{file:?} isn't a file inside the mod"));
+        return Err(tr!("{} isn't a file inside the mod", format!("{file:?}")));
     }
     Ok(folder.join(rel))
 }
@@ -184,7 +186,11 @@ fn work(mut ours: Hidden, mut theirs: Hidden, path: PathBuf, op: Op, shown: Stri
         let said = match op {
             Op::Hide(file) => {
                 ours.hide(&file).map_err(e)?;
-                format!("Set aside {} in {shown}: the game skips it", name_of(&file))
+                tr!(
+                    "Set aside {} in {}: the game skips it",
+                    name_of(&file),
+                    shown
+                )
             }
             Op::Unhide(file) => {
                 let back = file.exists();
@@ -193,21 +199,27 @@ fn work(mut ours: Hidden, mut theirs: Hidden, path: PathBuf, op: Op, shown: Stri
                 }
                 ours.unhide(&file).map_err(e)?;
                 match back {
-                    true => format!(
-                        "{} in {shown} was already back (Steam restored it); the set-aside copy is left as it is",
-                        name_of(&file)
+                    true => tr!(
+                        "{} in {} was already back (Steam restored it); the set-aside copy is left as it is",
+                        name_of(&file),
+                        shown
                     ),
-                    false => format!("Put back {} in {shown}", name_of(&file)),
+                    false => tr!("Put back {} in {}", name_of(&file), shown),
                 }
             }
             Op::UnhideAll(folder) => {
                 let n =
                     theirs.unhide_all(&folder).map_err(e)? + ours.unhide_all(&folder).map_err(e)?;
-                format!("Put back {n} texture{} in {shown}", crate::ui::plural(n))
+                tr_n!(
+                    n,
+                    "Put back {} texture in {}",
+                    "Put back {} textures in {}",
+                    shown
+                )
             }
         };
         ours.write(&path)
-            .map_err(|why| format!("The record of set-aside files wasn't kept: {why}"))?;
+            .map_err(|why| tr!("The record of set-aside files wasn't kept: {}", why))?;
         Ok(said)
     })();
     let after = aside_in(&ours, &theirs, &scope);
@@ -238,36 +250,36 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     };
     let uid = s
         .find(name)
-        .ok_or_else(|| format!("no mod is named {name:?}"))?;
+        .ok_or_else(|| tr!("no mod is named {}", format!("{name:?}")))?;
     let shown = s.mods.get(uid).map_or(String::new(), |m| m.name.clone());
     // The Textures screen writes the same record from its own thread: one at a time.
     if s.textures.is_running() {
-        return Err("Wait for the Textures screen's job to finish".into());
+        return Err(tr("Wait for the Textures screen's job to finish").into());
     }
     // Made-up mods: the record only, nothing on disk.
     if s.game.is_none() || s.mods.get(uid).is_some_and(|m| m.installed.is_none()) {
         return made_up_run(s, uid, &shown, action);
     }
     if s.hidden.busy() {
-        return Err("Still renaming files: try again in a moment".into());
+        return Err(tr("Still renaming files: try again in a moment").into());
     }
     let folder = s
         .mod_folder(uid)
-        .ok_or_else(|| format!("{shown} isn't installed"))?;
+        .ok_or_else(|| tr!("{} isn't installed", shown))?;
     let Some(path) = s.hidden.path.clone() else {
-        return Err("RimHub renames a mod's files only in its window on your game".into());
+        return Err(tr("RimHub renames a mod's files only in its window on your game").into());
     };
     let op = match action {
         Action::HideFile { file, .. } => {
             let file = within(&folder, file)?;
             if !is_png(&file) {
-                return Err(format!("{} isn't a texture (a .png)", name_of(&file)));
+                return Err(tr!("{} isn't a texture (a .png)", name_of(&file)));
             }
             if s.hidden.ours.in_mod(&file).contains(&file.as_path()) {
-                return Err(format!("{} is already set aside", name_of(&file)));
+                return Err(tr!("{} is already set aside", name_of(&file)));
             }
             if !file.is_file() {
-                return Err(format!("{shown} has no file {}", inside(&folder, &file)));
+                return Err(tr!("{} has no file {}", shown, inside(&folder, &file)));
             }
             Op::Hide(file)
         }
@@ -275,13 +287,13 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             let file = within(&folder, file)?;
             let recorded = |h: &Hidden| h.in_mod(&file).contains(&file.as_path());
             if !recorded(&s.hidden.ours) && !recorded(&s.hidden.theirs) {
-                return Err(format!("{} isn't set aside", name_of(&file)));
+                return Err(tr!("{} isn't set aside", name_of(&file)));
             }
             Op::Unhide(file)
         }
         _ => {
             if s.hidden.in_folder(&folder).is_empty() {
-                return Err(format!("Nothing in {shown} is set aside"));
+                return Err(tr!("Nothing in {} is set aside", shown));
             }
             Op::UnhideAll(folder)
         }
@@ -291,12 +303,14 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Some(waker) => {
             let (tx, rx) = channel();
             let waker = waker.clone();
+            let locale = s.settings.prefs.language.clone();
             std::thread::spawn(move || {
+                crate::language::install(locale.as_deref());
                 let _ = tx.send(work(ours, theirs, path, op, shown));
                 waker();
             });
             s.hidden.job = Some(rx);
-            Ok("Renaming…".into())
+            Ok(tr("Renaming…").into())
         }
         None => land(s, work(ours, theirs, path, op, shown)),
     }
@@ -332,30 +346,39 @@ fn made_up_run(s: &mut App, uid: u32, shown: &str, action: &Action) -> Result<St
             let file = file.trim().replace('\\', "/");
             within(Path::new("mod"), &file)?;
             if !is_png(Path::new(&file)) {
-                return Err(format!("{file} isn't a texture (a .png)"));
+                return Err(tr!("{} isn't a texture (a .png)", file));
             }
             if !files.insert(file.clone()) {
-                return Err(format!("{file} is already set aside"));
+                return Err(tr!("{} is already set aside", file));
             }
             changed.push((file.clone(), true));
-            format!("Set aside {file} in {shown} (made up: nothing on disk changed)")
+            tr!(
+                "Set aside {} in {} (made up: nothing on disk changed)",
+                file,
+                shown
+            )
         }
         Action::UnhideFile { file, .. } => {
             let file = file.trim().replace('\\', "/");
             if !files.remove(&file) {
-                return Err(format!("{file} isn't set aside"));
+                return Err(tr!("{} isn't set aside", file));
             }
             changed.push((file.clone(), false));
-            format!("Put back {file} in {shown}")
+            tr!("Put back {} in {}", file, shown)
         }
         _ => {
             let n = files.len();
             if n == 0 {
                 s.hidden.made_up.remove(&uid);
-                return Err(format!("Nothing in {shown} is set aside"));
+                return Err(tr!("Nothing in {} is set aside", shown));
             }
             changed.extend(std::mem::take(files).into_iter().map(|f| (f, false)));
-            format!("Put back {n} texture{} in {shown}", crate::ui::plural(n))
+            tr_n!(
+                n,
+                "Put back {} texture in {}",
+                "Put back {} textures in {}",
+                shown
+            )
         }
     };
     if s.hidden.made_up.get(&uid).is_some_and(BTreeSet::is_empty) {

@@ -605,6 +605,18 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
         )
         .child(changed)
         .child(
+            text(tr_n!(s.saves.len(), "{} save", "{} saves"))
+                .key("status-saves")
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        )
+        .child(
+            text(tr_n!(s.lists.kept.len(), "{} list", "{} lists"))
+                .key("status-lists")
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        )
+        .child(
             text(if s.live.unavailable {
                 tr("ModsConfig.xml could not be read").into()
             } else if s.live.outside.is_some() {
@@ -620,15 +632,32 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
             .truncate(),
         )
         .children(s.live.outside.is_none().then(|| {
-            text(if s.game.is_none() {
+            let source = if s.game.is_none() {
                 tr("Demo mode · --installed loads yours").to_owned()
             } else {
                 s.source.clone()
-            })
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .shrink()
-            .truncate()
+            };
+            let started = s
+                .mod_updates
+                .last_start
+                .and_then(|seconds| i64::try_from(seconds).ok())
+                .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0));
+            let label = started.map_or_else(
+                || source.clone(),
+                |time| {
+                    tr!(
+                        "Last game start: {}",
+                        time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+                    )
+                },
+            );
+            text(label)
+                .key("status-source")
+                .help(source)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .shrink()
+                .truncate()
         }))
         .children(s.live.outside.is_some().then(|| {
             row().gap(4.0).children(

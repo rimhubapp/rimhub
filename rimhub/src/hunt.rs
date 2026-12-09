@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
 use crate::app::{Action, App};
 use crate::layout::{Panel, Screen};
 use crate::model::Side;
-use crate::ui::plural;
 use crate::workbench::Inspector;
 
 /// The list kept when a hunt starts, so the load order it began with survives RimHub closing.
@@ -125,7 +124,9 @@ impl Keeper {
         let (tx, rx) = channel::<Job>();
         let (said, heard) = channel();
         let file = self.file.clone();
+        let locale = crate::language::current_locale();
         std::thread::spawn(move || {
+            crate::language::install(Some(locale));
             while let Ok(job) = rx.recv() {
                 if let Some(heard) = work(file.as_deref(), job) {
                     let _ = said.send(heard);
@@ -172,7 +173,12 @@ impl Keeper {
 
 /// One job, on whichever thread; what the window should hear of it.
 fn work(file: Option<&Path>, job: Job) -> Option<Heard> {
-    let problem = |why: String| Some(Heard::Problem(format!("The mod hunt wasn't kept: {why}")));
+    let problem = |why: String| {
+        Some(Heard::Problem(crate::tr!(
+            "The mod hunt wasn't kept: {}",
+            why
+        )))
+    };
     match job {
         Job::Keep(json) => {
             let file = file?;
@@ -203,7 +209,7 @@ fn back_up(saves: &Path, into: &Path) -> Backup {
     match game_saves::back_up(&newest.path, into, crate::saves::now(), BACKUPS_KEPT) {
         Ok(copy) => Backup::Copied { save, copy },
         Err(why) => Backup::Failed {
-            why: format!("{save} couldn't be copied: {why}"),
+            why: crate::tr!("{} couldn't be copied: {}", save, why),
         },
     }
 }
@@ -240,14 +246,14 @@ pub fn resume(s: &mut App) -> Option<String> {
                 s.mods.replace_active(hunt.on());
             }
             s.inspector = Inspector::Hunt;
-            let said = format!("Picked up the mod hunt from last time. {}", said(s, &hunt));
+            let said = crate::tr!("Picked up the mod hunt from last time. {}", said(s, &hunt));
             s.hunt = Some(hunt);
             said
         }
         Err(why) => {
             s.hunt_keeper.forget();
             s.hunt = None;
-            format!("The mod hunt from last time couldn't be picked up: {why}")
+            crate::tr!("The mod hunt from last time couldn't be picked up: {}", why)
         }
     };
     s.notice = said.clone();
@@ -277,7 +283,7 @@ fn order_of(s: &App, names: &[String]) -> Result<Vec<u32>, String> {
                 .filter(|&u| s.mods.get(u).is_some());
             made_up
                 .or_else(|| by_id.get(&name.to_lowercase()).copied())
-                .ok_or_else(|| format!("{name} isn't installed any more"))
+                .ok_or_else(|| crate::tr!("{} isn't installed any more", name))
         })
         .collect()
 }
@@ -300,7 +306,7 @@ fn hear(s: &mut App, heard: Heard) {
         Heard::Problem(why) => s.notice = why,
         Heard::BackedUp(backup) => {
             if let Backup::Failed { why } = &backup {
-                s.notice = format!("Your newest save wasn't copied before the hunt: {why}");
+                s.notice = crate::tr!("Your newest save wasn't copied before the hunt: {}", why);
             }
             if let Some(h) = &mut s.hunt
                 && h.backup == Backup::Copying
@@ -430,18 +436,21 @@ fn drop_sort(s: &mut App) {
 /// What the hunt says after a round is put on the load order or the search ends.
 fn said(s: &App, h: &Hunt) -> String {
     if let Some(found) = h.found() {
-        return format!("Found it: {} breaks the game", name(s, found));
+        return crate::tr!("Found it: {} breaks the game", name(s, found));
     }
     if h.stuck() {
         let n = h.search.suspects.len();
-        return format!("The last {n} suspects need each other, so the hunt can't tell them apart");
+        return crate::tr!(
+            "The last {} suspects need each other, so the hunt can't tell them apart",
+            n
+        );
     }
     let (off, left) = (h.off().len(), h.rounds_left());
-    format!(
-        "Round {}: {off} mod{} switched off, about {left} round{} left. Save, play, then say how it went",
+    crate::tr!(
+        "Round {}: {}, {}. Save, play, then say how it went",
         h.round(),
-        plural(off),
-        plural(left as usize)
+        crate::tr_n!(off, "{} mod switched off", "{} mods switched off"),
+        crate::tr_n!(left as usize, "about {} round left", "about {} rounds left")
     )
 }
 
@@ -449,15 +458,18 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::HuntStart => {
             if s.hunt.is_some() {
-                return Err("A mod hunt is already under way".into());
+                return Err(crate::language::tr("A mod hunt is already under way").into());
             }
             if s.mods.list(Side::Active).is_empty() {
-                return Err("The load order is empty, so there's no mod to hunt for".into());
+                return Err(crate::language::tr(
+                    "The load order is empty, so there's no mod to hunt for",
+                )
+                .into());
             }
             let hunt = begin(s);
             if hunt.search.suspects.is_empty() {
                 return Err(
-                    "Only the game and its expansions are in the load order: there's no mod to suspect"
+                    crate::language::tr("Only the game and its expansions are in the load order: there's no mod to suspect")
                         .into(),
                 );
             }
@@ -505,14 +517,14 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             Ok(said(s, h))
         }
         Action::HuntAnswer { works } => {
-            let hunt = s
-                .hunt
-                .as_mut()
-                .ok_or("There's no mod hunt under way: start one from the load order's ⋯ menu")?;
+            let hunt = s.hunt.as_mut().ok_or(crate::language::tr(
+                "There's no mod hunt under way: start one from the load order's ⋯ menu",
+            ))?;
             if !hunt.asking() {
-                return Err(
-                    "The hunt is over: keep your list without the mod, or as it was".into(),
-                );
+                return Err(crate::language::tr(
+                    "The hunt is over: keep your list without the mod, or as it was",
+                )
+                .into());
             }
             hunt.search.answer(!works);
             hunt.answered += 1;
@@ -527,22 +539,28 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             Ok(said(s, h))
         }
         Action::HuntCancel => {
-            let hunt = s.hunt.take().ok_or("There's no mod hunt under way")?;
+            let hunt = s
+                .hunt
+                .take()
+                .ok_or(crate::language::tr("There's no mod hunt under way"))?;
             kept(s);
             drop_sort(s);
             s.mods.replace_active(hunt.order);
             if s.inspector == Inspector::Hunt {
                 s.inspector = Inspector::Details;
             }
-            Ok("Mod hunt stopped: the load order is back as it began (Save writes it)".into())
+            Ok(crate::language::tr(
+                "Mod hunt stopped: the load order is back as it began (Save writes it)",
+            )
+            .into())
         }
         Action::HuntDropFound => {
             let found = s
                 .hunt
                 .as_ref()
-                .ok_or("There's no mod hunt under way")?
+                .ok_or(crate::language::tr("There's no mod hunt under way"))?
                 .found()
-                .ok_or("The hunt hasn't found the mod yet")?;
+                .ok_or(crate::language::tr("The hunt hasn't found the mod yet"))?;
             let hunt = s.hunt.take().expect("checked above");
             kept(s);
             drop_sort(s);
@@ -551,21 +569,19 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.selected = Some(found);
             s.palette.reveal = s.mods.reveal(found);
             s.inspector = Inspector::Details;
-            Ok(format!(
+            Ok(crate::tr!(
                 "Your load order without {} (Save writes it; undo takes it back)",
                 name(s, found)
             ))
         }
         Action::HuntOpenBackups => {
-            let (_, folder) = s
-                .hunt_keeper
-                .saves
-                .clone()
-                .ok_or("Made-up mods have no saves, so none was copied")?;
+            let (_, folder) = s.hunt_keeper.saves.clone().ok_or(crate::language::tr(
+                "Made-up mods have no saves, so none was copied",
+            ))?;
             s.opening.push(crate::info::Opening::Folder(folder));
-            Ok(format!("Opened RimHub's {BACKUPS} folder"))
+            Ok(crate::tr!("Opened RimHub's {} folder", BACKUPS))
         }
-        _ => Err("Not a mod hunt action".into()),
+        _ => Err(crate::language::tr("Not a mod hunt action").into()),
     }
 }
 

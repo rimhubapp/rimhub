@@ -126,6 +126,7 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
         app.lists = crate::lists::Lists::at(own, rimstack);
     }
     crate::downloads::attach(app, headless);
+    crate::mod_updates::attach(app, headless);
     crate::community::attach(app, headless);
     crate::workshop::attach(app, headless);
     // Your rules are the player's too: read and kept only for the installed game in a window.
@@ -451,6 +452,20 @@ pub fn describe(app: &App) -> Value {
             {"do": "confirm_dont_ask", "on": true},
             {"do": "confirm_yes"}, {"do": "confirm_no"},
             {"do": "ask_before", "what": "unsubscribe", "on": true},
+            {"do": "changed_open"}, {"do": "changed_filter", "only": "active"},
+            {"do": "changed_page", "page": 1},
+            {"do": "changed_show", "uid": 0}, {"do": "changed_open_notes", "uid": 0},
+            {"do": "changed_fetch_notes"},
+            {"do": "downloads_subscribe", "id": "1234567890"},
+            {"do": "warn_again", "name": active},
+            {"do": "mod_texture_conflicts", "name": active},
+            {"do": "copy_to_local", "name": active}, {"do": "copy_to_local_confirm", "name": active},
+            {"do": "copy_to_local_cancel"},
+            {"do": "mod_column", "column": "author", "on": false},
+            {"do": "mod_colour", "name": active, "colour": "textures"},
+            {"do": "mod_group_ask", "mods": [active]},
+            {"do": "mod_group", "mods": [active], "tag": "Late game"},
+            {"do": "mod_group_cancel"},
     ]);
     if let (Some(all), serde_json::Value::Array(more)) = (actions.as_array_mut(), more) {
         all.extend(more);

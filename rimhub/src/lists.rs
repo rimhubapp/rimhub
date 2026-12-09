@@ -180,7 +180,9 @@ impl Lists {
             Some(waker) => {
                 let (tx, rx) = channel();
                 let waker = waker.clone();
+                let locale = crate::language::current_locale();
                 std::thread::spawn(move || {
+                    crate::language::install(Some(locale));
                     let _ = tx.send(read_all(own, rimstack));
                     waker();
                 });
@@ -217,7 +219,9 @@ impl Lists {
             let (jobs, rx) = channel::<(PathBuf, Job)>();
             let (said, results) = channel();
             let waker = waker.clone();
+            let locale = crate::language::current_locale();
             std::thread::spawn(move || {
+                crate::language::install(Some(locale));
                 while let Ok((dir, job)) = rx.recv() {
                     let _ = said.send(run_job(&dir, job));
                     waker();
@@ -245,7 +249,7 @@ impl Lists {
         if let Some((_, results)) = &self.writer {
             while let Ok(result) = results.try_recv() {
                 if let Err(why) = result {
-                    failed = Some(format!("A list wasn't kept on disk: {why}"));
+                    failed = Some(crate::tr!("A list wasn't kept on disk: {}", why));
                 }
             }
         }
@@ -267,7 +271,7 @@ impl Lists {
     ) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("Give the list a name".into());
+            return Err(crate::language::tr("Give the list a name").into());
         }
         let clash = self.kept.iter().find(|k| {
             k.from == Origin::RimHub
@@ -275,9 +279,9 @@ impl Lists {
                 && file_name(&k.name).to_lowercase() == file_name(name).to_lowercase()
         });
         if let Some(other) = clash {
-            return Err(format!(
-                "The list {:?} is written almost the same way; give this one another name",
-                other.name
+            return Err(crate::tr!(
+                "The list {} is written almost the same way; give this one another name",
+                format!("{:?}", other.name)
             ));
         }
         self.write(
@@ -339,7 +343,7 @@ fn by_id(app: &App) -> HashMap<String, u32> {
 fn named<'a>(app: &'a App, name: &str) -> Result<&'a Kept, String> {
     app.lists
         .find(name)
-        .ok_or_else(|| format!("No list is named {name:?}"))
+        .ok_or_else(|| crate::tr!("No list is named {}", format!("{name:?}")))
 }
 
 fn some(ids: &[String], most: usize) -> String {
@@ -350,7 +354,7 @@ fn some(ids: &[String], most: usize) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     if ids.len() > most {
-        said += &format!(" and {} more", ids.len() - most);
+        said += &crate::tr!(" and {} more", ids.len() - most);
     }
     said
 }
@@ -401,10 +405,12 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             let ids = active_ids(app);
             let n = ids.len();
             app.lists.keep(name, ids, waker.as_ref())?;
-            format!(
-                "Kept the load order as {:?} ({n} mod{})",
-                name.trim(),
-                crate::ui::plural(n)
+            crate::tr_count!(
+                n,
+                "Kept the load order as {} ({} mod)",
+                "Kept the load order as {} ({} mods)",
+                format!("{:?}", name.trim()),
+                n
             )
         }
         Action::ListLoad { name } => {
@@ -421,32 +427,34 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.lists.chosen = Some(list.name.clone());
             app.lists.missing = missing.clone();
             if order.is_empty() {
-                return Err(format!(
-                    "None of the {} mods in {:?} is installed",
+                return Err(crate::tr!(
+                    "None of the {} mods in {} is installed",
                     list.ids.len(),
-                    list.name
+                    format!("{:?}", list.name)
                 ));
             }
             app.sort = None;
             let n = order.len();
             let moved = app.mods.replace_active(order);
             let mut said = if moved {
-                format!(
-                    "Loaded {:?}: {n} mod{} (undo takes it back; Save writes it)",
-                    list.name,
-                    crate::ui::plural(n)
+                crate::tr_count!(
+                    n,
+                    "Loaded {}: {} mod (undo takes it back; Save writes it)",
+                    "Loaded {}: {} mods (undo takes it back; Save writes it)",
+                    format!("{:?}", list.name),
+                    n
                 )
             } else {
-                format!("{:?} is already the load order", list.name)
+                crate::tr!("{} is already the load order", format!("{:?}", list.name))
             };
             if !missing.is_empty() {
                 // Named as the Workshop names them, when its database knows them.
                 let named: Vec<String> =
                     missing.iter().map(|id| app.mods.missing_name(id)).collect();
-                said += &format!(
-                    ". {} {} not installed: {}",
+                said += &crate::tr_n!(
                     missing.len(),
-                    if missing.len() == 1 { "is" } else { "are" },
+                    ". {} is not installed: {}",
+                    ". {} are not installed: {}",
                     some(&named, 3)
                 );
             }
@@ -455,9 +463,9 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         Action::ListDelete { name } => {
             let list = named(app, name)?.clone();
             if list.from == Origin::RimStack {
-                return Err(format!(
-                    "{:?} is RimStack's list; RimHub only reads those, so delete it in RimStack",
-                    list.name
+                return Err(crate::tr!(
+                    "{} is RimStack's list; RimHub only reads those, so delete it in RimStack",
+                    format!("{:?}", list.name)
                 ));
             }
             app.lists.write(
@@ -477,29 +485,29 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 app.lists.missing.clear();
             }
             // RimStack's list of that name, hidden behind RimHub's, shows again on the next read.
-            format!("Deleted the list {:?}", list.name)
+            crate::tr!("Deleted the list {}", format!("{:?}", list.name))
         }
         Action::ListRename { name, to } => {
             let list = named(app, name)?.clone();
             let to = to.trim();
             if list.from == Origin::RimStack {
-                return Err(format!(
-                    "{:?} is RimStack's list; save it under the new name to keep RimHub's own copy",
-                    list.name
+                return Err(crate::tr!(
+                    "{} is RimStack's list; save it under the new name to keep RimHub's own copy",
+                    format!("{:?}", list.name)
                 ));
             }
             if to.is_empty() {
-                return Err("Give the list a new name".into());
+                return Err(crate::language::tr("Give the list a new name").into());
             }
             if to == list.name {
-                return Ok(format!("{to:?} already has that name"));
+                return Ok(crate::tr!("{} already has that name", format!("{to:?}")));
             }
             if app
                 .lists
                 .find(to)
                 .is_some_and(|k| !same(&k.name, &list.name))
             {
-                return Err(format!("A list is already named {to:?}"));
+                return Err(crate::tr!("A list is already named {}", format!("{to:?}")));
             }
             app.lists.write(
                 Job::Rename {
@@ -516,7 +524,11 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             }
             app.lists.kept.sort_by_key(|k| k.name.to_lowercase());
             app.lists.chosen = Some(to.into());
-            format!("Renamed {:?} to {to:?}", list.name)
+            crate::tr!(
+                "Renamed {} to {}",
+                format!("{:?}", list.name),
+                format!("{to:?}")
+            )
         }
         Action::ListExport { name } => {
             let (title, ids) = match name {
@@ -528,32 +540,38 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             };
             let n = ids.len();
             app.lists.exported = Some(listing(app, &ids));
-            format!(
-                "{title} as text ({n} mod{}), in the format RimStack and RimSort share",
-                crate::ui::plural(n)
+            crate::tr_count!(
+                n,
+                "{} as text ({} mod), in the format RimStack and RimSort share",
+                "{} as text ({} mods), in the format RimStack and RimSort share",
+                title,
+                n
             )
         }
         Action::ListImport { name, text } => {
             let ids = share::ids_in(text);
             if ids.is_empty() {
-                return Err(
-                    "No package IDs in the pasted text (lines like \"Name [author.mod]\")".into(),
-                );
+                return Err(crate::language::tr(
+                    "No package IDs in the pasted text (lines like \"Name [author.mod]\")",
+                )
+                .into());
             }
             let found = by_id(app);
             let missing = ids.iter().filter(|id| !found.contains_key(*id)).count();
             let n = ids.len();
             app.lists.keep(name, ids, waker.as_ref())?;
             app.lists.paste = TextEdit::new("");
-            let mut said = format!(
-                "Imported {:?}: {n} mod{}",
-                name.trim(),
-                crate::ui::plural(n)
+            let mut said = crate::tr_count!(
+                n,
+                "Imported {}: {} mod",
+                "Imported {}: {} mods",
+                format!("{:?}", name.trim()),
+                n
             );
             if missing > 0 {
-                said += &format!(", {missing} not installed");
+                said += &crate::tr!(", {} not installed", missing);
             }
-            said + ". Load it to use it"
+            said + crate::language::tr(". Load it to use it")
         }
         Action::ListAdd { name, mods } => {
             let list = named(app, name)?.clone();
@@ -566,7 +584,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             for mod_name in mods {
                 let uid = app
                     .find(mod_name)
-                    .ok_or_else(|| format!("no mod is named {mod_name:?}"))?;
+                    .ok_or_else(|| crate::tr!("no mod is named {}", format!("{mod_name:?}")))?;
                 let id = app.mods.get(uid).map(id_of).unwrap_or_default();
                 if have.contains(&id) || ids.contains(&id) {
                     already += 1;
@@ -576,26 +594,31 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 }
             }
             if added == 0 {
-                return Ok(format!("{:?} has them already", list.name));
+                return Ok(crate::tr!(
+                    "{} has them already",
+                    format!("{:?}", list.name)
+                ));
             }
             // Adding to a list doesn't make it the one the load order came from.
             let chosen = app.lists.chosen.clone();
             app.lists.keep(&list.name, ids, waker.as_ref())?;
             app.lists.chosen = chosen;
-            let mut said = format!(
-                "Added {added} mod{} to {:?}",
-                crate::ui::plural(added),
-                list.name
+            let mut said = crate::tr_n!(
+                added,
+                "Added {} mod to {}",
+                "Added {} mods to {}",
+                format!("{:?}", list.name)
             );
             if already > 0 {
-                said += &format!(
-                    " ({already} {} in it already)",
-                    if already == 1 { "was" } else { "were" }
+                said += &crate::tr_n!(
+                    already,
+                    " ({} was in it already)",
+                    " ({} were in it already)"
                 );
             }
             said
         }
-        _ => return Err("Not a list action".into()),
+        _ => return Err(crate::language::tr("Not a list action").into()),
     })
 }
 

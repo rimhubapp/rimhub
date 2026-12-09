@@ -58,6 +58,8 @@ pub struct Prefs {
     pub patch_hints: bool,
     /// How tall the mod lists' rows are.
     pub mod_rows: ModRows,
+    /// Optional columns hidden in the active mod list.
+    pub hidden_columns: Vec<ModColumn>,
     /// Workshop pages open in the Steam client rather than the browser.
     pub workshop_in_steam: bool,
     /// Confirmations the player said not to show again, by key (`confirm::SETTINGS`): their
@@ -65,6 +67,34 @@ pub struct Prefs {
     pub dont_ask: std::collections::BTreeSet<String>,
     /// Questions the player ticked "Don't show this again" on; each is asked unless listed.
     pub not_asked: Vec<Asked>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModColumn {
+    Author,
+    Version,
+    Dependencies,
+}
+
+impl ModColumn {
+    pub const ALL: [Self; 3] = [Self::Author, Self::Version, Self::Dependencies];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Author => "author",
+            Self::Version => "version",
+            Self::Dependencies => "dependencies",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Author => "Author",
+            Self::Version => "Version",
+            Self::Dependencies => "Dependencies",
+        }
+    }
 }
 
 /// A question RimHub asks before acting, which the player can turn off (and on in Settings).
@@ -76,6 +106,10 @@ pub enum Asked {
 }
 
 impl Prefs {
+    pub fn shows_column(&self, column: ModColumn) -> bool {
+        !self.hidden_columns.contains(&column)
+    }
+
     /// Whether RimHub asks before `what`.
     pub fn asks(&self, what: Asked) -> bool {
         !self.not_asked.contains(&what)
@@ -171,6 +205,7 @@ impl Default for Prefs {
             inactive_order: String::new(),
             patch_hints: true,
             mod_rows: ModRows::Compact,
+            hidden_columns: Vec::new(),
             workshop_in_steam: false,
             not_asked: Vec::new(),
             dont_ask: Default::default(),
@@ -410,6 +445,7 @@ mod tests {
             show_mature: true,
             patch_hints: false,
             mod_rows: ModRows::Large,
+            hidden_columns: vec![ModColumn::Version],
             workshop_in_steam: true,
             not_asked: vec![Asked::Recycle],
             dont_ask: ["unsubscribe".to_string()].into(),

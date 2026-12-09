@@ -144,6 +144,8 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
             s.sort.is_some(),
             s.settings.prefs.ignored_version.is_some(),
             s.settings.prefs.mod_rows,
+            s.settings.prefs.hidden_columns.as_slice(),
+            s.notes.colour_revision,
         ))
         .virtual_rows(
             n,
@@ -205,7 +207,7 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         .h_full()
         .min_h(0.0)
         .children((side == Side::Active).then(|| banner(s, k)).flatten())
-        .children((side == Side::Active).then(|| columns(k)))
+        .children((side == Side::Active).then(|| columns(s, k)))
         .child(viewport_row)
         .children(empty)
         .children(
@@ -328,7 +330,9 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
 }
 
 /// The load order's column header, aligned with `active_row`'s cells.
-fn columns(k: &Kit) -> El {
+fn columns(s: &App, k: &Kit) -> El {
+    use crate::prefs::ModColumn;
+    let shows = |column| s.settings.prefs.shows_column(column);
     let label = |t: &str| {
         text(tr(t).to_owned())
             .font(k.ty.text_xsmall)
@@ -352,15 +356,18 @@ fn columns(k: &Kit) -> El {
                 .grow(1.0 - AUTHOR_FRAC)
                 .min_w(NAME_MIN_W),
         )
-        .child(
+        .children(shows(ModColumn::Author).then(|| {
             label("Author")
                 .w(0.0)
                 .grow(AUTHOR_FRAC)
                 .min_w(0.0)
-                .truncate(),
+                .truncate()
+        }))
+        .children(shows(ModColumn::Version).then(|| label("Version").w(VERSION_W)))
+        .children(
+            shows(ModColumn::Dependencies)
+                .then(|| row().w(DEP_W).justify_end().child(label("Deps"))),
         )
-        .child(label("Version").w(VERSION_W))
-        .child(row().w(DEP_W).justify_end().child(label("Deps")))
 }
 
 /// A heading's key: its category, and where a category's mods are split in two (a load order
@@ -575,6 +582,9 @@ fn mod_frame(s: &App, uid: u32, m: &Mod, frame: FrameStyle<'_>) -> El {
             act(s, Action::SelectMods { mods, how });
         })
         .on_double_press(move |s: &mut App| act(s, Action::Toggle { name: name.clone() }))
+        .on_secondary_press(move |s: &mut App, press, tx| {
+            super::menus::mod_context(s, uid, press, tx);
+        })
         .drag_payload(ModDrag(uid))
         .drag_preview_label(drag_label)
 }
@@ -687,7 +697,7 @@ fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
                 (2.0, k.c.danger.fg)
             }
             Some(Relation::Upstream | Relation::UpstreamInactiveInactiveSel) => (2.0, k.c.info.fg),
-            _ => (3.0, hue(m.category)),
+            _ => (3.0, hue(s.mod_colour(m).unwrap_or(m.category))),
         }
     };
     let a11y = if !d.incompatible_active.is_empty() {
@@ -843,7 +853,8 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         Some(_) => icon(icons::category(m.category), CAT_ICON_W).color(hue(m.category)),
         None => el().w(CAT_ICON_W),
     };
-    let dep_cell = active_dep_slot(s, uid, m, place, d, error, legacy_order_err, k);
+    use crate::prefs::ModColumn;
+    let shows = |column| s.settings.prefs.shows_column(column);
     let has_blocker = d.has_blocker() || error;
     let has_order_warn = d.has_order_warning() || legacy_order_err;
     let mut inner = row()
@@ -866,23 +877,26 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         .child(cat_cell)
         .child(thumbnail(pixels, uid, m, k))
         .child(name)
-        .child(
+        .children(shows(ModColumn::Author).then(|| {
             text(m.author.clone())
                 .font(k.ty.small)
                 .color(secondary(k, selected))
                 .w(0.0)
                 .grow(AUTHOR_FRAC)
                 .min_w(0.0)
-                .truncate(),
-        )
-        .child(
+                .truncate()
+        }))
+        .children(shows(ModColumn::Version).then(|| {
             text(m.version.clone())
                 .font(k.ty.small)
                 .color(secondary(k, selected))
                 .w(VERSION_W)
-                .truncate(),
-        )
-        .child(dep_cell);
+                .truncate()
+        }))
+        .children(
+            shows(ModColumn::Dependencies)
+                .then(|| active_dep_slot(s, uid, m, place, d, error, legacy_order_err, k)),
+        );
     inner = if selected {
         inner.fill(sf.chosen)
     } else if has_blocker
@@ -947,7 +961,7 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
     } else if outdated {
         (2.0, k.c.warning.fg)
     } else {
-        (3.0, hue(m.category))
+        (3.0, hue(s.mod_colour(m).unwrap_or(m.category)))
     };
     let mut a11y = format!("{}, #{place}", m.name);
     if !d.incompatible_active.is_empty() {

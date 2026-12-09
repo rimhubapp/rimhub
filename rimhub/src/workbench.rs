@@ -171,6 +171,19 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.settings.changed();
             tr!("{} mod rows", tr(density.label()))
         }
+        Action::ModColumn { column, on } => {
+            let hidden = &mut s.settings.prefs.hidden_columns;
+            hidden.retain(|existing| existing != column);
+            if !on {
+                hidden.push(*column);
+            }
+            s.settings.changed();
+            if *on {
+                tr!("Showing column: {}", tr(column.label()))
+            } else {
+                tr!("Hiding column: {}", tr(column.label()))
+            }
+        }
         Action::WorkshopDestination { steam } => {
             s.settings.prefs.workshop_in_steam = *steam;
             s.settings.changed();
@@ -432,6 +445,41 @@ mod tests {
             a.workshop_url("3100000002"),
             "steam://url/CommunityFilePage/3100000002"
         );
+
+        for col in crate::prefs::ModColumn::ALL {
+            assert!(a.settings.prefs.shows_column(col));
+        }
+        a.apply(&Action::ModColumn {
+            column: crate::prefs::ModColumn::Author,
+            on: false,
+        })
+        .unwrap();
+        a.apply(&Action::ModColumn {
+            column: crate::prefs::ModColumn::Author,
+            on: false,
+        })
+        .unwrap();
+        assert!(
+            !a.settings
+                .prefs
+                .shows_column(crate::prefs::ModColumn::Author)
+        );
+        assert_eq!(
+            a.settings.prefs.hidden_columns,
+            vec![crate::prefs::ModColumn::Author],
+            "hiding twice does not duplicate the entry"
+        );
+        a.apply(&Action::ModColumn {
+            column: crate::prefs::ModColumn::Author,
+            on: true,
+        })
+        .unwrap();
+        assert!(
+            a.settings
+                .prefs
+                .shows_column(crate::prefs::ModColumn::Author)
+        );
+        assert!(a.settings.prefs.hidden_columns.is_empty());
     }
 
     #[test]

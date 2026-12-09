@@ -123,10 +123,18 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     let mut overlays = Vec::new();
     menus::overlays(s, &k, &mut overlays);
+    if let Some(request) = &s.row_popup {
+        let _ = rune_kit::Menu::from_popup_menu("mod-context", request, |s: &mut App, item, tx| {
+            s.row_popup = None;
+            tx.resolve_popup_menu(item);
+        })
+        .build(&k, &mut overlays);
+    }
     palette::overlay(s, &k, &mut overlays);
     gallery::overlay(s, &k, &mut overlays);
     selection::recycle_question(s, &k, &mut overlays);
     confirm::overlay(s, &k, &mut overlays);
+    marks::group_overlay(s, &k, &mut overlays);
     let work = col()
         .key("workspace")
         .grow(1.0)

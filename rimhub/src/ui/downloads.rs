@@ -77,7 +77,187 @@ pub fn body(s: &App, k: &Kit) -> El {
         .min_h(0.0)
         .items_center()
         .fill(sf.win)
+        .children(changed_card(s, k))
         .child(split)
+}
+
+fn changed_card(s: &App, k: &Kit) -> Option<El> {
+    use crate::mod_updates::{self, Only, PAGE_SIZE};
+    use crate::tr_n;
+
+    let count = mod_updates::count(s);
+    if count == 0 {
+        return None;
+    }
+    let filters = [
+        (Only::All, "All", "all"),
+        (Only::Active, "Active", "active"),
+        (Only::Inactive, "Inactive", "inactive"),
+    ];
+    let filter = row()
+        .key("downloads-changed-filter")
+        .role("group")
+        .label(tr("Changed mods shown"))
+        .gap(4.0)
+        .children(filters.map(|(only, label, key)| {
+            Button::new(tr(label))
+                .control_size(ControlSize::Small)
+                .variant(if only == s.mod_updates.only {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |s: &mut App| act(s, Action::ChangedFilter { only }))
+                .build(k)
+                .key(format!("downloads-changed-filter-{key}"))
+        }));
+    let fetch = Button::new(tr("Fetch change notes"))
+        .control_size(ControlSize::Small)
+        .disabled(s.mod_updates.progress.is_some())
+        .on_press(|s: &mut App| act(s, Action::ChangedFetchNotes))
+        .build(k)
+        .key("downloads-changed-fetch")
+        .help(tr(
+            "Reads each mod's change notes from its Workshop page. Only the Workshop ids are sent.",
+        ));
+    let rows = mod_updates::rows(s);
+    let pages = rows.len().div_ceil(PAGE_SIZE);
+    let page = s.mod_updates.page.min(pages.saturating_sub(1));
+    let mut contents = col().w_full().gap(4.0);
+    let mut day = None;
+    for item in rows.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
+        if day != Some(item.day.as_str()) {
+            day = Some(&item.day);
+            contents = contents.child(
+                text(&item.day)
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted),
+            );
+        }
+        let uid = item.uid;
+        let changed = item.changed;
+        let body = col()
+            .key(format!("downloads-changed-row-{uid}"))
+            .gap(3.0)
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(
+                        text(&changed.name)
+                            .font(k.ty.ui_medium)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(
+                        text(if item.active {
+                            tr("Active")
+                        } else {
+                            tr("Inactive")
+                        })
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                    )
+                    .child(
+                        Button::new(tr("Show"))
+                            .control_size(ControlSize::Small)
+                            .on_press(move |s: &mut App| act(s, Action::ChangedShow { uid }))
+                            .build(k)
+                            .key(format!("downloads-changed-show-{uid}")),
+                    )
+                    .children((!changed.git).then(|| {
+                        Button::new(tr("Change notes"))
+                            .control_size(ControlSize::Small)
+                            .on_press(move |s: &mut App| act(s, Action::ChangedOpenNotes { uid }))
+                            .build(k)
+                            .key(format!("downloads-changed-notes-{uid}"))
+                    })),
+            )
+            .children(item.notes.iter().map(|note| {
+                text(crate::logs::cut(&note.text, 240).into_owned())
+                    .font(k.ty.small)
+                    .wrap()
+            }));
+        contents = contents.child(body);
+    }
+    if rows.is_empty() {
+        contents = contents.child(text(tr("No mods match")).font(k.ty.small));
+    }
+    Some(
+        col()
+            .key("downloads-changed")
+            .role("region")
+            .label(tr("Changed since the game last started"))
+            .w_full()
+            .max_w(1280.0)
+            .max_h(220.0)
+            .padding(14.0)
+            .gap(6.0)
+            .fill(surfaces().panel)
+            .border_sides([0.0, 1.0, 1.0, 1.0], k.c.border_weak)
+            .child(
+                row()
+                    .center_y()
+                    .gap(8.0)
+                    .flex_wrap()
+                    .child(
+                        text(tr_n!(
+                            count,
+                            "{} mod changed since the game was last started",
+                            "{} mods changed since the game was last started"
+                        ))
+                        .font(k.ty.ui_medium)
+                        .grow(1.0),
+                    )
+                    .child(filter)
+                    .children(mod_updates::workshop_available(s).then_some(fetch)),
+            )
+            .children(s.mod_updates.progress.map(|(done, total)| {
+                text(tr!("Asking Steam, {} of {}", (done + 1).min(total), total)).font(k.ty.small)
+            }))
+            .children(s.mod_updates.refused.then(|| {
+                text(tr("Steam limited change note requests."))
+                    .font(k.ty.small)
+                    .color(k.c.warning.fg)
+            }))
+            .child(
+                contents
+                    .key(format!("downloads-changed-page-{page}"))
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default()),
+            )
+            .children((pages > 1).then(|| {
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(
+                        Button::new(tr("Previous page"))
+                            .control_size(ControlSize::Small)
+                            .disabled(page == 0)
+                            .on_press(move |s: &mut App| {
+                                act(
+                                    s,
+                                    Action::ChangedPage {
+                                        page: page.saturating_sub(1),
+                                    },
+                                )
+                            })
+                            .build(k)
+                            .key("downloads-changed-previous"),
+                    )
+                    .child(text(tr!("{} of {}", page + 1, pages)).font(k.ty.small))
+                    .child(
+                        Button::new(tr("Next page"))
+                            .control_size(ControlSize::Small)
+                            .disabled(page + 1 == pages)
+                            .on_press(move |s: &mut App| {
+                                act(s, Action::ChangedPage { page: page + 1 })
+                            })
+                            .build(k)
+                            .key("downloads-changed-next"),
+                    )
+            })),
+    )
 }
 
 fn paste_box(s: &App, k: &Kit) -> El {

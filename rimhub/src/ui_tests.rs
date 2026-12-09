@@ -24,6 +24,41 @@ fn app() -> App {
     App::with(Mods::new(demo::generate(60), demo::generate(200)), "test")
 }
 
+#[test]
+fn right_click_on_an_active_mod_opens_its_actions() {
+    let mut rt = rune::App::new(rune::AppSpec::new("test", SIZE, app, ui::view))
+        .on_popup_menu(|s, request, _| s.row_popup = Some(request))
+        .in_window_popup_menus(true)
+        .headless_runtime(SIZE, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    let uid = rt
+        .state
+        .mods
+        .list(Side::Active)
+        .iter()
+        .copied()
+        .skip(1)
+        .find(|uid| rt.find(&format!("mod-{uid}")).is_some())
+        .expect("a visible, deactivatable row");
+    let (x, y) = rt.find(&format!("mod-{uid}")).unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(2.0 / 60.0);
+    assert!(rt.state.row_popup.is_some());
+    rt.click("mod-context-item-toggle");
+    rt.frame(3.0 / 60.0);
+    assert!(rt.state.row_popup.is_none());
+    assert!(
+        rt.state
+            .mods
+            .place(uid)
+            .is_some_and(|(side, _)| side == Side::Inactive)
+            || rt.state.dep_prompt.is_some()
+    );
+}
+
 fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
     rt.elements()
         .into_iter()

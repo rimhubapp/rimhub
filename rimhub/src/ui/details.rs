@@ -104,6 +104,16 @@ pub fn details(s: &App, k: &Kit) -> El {
         .padding(14.0)
         .gap(12.0)
         .scroll(ScrollSpec::default())
+        .children((crate::mod_updates::count(s) > 0).then(|| {
+            let count = crate::mod_updates::count(s);
+            Button::new(crate::tr_n!(count, "{} mod updated", "{} mods updated"))
+                .control_size(ControlSize::Small)
+                .variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut App| act(s, Action::ChangedOpen))
+                .build(k)
+                .key("details-changed")
+                .help(tr("Changed since the game last started"))
+        }))
         .children(hero(s, m, &info))
         .child(identity(s, m, &info, k))
         .child(badges(m, &info, version_tone(s, m, k), k))

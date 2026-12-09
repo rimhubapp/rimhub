@@ -655,7 +655,7 @@ impl Textures {
     pub fn progress_said(&self) -> Option<String> {
         let what = self.work()?.said();
         Some(match self.progress {
-            Some((done, total)) if total > 0 => format!("{what}… {done} of {total}"),
+            Some((done, total)) if total > 0 => crate::tr!("{}… {} of {}", what, done, total),
             _ => format!("{what}…"),
         })
     }
@@ -810,7 +810,7 @@ fn input(app: &App) -> Option<Input> {
 
 fn busy(app: &App) -> Result<(), String> {
     match app.textures.work() {
-        Some(what) => Err(format!(
+        Some(what) => Err(crate::tr!(
             "{} — wait for it to finish, or stop it",
             what.said()
         )),
@@ -827,6 +827,7 @@ fn start(
     busy(app)?;
     let (tx, rx) = channel();
     let stop = Arc::new(AtomicBool::new(false));
+    let locale = crate::language::current_locale();
     let tell = Tell {
         tx,
         waker: app.waker.clone(),
@@ -841,9 +842,12 @@ fn start(
     if app.waker.is_some() {
         std::thread::Builder::new()
             .name("rimhub-textures".into())
-            .spawn(move || job(&tell, &stop))
+            .spawn(move || {
+                crate::language::install(Some(locale));
+                job(&tell, &stop)
+            })
             .map_err(|e| e.to_string())?;
-        return Ok(format!("{}…", what.said()));
+        return Ok(crate::tr!("{}…", what.said()));
     }
     job(&tell, &stop);
     drop(tell);
@@ -875,7 +879,7 @@ fn land(app: &mut App) -> Option<String> {
         Some(Heard::Progress(..)) => return None,
         None if gone => {
             app.textures.running = None;
-            "The textures job ended without an answer".to_string()
+            crate::language::tr("The textures job ended without an answer").to_string()
         }
         None => return None,
     };
@@ -919,14 +923,22 @@ fn landed_scan(app: &mut App, scan: Scan) -> String {
     relines(app);
     want_difference(app);
     let pairs_said = match pairs {
-        0 => "no textures shared by two active mods".to_string(),
-        1 => "1 pair of mods sharing textures".to_string(),
-        n => format!("{n} pairs of mods sharing textures"),
+        0 => crate::language::tr("no textures shared by two active mods").to_string(),
+        1 => crate::language::tr("1 pair of mods sharing textures").to_string(),
+        n => crate::tr!("{} pairs of mods sharing textures", n),
     };
-    let stop_said = if stopped { " (stopped early)" } else { "" };
-    format!(
-        "Textures read: {pairs_said}, {mods} mod{} with textures{stop_said}",
-        crate::ui::plural(mods)
+    let stop_said = if stopped {
+        crate::language::tr(" (stopped early)")
+    } else {
+        ""
+    };
+    crate::tr_count!(
+        mods,
+        "Textures read: {}, {} mod with textures{}",
+        "Textures read: {}, {} mods with textures{}",
+        pairs_said,
+        mods,
+        stop_said
     )
 }
 
@@ -1071,7 +1083,9 @@ fn read(app: &mut App) -> Result<String, String> {
         let scan = made_up_scan(app);
         return Ok(landed_scan(app, scan));
     }
-    let input = input(app).ok_or("RimHub's data folder wasn't found, so textures can't be read")?;
+    let input = input(app).ok_or(crate::language::tr(
+        "RimHub's data folder wasn't found, so textures can't be read",
+    ))?;
     start(app, Work::Reading, move |tell, stop| {
         let scan = scan(&input, tell, stop);
         tell.send(Heard::Scanned(Box::new(scan)));
@@ -1190,10 +1204,10 @@ fn pairs_of(provided: &[Provided], read_files: bool) -> Vec<Pair> {
 fn pick_pair(app: &mut App, first: &str, then: &str) -> Result<String, String> {
     let one = app
         .find(first)
-        .ok_or_else(|| format!("no mod is named {first:?}"))?;
+        .ok_or_else(|| crate::tr!("no mod is named {}", format!("{first:?}")))?;
     let other = app
         .find(then)
-        .ok_or_else(|| format!("no mod is named {then:?}"))?;
+        .ok_or_else(|| crate::tr!("no mod is named {}", format!("{then:?}")))?;
     let at = app
         .textures
         .pairs()
@@ -1201,12 +1215,12 @@ fn pick_pair(app: &mut App, first: &str, then: &str) -> Result<String, String> {
         .position(|p| (p.earlier, p.later) == (one, other) || (p.earlier, p.later) == (other, one))
         .ok_or_else(|| {
             let names = name_of(app);
-            format!("{} and {} share no textures", names(one), names(other))
+            crate::tr!("{} and {} share no textures", names(one), names(other))
         })?;
     choose_pair(app, at);
     let pair = &app.textures.pairs()[at];
     let names = name_of(app);
-    Ok(format!(
+    Ok(crate::tr!(
         "{} and {}: {} texture{} both ship",
         names(pair.earlier),
         names(pair.later),
@@ -1238,7 +1252,7 @@ fn select_texture(app: &mut App, name: &str) -> Result<String, String> {
     let pair = app
         .textures
         .chosen_pair()
-        .ok_or("Pick a pair of mods first")?;
+        .ok_or(crate::language::tr("Pick a pair of mods first"))?;
     let wanted = name.trim().to_lowercase();
     let wanted = wanted.strip_suffix(".png").unwrap_or(&wanted);
     let at = pair
@@ -1246,7 +1260,7 @@ fn select_texture(app: &mut App, name: &str) -> Result<String, String> {
         .iter()
         .position(|t| t.name == wanted)
         .or_else(|| pair.textures.iter().position(|t| t.file() == wanted))
-        .ok_or_else(|| format!("these two mods don't both ship {name:?}"))?;
+        .ok_or_else(|| crate::tr!("these two mods don't both ship {}", format!("{name:?}")))?;
     app.textures.texture = Some(at);
     app.textures.difference = None;
     app.textures.reveal = true;
@@ -1265,13 +1279,18 @@ fn texture_said(app: &App) -> String {
         false if t.chosen() => (names(pair.later), ", chosen"),
         false => (names(pair.later), ""),
     };
-    format!("{}: {user}'s is used{chosen}", t.name)
+    crate::tr!(
+        "{}: {}'s is used{}",
+        t.name,
+        user,
+        crate::language::tr(chosen)
+    )
 }
 
 /// The next (`by` 1) or previous texture, into the next or previous pair at either end.
 fn step(app: &mut App, by: isize) -> Result<String, String> {
     if app.textures.pairs().is_empty() {
-        return Err("No two active mods share a texture".into());
+        return Err(crate::language::tr("No two active mods share a texture").into());
     }
     let order: Vec<(usize, usize)> = {
         let names = name_of(app);
@@ -1292,7 +1311,7 @@ fn step(app: &mut App, by: isize) -> Result<String, String> {
             .collect()
     };
     if order.is_empty() {
-        return Err("No texture shows under the filter".into());
+        return Err(crate::language::tr("No texture shows under the filter").into());
     }
     let now = match (app.textures.pair, app.textures.texture) {
         (Some(p), Some(i)) => order.iter().position(|&x| x == (p, i)),
@@ -1317,20 +1336,20 @@ fn keep(app: &mut App, from: Keep, all: bool) -> Result<String, String> {
     busy(app)?;
     // Details' Files tab writes the same set-aside record from its own thread: one at a time.
     if app.hidden.busy() {
-        return Err("Wait for the texture being set aside or put back".into());
+        return Err(crate::language::tr("Wait for the texture being set aside or put back").into());
     }
     let pair = app
         .textures
         .chosen_pair()
         .cloned()
-        .ok_or("Pick a pair of mods first")?;
+        .ok_or(crate::language::tr("Pick a pair of mods first"))?;
     let chosen: Vec<Shared> = match all {
         true => pair.textures.clone(),
         false => vec![
             app.textures
                 .chosen()
                 .cloned()
-                .ok_or("Pick a texture first")?,
+                .ok_or(crate::language::tr("Pick a texture first"))?,
         ],
     };
     let (earlier, later) = {
@@ -1339,16 +1358,24 @@ fn keep(app: &mut App, from: Keep, all: bool) -> Result<String, String> {
     };
     let n = chosen.len();
     let said = match (from, all) {
-        (Keep::Earlier, true) => format!(
-            "Set aside {n} texture{} of {later}: {earlier}'s are used (keep {later}'s to put them back)",
-            crate::ui::plural(n)
+        (Keep::Earlier, true) => crate::tr_n!(
+            n,
+            "Set aside {} texture of {}: {}'s is used (keep {}'s to put it back)",
+            "Set aside {} textures of {}: {}'s are used (keep {}'s to put them back)",
+            later,
+            earlier,
+            later
         ),
-        (Keep::Later, true) => format!("{later}'s textures are used, as the game does by itself"),
-        (Keep::Earlier, false) => format!(
-            "{}: {earlier}'s is used; {later}'s is set aside",
-            chosen[0].name
+        (Keep::Later, true) => {
+            crate::tr!("{}'s textures are used, as the game does by itself", later)
+        }
+        (Keep::Earlier, false) => crate::tr!(
+            "{}: {}'s is used; {}'s is set aside",
+            chosen[0].name,
+            earlier,
+            later
         ),
-        (Keep::Later, false) => format!("{}: {later}'s is used", chosen[0].name),
+        (Keep::Later, false) => crate::tr!("{}: {}'s is used", chosen[0].name, later),
     };
     let earlier_wins = from == Keep::Earlier;
     let Some(files) = app
@@ -1404,8 +1431,8 @@ fn kept(files: &Files, chosen: &[Shared], earlier_wins: bool, said: String) -> W
     let written_ok = written.is_ok();
     let said = match (done, written) {
         (Ok(()), Ok(())) => said,
-        (Err(e), _) => format!("Not every texture was kept: {e}"),
-        (_, Err(e)) => format!("Not recorded, so it can't be put back from here: {e}"),
+        (Err(e), _) => crate::tr!("Not every texture was kept: {}", e),
+        (_, Err(e)) => crate::tr!("Not recorded, so it can't be put back from here: {}", e),
     };
     let record = written_ok.then_some(record);
     Worked {
@@ -1452,7 +1479,7 @@ fn want_difference(app: &mut App) {
                 .map_err(|e| e.to_string())?
                 .decode()
                 .map(|p| p.to_rgba8())
-                .map_err(|e| format!("{} can't be read: {e}", path.display()))
+                .map_err(|e| crate::tr!("{} can't be read: {}", path.display(), e))
         };
         Ok(diff_of(&read(&one)?, &read(&other)?))
     };
@@ -1460,7 +1487,9 @@ fn want_difference(app: &mut App) {
         Some(waker) => {
             let (tx, rx) = channel();
             let waker = waker.clone();
+            let locale = crate::language::current_locale();
             std::thread::spawn(move || {
+                crate::language::install(Some(locale));
                 let _ = tx.send(make());
                 waker();
             });
@@ -1642,7 +1671,7 @@ pub const NO_CONVERSION: &str = "From 1.7 the game compresses each texture once 
 fn row_uid(app: &App, name: &str) -> Result<u32, String> {
     let uid = app
         .find(name)
-        .ok_or_else(|| format!("no mod is named {name:?}"))?;
+        .ok_or_else(|| crate::tr!("no mod is named {}", format!("{name:?}")))?;
     match app
         .textures
         .scan
@@ -1650,7 +1679,7 @@ fn row_uid(app: &App, name: &str) -> Result<u32, String> {
         .is_some_and(|s| s.rows.iter().any(|r| r.uid == uid))
     {
         true => Ok(uid),
-        false => Err(format!("{name} has no textures")),
+        false => Err(crate::tr!("{} has no textures", name)),
     }
 }
 
@@ -1676,8 +1705,8 @@ fn convert(app: &mut App, name: Option<&str>, only_stale: bool) -> Result<String
     };
     if uids.is_empty() {
         return Err(match only_stale {
-            true => "No texture is out of date".into(),
-            false => "Every texture on show has a DDS".into(),
+            true => crate::language::tr("No texture is out of date").into(),
+            false => crate::language::tr("Every texture on show has a DDS").into(),
         });
     }
     if app.textures.made_up() {
@@ -1690,9 +1719,15 @@ fn convert(app: &mut App, name: Option<&str>, only_stale: bool) -> Result<String
             sum.made_bytes += grown;
             n
         });
-        return Ok(format!("{n} texture{} converted", crate::ui::plural(n)));
+        return Ok(crate::tr_n!(
+            n,
+            "{} texture converted",
+            "{} textures converted"
+        ));
     }
-    let input = input(app).ok_or("Textures can't be converted without RimHub's data folder")?;
+    let input = input(app).ok_or(crate::language::tr(
+        "Textures can't be converted without RimHub's data folder",
+    ))?;
     let mods = input.only(&uids);
     start(app, Work::Converting, move |tell, stop| {
         let mut worked = converted(&input.files, &mods, tell, stop);
@@ -1715,7 +1750,11 @@ fn converted(files: &Files, mods: &[ModIn], tell: &Tell, stop: &AtomicBool) -> W
     let (mut made, mut failed) = (0, 0);
     if let Err(e) = std::fs::create_dir_all(&files.own) {
         return Worked {
-            said: format!("Not converted: {} can't be made: {e}", files.own.display()),
+            said: crate::tr!(
+                "Not converted: {} can't be made: {}",
+                files.own.display(),
+                e
+            ),
             ..Worked::default()
         };
     }
@@ -1733,7 +1772,7 @@ fn converted(files: &Files, mods: &[ModIn], tell: &Tell, stop: &AtomicBool) -> W
             Ok(outcome) => outcome,
             Err(problem) => {
                 return Worked {
-                    said: format!("Not converted: {problem}"),
+                    said: crate::tr!("Not converted: {}", problem),
                     rescan: true,
                     ..Worked::default()
                 };
@@ -1744,8 +1783,9 @@ fn converted(files: &Files, mods: &[ModIn], tell: &Tell, stop: &AtomicBool) -> W
         if let Err(problem) = manifest.write(&files.manifest_file()) {
             outcome.parts.discard();
             return Worked {
-                said: format!(
-                    "Not converted: the list of the DDS files RimHub made could not be saved: {problem}"
+                said: crate::tr!(
+                    "Not converted: the list of the DDS files RimHub made could not be saved: {}",
+                    problem
                 ),
                 rescan: true,
                 ..Worked::default()
@@ -1754,12 +1794,13 @@ fn converted(files: &Files, mods: &[ModIn], tell: &Tell, stop: &AtomicBool) -> W
         failed += outcome.parts.place().len();
     }
     let said = match failed {
-        0 => format!("{made} texture{} converted", crate::ui::plural(made)),
-        n => format!(
-            "{made} converted; {n} texture{} could not be converted and keep{} using {}",
-            crate::ui::plural(n),
-            if n == 1 { "s" } else { "" },
-            if n == 1 { "its PNG" } else { "their PNG" }
+        0 => crate::tr_n!(made, "{} texture converted", "{} textures converted"),
+        n => crate::tr_count!(
+            n,
+            "{} converted; {} texture could not be converted and keeps using its PNG",
+            "{} converted; {} textures could not be converted and keep using their PNG",
+            made,
+            n
         ),
     };
     Worked {
@@ -1772,7 +1813,9 @@ fn converted(files: &Files, mods: &[ModIn], tell: &Tell, stop: &AtomicBool) -> W
 fn remove(app: &mut App, uids: Vec<u32>) -> Result<String, String> {
     busy(app)?;
     if uids.is_empty() {
-        return Err("No DDS file on show was made by RimHub or RimStack".into());
+        return Err(
+            crate::language::tr("No DDS file on show was made by RimHub or RimStack").into(),
+        );
     }
     if app.textures.made_up() {
         let n = edit_made_up_rows(app, &uids, |sum| {
@@ -1783,12 +1826,15 @@ fn remove(app: &mut App, uids: Vec<u32>) -> Result<String, String> {
             sum.made_bytes = 0;
             n
         });
-        return Ok(format!(
-            "{n} DDS file{} deleted; the PNG files stay",
-            crate::ui::plural(n)
+        return Ok(crate::tr_n!(
+            n,
+            "{} DDS file deleted; the PNG files stay",
+            "{} DDS files deleted; the PNG files stay"
         ));
     }
-    let input = input(app).ok_or("Nothing can be removed without RimHub's data folder")?;
+    let input = input(app).ok_or(crate::language::tr(
+        "Nothing can be removed without RimHub's data folder",
+    ))?;
     let mods = input.only(&uids);
     start(app, Work::Removing, move |tell, _| {
         let files = &input.files;
@@ -1805,11 +1851,16 @@ fn remove(app: &mut App, uids: Vec<u32>) -> Result<String, String> {
                     .map_err(|e| e.to_string())
             });
         let said = match written {
-            Ok(()) => format!(
-                "{removed} DDS file{} deleted; the PNG files stay",
-                crate::ui::plural(removed)
+            Ok(()) => crate::tr_n!(
+                removed,
+                "{} DDS file deleted; the PNG files stay",
+                "{} DDS files deleted; the PNG files stay"
             ),
-            Err(e) => format!("{removed} deleted, but the list of them could not be saved: {e}"),
+            Err(e) => crate::tr!(
+                "{} deleted, but the list of them could not be saved: {}",
+                removed,
+                e
+            ),
         };
         tell.send(Heard::Worked(Worked {
             said,
@@ -1838,13 +1889,13 @@ fn skip(app: &mut App, name: &str, on: bool) -> Result<String, String> {
     let uid = row_uid(app, name)?;
     let t = &mut app.textures;
     let Some(scan) = &mut t.scan else {
-        return Err("The textures aren't read yet".into());
+        return Err(crate::language::tr("The textures aren't read yet").into());
     };
     let row = scan
         .rows
         .iter_mut()
         .find(|r| r.uid == uid)
-        .ok_or("No such mod")?;
+        .ok_or(crate::language::tr("No such mod"))?;
     row.skipped = on;
     let (key, shown) = (row.key.clone(), row.name.clone());
     if !key.is_empty() {
@@ -1870,8 +1921,8 @@ fn skip(app: &mut App, name: &str, on: bool) -> Result<String, String> {
         }
     }
     Ok(match on {
-        true => format!("{shown} is skipped: converting the rest leaves it out"),
-        false => format!("{shown} is converted with the rest again"),
+        true => crate::tr!("{} is skipped: converting the rest leaves it out", shown),
+        false => crate::tr!("{} is converted with the rest again", shown),
     })
 }
 
@@ -1898,7 +1949,9 @@ fn audit(app: &mut App) -> Result<String, String> {
         app.textures.found = Some(found);
         return Ok(said);
     }
-    let input = input(app).ok_or("Nothing can be checked without RimHub's data folder")?;
+    let input = input(app).ok_or(crate::language::tr(
+        "Nothing can be checked without RimHub's data folder",
+    ))?;
     start(app, Work::Checking, move |tell, stop| {
         let found = refused(&input, tell, stop);
         let said = found_said(&found);
@@ -1957,16 +2010,17 @@ fn inside(file: &Path, folder: &Path) -> String {
 fn found_said(found: &Found) -> String {
     let n = found.files();
     match (found.kind, n) {
-        (FoundKind::Refused, 0) => "Every DDS file reads as sound".into(),
-        (FoundKind::Refused, n) => format!(
-            "{n} DDS file{} the game refuses or that hide{} a packed texture",
-            crate::ui::plural(n),
-            if n == 1 { "s" } else { "" }
+        (FoundKind::Refused, 0) => crate::language::tr("Every DDS file reads as sound").into(),
+        (FoundKind::Refused, n) => crate::tr_n!(
+            n,
+            "{} DDS file the game refuses or that hides a packed texture",
+            "{} DDS files the game refuses or that hide a packed texture"
         ),
-        (FoundKind::Spare, 0) => "No spare DDS files".into(),
-        (FoundKind::Spare, n) => format!(
-            "{n} spare DDS file{}, {}",
-            crate::ui::plural(n),
+        (FoundKind::Spare, 0) => crate::language::tr("No spare DDS files").into(),
+        (FoundKind::Spare, n) => crate::tr_n!(
+            n,
+            "{} spare DDS file, {}",
+            "{} spare DDS files, {}",
             bytes_said(found.bytes())
         ),
     }
@@ -1980,7 +2034,10 @@ pub fn bytes_said(bytes: u64) -> String {
 fn find_spare(app: &mut App) -> Result<String, String> {
     busy(app)?;
     if app.textures.converts() {
-        return Err("Up to 1.6 a DDS loads faster than its PNG, so none is spare".into());
+        return Err(crate::language::tr(
+            "Up to 1.6 a DDS loads faster than its PNG, so none is spare",
+        )
+        .into());
     }
     if app.textures.made_up() {
         let found = made_up_spare(app);
@@ -1988,7 +2045,9 @@ fn find_spare(app: &mut App) -> Result<String, String> {
         app.textures.found = Some(found);
         return Ok(said);
     }
-    let input = input(app).ok_or("Nothing can be compared without RimHub's data folder")?;
+    let input = input(app).ok_or(crate::language::tr(
+        "Nothing can be compared without RimHub's data folder",
+    ))?;
     start(app, Work::Comparing, move |tell, stop| {
         let manifest = input.files.manifest();
         let workshop: Vec<&ModIn> = input.mods.iter().filter(|m| m.workshop).collect();
@@ -2037,7 +2096,7 @@ fn confirmed(app: &mut App) -> Result<String, String> {
         .textures
         .ask
         .take()
-        .ok_or("Nothing is waiting to be confirmed")?;
+        .ok_or(crate::language::tr("Nothing is waiting to be confirmed"))?;
     match ask {
         Ask::RemoveAll => {
             let uids = made_uids(app);
@@ -2065,8 +2124,12 @@ fn found_of(app: &App, kind: FoundKind) -> Result<Found, String> {
         .clone()
         .filter(|f| f.kind == kind && f.files() > 0);
     found.ok_or_else(|| match kind {
-        FoundKind::Refused => "Check all mods first: nothing is found to set aside".into(),
-        FoundKind::Spare => "Find spare DDS files first: nothing is found to delete".into(),
+        FoundKind::Refused => {
+            crate::language::tr("Check all mods first: nothing is found to set aside").into()
+        }
+        FoundKind::Spare => {
+            crate::language::tr("Find spare DDS files first: nothing is found to delete").into()
+        }
     })
 }
 
@@ -2077,9 +2140,15 @@ fn set_aside(app: &mut App) -> Result<String, String> {
     if app.textures.made_up() {
         app.textures.made_up_aside = true;
         app.textures.found = Some(made_up_refused(app));
-        return Ok(format!("{n} DDS file{} set aside", crate::ui::plural(n)));
+        return Ok(crate::tr_n!(
+            n,
+            "{} DDS file set aside",
+            "{} DDS files set aside"
+        ));
     }
-    let input = input(app).ok_or("Nothing can be set aside without RimHub's data folder")?;
+    let input = input(app).ok_or(crate::language::tr(
+        "Nothing can be set aside without RimHub's data folder",
+    ))?;
     start(app, Work::SettingAside, move |tell, stop| {
         let failed = found
             .groups
@@ -2089,11 +2158,12 @@ fn set_aside(app: &mut App) -> Result<String, String> {
             .count();
         let again = refused(&input, tell, stop);
         let said = match failed {
-            0 => format!(
-                "{n} DDS file{} set aside (renamed to .dds.rimstack-bad)",
-                crate::ui::plural(n)
+            0 => crate::tr_n!(
+                n,
+                "{} DDS file set aside (renamed to .dds.rimstack-bad)",
+                "{} DDS files set aside (renamed to .dds.rimstack-bad)"
             ),
-            f => format!("{} set aside; {f} could not be renamed", n - f),
+            f => crate::tr!("{} set aside; {} could not be renamed", n - f, f),
         };
         tell.send(Heard::Worked(Worked {
             said,
@@ -2121,9 +2191,10 @@ fn delete_spare(app: &mut App) -> Result<String, String> {
             });
         }
         app.textures.found = None;
-        return Ok(format!(
-            "{n} DDS file{} deleted, {} freed",
-            crate::ui::plural(n),
+        return Ok(crate::tr_n!(
+            n,
+            "{} DDS file deleted, {} freed",
+            "{} DDS files deleted, {} freed",
             bytes_said(bytes)
         ));
     }
@@ -2135,13 +2206,14 @@ fn delete_spare(app: &mut App) -> Result<String, String> {
             .collect();
         let (freed, left) = spare::delete(&all);
         let deleted = all.len() - left.len();
-        let mut said = format!(
-            "{deleted} DDS file{} deleted, {} freed",
-            crate::ui::plural(deleted),
+        let mut said = crate::tr_n!(
+            deleted,
+            "{} DDS file deleted, {} freed",
+            "{} DDS files deleted, {} freed",
             bytes_said(freed)
         );
         if !left.is_empty() {
-            said += &format!(
+            said += &crate::tr!(
                 "; {} file{} had changed or could not be deleted",
                 left.len(),
                 crate::ui::plural(left.len())
@@ -2162,9 +2234,12 @@ fn ask(app: &mut App, ask: Ask) -> Result<String, String> {
         Ask::RemoveAll => {
             let n: usize = app.textures.rows().iter().map(|r| r.made()).sum();
             if n == 0 {
-                return Err("No DDS file on show was made by RimHub or RimStack".into());
+                return Err(crate::language::tr(
+                    "No DDS file on show was made by RimHub or RimStack",
+                )
+                .into());
             }
-            format!(
+            crate::tr!(
                 "Delete {} DDS file{} made by RimHub or RimStack? The PNG files stay",
                 crate::ui::logs::thousands(n),
                 crate::ui::plural(n)
@@ -2172,11 +2247,11 @@ fn ask(app: &mut App, ask: Ask) -> Result<String, String> {
         }
         Ask::SetAside => {
             let n = found_of(app, FoundKind::Refused)?.files();
-            format!("Set {n} DDS file{} aside?", crate::ui::plural(n))
+            crate::tr_n!(n, "Set {} DDS file aside?", "Set {} DDS files aside?")
         }
         Ask::DeleteSpare => {
             let n = found_of(app, FoundKind::Spare)?.files();
-            format!("Delete {n} spare DDS file{}?", crate::ui::plural(n))
+            crate::tr_n!(n, "Delete {} spare DDS file?", "Delete {} spare DDS files?")
         }
     };
     app.textures.ask = Some(ask);
@@ -2201,9 +2276,13 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             return read(app);
         }
         Action::TexturesStop => {
-            let running = app.textures.running.as_ref().ok_or("Nothing is running")?;
+            let running = app
+                .textures
+                .running
+                .as_ref()
+                .ok_or(crate::language::tr("Nothing is running"))?;
             running.stop.store(true, Ordering::Relaxed);
-            format!(
+            crate::tr!(
                 "Stopping: {} ends after what it's doing",
                 running.what.said().to_lowercase()
             )
@@ -2212,7 +2291,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.show(Screen::Textures);
             app.textures.part = *part;
             app.textures.ask = None;
-            format!("Textures: {}", part.label())
+            crate::tr!("Textures: {}", part.label())
         }
         Action::TexturesFilter { text } => {
             if app.textures.filter.text != *text {
@@ -2235,7 +2314,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 .iter()
                 .filter(|l| matches!(l, Line::Pair(_)))
                 .count();
-            format!("{pairs} pair{} shown", crate::ui::plural(pairs))
+            crate::tr_n!(pairs, "{} pair shown", "{} pairs shown")
         }
         Action::TexturesPair { first, then } => {
             app.show(Screen::Textures);
@@ -2252,14 +2331,14 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.textures.look = *look;
             want_difference(app);
             match look {
-                Look::SideBySide => "Showing both side by side".into(),
-                Look::Difference => "Showing the pixels that differ".into(),
-                Look::Wipe => "Comparing with the slider".into(),
+                Look::SideBySide => crate::language::tr("Showing both side by side").into(),
+                Look::Difference => crate::language::tr("Showing the pixels that differ").into(),
+                Look::Wipe => crate::language::tr("Comparing with the slider").into(),
             }
         }
         Action::TexturesSplit { at } if at.is_finite() => {
             app.textures.view.split = at.clamp(0.0, 1.0);
-            "Moved the comparison divider".into()
+            crate::language::tr("Moved the comparison divider").into()
         }
         Action::TexturesZoom { scale, around }
             if scale.is_finite() && around.iter().flatten().all(|a| a.is_finite()) =>
@@ -2267,20 +2346,20 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             let view = &mut app.textures.view;
             view.zoom_to(*scale, around.unwrap_or([0.5, 0.5]));
             match view.zoom > 1.0 {
-                true => format!("Zoomed in {:.1}×", view.zoom),
-                false => "Showing the whole texture".into(),
+                true => crate::tr!("Zoomed in {}×", format!("{:.1}", view.zoom)),
+                false => crate::language::tr("Showing the whole texture").into(),
             }
         }
         Action::TexturesPan { x, y } if x.is_finite() && y.is_finite() => {
             app.textures.view.move_by(*x, *y);
-            "Moved the texture".into()
+            crate::language::tr("Moved the texture").into()
         }
         Action::TexturesResetView => {
             app.textures.view = TextureView::default();
-            "Reset the texture view".into()
+            crate::language::tr("Reset the texture view").into()
         }
         Action::TexturesSplit { .. } | Action::TexturesZoom { .. } | Action::TexturesPan { .. } => {
-            return Err("Enter a finite number for the texture view".into());
+            return Err(crate::language::tr("Enter a finite number for the texture view").into());
         }
         Action::TexturesKeep { from, all } => return keep(app, *from, *all),
         Action::TexturesAllMods { on } => {
@@ -2290,8 +2369,8 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 app.textures.picked = None;
             }
             match on {
-                true => "Every mod with textures shown".into(),
-                false => "Active mods' textures shown".into(),
+                true => crate::language::tr("Every mod with textures shown").into(),
+                false => crate::language::tr("Active mods' textures shown").into(),
             }
         }
         Action::TexturesPick { name } => {
@@ -2300,7 +2379,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             match name {
                 None => {
                     app.textures.picked = None;
-                    "No mod picked".into()
+                    crate::language::tr("No mod picked").into()
                 }
                 Some(name) => {
                     let uid = row_uid(app, name)?;
@@ -2310,8 +2389,11 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                     app.textures.picked = Some(uid);
                     app.textures.reveal = true;
                     app.textures.revision += 1;
-                    let row = app.textures.picked_row().ok_or("No such mod")?;
-                    format!(
+                    let row = app
+                        .textures
+                        .picked_row()
+                        .ok_or(crate::language::tr("No such mod"))?;
+                    crate::tr!(
                         "{}: {} texture{}, {}",
                         names(app, uid),
                         row.sum.textures,
@@ -2334,18 +2416,18 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.textures
                 .found
                 .take()
-                .ok_or("No list of files is open")?;
+                .ok_or(crate::language::tr("No list of files is open"))?;
             app.textures.ask = None;
-            "Closed the list of files".into()
+            crate::language::tr("Closed the list of files").into()
         }
         Action::TexturesFold { group } => {
             let found = app
                 .textures
                 .found
                 .as_mut()
-                .ok_or("No list of files is open")?;
+                .ok_or(crate::language::tr("No list of files is open"))?;
             if *group >= found.groups.len() {
-                return Err(format!("There's no group {group}"));
+                return Err(crate::tr!("There's no group {}", group));
             }
             if !found.open.remove(group) {
                 found.open.insert(*group);
@@ -2359,10 +2441,10 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.textures
                 .ask
                 .take()
-                .ok_or("Nothing is waiting to be confirmed")?;
-            "Nothing was changed".into()
+                .ok_or(crate::language::tr("Nothing is waiting to be confirmed"))?;
+            crate::language::tr("Nothing was changed").into()
         }
-        _ => return Err("Not a textures action".into()),
+        _ => return Err(crate::language::tr("Not a textures action").into()),
     })
 }
 

@@ -2,13 +2,13 @@
 //! each with its shortcut. Up and Down move, Return runs, Escape closes.
 
 use crate::language::tr;
-use crate::tr;
+use crate::tr_n;
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Dialog, Keybind, KeybindVariant, Kit, ScrollBar, TextInput};
 
 use super::act;
 use crate::app::{Action, App};
-use crate::palette::{Entry, Run, matches};
+use crate::palette::{Entry, matches};
 
 const SHOWN: usize = 60;
 
@@ -68,9 +68,10 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .on_key(on_key)
         .build(k)
         .key("palette-input");
+    let language = crate::language::effective(s.settings.prefs.language.as_deref());
     let rows = found.iter().take(SHOWN).enumerate().fold(
         col().key("palette-items").role("listbox").w_full().gap(1.0),
-        |c, (i, e)| c.child(item(i, e, i == at, k)),
+        |c, (i, e)| c.child(item(i, e, i == at, language, k)),
     );
     let empty = found.is_empty().then(|| {
         text(tr("No matches"))
@@ -86,19 +87,15 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .px(14.0)
         .py(8.0)
         .border(1.0, k.c.border_weak)
-        .child(hint_of(&["↑", "↓"], "move", k))
-        .child(hint_of(&["Enter"], "run", k))
-        .child(hint_of(&["Esc"], "close", k))
+        .child(hint_of(&["↑", "↓"], tr("move"), k))
+        .child(hint_of(&["Enter"], tr("run"), k))
+        .child(hint_of(&["Esc"], tr("close"), k))
         .child(el().grow(1.0))
         .child(
-            text(tr!(
-                "{} match{}",
-                found.len(),
-                if found.len() == 1 { "" } else { "es" }
-            ))
-            .key("palette-count")
-            .font(k.ty.small)
-            .color(k.c.text_faint),
+            text(tr_n!(found.len(), "{} match", "{} matches"))
+                .key("palette-count")
+                .font(k.ty.small)
+                .color(k.c.text_faint),
         );
     let body = col()
         .key("palette")
@@ -131,18 +128,11 @@ fn hint_of(keys: &[&str], says: &str, k: &Kit) -> El {
         .gap(6.0)
         .center_y()
         .child(Keybind::new(keys).variant(KeybindVariant::Ghost).build(k))
-        .child(
-            text(tr(says).to_owned())
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
+        .child(text(says.to_owned()).font(k.ty.small).color(k.c.text_faint))
 }
 
-fn item(i: usize, e: &Entry, on: bool, k: &Kit) -> El {
-    let label = match e.run {
-        Run::Act(_) => tr(&e.label),
-        Run::GoTo(_) => &e.label,
-    };
+fn item(i: usize, e: &Entry, on: bool, language: &crate::language::Language, k: &Kit) -> El {
+    let label = e.shown(language);
     let keys: Vec<&str> = e
         .keys
         .iter()

@@ -166,7 +166,7 @@ impl Said {
 
 impl Said {
     /// `sentence` in the language on screen, for the verdict box and the row's label. The
-    /// English `sentence` stays for the status bar's record and `--describe`.
+    /// English `sentence` stays for `--describe`.
     pub fn shown(&self) -> String {
         match self.verdict {
             None | Some(Verdict::Unreadable) => tr("Can't be read").into(),
@@ -288,7 +288,7 @@ impl Saves {
         self.selected = was
             .and_then(|file| self.find_file(&file))
             .or_else(|| self.shown.first().copied());
-        format!("{n} save{} read", crate::ui::plural(n))
+        tr_n!(n, "{} save read", "{} saves read")
     }
 
     fn find_file(&self, file: &str) -> Option<usize> {
@@ -298,9 +298,12 @@ impl Saves {
 
     /// A save by its file name or its shown name, case-blind; the selected one without a name.
     fn find(&self, name: Option<&str>) -> Result<usize, String> {
-        let read = self.read.as_ref().ok_or("No saves are read yet")?;
+        let read = self
+            .read
+            .as_ref()
+            .ok_or_else(|| tr("No saves are read yet"))?;
         let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
-            return self.selected.ok_or_else(|| "Pick a save first".into());
+            return self.selected.ok_or_else(|| tr("Pick a save first").into());
         };
         let lower = name.to_lowercase();
         read.saves
@@ -311,7 +314,7 @@ impl Saves {
                     .iter()
                     .position(|s| s.name.to_lowercase() == lower)
             })
-            .ok_or_else(|| format!("No save is named {name:?}"))
+            .ok_or_else(|| tr!("No save is named {}", format!("{name:?}")))
     }
 
     fn refilter(&mut self) {
@@ -431,7 +434,7 @@ pub fn wanted(app: &mut App) {
 /// mods.
 fn read(app: &mut App) -> Result<String, String> {
     if app.saves.is_reading() {
-        return Err("Already reading the saves".into());
+        return Err(tr("Already reading the saves").into());
     }
     let Some(game) = &app.game else {
         let made_up = made_up(app);
@@ -447,7 +450,7 @@ fn read(app: &mut App) -> Result<String, String> {
                 waker();
             });
             app.saves.reading = Some(rx);
-            Ok("Reading the saves…".into())
+            Ok(tr("Reading the saves…").into())
         }
         None => {
             let read = Read::of_game(&settings);
@@ -479,7 +482,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.saves.show_all = false;
             let save = &app.saves.read.as_ref().map(|r| &r.saves[at]);
             let name = save.map_or(String::new(), |s| s.name.clone());
-            format!("{name}: {}", said(app, at).sentence())
+            tr!("{}: {}", name, said(app, at).shown())
         }
         Action::SavesFilter { text } => {
             if app.saves.filter.text != *text {
@@ -494,7 +497,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 app.saves.selected = app.saves.shown.first().copied();
             }
             let n = app.saves.shown.len();
-            format!("{n} save{} shown", crate::ui::plural(n))
+            tr_n!(n, "{} save shown", "{} saves shown")
         }
         Action::SavesFolder { folder } => {
             let folder = folder.trim();
@@ -504,31 +507,38 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 .as_ref()
                 .is_some_and(|r| r.folders.iter().any(|f| f == folder));
             if !folder.is_empty() && !known {
-                return Err(format!("There's no save folder named {folder:?}"));
+                return Err(tr!(
+                    "There's no save folder named {}",
+                    format!("{folder:?}")
+                ));
             }
             app.saves.folder = folder.to_string();
             app.saves.refilter();
             app.saves.selected = app.saves.shown.first().copied();
             match folder {
-                "" => "Saves in every folder".into(),
-                f => format!("Saves in {f}"),
+                "" => tr("Saves in every folder").into(),
+                f => tr!("Saves in {}", f),
             }
         }
         Action::SavesShowAll { on } => {
             app.saves.show_all = *on;
             match on {
-                true => "Every missing and added mod listed".into(),
-                false => format!("The first {LISTED} missing and added mods listed"),
+                true => tr("Every missing and added mod listed").into(),
+                false => tr!("The first {} missing and added mods listed", LISTED),
             }
         }
         Action::SavesUseList { name } => return use_list(app, name.as_deref()),
         Action::SavesKeepList { name, save } => {
             let at = app.saves.find(save.as_deref())?;
-            let save = app.saves.get(at).cloned().ok_or("No such save")?;
+            let save = app
+                .saves
+                .get(at)
+                .cloned()
+                .ok_or_else(|| tr("No such save"))?;
             let header = save
                 .header
                 .as_ref()
-                .map_err(|why| format!("{} can't be read: {why}", save.name))?;
+                .map_err(|why| tr!("{} can't be read: {}", save.name, why))?;
             let ids: Vec<String> = header
                 .mod_ids
                 .iter()
@@ -538,21 +548,21 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             let waker = app.waker.clone();
             app.lists.keep(name, ids, waker.as_ref())?;
             app.saves.list_name = TextEdit::new("");
-            format!(
-                "Kept {}'s {n} mod{} as the list {:?}",
+            crate::tr_count!(
+                n,
+                "Kept {}'s {} mod as the list {}",
+                "Kept {}'s {} mods as the list {}",
                 save.name,
-                crate::ui::plural(n),
-                name.trim()
+                n,
+                format!("{:?}", name.trim())
             )
         }
         Action::SavesOpenFolder => {
-            let dir = app.saves.read.as_ref().and_then(|r| r.dir.clone()).ok_or(
-                "These are made-up saves: there's no folder to open (start with --installed)",
-            )?;
+            let dir = app.saves.read.as_ref().and_then(|r| r.dir.clone()).ok_or_else(|| tr("These are made-up saves: there's no folder to open (start with --installed)"))?;
             app.opening.push(crate::info::Opening::Folder(dir));
-            "Opened the saves folder".into()
+            tr("Opened the saves folder").into()
         }
-        _ => return Err("Not a saves action".into()),
+        _ => return Err(tr("Not a saves action").into()),
     })
 }
 
@@ -560,11 +570,15 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
 /// game until Save.
 fn use_list(app: &mut App, name: Option<&str>) -> Result<String, String> {
     let at = app.saves.find(name)?;
-    let save = app.saves.get(at).cloned().ok_or("No such save")?;
+    let save = app
+        .saves
+        .get(at)
+        .cloned()
+        .ok_or_else(|| tr("No such save"))?;
     let header = save
         .header
         .as_ref()
-        .map_err(|why| format!("{} can't be read: {why}", save.name))?;
+        .map_err(|why| tr!("{} can't be read: {}", save.name, why))?;
     let found = by_id(app);
     let (mut order, mut left_out) = (Vec::new(), Vec::new());
     for (n, saved) in header.mod_ids.iter().enumerate() {
@@ -583,7 +597,7 @@ fn use_list(app: &mut App, name: Option<&str>) -> Result<String, String> {
     }
     app.saves.selected = Some(at);
     if order.is_empty() {
-        return Err(format!(
+        return Err(tr!(
             "None of the {} mods {} was played with is installed",
             header.mod_ids.len(),
             save.name
@@ -591,7 +605,7 @@ fn use_list(app: &mut App, name: Option<&str>) -> Result<String, String> {
     }
     app.saves.left_out = left_out.clone();
     if !app.mods.replace_active(order.clone()) {
-        return Ok(format!(
+        return Ok(tr!(
             "The load order already has {}'s mods, in its order",
             save.name
         ));
@@ -602,21 +616,23 @@ fn use_list(app: &mut App, name: Option<&str>) -> Result<String, String> {
     app.show(Screen::Mods);
     app.selected = order.first().copied();
     let n = order.len();
-    let mut said = format!(
-        "Load order set to {}'s {n} mod{} (undo takes it back; Save writes it)",
+    let mut said = crate::tr_count!(
+        n,
+        "Load order set to {}'s {} mod (undo takes it back; Save writes it)",
+        "Load order set to {}'s {} mods (undo takes it back; Save writes it)",
         save.name,
-        crate::ui::plural(n)
+        n
     );
     if !left_out.is_empty() {
         let shown: Vec<&str> = left_out.iter().take(3).map(String::as_str).collect();
         let more = left_out.len().saturating_sub(3);
-        said += &format!(
-            ". {} {} not installed: {}{}",
+        said += &tr_n!(
             left_out.len(),
-            if left_out.len() == 1 { "is" } else { "are" },
+            ". {} is not installed: {}{}",
+            ". {} are not installed: {}{}",
             shown.join(", "),
             if more > 0 {
-                format!(" and {more} more")
+                tr!(" and {} more", more)
             } else {
                 String::new()
             }

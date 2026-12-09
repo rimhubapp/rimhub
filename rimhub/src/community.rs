@@ -22,6 +22,8 @@
 //! mods get made-up data (`Fake`, no network); an installed game headless gets none, so a test
 //! or `--snap` never reaches the internet.
 
+use crate::language::tr;
+use crate::{tr, tr_n};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -307,7 +309,7 @@ pub struct CommunityData {
 impl Default for CommunityData {
     fn default() -> Self {
         CommunityData::with(Arc::new(Unavailable(
-            "Community data downloads only in the window".into(),
+            tr("Community data downloads only in the window").into(),
         )))
     }
 }
@@ -609,52 +611,53 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::ReplacementOpen { name } => {
             let uid = s
                 .find(name)
-                .ok_or_else(|| format!("no mod is named {name:?}"))?;
+                .ok_or_else(|| tr!("no mod is named {}", format!("{name:?}")))?;
             let new = replacement(s, uid)
-                .ok_or_else(|| format!("No replacement is suggested for {name}"))?
+                .ok_or_else(|| tr!("No replacement is suggested for {}", name))?
                 .clone();
             if s.game.is_none() {
-                return Err(format!("{} is made up: it has no Workshop page", new.name));
+                return Err(tr!("{} is made up: it has no Workshop page", new.name));
             }
             let page = crate::info::workshop_page(&new.workshop_id);
             s.opening.push(crate::info::Opening::Page(page));
-            Ok(format!("Opened the Workshop page of {}", new.name))
+            Ok(tr!("Opened the Workshop page of {}", new.name))
         }
         Action::ReplacementIgnore { name: None } => {
             let ignored = &mut s.settings.prefs.replacements_ignored;
             if ignored.is_empty() {
-                return Err("No replacement is ignored".into());
+                return Err(tr("No replacement is ignored").into());
             }
             let n = ignored.len();
             ignored.clear();
             s.settings.changed();
-            Ok(format!(
-                "Replacements are suggested again for {n} mod{}",
-                crate::ui::plural(n)
+            Ok(tr_n!(
+                n,
+                "Replacements are suggested again for {} mod",
+                "Replacements are suggested again for {} mods"
             ))
         }
         Action::ReplacementIgnore { name: Some(name) } => {
             let uid = s
                 .find(name)
-                .ok_or_else(|| format!("no mod is named {name:?}"))?;
+                .ok_or_else(|| tr!("no mod is named {}", format!("{name:?}")))?;
             let new = replacement(s, uid)
-                .ok_or_else(|| format!("No replacement is suggested for {name}"))?
+                .ok_or_else(|| tr!("No replacement is suggested for {}", name))?
                 .name
                 .clone();
             let key = replacement_key(s, uid).unwrap_or_default();
             let old = s.mods.get(uid).map_or("", |m| m.name.as_str()).to_owned();
             s.settings.prefs.replacements_ignored.push(key);
             s.settings.changed();
-            Ok(format!("{new} won't be suggested for {old} again"))
+            Ok(tr!("{} won't be suggested for {} again", new, old))
         }
         Action::DatabaseToggle { database, on } => {
             let off = &mut s.settings.prefs.databases_off;
             let was_on = !off.contains(database);
             if was_on == *on {
-                return Ok(format!(
+                return Ok(tr!(
                     "{} is already {}",
-                    database.title(),
-                    if *on { "on" } else { "off" }
+                    tr(database.title()),
+                    if *on { tr("on") } else { tr("off") }
                 ));
             }
             match on {
@@ -668,26 +671,28 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 s.sort = None;
             }
             Ok(match (database, on) {
-                (Database::Rules, true) => "Community rules on: Sort follows them".into(),
-                (Database::Rules, false) => "Community rules off: Sort ignores them".into(),
+                (Database::Rules, true) => tr("Community rules on: Sort follows them").into(),
+                (Database::Rules, false) => tr("Community rules off: Sort ignores them").into(),
                 (Database::WorksOn, true) => {
-                    "Works-on list on: mods it names get no version advisory".into()
+                    tr("Works-on list on: mods it names get no version advisory").into()
                 }
                 (Database::WorksOn, false) => {
-                    "Works-on list off: every mod not listing this game is an advisory".into()
+                    tr("Works-on list off: every mod not listing this game is an advisory").into()
                 }
-                (Database::Replacements, true) => {
-                    "Replacements on: Issues and Details suggest newer versions of abandoned mods"
-                        .into()
-                }
+                (Database::Replacements, true) => tr(
+                    "Replacements on: Issues and Details suggest newer versions of abandoned mods",
+                )
+                .into(),
                 (Database::Replacements, false) => {
-                    "Replacements off: no newer versions are suggested".into()
+                    tr("Replacements off: no newer versions are suggested").into()
                 }
                 (Database::Names, true) => {
-                    "Workshop names on: mods that aren't installed show their Workshop name".into()
+                    tr("Workshop names on: mods that aren't installed show their Workshop name")
+                        .into()
                 }
                 (Database::Names, false) => {
-                    "Workshop names off: mods that aren't installed show their package ID".into()
+                    tr("Workshop names off: mods that aren't installed show their package ID")
+                        .into()
                 }
             })
         }
@@ -697,7 +702,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
 
 fn fetch(s: &mut App) -> Result<String, String> {
     if s.community.is_fetching() {
-        return Err("Already downloading the community data".into());
+        return Err(tr("Already downloading the community data").into());
     }
     let off = &s.settings.prefs.databases_off;
     let wanted: Vec<Database> = Database::ALL
@@ -705,7 +710,7 @@ fn fetch(s: &mut App) -> Result<String, String> {
         .filter(|d| !off.contains(d))
         .collect();
     if wanted.is_empty() {
-        return Err("Every community database is off: turn one on to download it".into());
+        return Err(tr("Every community database is off: turn one on to download it").into());
     }
     let source = s.community.source.clone();
     let dir = s.community.dir.clone();
@@ -736,7 +741,7 @@ fn fetch(s: &mut App) -> Result<String, String> {
                 waker();
             });
             s.community.fetching = Some(rx);
-            Ok("Downloading community data…".into())
+            Ok(tr("Downloading community data…").into())
         }
         None => Ok(landed(s, job())),
     }
@@ -749,7 +754,7 @@ fn landed(s: &mut App, fetched: Fetched) -> String {
     if let Some(rules) = fetched.rules {
         match rules {
             Ok(data) => {
-                got.push(format!(
+                got.push(tr!(
                     "rules for {} mods",
                     crate::ui::logs::thousands(data.len())
                 ));
@@ -760,13 +765,13 @@ fn landed(s: &mut App, fetched: Fetched) -> String {
                 });
                 s.sort = None;
             }
-            Err(why) => failed.push(format!("community rules: {why}")),
+            Err(why) => failed.push(tr!("community rules: {}", why)),
         }
     }
     if let Some(works_on) = fetched.works_on {
         match works_on {
             Ok(data) => {
-                got.push(format!(
+                got.push(tr!(
                     "{} mods known to work on {}",
                     crate::ui::logs::thousands(data.len()),
                     s.mods.current_game()
@@ -777,13 +782,13 @@ fn landed(s: &mut App, fetched: Fetched) -> String {
                     from: None,
                 });
             }
-            Err(why) => failed.push(format!("works-on list: {why}")),
+            Err(why) => failed.push(tr!("works-on list: {}", why)),
         }
     }
     if let Some(replacements) = fetched.replacements {
         match replacements {
             Ok(data) => {
-                got.push(format!(
+                got.push(tr!(
                     "replacements for {} mods",
                     crate::ui::logs::thousands(data.len())
                 ));
@@ -793,13 +798,13 @@ fn landed(s: &mut App, fetched: Fetched) -> String {
                     from: None,
                 });
             }
-            Err(why) => failed.push(format!("replacements: {why}")),
+            Err(why) => failed.push(tr!("replacements: {}", why)),
         }
     }
     if let Some(names) = fetched.names {
         match names {
             Ok(data) => {
-                got.push(format!(
+                got.push(tr!(
                     "{} Workshop names",
                     crate::ui::logs::thousands(data.len())
                 ));
@@ -809,15 +814,15 @@ fn landed(s: &mut App, fetched: Fetched) -> String {
                     from: None,
                 });
             }
-            Err(why) => failed.push(format!("Workshop names: {why}")),
+            Err(why) => failed.push(tr!("Workshop names: {}", why)),
         }
     }
     apply(s);
     s.community.problem = (!failed.is_empty()).then(|| failed.join("; "));
     match (got.is_empty(), &s.community.problem) {
-        (_, None) => format!("Community data downloaded: {}", got.join(", ")),
-        (true, Some(why)) => format!("Couldn't download the community data ({why})"),
-        (false, Some(why)) => format!("Downloaded {}, but not the {why}", got.join(", ")),
+        (_, None) => tr!("Community data downloaded: {}", got.join(", ")),
+        (true, Some(why)) => tr!("Couldn't download the community data ({})", why),
+        (false, Some(why)) => tr!("Downloaded {}, but not the {}", got.join(", "), why),
     }
 }
 

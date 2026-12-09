@@ -2,11 +2,13 @@
 //! typing. Entries are built from `Action`s each time, so the palette stays in step with what
 //! the toolbar and panels can do and never offers something that would only refuse.
 
+use rimstack_core::base::sentence::Sentence;
+use rimstack_core::{say, say_n};
 use rune::TextEdit;
 use rune_kit::headless::score_combobox_match;
 
 use crate::app::{Action, App};
-use crate::language::tr;
+use crate::language::{Language, tr};
 use crate::layout::{Panel, Preset};
 use crate::model::Side;
 use crate::tr;
@@ -36,23 +38,38 @@ pub enum Run {
 pub struct Entry {
     pub group: &'static str,
     pub label: String,
+    wording: Option<Sentence>,
     /// Keycaps, with "Mod" for Ctrl (⌘ on macOS).
     pub keys: &'static [&'static str],
     pub run: Run,
 }
 
+impl Entry {
+    pub fn shown(&self, language: &Language) -> String {
+        match &self.wording {
+            Some(wording) => wording.put(language),
+            None => self.label.clone(),
+        }
+    }
+}
+
 fn entry(
     group: &'static str,
-    label: impl Into<String>,
+    wording: Sentence,
     keys: &'static [&'static str],
     a: Action,
 ) -> Entry {
     Entry {
         group,
-        label: label.into(),
+        label: wording.to_string(),
+        wording: Some(wording),
         keys,
         run: Run::Act(a),
     }
+}
+
+pub(crate) fn selected_command(wording: Sentence, action: Action) -> Entry {
+    entry("Selected mod", wording, &[], action)
 }
 
 /// Ctrl+1..9 by tab position; enough for every tab there is or will be.
@@ -72,18 +89,23 @@ const SCREEN_KEYS: [&[&str]; 9] = [
 pub fn commands(s: &App) -> Vec<Entry> {
     let mut out = Vec::new();
     let order = "Load order";
-    out.push(entry("Game", "Play RimWorld", &[], Action::Play));
+    out.push(entry("Game", say!("Play RimWorld"), &[], Action::Play));
     let changes = s.mods.changes();
     if s.sort.is_some() {
-        out.push(entry(order, "Keep the sort", &[], Action::SortApply));
-        out.push(entry(order, "Cancel the sort", &[], Action::SortCancel));
+        out.push(entry(order, say!("Keep the sort"), &[], Action::SortApply));
+        out.push(entry(
+            order,
+            say!("Cancel the sort"),
+            &[],
+            Action::SortCancel,
+        ));
     } else {
-        out.push(entry(order, "Sort the load order", &[], Action::Sort));
+        out.push(entry(order, say!("Sort the load order"), &[], Action::Sort));
     }
     if changes > 0 && s.game.is_some() && !s.is_saving() {
         out.push(entry(
             order,
-            "Save the load order",
+            say!("Save the load order"),
             &["Mod", "S"],
             Action::Save,
         ));
@@ -91,30 +113,55 @@ pub fn commands(s: &App) -> Vec<Entry> {
     if changes > 0 {
         out.push(entry(
             order,
-            "Revert to the saved load order",
+            say!("Revert to the saved load order"),
             &[],
             Action::Revert,
         ));
     }
     if s.mods.can_undo() {
-        out.push(entry(order, "Undo", &["Mod", "Z"], Action::Undo));
+        out.push(entry(order, say!("Undo"), &["Mod", "Z"], Action::Undo));
     }
     if s.mods.can_redo() {
-        out.push(entry(order, "Redo", &["Mod", "Shift", "Z"], Action::Redo));
+        out.push(entry(
+            order,
+            say!("Redo"),
+            &["Mod", "Shift", "Z"],
+            Action::Redo,
+        ));
     }
     if !s.mods.filter().is_empty() {
         let text = String::new();
-        out.push(entry(order, "Clear filter", &[], Action::Filter { text }));
+        out.push(entry(
+            order,
+            say!("Clear filter"),
+            &[],
+            Action::Filter { text },
+        ));
     }
     let (errors, advisories) = s.issues();
     if !errors.is_empty() || !advisories.is_empty() {
         let view = crate::workbench::Inspector::Issues;
-        out.push(entry(order, "Show issues", &[], Action::Inspect { view }));
-        out.push(entry(order, "Next issue", &[], Action::IssueStep { by: 1 }));
+        out.push(entry(
+            order,
+            say!("Show issues"),
+            &[],
+            Action::Inspect { view },
+        ));
+        out.push(entry(
+            order,
+            say!("Next issue"),
+            &[],
+            Action::IssueStep { by: 1 },
+        ));
     }
     match &s.hunt {
         None if !s.mods.list(Side::Active).is_empty() => {
-            out.push(entry(order, "Find the broken mod", &[], Action::HuntStart));
+            out.push(entry(
+                order,
+                say!("Find the broken mod"),
+                &[],
+                Action::HuntStart,
+            ));
         }
         None => {}
         Some(h) => {
@@ -122,7 +169,7 @@ pub fn commands(s: &App) -> Vec<Entry> {
                 let view = crate::workbench::Inspector::Hunt;
                 out.push(entry(
                     order,
-                    "Show the mod hunt",
+                    say!("Show the mod hunt"),
                     &[],
                     Action::Inspect { view },
                 ));
@@ -132,14 +179,14 @@ pub fn commands(s: &App) -> Vec<Entry> {
                     Action::HuntAnswer { works: false },
                     Action::HuntAnswer { works: true },
                 );
-                out.push(entry(order, "Mod hunt: still broken", &[], broken));
-                out.push(entry(order, "Mod hunt: works now", &[], works));
+                out.push(entry(order, say!("Mod hunt: still broken"), &[], broken));
+                out.push(entry(order, say!("Mod hunt: works now"), &[], works));
             }
             if h.found().is_some() {
-                let label = "Mod hunt: my list without the mod found";
+                let label = say!("Mod hunt: my list without the mod found");
                 out.push(entry(order, label, &[], Action::HuntDropFound));
             }
-            let label = "Stop the mod hunt and put the list back";
+            let label = say!("Stop the mod hunt and put the list back");
             out.push(entry(order, label, &[], Action::HuntCancel));
         }
     }
@@ -148,7 +195,11 @@ pub fn commands(s: &App) -> Vec<Entry> {
         let n = all_needed.len();
         out.push(entry(
             order,
-            format!("Activate all {n} needed mods"),
+            say_n!(
+                n,
+                "Activate all {} needed mod",
+                "Activate all {} needed mods"
+            ),
             &[],
             Action::ActivateAllNeeded,
         ));
@@ -159,13 +210,13 @@ pub fn commands(s: &App) -> Vec<Entry> {
     ) {
         out.push(entry(
             "Game",
-            "Launch RimWorld anyway",
+            say!("Launch RimWorld anyway"),
             &[],
             Action::PlayForce,
         ));
     }
     if !advisories.is_empty() {
-        let label = format!(
+        let label = say!(
             "Ignore mods that don't list RimWorld {}",
             s.mods.current_game()
         );
@@ -183,8 +234,8 @@ pub fn commands(s: &App) -> Vec<Entry> {
             .place(uid)
             .is_some_and(|(side, _)| side == Side::Active);
         let label = match active {
-            true => format!("Remove {name} from the load order"),
-            false => format!("Add {name} to the load order"),
+            true => say!("Remove {} from the load order", name),
+            false => say!("Add {} to the load order", name),
         };
         out.push(entry(
             "Selected mod",
@@ -210,9 +261,10 @@ pub fn commands(s: &App) -> Vec<Entry> {
         if !active && pull_in > 0 {
             out.push(entry(
                 "Selected mod",
-                format!(
-                    "Activate {name} with {pull_in} requirement{}",
-                    crate::ui::plural(pull_in)
+                say!(
+                    "Activate {} with {}",
+                    name,
+                    say_n!(pull_in, "{} requirement", "{} requirements").inside()
                 ),
                 &["Shift", "Enter"],
                 Action::ActivateWithRequirements {
@@ -223,9 +275,10 @@ pub fn commands(s: &App) -> Vec<Entry> {
         if active && breaking_deps > 0 {
             out.push(entry(
                 "Selected mod",
-                format!(
-                    "Deactivate {name} and {breaking_deps} dependent{}",
-                    crate::ui::plural(breaking_deps)
+                say!(
+                    "Deactivate {} and {}",
+                    name,
+                    say_n!(breaking_deps, "{} dependent", "{} dependents").inside()
                 ),
                 &[],
                 Action::DeactivateWithDependents {
@@ -236,7 +289,7 @@ pub fn commands(s: &App) -> Vec<Entry> {
         if has_auto_fix {
             out.push(entry(
                 "Selected mod",
-                format!("Fix issues for {name}"),
+                say!("Fix issues for {}", name),
                 &[],
                 Action::FixModIssues {
                     name: format!("#{uid}"),
@@ -248,7 +301,7 @@ pub fn commands(s: &App) -> Vec<Entry> {
         {
             out.push(entry(
                 "Selected mod",
-                format!("Show {name} in Load order tab"),
+                say!("Show {} in Load order tab", name),
                 &["Alt", "L"],
                 Action::DetailsTab {
                     tab: crate::workbench::DetailsTab::Order,
@@ -257,11 +310,14 @@ pub fn commands(s: &App) -> Vec<Entry> {
         }
         if active {
             // By `#uid`, which two mods with one name can't mix up.
-            for (by, label) in [(-1, "earlier"), (1, "later")] {
+            for (by, wording) in [
+                (-1, say!("Load {} earlier", name)),
+                (1, say!("Load {} later", name)),
+            ] {
                 let name = format!("#{uid}");
                 out.push(entry(
                     "Selected mod",
-                    format!("Load {} {label}", m.name),
+                    wording,
                     &[],
                     Action::Nudge { name, by },
                 ));
@@ -272,16 +328,21 @@ pub fn commands(s: &App) -> Vec<Entry> {
     if s.layout.contains(&Panel::Swipe) && s.swipe_next().is_some() {
         out.push(entry(
             "Mod Swipe",
-            "Skip this mod",
+            say!("Skip this mod"),
             &["←"],
             Action::SwipeSkip,
         ));
-        out.push(entry("Mod Swipe", "Add this mod", &["→"], Action::SwipeAdd));
+        out.push(entry(
+            "Mod Swipe",
+            say!("Add this mod"),
+            &["→"],
+            Action::SwipeAdd,
+        ));
     }
     if !s.skipped.is_empty() {
         out.push(entry(
             "Mod Swipe",
-            "Start Mod Swipe over",
+            say!("Start Mod Swipe over"),
             &[],
             Action::SwipeRestart,
         ));
@@ -290,19 +351,19 @@ pub fn commands(s: &App) -> Vec<Entry> {
         if screen != s.screen {
             out.push(entry(
                 "Go to",
-                screen.title(),
+                Sentence::named(screen.title()),
                 SCREEN_KEYS.get(n).copied().unwrap_or(&[]),
                 Action::Screen { screen },
             ));
         }
     }
     if s.screen != crate::layout::Screen::Settings {
-        out.push(entry("Go to", "Settings", &[], Action::SettingsOpen));
+        out.push(entry("Go to", say!("Settings"), &[], Action::SettingsOpen));
     }
     // The first run's steps again, to choose the game's folders or look again.
     out.push(entry(
         "Go to",
-        "Setup: game folders and first-run choices",
+        say!("Setup: game folders and first-run choices"),
         &[],
         Action::FirstRunShow { step: Some(0) },
     ));
@@ -310,27 +371,27 @@ pub fn commands(s: &App) -> Vec<Entry> {
     if s.is_customizing() {
         out.push(entry(
             layout,
-            "Done customizing",
+            say!("Done customizing"),
             &[],
             Action::CustomizeDone,
         ));
         out.push(entry(
             layout,
-            "Cancel customizing",
+            say!("Cancel customizing"),
             &["Esc"],
             Action::CustomizeCancel,
         ));
     } else {
         out.push(entry(
             layout,
-            "Customize the layout",
+            say!("Customize the layout"),
             &[],
             Action::Customize,
         ));
     }
     out.push(entry(
         layout,
-        "Copy setup code (share this layout)",
+        say!("Copy setup code (share this layout)"),
         &[],
         Action::SetupExport {
             name: None,
@@ -338,32 +399,42 @@ pub fn commands(s: &App) -> Vec<Entry> {
         },
     ));
     if s.setup_before.is_some() {
-        out.push(entry(layout, "Undo imported setup", &[], Action::SetupUndo));
+        out.push(entry(
+            layout,
+            say!("Undo imported setup"),
+            &[],
+            Action::SetupUndo,
+        ));
     }
     for preset in Preset::ALL {
-        let label = format!("{} layout", preset.label());
+        let label = say!("{} layout", Sentence::named(preset.label()).inside());
         out.push(entry(layout, label, &[], Action::Preset { preset }));
     }
     for nav in crate::prefs::Nav::ALL {
         if nav != s.settings.prefs.nav {
-            let label = format!("Navigation: {}", nav.label().to_lowercase());
+            let label = say!("Navigation: {}", Sentence::named(nav.label()).inside());
             out.push(entry(layout, label, &[], Action::Navigation { nav }));
         }
     }
     // Rearranging single panels is what customizing is for, so only then are they offered.
     if s.is_customizing() {
         if Panel::ALL.iter().any(|p| s.layout.is_maximized(p)) {
-            out.push(entry(layout, "Restore the layout", &[], Action::Restore));
+            out.push(entry(
+                layout,
+                say!("Restore the layout"),
+                &[],
+                Action::Restore,
+            ));
         }
         for panel in Panel::ALL
             .into_iter()
             .filter(|p| !matches!(p, Panel::Sort | Panel::Settings))
         {
-            let title = panel.title();
+            let title = Sentence::named(panel.title());
             if !s.layout.contains(&panel) {
                 out.push(entry(
                     "Panels",
-                    format!("Dock {title} here"),
+                    say!("Dock {} here", title.inside()),
                     &[],
                     Action::Open { panel },
                 ));
@@ -371,12 +442,12 @@ pub fn commands(s: &App) -> Vec<Entry> {
             }
             out.push(entry(
                 "Panels",
-                format!("Close {title}"),
+                say!("Close {}", title.inside()),
                 &[],
                 Action::Close { panel },
             ));
             if !s.layout.is_maximized(&panel) {
-                let label = format!("Fill the window with {title}");
+                let label = say!("Fill the window with {}", title.inside());
                 out.push(entry("Panels", label, &[], Action::Maximize { panel }));
             }
         }
@@ -384,7 +455,7 @@ pub fn commands(s: &App) -> Vec<Entry> {
     let name = None;
     out.push(entry(
         "Lists",
-        "Copy the load order as text",
+        say!("Copy the load order as text"),
         &[],
         Action::ListExport { name },
     ));
@@ -392,7 +463,7 @@ pub fn commands(s: &App) -> Vec<Entry> {
         let name = k.name.clone();
         out.push(entry(
             "Lists",
-            format!("Load list: {name}"),
+            say!("Load list: {}", name),
             &[],
             Action::ListLoad { name: name.clone() },
         ));
@@ -401,14 +472,14 @@ pub fn commands(s: &App) -> Vec<Entry> {
         };
         out.push(entry(
             "Lists",
-            format!("Copy list as text: {name}"),
+            say!("Copy list as text: {}", name),
             &[],
             copy,
         ));
         if k.from == crate::lists::Origin::RimHub {
             out.push(entry(
                 "Lists",
-                format!("Delete list: {name}"),
+                say!("Delete list: {}", name),
                 &[],
                 Action::ListDelete { name },
             ));
@@ -431,11 +502,11 @@ pub fn matches(s: &App, query: &str) -> Vec<Entry> {
     let mut found: Vec<(i32, Entry)> = all
         .into_iter()
         .filter_map(|e| {
-            let label = language.word(&e.label);
+            let label = e.shown(language);
             let group = language.word(e.group);
             let best = score(&e.label)
                 .max(score(&format!("{} {}", e.group, e.label)).map(|s| s - 4))
-                .max(score(label))
+                .max(score(&label))
                 .max(score(&format!("{group} {label}")).map(|s| s - 4))?;
             Some((best + COMMAND_BONUS, e))
         })
@@ -459,6 +530,7 @@ pub fn matches(s: &App, query: &str) -> Vec<Entry> {
                 Entry {
                     group,
                     label: m.name.clone(),
+                    wording: None,
                     keys: &[],
                     run: Run::GoTo(uid),
                 },
@@ -473,7 +545,7 @@ pub fn matches(s: &App, query: &str) -> Vec<Entry> {
     let name = query.trim().to_string();
     out.push(entry(
         "Lists",
-        format!("Save the load order as list \u{201c}{name}\u{201d}"),
+        say!("Save the load order as list “{}”", name),
         &[],
         Action::ListSave { name },
     ));
@@ -649,6 +721,31 @@ mod tests {
                 at: Some(3)
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_formatted_command_matches_english_and_translated_labels() {
+        let mut app = App::demo();
+        app.settings.prefs.language = Some("de".into());
+        app.apply(&Action::ListSave {
+            name: "Mine".into(),
+        })
+        .unwrap();
+        let want = Run::Act(Action::ListLoad {
+            name: "Mine".into(),
+        });
+        for query in ["Load list: Mine", "Liste laden: Mine"] {
+            let found = matches(&app, query);
+            assert!(found.iter().any(|entry| entry.run == want), "{query}");
+        }
+        let command = commands(&app)
+            .into_iter()
+            .find(|entry| entry.run == want)
+            .unwrap();
+        assert_eq!(
+            command.shown(crate::language::find("de").unwrap()),
+            "Liste laden: Mine"
         );
     }
 

@@ -220,15 +220,15 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::CopyRemoveCancel | Action::RecycleCancel => {
             let from = s.copy_removal.prompt.take().map(|p| p.from);
             Ok(match from {
-                Some(From::Selection) => "Kept the mods.".into(),
-                _ => "Kept the local copy.".into(),
+                Some(From::Selection) => crate::language::tr("Kept the mods.").into(),
+                _ => crate::language::tr("Kept the local copy.").into(),
             })
         }
         Action::CopyRemoveAsk { name } => {
             s.copy_removal.prompt = None;
             let uid = s
                 .find(name)
-                .ok_or_else(|| format!("No mod is named {name:?}."))?;
+                .ok_or_else(|| crate::tr!("No mod is named {}.", format!("{name:?}")))?;
             let candidate = job(s, uid, true).filter(|_| !s.copy_removal.busy()).ok_or(
                 "Only a local copy that has another installed copy, and is in neither the load \
                  order nor the saved one, can be moved to the Recycle Bin.",
@@ -239,18 +239,24 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 kept: Vec::new(),
                 dont_ask: false,
             });
-            Ok("Confirm the move to the Recycle Bin in the Copies section.".into())
+            Ok(
+                crate::language::tr("Confirm the move to the Recycle Bin in the Copies section.")
+                    .into(),
+            )
         }
         Action::RecycleAsk { mods } => {
             s.copy_removal.prompt = None;
             if s.copy_removal.busy() {
-                return Err("Wait for the mods being moved to the Recycle Bin.".into());
+                return Err(crate::language::tr(
+                    "Wait for the mods being moved to the Recycle Bin.",
+                )
+                .into());
             }
             let mut uids = Vec::new();
             for name in mods {
                 let uid = s
                     .find(name)
-                    .ok_or_else(|| format!("No mod is named {name:?}."))?;
+                    .ok_or_else(|| crate::tr!("No mod is named {}.", format!("{name:?}")))?;
                 if !uids.contains(&uid) {
                     uids.push(uid);
                 }
@@ -279,9 +285,10 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             if !s.settings.prefs.asks(Asked::Recycle) {
                 return confirm(s, false);
             }
-            Ok(format!(
-                "Confirm moving {n} mod{} to the Recycle Bin.",
-                crate::ui::plural(n)
+            Ok(crate::tr_n!(
+                n,
+                "Confirm moving {} mod to the Recycle Bin.",
+                "Confirm moving {} mods to the Recycle Bin."
             ))
         }
         Action::AskFirst { what, on } => {
@@ -309,7 +316,7 @@ fn confirm(s: &mut App, dont_ask_again: bool) -> Result<String, String> {
         .copy_removal
         .prompt
         .take()
-        .ok_or("Choose a local copy to remove first.")?;
+        .ok_or(crate::language::tr("Choose a local copy to remove first."))?;
     let copy = prompt.from == From::Copy;
     if !copy
         && (dont_ask_again || prompt.dont_ask)
@@ -349,9 +356,11 @@ fn confirm(s: &mut App, dont_ask_again: bool) -> Result<String, String> {
     let (home, paths) = (jobs[0].1.home.clone(), jobs[0].1.paths.clone());
     let uids: Vec<u32> = jobs.iter().map(|(uid, _)| *uid).collect();
     let (send, recv) = mpsc::channel();
+    let locale = crate::language::current_locale();
     std::thread::Builder::new()
         .name("recycle-mods".into())
         .spawn(move || {
+            crate::language::install(Some(locale));
             for (uid, job) in jobs {
                 let result = recycle(&job, bin).map(|_| ());
                 let name = job.name;
@@ -366,7 +375,7 @@ fn confirm(s: &mut App, dont_ask_again: bool) -> Result<String, String> {
             let _ = send.send(Said::Done(fresh));
             waker();
         })
-        .map_err(|err| format!("Couldn't start moving to the Recycle Bin: {err}"))?;
+        .map_err(|err| crate::tr!("Couldn't start moving to the Recycle Bin: {}", err))?;
     // Gone from the lists in this frame; back only if its move fails.
     let mut hidden = s.mods.pending(PENDING);
     hidden.extend(uids.iter().copied());
@@ -375,12 +384,12 @@ fn confirm(s: &mut App, dont_ask_again: bool) -> Result<String, String> {
     s.copy_removal.progress = (0, uids.len());
     s.copy_removal.results.clear();
     Ok(match uids.as_slice() {
-        [_] if copy => "Moving the local copy to the Recycle Bin…".into(),
-        [one] => format!(
+        [_] if copy => crate::language::tr("Moving the local copy to the Recycle Bin…").into(),
+        [one] => crate::tr!(
             "Moving {} to the Recycle Bin…",
             s.mods.get(*one).map_or("the mod", |m| m.name.as_str())
         ),
-        many => format!("Moving {} mods to the Recycle Bin…", many.len()),
+        many => crate::tr!("Moving {} mods to the Recycle Bin…", many.len()),
     })
 }
 
@@ -397,7 +406,8 @@ pub fn poll(s: &mut App) -> bool {
             Err(TryRecvError::Disconnected) => {
                 s.copy_removal.pending = None;
                 s.mods.set_pending(PENDING, Default::default());
-                s.notice = "Moving to the Recycle Bin stopped unexpectedly.".into();
+                s.notice =
+                    crate::language::tr("Moving to the Recycle Bin stopped unexpectedly.").into();
                 return true;
             }
         };
@@ -415,11 +425,11 @@ pub fn poll(s: &mut App) -> bool {
                         if total == 1 {
                             why.clone()
                         } else {
-                            format!("Couldn't move {name} to the Recycle Bin: {why}")
+                            crate::tr!("Couldn't move {} to the Recycle Bin: {}", name, why)
                         }
                     }
                     Ok(()) if total > 1 => {
-                        format!("Moved {done} of {total} mods to the Recycle Bin…")
+                        crate::tr!("Moved {} of {} mods to the Recycle Bin…", done, total)
                     }
                     Ok(()) => s.notice.clone(),
                 };
@@ -447,21 +457,30 @@ fn summary(results: &[(String, Result<(), String>)]) -> String {
     let moved = results.len() - failed.len();
     match (results, failed.first()) {
         ([(name, Ok(()))], _) => {
-            format!("Moved {name} to the Recycle Bin. To undo, restore it from there.")
+            crate::tr!(
+                "Moved {} to the Recycle Bin. To undo, restore it from there.",
+                name
+            )
         }
         ([(_, Err(why))], _) => why.clone(),
         (_, None) => {
-            format!("Moved {moved} mods to the Recycle Bin. To undo, restore them from there.")
+            crate::tr!(
+                "Moved {} mods to the Recycle Bin. To undo, restore them from there.",
+                moved
+            )
         }
         (_, Some((name, why))) => {
             let why = why.as_ref().err().map_or("", |w| w.as_str());
-            let mut said = format!(
-                "Moved {moved} of {} mods to the Recycle Bin; {} not moved: {name}: {why}",
+            let mut said = crate::tr!(
+                "Moved {} of {} mods to the Recycle Bin; {} not moved: {}: {}",
+                moved,
                 results.len(),
-                failed.len()
+                failed.len(),
+                name,
+                why
             );
             if failed.len() > 1 {
-                said += &format!(" (and {} more)", failed.len() - 1);
+                said += &crate::tr!(" (and {} more)", failed.len() - 1);
             }
             said
         }
@@ -518,19 +537,23 @@ fn safe_path(job: &Job) -> Option<PathBuf> {
 fn recycle(job: &Job, bin: Bin) -> Result<String, String> {
     let what = job.what();
     if maintenance::game_running(&job.game, &job.home) {
-        return Err(format!("Close RimWorld before moving {what}."));
+        return Err(crate::tr!("Close RimWorld before moving {}.", what));
     }
     let saved = modsconfig::read(&job.config)
-        .map_err(|err| format!("Couldn't check the saved load order: {err}"))?;
+        .map_err(|err| crate::tr!("Couldn't check the saved load order: {}", err))?;
     if saved.active.iter().any(|id| fold(id) == job.package) {
         return Err(if job.alternatives.is_some() {
-            "The local copy is in the saved load order. Choose another copy and save first.".into()
+            crate::language::tr(
+                "The local copy is in the saved load order. Choose another copy and save first.",
+            )
+            .into()
         } else {
-            "The mod is in the saved load order. Remove it and save first.".into()
+            crate::language::tr("The mod is in the saved load order. Remove it and save first.")
+                .into()
         });
     }
 
-    let path = safe_path(job).ok_or(format!(
+    let path = safe_path(job).ok_or(crate::tr!(
         "{} must be a real folder directly inside the game's Mods folder.",
         if job.alternatives.is_some() {
             "The local copy"
@@ -539,9 +562,10 @@ fn recycle(job: &Job, bin: Bin) -> Result<String, String> {
         }
     ))?;
     if !matches_package(&path, &job.package) {
-        return Err(
-            "The mod's folder has changed. Wait for RimHub to refresh before trying again.".into(),
-        );
+        return Err(crate::language::tr(
+            "The mod's folder has changed. Wait for RimHub to refresh before trying again.",
+        )
+        .into());
     }
     if let Some(alternatives) = &job.alternatives
         && !alternatives.iter().any(|other| {
@@ -550,10 +574,13 @@ fn recycle(job: &Job, bin: Bin) -> Result<String, String> {
             })
         })
     {
-        return Err("No other installed copy was found, so the local folder was kept.".into());
+        return Err(crate::language::tr(
+            "No other installed copy was found, so the local folder was kept.",
+        )
+        .into());
     }
-    bin(&path).map_err(|err| format!("Couldn't move {what} to the Recycle Bin: {err}"))?;
-    Ok(format!(
+    bin(&path).map_err(|err| crate::tr!("Couldn't move {} to the Recycle Bin: {}", what, err))?;
+    Ok(crate::tr!(
         "Moved {} to the Recycle Bin. To undo, restore it from there.",
         job.name
     ))

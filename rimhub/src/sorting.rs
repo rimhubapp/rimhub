@@ -305,6 +305,50 @@ mod tests {
         let mut app = App::with(Mods::new(mods, Vec::new()), "test");
         app.game = Some(Game::at(root.join("ModsConfig.xml"), library));
 
+        // RimStack builds its inference inputs from the completed file-facts scan.
+        // Compare that route with the scan RimHub runs when Sort is pressed.
+        let game = app.game.as_ref().unwrap();
+        let scan = Scan::of(&app.mods, game).unwrap();
+        let active_keys: HashSet<_> = scan
+            .active
+            .iter()
+            .filter_map(|m| m.key.as_deref())
+            .collect();
+        let facts: Vec<_> = scan
+            .active
+            .iter()
+            .map(|m| {
+                let folders =
+                    loadfolders::folders(&m.root, &scan.version, &|key| active_keys.contains(key));
+                rimstack_core::mods::facts::Facts::read(folders, &scan.game_assemblies)
+            })
+            .collect();
+        let names: Vec<_> = scan.active.iter().map(|m| m.name.clone()).collect();
+        let official: Vec<_> = scan.active.iter().map(|m| m.official).collect();
+        let roots: Vec<_> = scan.active.iter().map(|m| m.root.clone()).collect();
+        let from_facts = infer::infer(
+            &facts.iter().map(|f| &f.scanned).collect::<Vec<_>>(),
+            &names,
+            &official,
+            &roots,
+        );
+        let uids = app.mods.list(Side::Active);
+        let before = uids
+            .iter()
+            .map(|&uid| app.mods.get(uid).unwrap().clone())
+            .collect();
+        let (_, reference) = ordering::sorted_by_category(
+            &game.library,
+            before,
+            Sources {
+                yours: &UserRules::default(),
+                community: None,
+                from_files: &from_facts,
+                hints: true,
+            },
+        );
+        let reference: Vec<_> = reference.order.iter().map(|&index| uids[index]).collect();
+
         let (wake, woke) = mpsc::channel();
         app.waker = Some(Arc::new(move || {
             let _ = wake.send(());
@@ -327,6 +371,7 @@ mod tests {
         woke.recv_timeout(Duration::from_secs(5)).unwrap();
         app.poll();
         let preview = app.sort.as_ref().unwrap();
+        assert_eq!(preview.order, reference);
         assert_eq!(preview.order, [1, 0]);
         assert_eq!(preview.moves[0].group, "Detected from files");
 

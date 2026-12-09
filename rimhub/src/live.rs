@@ -32,6 +32,7 @@ struct Update {
     /// moved a copy to the Recycle Bin) isn't taken again.
     stamp: u64,
     saves: bool,
+    log: bool,
     config: Option<Vec<String>>,
 }
 
@@ -89,6 +90,7 @@ fn start(game: &Game, waker: rune::Waker) -> Worker {
     let home = game.home.clone();
     let config = game.config.clone();
     let settings = game.settings_dir();
+    let log = settings.join("Player.log");
     let mut previous = Some(game.saved_ids.clone());
     let initial = game.mod_stamp;
     std::thread::spawn(move || {
@@ -104,6 +106,7 @@ fn start(game: &Game, waker: rune::Waker) -> Worker {
         );
         let mut reload = false;
         let mut last_mods = initial;
+        let mut last_log = rimstack_core::base::watch::changed_at(&log);
         loop {
             let mods = mod_stamp(&paths);
             let quiet = mods == last_mods;
@@ -121,10 +124,16 @@ fn start(game: &Game, waker: rune::Waker) -> Worker {
             let at = Instant::now();
             let observed = modsconfig::read(&config).ok().map(|read| read.active);
             let changed = previous != observed;
-            let running = changed
+            let log_stamp = rimstack_core::base::watch::changed_at(&log);
+            let log_changed = log_stamp != last_log;
+            let running = (changed || log_changed)
                 && paths.game.as_ref().is_some_and(|dir| {
                     rimstack_core::sources::maintenance::game_running(dir, &home)
                 });
+            let log_changed = log_changed && !running;
+            if log_changed {
+                last_log = log_stamp;
+            }
             let config = if running { previous.clone() } else { observed };
             let library = if reload && quiet && !running {
                 Game::load(home.clone(), &paths)
@@ -134,13 +143,14 @@ fn start(game: &Game, waker: rune::Waker) -> Worker {
                 None
             };
             reload &= library.is_none();
-            if previous != config || noticed.saves || library.is_some() {
+            if previous != config || noticed.saves || library.is_some() || log_changed {
                 if send
                     .send(Update {
                         at,
                         mods: library,
                         stamp: mods,
                         saves: noticed.saves,
+                        log: log_changed,
                         config: config.clone(),
                     })
                     .is_err()
@@ -193,6 +203,9 @@ pub fn poll(app: &mut App) -> bool {
                 .filter(|ids| !modsconfig::same_order(ids, &game.saved_ids));
         }
         app.live.saves_pending |= update.saves;
+        if update.log {
+            app.mod_updates.log_changed();
+        }
         if let Some(fresh) = update.mods
             && game.mod_stamp != update.stamp
         {

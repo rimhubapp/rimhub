@@ -190,7 +190,10 @@ impl Downloader for Real {
                 let folder = git::clone(&job.source, &local).map_err(|e| e.to_string())?;
                 (folder, "Cloned into the game's Mods folder")
             }
-            _ => match redownload::steamcmd(&self.own) {
+            _ => match (!job.steam_subscription)
+                .then(|| redownload::steamcmd(&self.own))
+                .flatten()
+            {
                 Some(steamcmd) => (
                     self.by_steamcmd(&steamcmd, job, said, cancel)?,
                     "Downloaded by SteamCMD into the game's Mods folder",

@@ -193,6 +193,10 @@ pub enum Action {
     ModRows {
         density: crate::prefs::ModRows,
     },
+    ModColumn {
+        column: crate::prefs::ModColumn,
+        on: bool,
+    },
     /// Where Workshop pages open: the Steam client, or the browser.
     WorkshopDestination {
         steam: bool,
@@ -314,9 +318,20 @@ pub enum Action {
     OpenWorkshop {
         name: String,
     },
+    CopyToLocal {
+        name: String,
+    },
+    CopyToLocalConfirm {
+        name: String,
+    },
+    CopyToLocalCancel,
     /// Reads pasted Workshop links or ids, collections and Git links, and says what each is.
     DownloadsPaste {
         text: String,
+    },
+    /// Queues a Workshop subscription through the Steam client.
+    DownloadsSubscribe {
+        id: String,
     },
     /// Queues what the paste understood as new, and starts (or resumes) the queue.
     DownloadsStart,
@@ -329,6 +344,20 @@ pub enum Action {
         id: u32,
     },
     DownloadsClearFinished,
+    ChangedOpen,
+    ChangedFilter {
+        only: crate::mod_updates::Only,
+    },
+    ChangedPage {
+        page: usize,
+    },
+    ChangedShow {
+        uid: u32,
+    },
+    ChangedOpenNotes {
+        uid: u32,
+    },
+    ChangedFetchNotes,
     /// Picks the language RimHub is shown in, by tag: `en`, `de`, `es`, `fr`, `it`, `pl`,
     /// `pt`, `ru` or `ko`.
     LanguageSet {
@@ -569,6 +598,22 @@ pub enum Action {
     },
     /// Closes the note being written, leaving the note as it was.
     NoteCancel,
+    ModColour {
+        name: String,
+        colour: Option<String>,
+    },
+    ModGroupAsk {
+        mods: Vec<String>,
+    },
+    ModGroup {
+        mods: Vec<String>,
+        tag: String,
+    },
+    ModGroupCancel,
+    /// Restores the version and problem warnings hidden for a mod.
+    WarnAgain {
+        name: String,
+    },
     /// Sets a texture inside a mod aside: `file` (a .png, as a path inside the mod) is renamed
     /// with `.rimstack-hidden` added, its .dds with it, so the game skips it. Recorded, so it can
     /// be put back exactly.
@@ -725,6 +770,10 @@ pub enum Action {
     /// Counts every mod's textures again and finds the textures two active mods both ship,
     /// off the window's thread.
     TexturesRead,
+    /// Opens texture conflicts filtered to the named mod.
+    ModTextureConflicts {
+        name: String,
+    },
     /// Stops the textures job running; what it already did stays done.
     TexturesStop,
     /// Which half of the Textures screen shows: `conflicts` or `dds`.
@@ -871,6 +920,8 @@ pub struct App {
     pub advisories_expanded: bool,
     /// The open dropdown menu, by key (view state, like the palette's text).
     pub menu: Option<&'static str>,
+    pub row_popup: Option<rune::PopupMenuRequest>,
+    pub local_copy: Option<crate::local_copy::Pending>,
     /// Text waiting for the window to put on the clipboard.
     pub clipboard: Option<String>,
     /// The installed game; `None` for made-up mods, which can't be saved.
@@ -892,6 +943,7 @@ pub struct App {
     pub opening: Vec<crate::info::Opening>,
     /// The paste box and the download queue.
     pub downloads: crate::downloads::Downloads,
+    pub mod_updates: crate::mod_updates::Updates,
     /// The Logs panel: a log read and grouped off the window's thread.
     pub logs: crate::logs::Logs,
     /// The first run's steps while they show, in place of the whole window.
@@ -1007,6 +1059,8 @@ impl App {
             details_tab: Default::default(),
             advisories_expanded: true,
             menu: None,
+            row_popup: None,
+            local_copy: None,
             clipboard: None,
             game: None,
             live: Default::default(),
@@ -1019,6 +1073,7 @@ impl App {
             palette: Default::default(),
             images: Default::default(),
             opening: Vec::new(),
+            mod_updates: Default::default(),
             downloads: crate::downloads::Downloads::new(std::sync::Arc::new(
                 crate::downloads::Fake::instant(),
             )),
@@ -1671,6 +1726,7 @@ impl App {
             | Action::Navigation { .. }
             | Action::PatchHints { .. }
             | Action::ModRows { .. }
+            | Action::ModColumn { .. }
             | Action::WorkshopDestination { .. }
             | Action::Inspect { .. }
             | Action::DetailsTab { .. }
@@ -1704,7 +1760,17 @@ impl App {
             }
             Action::OpenFolder { name } => return self.open_folder(self.named(name)?),
             Action::OpenWorkshop { name } => return self.open_workshop(self.named(name)?),
+            Action::CopyToLocal { .. }
+            | Action::CopyToLocalConfirm { .. }
+            | Action::CopyToLocalCancel => return crate::local_copy::run(self, action),
+            Action::ChangedOpen
+            | Action::ChangedFilter { .. }
+            | Action::ChangedPage { .. }
+            | Action::ChangedShow { .. }
+            | Action::ChangedOpenNotes { .. }
+            | Action::ChangedFetchNotes => return crate::mod_updates::run(self, action),
             Action::DownloadsPaste { .. }
+            | Action::DownloadsSubscribe { .. }
             | Action::DownloadsStart
             | Action::DownloadsRetry { .. }
             | Action::DownloadsCancel { .. }
@@ -1828,7 +1894,14 @@ impl App {
             | Action::UserRulePick { .. }
             | Action::UserRuleFix { .. }
             | Action::UserRulesImport => return crate::yours::run(self, action),
-            Action::NoteSet { .. } | Action::NoteEdit { .. } | Action::NoteCancel => {
+            Action::ModColour { .. }
+            | Action::ModGroupAsk { .. }
+            | Action::ModGroup { .. }
+            | Action::ModGroupCancel
+            | Action::NoteSet { .. }
+            | Action::NoteEdit { .. }
+            | Action::NoteCancel
+            | Action::WarnAgain { .. } => {
                 return crate::notes::run(self, action);
             }
             Action::HideFile { .. } | Action::UnhideFile { .. } | Action::UnhideAll { .. } => {
@@ -1869,6 +1942,18 @@ impl App {
             | Action::WorkshopDatabaseDownload
             | Action::WorkshopKeyKeep { .. }
             | Action::WorkshopKeyForget => return crate::workshop::run(self, action),
+            Action::ModTextureConflicts { name } => {
+                let uid = self.named(name)?;
+                let text = self.mods.get(uid).unwrap().name.clone();
+                self.show(Screen::Textures);
+                crate::textures::run(
+                    self,
+                    &Action::TexturesPart {
+                        part: crate::textures::Part::Conflicts,
+                    },
+                )?;
+                return crate::textures::run(self, &Action::TexturesFilter { text });
+            }
             Action::TexturesRead
             | Action::TexturesStop
             | Action::TexturesPart { .. }
@@ -2022,6 +2107,7 @@ impl App {
 
     /// Lands finished background work and reports whether the screen changed.
     pub fn poll(&mut self) -> bool {
+        crate::language::install(self.settings.prefs.language.as_deref());
         let (lists, said) = self.lists.poll(self.waker.as_ref());
         if let Some(said) = said {
             self.notice = said;
@@ -2029,6 +2115,8 @@ impl App {
         let changed = crate::downloads::poll(self) | lists | self.poll_logs();
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves() | crate::live::poll(self);
+        let changed = changed | crate::mod_updates::poll(self);
+        let changed = changed | crate::local_copy::poll(self);
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::textures::poll(self);
         let changed = changed | crate::community::poll(self);

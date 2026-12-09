@@ -243,7 +243,9 @@ fn run_job(s: &mut App, job: impl FnOnce(Sender<Msg>) + Send + 'static) {
     let tx = s.gallery.tx.clone();
     match s.waker.clone() {
         Some(waker) => {
+            let locale = crate::language::current_locale();
             std::thread::spawn(move || {
+                crate::language::install(Some(locale));
                 job(tx);
                 waker();
             });
@@ -312,8 +314,8 @@ fn land(s: &mut App, msg: Msg) {
                     o.at = before;
                 }
                 s.notice = match added {
-                    0 => "The Workshop has no other pictures of it".into(),
-                    n => format!("Added {n} Workshop picture{}", crate::ui::plural(n)),
+                    0 => crate::language::tr("The Workshop has no other pictures of it").into(),
+                    n => crate::tr_n!(n, "Added {} Workshop picture", "Added {} Workshop pictures"),
                 };
                 want_current(s);
             }
@@ -330,10 +332,9 @@ fn land(s: &mut App, msg: Msg) {
 /// already fetched marked ready.
 fn workshop_items(s: &App) -> Result<(String, Vec<Item>), String> {
     let w = &s.workshop;
-    let shown = w
-        .shown
-        .as_ref()
-        .ok_or("Open a Workshop item first: its pictures show in the viewer")?;
+    let shown = w.shown.as_ref().ok_or(crate::language::tr(
+        "Open a Workshop item first: its pictures show in the viewer",
+    ))?;
     let made_up = w.is_made_up();
     let mut items = Vec::new();
     match (made_up, shown.preview_url.is_empty()) {
@@ -347,7 +348,7 @@ fn workshop_items(s: &App) -> Result<(String, Vec<Item>), String> {
     }
     for (n, url) in shown.screenshot_urls.iter().enumerate() {
         items.push(Item::new(
-            format!("Screenshot {}", n + 1),
+            crate::tr!("Screenshot {}", n + 1),
             Place::Steam(url.clone()),
         ));
     }
@@ -391,7 +392,7 @@ fn text_items(description: &str) -> Vec<Item> {
                 true => Place::Steam(url),
                 false => Place::Text(url),
             };
-            Item::new(format!("From the description {}", n + 1), place)
+            Item::new(crate::tr!("From the description {}", n + 1), place)
         })
         .collect()
 }
@@ -407,7 +408,10 @@ fn dedupe(items: &mut Vec<Item>) {
 
 /// An installed mod's preview; the rest of its `About` folder is listed on a thread.
 fn mod_items(s: &App, uid: u32) -> Result<(String, Vec<Item>, Option<PathBuf>), String> {
-    let m = s.mods.get(uid).ok_or("That mod isn't known")?;
+    let m = s
+        .mods
+        .get(uid)
+        .ok_or(crate::language::tr("That mod isn't known"))?;
     let name = m.name.clone();
     if s.game.is_none() {
         // Made-up mods: a painted preview and a second picture, as many mods ship an icon.
@@ -426,7 +430,7 @@ fn mod_items(s: &App, uid: u32) -> Result<(String, Vec<Item>, Option<PathBuf>), 
     }
     let about = info.folder.map(|f| f.join("About"));
     if items.is_empty() && about.is_none() {
-        return Err(format!("{name} has no pictures"));
+        return Err(crate::tr!("{} has no pictures", name));
     }
     Ok((name, items, about))
 }
@@ -484,7 +488,10 @@ fn want_current(s: &mut App) {
         Place::Steam(_) | Place::Text(_) => {
             let Some(dir) = dir else {
                 item.got = Got::Failed(
-                    "There's no folder to keep pictures in, so none are fetched".into(),
+                    crate::language::tr(
+                        "There's no folder to keep pictures in, so none are fetched",
+                    )
+                    .into(),
                 );
                 return;
             };
@@ -507,10 +514,10 @@ fn fetch(place: &Place, dir: &Path) -> Result<PathBuf, String> {
     let got = match place {
         Place::Steam(url) => previews::fetch(url, dir),
         Place::Text(url) => previews::fetch_in_text(url, dir),
-        _ => return Err("Not a picture to fetch".into()),
+        _ => return Err(crate::language::tr("Not a picture to fetch").into()),
     };
     previews::trim(dir, previews::CACHE_CAP);
-    got.map_err(|e| format!("The picture didn't load: {e}"))
+    got.map_err(|e| crate::tr!("The picture didn't load: {}", e))
 }
 
 fn open(
@@ -522,15 +529,22 @@ fn open(
     let (title, items, uid, about, workshop) = match source {
         Source::Workshop => {
             if !matches!(name.as_deref().map(str::trim), None | Some("")) {
-                return Err("The Workshop's pictures are the opened item's: leave out name".into());
+                return Err(crate::language::tr(
+                    "The Workshop's pictures are the opened item's: leave out name",
+                )
+                .into());
             }
             let (title, items) = workshop_items(s)?;
             (title, items, None, None, None)
         }
         Source::Mod => {
             let uid = match name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                Some(n) => s.find(n).ok_or_else(|| format!("no mod is named {n:?}"))?,
-                None => s.selected.ok_or("Select a mod first")?,
+                Some(n) => s
+                    .find(n)
+                    .ok_or_else(|| crate::tr!("no mod is named {}", format!("{n:?}")))?,
+                None => s
+                    .selected
+                    .ok_or(crate::language::tr("Select a mod first"))?,
             };
             let (title, items, about) = mod_items(s, uid)?;
             let workshop = match s.game.is_none() {
@@ -549,13 +563,16 @@ fn open(
         _ => None,
     });
     if items.is_empty() && about.is_none() {
-        return Err(format!("{title} has no pictures"));
+        return Err(crate::tr!("{} has no pictures", title));
     }
     let n = items.len();
     if n > 0 && index >= n {
-        return Err(format!(
-            "{title} has {n} picture{}: number them from 0",
-            crate::ui::plural(n)
+        return Err(crate::tr_count!(
+            n,
+            "{} has {} picture: number them from 0",
+            "{} has {} pictures: number them from 0",
+            title,
+            n
         ));
     }
     let g = &mut s.gallery;
@@ -592,14 +609,14 @@ fn said(s: &App) -> String {
         return "Closed the pictures".into();
     };
     match o.items.get(o.at) {
-        Some(item) => format!(
+        Some(item) => crate::tr!(
             "{}: {} ({} of {})",
             o.title,
             item.label,
             o.at + 1,
             o.items.len()
         ),
-        None => format!("Looking for {}'s pictures…", o.title),
+        None => crate::tr!("Looking for {}'s pictures…", o.title),
     }
 }
 
@@ -610,14 +627,16 @@ fn add_workshop(s: &mut App) -> Result<String, String> {
         .gallery
         .open
         .as_ref()
-        .ok_or("Open a mod's pictures first")?;
+        .ok_or(crate::language::tr("Open a mod's pictures first"))?;
     let id = o
         .workshop
         .clone()
-        .ok_or_else(|| format!("{} isn't from the Steam Workshop", o.title))?;
+        .ok_or_else(|| crate::tr!("{} isn't from the Steam Workshop", o.title))?;
     match &o.extra {
-        Extra::Asking => return Err("Already asking the Workshop".into()),
-        Extra::Added(_) => return Err("Its Workshop pictures are added already".into()),
+        Extra::Asking => return Err(crate::language::tr("Already asking the Workshop").into()),
+        Extra::Added(_) => {
+            return Err(crate::language::tr("Its Workshop pictures are added already").into());
+        }
         _ => {}
     }
     let generation = o.generation;
@@ -627,7 +646,7 @@ fn add_workshop(s: &mut App) -> Result<String, String> {
         let found = Ok((1..=3)
             .map(|n| {
                 Item::new(
-                    format!("Workshop screenshot {n}"),
+                    crate::tr!("Workshop screenshot {}", n),
                     Place::MadeUp(format!("{id} shot {n}")),
                 )
             })
@@ -641,7 +660,7 @@ fn add_workshop(s: &mut App) -> Result<String, String> {
         return Ok(said(s));
     }
     if !matches!(s.workshop.mode, Mode::Window { .. }) {
-        return Err("Workshop pictures are fetched only in the window".into());
+        return Err(crate::language::tr("Workshop pictures are fetched only in the window").into());
     }
     let source = s.workshop.source();
     if let Some(o) = s.gallery.open.as_mut() {
@@ -654,19 +673,19 @@ fn add_workshop(s: &mut App) -> Result<String, String> {
             None => rimstack_core::rimworld::workshop::fetch_details(std::slice::from_ref(&id)),
         };
         let found = details
-            .map_err(|e| format!("The Workshop couldn't be asked: {e}"))
+            .map_err(|e| crate::tr!("The Workshop couldn't be asked: {}", e))
             .and_then(|found| {
                 let d = found
                     .into_iter()
                     .find(|d| d.id == id)
-                    .ok_or("The Workshop doesn't know this mod")?;
+                    .ok_or(crate::language::tr("The Workshop doesn't know this mod"))?;
                 let mut items = Vec::new();
                 if !d.preview_url.is_empty() {
                     items.push(Item::new("Workshop preview", Place::Steam(d.preview_url)));
                 }
                 for (n, url) in d.screenshots.into_iter().enumerate() {
                     items.push(Item::new(
-                        format!("Workshop screenshot {}", n + 1),
+                        crate::tr!("Workshop screenshot {}", n + 1),
                         Place::Steam(url),
                     ));
                 }
@@ -681,7 +700,7 @@ fn add_workshop(s: &mut App) -> Result<String, String> {
         .as_ref()
         .is_some_and(|open| matches!(open.extra, Extra::Asking))
     {
-        Ok(format!("Asking the Workshop for {title}'s pictures…"))
+        Ok(crate::tr!("Asking the Workshop for {}'s pictures…", title))
     } else {
         // Startup actions can finish the request before the window has a waker.
         Ok(s.notice.clone())
@@ -697,28 +716,41 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             name,
         } => {
             if *source == Source::Workshop && s.screen != Screen::Workshop {
-                return Err("The Workshop's pictures open from the Workshop browser".into());
+                return Err(crate::language::tr(
+                    "The Workshop's pictures open from the Workshop browser",
+                )
+                .into());
             }
             open(s, *source, *index, name)
         }
         Action::GalleryStep { by } => {
-            let o = s.gallery.open.as_mut().ok_or("No pictures are open")?;
+            let o = s
+                .gallery
+                .open
+                .as_mut()
+                .ok_or(crate::language::tr("No pictures are open"))?;
             let n = o.items.len();
             if n == 0 {
-                return Err("There are no pictures to step through yet".into());
+                return Err(
+                    crate::language::tr("There are no pictures to step through yet").into(),
+                );
             }
             o.at = (o.at as i64 + i64::from(*by)).rem_euclid(n as i64) as usize;
             want_current(s);
             Ok(said(s))
         }
         Action::GalleryGo { index } => {
-            let o = s.gallery.open.as_mut().ok_or("No pictures are open")?;
+            let o = s
+                .gallery
+                .open
+                .as_mut()
+                .ok_or(crate::language::tr("No pictures are open"))?;
             let n = o.items.len();
             if *index >= n {
-                return Err(format!(
-                    "There {} {n} picture{}: number them from 0",
-                    if n == 1 { "is" } else { "are" },
-                    crate::ui::plural(n)
+                return Err(crate::tr_n!(
+                    n,
+                    "There is {} picture: number them from 0",
+                    "There are {} pictures: number them from 0"
                 ));
             }
             o.at = *index;
@@ -732,12 +764,12 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::GalleryWorkshop => add_workshop(s),
         Action::GalleryClose => {
             if s.gallery.open.take().is_none() {
-                return Err("No pictures are open".into());
+                return Err(crate::language::tr("No pictures are open").into());
             }
             s.gallery.wheel = 0.0;
-            Ok("Closed the pictures".into())
+            Ok(crate::language::tr("Closed the pictures").into())
         }
-        _ => Err("Not a picture viewer action".into()),
+        _ => Err(crate::language::tr("Not a picture viewer action").into()),
     }
 }
 

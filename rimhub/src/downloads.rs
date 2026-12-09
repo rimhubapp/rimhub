@@ -126,6 +126,9 @@ impl State {
 pub struct Entry {
     pub id: u32,
     pub kind: Kind,
+    /// Explicit subscriptions always go through Steam, even when SteamCMD is available.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steam_subscription: bool,
     /// The Workshop id, or the Git link.
     pub source: String,
     pub title: String,
@@ -161,6 +164,7 @@ pub struct Found {
 #[derive(Clone, Debug)]
 pub struct Job {
     pub kind: Kind,
+    pub steam_subscription: bool,
     pub source: String,
     pub title: String,
     pub size: Option<u64>,
@@ -437,6 +441,7 @@ impl Downloads {
         self.entries.push(Entry {
             id,
             kind,
+            steam_subscription: false,
             source,
             title,
             state: State::Queued,
@@ -496,18 +501,59 @@ impl Downloads {
             e.state = State::Done;
             e.kind = Kind::Collection;
             e.note = match all - queued {
-                0 => format!("{queued} mod{} queued", crate::ui::plural(queued)),
+                0 => crate::tr_n!(queued, "{} mod queued", "{} mods queued"),
                 skipped => {
-                    format!("{queued} of {all} queued; {skipped} installed or already queued")
+                    crate::tr!(
+                        "{} of {} queued; {} installed or already queued",
+                        queued,
+                        all,
+                        skipped
+                    )
                 }
             };
         }
     }
 }
 
+pub fn can_subscribe(s: &App, id: &str) -> bool {
+    rimstack_core::rimworld::workshop::is_id(id)
+        && !s.downloads.is_queued(id)
+        && !s.game.as_ref().is_some_and(|game| {
+            game.library.ids().any(|(_, m)| {
+                m.source == rimstack_core::rimworld::paths::Source::Workshop && m.folder == id
+            })
+        })
+}
+
 /// Handles the downloads actions. `App::run` hands them over.
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     match action {
+        Action::DownloadsSubscribe { id } => {
+            use crate::language::tr;
+            if !rimstack_core::rimworld::workshop::is_id(id) {
+                return Err(tr("Enter a Workshop item ID").into());
+            }
+            if s.game.as_ref().is_some_and(|game| {
+                game.library.ids().any(|(_, m)| {
+                    m.source == rimstack_core::rimworld::paths::Source::Workshop && m.folder == *id
+                })
+            }) {
+                return Err(tr("Already subscribed").into());
+            }
+            if s.downloads.is_queued(id) {
+                return Err(tr("Already queued").into());
+            }
+            let title = s
+                .downloads
+                .known
+                .get(id)
+                .map_or_else(|| id.clone(), |known| known.title.clone());
+            s.downloads.push(Kind::Item, id.clone(), title, None);
+            s.downloads.entries.last_mut().unwrap().steam_subscription = true;
+            s.downloads.changed(true);
+            s.show(crate::layout::Screen::Downloads);
+            Ok(tr("Queued Steam subscription").into())
+        }
         Action::DownloadsPaste { text } => {
             let d = &mut s.downloads;
             // Typing in the box already changed it; replacing it would lose the caret.
@@ -520,22 +566,34 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             let new = d.pasted.iter().filter(|p| p.standing == Standing::New);
             Ok(
                 match (new.count(), d.pasted.len(), d.not_understood.len()) {
-                    (_, 0, 0) => "Paste Workshop links, ids, collections or Git links".into(),
-                    (_, 0, _) => "Nothing in the paste is a Workshop or Git link".into(),
-                    (n, all, _) => format!("{n} of {all} pasted link{} to download", plural(all)),
+                    (_, 0, 0) => {
+                        crate::language::tr("Paste Workshop links, ids, collections or Git links")
+                            .into()
+                    }
+                    (_, 0, _) => {
+                        crate::language::tr("Nothing in the paste is a Workshop or Git link").into()
+                    }
+                    (n, all, _) => crate::tr_count!(
+                        all,
+                        "{} of {} pasted link to download",
+                        "{} of {} pasted links to download",
+                        n,
+                        all
+                    ),
                 },
             )
         }
         Action::DownloadsStart => {
             if s.game.is_some() && s.waker.is_none() {
-                return Err(
-                    "Downloads run only in the window: headless runs never use the network".into(),
-                );
+                return Err(crate::language::tr(
+                    "Downloads run only in the window: headless runs never use the network",
+                )
+                .into());
             }
             let added = s.downloads.take_paste();
             let waiting = s.downloads.count(|st| *st == State::Queued);
             if waiting == 0 && added == 0 {
-                return Err("Nothing to download: paste a link first".into());
+                return Err(crate::language::tr("Nothing to download: paste a link first").into());
             }
             s.downloads.started = true;
             s.downloads.changed(true);
@@ -543,15 +601,16 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             let d = &s.downloads;
             let failed = d.count(|st| matches!(st, State::Failed { .. }));
             Ok(match (d.is_busy(), added) {
-                (true, 0) => format!("Downloading {waiting} queued"),
-                (true, n) => format!("Queued {n}; downloading"),
-                (false, _) => format!(
-                    "Downloads finished: {} done, {failed} failed",
+                (true, 0) => crate::tr!("Downloading {} queued", waiting),
+                (true, n) => crate::tr!("Queued {}; downloading", n),
+                (false, _) => crate::tr!(
+                    "Downloads finished: {} done, {} failed",
                     // A collection's own row isn't a download: its items are.
                     d.entries
                         .iter()
                         .filter(|e| e.state == State::Done && e.kind != Kind::Collection)
-                        .count()
+                        .count(),
+                    failed
                 ),
             })
         }
@@ -559,9 +618,9 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             let e = s
                 .downloads
                 .entry_mut(*id)
-                .ok_or("That download isn't in the queue")?;
+                .ok_or_else(|| crate::language::tr("That download isn't in the queue"))?;
             if !matches!(e.state, State::Failed { .. } | State::Cancelled) {
-                return Err(format!("{} hasn't failed", e.title));
+                return Err(crate::tr!("{} hasn't failed", e.title));
             }
             e.state = State::Queued;
             e.note.clear();
@@ -569,7 +628,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.downloads.started = true;
             s.downloads.changed(true);
             pump(s);
-            Ok(format!("Trying {title} again"))
+            Ok(crate::tr!("Trying {} again", title))
         }
         Action::DownloadsCancel { id } => cancel(s, *id),
         Action::DownloadsClearFinished => {
@@ -579,42 +638,49 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .retain(|e| !matches!(e.state, State::Done | State::Cancelled));
             let n = before - d.entries.len();
             if n == 0 {
-                return Err("Nothing finished to clear".into());
+                return Err(crate::language::tr("Nothing finished to clear").into());
             }
             d.changed(true);
-            Ok(format!("Cleared {n} finished download{}", plural(n)))
+            Ok(crate::tr_n!(
+                n,
+                "Cleared {} finished download",
+                "Cleared {} finished downloads"
+            ))
         }
-        _ => Err("Not a downloads action".into()),
+        _ => Err(crate::language::tr("Not a downloads action").into()),
     }
-}
-
-fn plural(n: usize) -> &'static str {
-    crate::ui::plural(n)
 }
 
 fn cancel(s: &mut App, id: u32) -> Result<String, String> {
     let d = &mut s.downloads;
     let running = matches!(&d.busy, Some((Some(at), _)) if *at == id);
-    let e = d.entry_mut(id).ok_or("That download isn't in the queue")?;
+    let e = d
+        .entry_mut(id)
+        .ok_or_else(|| crate::language::tr("That download isn't in the queue"))?;
     let title = e.title.clone();
     if e.state.finished() {
         d.entries.retain(|e| e.id != id);
         d.changed(true);
-        return Ok(format!("Removed {title} from the list"));
+        return Ok(crate::tr!("Removed {} from the list", title));
     }
     if e.kind == Kind::Unsubscribe && e.state.running() {
-        return Err("Steam is already being asked; it finishes on its own".into());
+        return Err(
+            crate::language::tr("Steam is already being asked; it finishes on its own").into(),
+        );
     }
     if running {
         if e.kind == Kind::Git {
-            return Err("Git can't stop a clone halfway; it finishes on its own".into());
+            return Err(crate::language::tr(
+                "Git can't stop a clone halfway; it finishes on its own",
+            )
+            .into());
         }
         e.note = "Stopping…".into();
         if let Some((_, stop)) = &d.busy {
             stop.store(true, Ordering::Relaxed);
         }
         d.changed(false);
-        return Ok(format!("Stopping {title}"));
+        return Ok(crate::tr!("Stopping {}", title));
     }
     e.state = State::Cancelled;
     let shown_again = (e.kind == Kind::Unsubscribe).then_some(e.uid).flatten();
@@ -622,7 +688,7 @@ fn cancel(s: &mut App, id: u32) -> Result<String, String> {
     if let Some(uid) = shown_again {
         s.mods.unhide(&[uid]);
     }
-    Ok(format!("Cancelled {title}"))
+    Ok(crate::tr!("Cancelled {}", title))
 }
 
 /// Asks Steam about the paste's Workshop ids, so it can say what each one is before Start.
@@ -656,7 +722,9 @@ fn spawn_look_up(s: &mut App, asked: Vec<String>, entries: Vec<u32>) {
 fn run_job(s: &mut App, job: impl FnOnce() + Send + 'static) {
     match s.waker.clone() {
         Some(waker) => {
+            let locale = crate::language::current_locale();
             std::thread::spawn(move || {
+                crate::language::install(Some(locale));
                 job();
                 waker();
             });
@@ -719,6 +787,7 @@ fn start_next(s: &mut App) -> bool {
     let id = e.id;
     let job = Job {
         kind: e.kind,
+        steam_subscription: e.steam_subscription,
         source: e.source.clone(),
         title: e.title.clone(),
         size: e.size,
@@ -836,7 +905,7 @@ fn land(s: &mut App, msg: Msg) {
                     e.package_id = landed.m.id.clone();
                     e.note = landed.note;
                     let title = e.title.clone();
-                    s.notice = format!("Downloaded {title}: it's among the inactive mods");
+                    s.notice = crate::tr!("Downloaded {}: it's among the inactive mods", title);
                 }
                 Err(_) if stopped => {
                     e.state = State::Cancelled;

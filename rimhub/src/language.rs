@@ -105,6 +105,11 @@ pub fn install(locale: Option<&str>) {
     ON_SCREEN.set(effective(locale));
 }
 
+/// The current language, for capturing when work is sent to another thread.
+pub fn current_locale() -> &'static str {
+    ON_SCREEN.get().locale
+}
+
 /// The text in the language on screen, or its English.
 pub fn tr(english: &str) -> &str {
     ON_SCREEN.get().word(english)
@@ -193,6 +198,104 @@ impl sentence::Language for Language {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    fn literal_keys(tokens: TokenStream, keys: &mut BTreeSet<String>) {
+        let tokens: Vec<_> = tokens.into_iter().collect();
+        for (index, token) in tokens.iter().enumerate() {
+            if let TokenTree::Group(group) = token {
+                literal_keys(group.stream(), keys);
+                continue;
+            }
+            let TokenTree::Ident(name) = token else {
+                continue;
+            };
+            let positions: &[usize] = match name.to_string().as_str() {
+                "tr" | "upper" => &[0],
+                "tr_n" | "tr_count" | "form" => &[1, 2],
+                _ => continue,
+            };
+            let mut next = tokens[index + 1..].iter();
+            let group = match next.next() {
+                Some(TokenTree::Punct(punct)) if punct.as_char() == '!' => next.next(),
+                other => other,
+            };
+            let Some(TokenTree::Group(group)) = group else {
+                continue;
+            };
+            if group.delimiter() != Delimiter::Parenthesis {
+                continue;
+            }
+            let args = group.stream().into_iter().collect::<Vec<_>>();
+            let args =
+                args.split(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == ','));
+            for (at, arg) in args.enumerate().take(3) {
+                if positions.contains(&at)
+                    && let [TokenTree::Literal(literal)] = arg
+                    && let Ok(string) = syn::parse_str::<syn::LitStr>(&literal.to_string())
+                {
+                    keys.insert(string.value());
+                }
+            }
+        }
+    }
+
+    fn source_keys(folder: &Path, keys: &mut BTreeSet<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                source_keys(&path, keys);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && !path
+                    .file_stem()
+                    .unwrap()
+                    .to_string_lossy()
+                    .ends_with("tests")
+            {
+                let source = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .replace("\r\n", "\n");
+                let production = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+                let tokens = production
+                    .parse()
+                    .unwrap_or_else(|e| panic!("{path:?}: {e}"));
+                literal_keys(tokens, keys);
+            }
+        }
+    }
+
+    #[test]
+    fn reports_literal_translation_coverage() {
+        let mut keys = BTreeSet::new();
+        source_keys(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut keys,
+        );
+        assert!(keys.contains("No changes"));
+        assert!(keys.contains("{} mods"));
+        for language in LANGUAGES.iter().skip(1) {
+            let covered = keys
+                .iter()
+                .filter(|key| {
+                    language
+                        .words
+                        .table
+                        .get(*key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|wording| !wording.is_empty())
+                })
+                .count();
+            assert!(covered > 0, "{} has no translations", language.name);
+            println!(
+                "{}: {covered}/{} ({:.1}%)",
+                language.name,
+                keys.len(),
+                100.0 * covered as f64 / keys.len() as f64
+            );
+        }
+    }
 
     #[test]
     fn shipped_catalogs_match_their_locale_and_fall_back_to_english() {

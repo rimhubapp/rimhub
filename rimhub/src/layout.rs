@@ -394,6 +394,52 @@ pub fn save_in_background(path: PathBuf, workspace: &Workspace) {
     );
 }
 
+#[derive(Serialize, Deserialize)]
+struct KeptPlacement {
+    position: (i32, i32),
+    size: (u32, u32),
+    scale: f64,
+    maximized: bool,
+}
+
+pub fn load_placement(layout: &Path) -> Option<rune::WindowPlacement> {
+    let saved: KeptPlacement =
+        serde_json::from_slice(&std::fs::read(layout.with_extension("window.json")).ok()?).ok()?;
+    if saved.size.0 == 0 || saved.size.1 == 0 || saved.scale <= 0.0 || !saved.scale.is_finite() {
+        return None;
+    }
+    Some(rune::WindowPlacement {
+        position: saved.position,
+        content_size: saved.size,
+        scale: saved.scale,
+        maximized: saved.maximized,
+        ..Default::default()
+    })
+}
+
+pub fn save_placement(layout: &Path, placement: rune::WindowPlacement) {
+    if placement.minimized || placement.full_screen {
+        return;
+    }
+    let (position, size) = match placement.restore {
+        Some(frame) => frame,
+        None if placement.maximized => return,
+        None => (placement.position, placement.content_size),
+    };
+    if size.0 == 0 || size.1 == 0 {
+        return;
+    }
+    let saved = KeptPlacement {
+        position,
+        size,
+        scale: placement.scale,
+        maximized: placement.maximized,
+    };
+    if let Ok(json) = serde_json::to_string(&saved) {
+        write_in_background(layout.with_extension("window.json"), json);
+    }
+}
+
 fn write_in_background(path: PathBuf, json: String) {
     use std::sync::OnceLock;
     use std::sync::mpsc::{Sender, channel};
@@ -402,17 +448,19 @@ fn write_in_background(path: PathBuf, json: String) {
     let writer = WRITER.get_or_init(|| {
         let (tx, rx) = channel::<(PathBuf, String)>();
         std::thread::spawn(move || {
-            while let Ok(mut latest) = rx.recv() {
-                while let Ok(newer) = rx.recv_timeout(Duration::from_millis(400)) {
-                    latest = newer;
+            while let Ok(first) = rx.recv() {
+                let mut latest = BTreeMap::from([first]);
+                while let Ok((path, json)) = rx.recv_timeout(Duration::from_millis(400)) {
+                    latest.insert(path, json);
                 }
-                let (path, json) = latest;
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let partial = path.with_extension("json.partial");
-                if std::fs::write(&partial, json).is_ok() {
-                    let _ = std::fs::rename(&partial, &path);
+                for (path, json) in latest {
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let partial = path.with_extension("json.partial");
+                    if std::fs::write(&partial, json).is_ok() {
+                        let _ = std::fs::rename(&partial, &path);
+                    }
                 }
             }
         });
@@ -482,5 +530,63 @@ mod tests {
             vec![&Panel::Active],
             "the duplicate leaf is pruned"
         );
+    }
+
+    #[test]
+    fn window_placement_round_trips_uses_restore_bounds_and_skips_transient_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = dir.path().join("layout.json");
+        let file = layout.with_extension("window.json");
+
+        // Minimized, full-screen, zero-sized, or maximized-without-restore placements are ignored.
+        save_placement(
+            &layout,
+            rune::WindowPlacement {
+                minimized: true,
+                content_size: (1280, 800),
+                scale: 1.0,
+                ..Default::default()
+            },
+        );
+        save_placement(
+            &layout,
+            rune::WindowPlacement {
+                maximized: true,
+                restore: None,
+                content_size: (1920, 1080),
+                scale: 1.0,
+                ..Default::default()
+            },
+        );
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&KeptPlacement {
+                position: (120, 80),
+                size: (1440, 900),
+                scale: 1.25,
+                maximized: true,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let loaded = load_placement(&layout).unwrap();
+        assert_eq!(loaded.position, (120, 80));
+        assert_eq!(loaded.content_size, (1440, 900));
+        assert_eq!(loaded.scale, 1.25);
+        assert!(loaded.maximized);
+
+        // Corrupt or non-positive sizes/scales fall back cleanly to None.
+        std::fs::write(
+            &file,
+            r#"{"position":[0,0],"size":[0,900],"scale":1.0,"maximized":false}"#,
+        )
+        .unwrap();
+        assert!(load_placement(&layout).is_none());
+        std::fs::write(
+            &file,
+            r#"{"position":[0,0],"size":[1280,800],"scale":0.0,"maximized":false}"#,
+        )
+        .unwrap();
+        assert!(load_placement(&layout).is_none());
     }
 }

@@ -18,6 +18,8 @@
 //! in the community rules' format. `user_rules_import` adds them to yours, as RimStack's
 //! Settings does; the file is read off the window's thread.
 
+use crate::language::tr;
+use crate::{tr, tr_n};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -69,11 +71,11 @@ pub fn made_up_rimsort(mods: &Mods) -> String {
 fn read_rimsort(from: &RimSortRules) -> Imported {
     let text = match from {
         RimSortRules::File(path) => std::fs::read_to_string(path)
-            .map_err(|why| format!("RimSort's rules couldn't be read ({why})"))?,
+            .map_err(|why| tr!("RimSort's rules couldn't be read ({})", why))?,
         RimSortRules::MadeUp(text) => text.clone(),
     };
     let rules = rimstack_core::mods::community::parse(&text)
-        .map_err(|why| format!("RimSort's rules couldn't be read ({why})"))?;
+        .map_err(|why| tr!("RimSort's rules couldn't be read ({})", why))?;
     Ok(rules.pairs())
 }
 
@@ -187,7 +189,7 @@ impl Yours {
                     rules = newer;
                 }
                 if let Err(why) = rules.write(&path) {
-                    let _ = said.send(format!("Your load rules weren't kept: {why}"));
+                    let _ = said.send(why.to_string());
                 }
             }
         });
@@ -207,14 +209,17 @@ impl Yours {
             None => self
                 .rules
                 .write(path)
-                .map_err(|why| format!("Your load rules weren't kept: {why}")),
+                .map_err(|why| tr!("Your load rules weren't kept: {}", why)),
         }
     }
 
     /// A failed background write, said once.
     pub fn poll(&mut self) -> Option<String> {
         let (_, heard) = self.writer.as_ref()?;
-        heard.try_recv().ok()
+        heard
+            .try_recv()
+            .ok()
+            .map(|why| tr!("Your load rules weren't kept: {}", why))
     }
 
     pub fn is_importing(&self) -> bool {
@@ -260,47 +265,53 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                     let key = rimstack_core::rimworld::id::fold(given);
                     Ok((key.clone(), key))
                 }
-                None => Err(format!("no mod is named {given:?}")),
+                None => Err(tr!("no mod is named {}", format!("{given:?}"))),
             };
             let ((a, a_name), (b, b_name)) = (resolve(first)?, resolve(then)?);
             s.yours.picking = None;
             if adding {
                 if a == b {
-                    return Err("A mod can't load before itself".into());
+                    return Err(tr("A mod can't load before itself").into());
                 }
                 if !s.yours.rules.add(&a, &b) {
-                    return Err(format!("You already have {a_name} load before {b_name}"));
+                    return Err(tr!("You already have {} load before {}", a_name, b_name));
                 }
             } else if !s.yours.rules.remove(&a, &b) {
-                return Err(format!(
-                    "There's no rule of yours loading {a_name} before {b_name}"
+                return Err(tr!(
+                    "There's no rule of yours loading {} before {}",
+                    a_name,
+                    b_name
                 ));
             }
             s.yours.changed()?;
             Ok(match adding {
-                true => format!("Your rule: {a_name} loads before {b_name}. Sort follows it"),
-                false => format!("Removed your rule: {a_name} before {b_name}"),
+                true => tr!(
+                    "Your rule: {} loads before {}. Sort follows it",
+                    a_name,
+                    b_name
+                ),
+                false => tr!("Removed your rule: {} before {}", a_name, b_name),
             })
         }
         Action::UserRulePick { how } => {
             let Some(how) = how else {
                 return match s.yours.picking.take() {
-                    Some(_) => Ok("No new rule".into()),
-                    None => Err("No rule is waiting for a mod".into()),
+                    Some(_) => Ok(tr("No new rule").into()),
+                    None => Err(tr("No rule is waiting for a mod").into()),
                 };
             };
-            let uid = s.selected.ok_or("Select a mod first")?;
+            let uid = s.selected.ok_or_else(|| tr("Select a mod first"))?;
             s.yours.picking = Some((uid, *how));
             let name = s.mods.get(uid).map_or("", |m| m.name.as_str());
             Ok(match how {
-                Pick::After => format!("Click the mod {name} should load after (Escape cancels)"),
-                Pick::Before => format!("Click the mod {name} should load before (Escape cancels)"),
+                Pick::After => tr!("Click the mod {} should load after (Escape cancels)", name),
+                Pick::Before => tr!("Click the mod {} should load before (Escape cancels)", name),
             })
         }
         Action::UserRuleFix { name } => {
             let uid = s
                 .find(name)
-                .ok_or_else(|| format!("no mod is named {name:?}"))?;
+                .ok_or_else(|| tr!("no mod is named {}", format!("{name:?}")))?;
             let place = |u: u32| s.mods.place(u).map_or(0, |(_, at)| at);
             // The lowest of the mods it should follow: below that, every such rule holds.
             let after = broken(s)
@@ -310,31 +321,31 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .max_by_key(|&u| place(u));
             let me = s.mods.get(uid).map_or("", |m| m.name.as_str()).to_owned();
             let Some(after) = after else {
-                return Err(format!("{me} keeps all your rules already"));
+                return Err(tr!("{} keeps all your rules already", me));
             };
             let other = s.mods.get(after).map_or("", |m| m.name.as_str()).to_owned();
             s.mods.move_after(uid, after);
             s.selected = Some(uid);
             s.palette.reveal = s.mods.reveal(uid);
-            Ok(format!("Moved {me} below {other}, as your rule says"))
+            Ok(tr!("Moved {} below {}, as your rule says", me, other))
         }
         Action::UserRulesImport => {
             if s.yours.importing.is_some() {
-                return Err("Already importing RimSort's rules".into());
+                return Err(tr("Already importing RimSort's rules").into());
             }
-            let from = s.yours.rimsort.clone().ok_or(
-                "RimSort's rules weren't found: RimSort keeps them in its dbs folder as userRules.json",
-            )?;
+            let from = s.yours.rimsort.clone().ok_or_else(|| tr("RimSort's rules weren't found: RimSort keeps them in its dbs folder as userRules.json"))?;
             match &s.waker {
                 Some(waker) => {
                     let (tx, rx) = channel();
                     let waker = waker.clone();
+                    let locale = s.settings.prefs.language.clone();
                     std::thread::spawn(move || {
+                        crate::language::install(locale.as_deref());
                         let _ = tx.send(read_rimsort(&from));
                         waker();
                     });
                     s.yours.importing = Some(rx);
-                    Ok("Reading RimSort's rules…".into())
+                    Ok(tr("Reading RimSort's rules…").into())
                 }
                 None => imported(s, read_rimsort(&from)),
             }
@@ -347,7 +358,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
 fn imported(s: &mut App, read: Imported) -> Result<String, String> {
     let pairs = read?;
     if pairs.is_empty() {
-        return Ok("RimSort has no rules of your own".into());
+        return Ok(tr("RimSort has no rules of your own").into());
     }
     let added = s.yours.rules.import(&pairs);
     if added > 0 {
@@ -356,9 +367,11 @@ fn imported(s: &mut App, read: Imported) -> Result<String, String> {
         s.sort = None;
     }
     let n = pairs.len();
-    Ok(format!(
-        "RimSort's {n} rule{}: {added} new, now yours here",
-        crate::ui::plural(n)
+    Ok(tr_n!(
+        n,
+        "RimSort's {} rule: {} new, now yours here",
+        "RimSort's {} rules: {} new, now yours here",
+        added
     ))
 }
 

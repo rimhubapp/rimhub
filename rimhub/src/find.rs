@@ -899,7 +899,7 @@ fn uids_of(s: &App, place: Place) -> Result<Vec<u32>, String> {
         Place::Installed => all().collect(),
         Place::Selected => vec![
             s.selected
-                .ok_or("Select a mod first, or look in more places")?,
+                .ok_or_else(|| tr("Select a mod first, or look in more places"))?,
         ],
         Place::Local => flagged(|m| m.local),
         Place::Workshop => flagged(|m| m.workshop),
@@ -932,7 +932,7 @@ fn corpus(s: &App, place: Place) -> Result<(Corpus, HashMap<u32, PathBuf>), Stri
         let config = game
             .config
             .parent()
-            .ok_or("The game's settings folder was not found")?
+            .ok_or_else(|| tr("The game's settings folder was not found"))?
             .to_path_buf();
         let target = Target::Settings {
             folder: config,
@@ -1383,17 +1383,19 @@ impl Find {
             parts.push("stopped".into());
         }
         let said = parts.join(" · ");
-        self.finished = Some(Finished {
+        let finished = Finished {
             matches: summary.matches,
             files: r.files_found(),
             mods: r.mods_found(),
             skipped: self.skipped,
             capped: r.capped(),
             cancelled: summary.cancelled,
-        });
-        self.said = Some(said.clone());
+        };
+        let shown = finished.shown();
+        self.finished = Some(finished);
+        self.said = Some(said);
         self.running = None;
-        said
+        shown
     }
 }
 
@@ -1437,7 +1439,7 @@ pub fn poll(s: &mut App) -> bool {
     let mods = &s.mods;
     let name_of = |key: Option<u32>| match key.and_then(|u| mods.get(u)) {
         Some(m) => m.name.clone(),
-        None => "Settings of mods not installed".to_string(),
+        None => tr("Settings of mods not installed").into(),
     };
     let f = &mut s.find;
     let mut done = None;
@@ -1483,7 +1485,7 @@ pub fn poll(s: &mut App) -> bool {
 fn start(s: &mut App, revised: bool) -> Result<String, String> {
     let text = s.find.query.text.clone();
     if text.trim().is_empty() {
-        return Err("Type a word or a pattern to look for".into());
+        return Err(tr("Type a word or a pattern to look for").into());
     }
     let pattern = Pattern::new(&text, s.find.options.switches).map_err(|e| {
         let why = e.to_string();
@@ -1543,9 +1545,11 @@ fn start(s: &mut App, revised: bool) -> Result<String, String> {
                 let _ = tx.send(Heard::Done(summary));
                 waker();
             });
-            Ok(format!(
-                "Searching {total} mod{} for {text:?}…",
-                crate::ui::plural(total)
+            Ok(tr_n!(
+                total,
+                "Searching {} mod for {}…",
+                "Searching {} mods for {}…",
+                format!("{text:?}")
             ))
         }
         None => {
@@ -1638,29 +1642,31 @@ fn select(s: &mut App, row: usize) -> Result<String, String> {
         .find
         .rows
         .get(row)
-        .ok_or_else(|| format!("There are {} rows; {row} isn't one", s.find.rows.len()))?;
+        .ok_or_else(|| tr!("There are {} rows; {} isn't one", s.find.rows.len(), row))?;
     if at.is_mod() {
-        return Err("That's a mod's heading: fold it with find_fold".into());
+        return Err(tr("That's a mod's heading: fold it with find_fold").into());
     }
     let located = s
         .find
         .results
         .locate(at)
-        .ok_or("That row is a gap between matches")?;
+        .ok_or_else(|| tr("That row is a gap between matches"))?;
     s.find.current = Some(at);
     s.find.reveal = true;
     read_preview(s);
-    Ok(format!(
+    Ok(tr!(
         "{} · {}, line {}",
-        located.name, located.shown, located.line
+        located.name,
+        located.shown,
+        located.line
     ))
 }
 
 /// The selected result's file, or why there's none to open.
 fn real_file(s: &App) -> Result<Located, String> {
-    let at = s.find.located().ok_or("Select a match first")?;
+    let at = s.find.located().ok_or_else(|| tr("Select a match first"))?;
     if s.find.made_up {
-        return Err(format!(
+        return Err(tr!(
             "{} is made up: its files exist only in RimHub's demo",
             at.name
         ));
@@ -1697,7 +1703,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             };
             match &s.find.problem {
                 Some(why) => why.clone(),
-                None => "Press Return to search".into(),
+                None => tr("Press Return to search").into(),
             }
         }
         Action::FindStart { text } => {
@@ -1710,8 +1716,8 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::FindRecent { at } => {
             let kept = s.find.recent.all().get(*at).cloned().ok_or_else(|| {
                 match s.find.recent.all().len() {
-                    0 => "No search has been made yet".to_string(),
-                    n => format!("There are {n} recent searches; {at} isn't one"),
+                    0 => tr("No search has been made yet").into(),
+                    n => tr!("There are {} recent searches; {} isn't one", n, at),
                 }
             })?;
             let f = &mut s.find;
@@ -1737,46 +1743,51 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::FindShowMods => {
             if s.find.searched.is_none() {
-                return Err("Search first: then the mods with matches can be shown".into());
+                return Err(tr("Search first: then the mods with matches can be shown").into());
             }
             let found = s.find.results.uids();
             if found.is_empty() {
-                return Err("No installed mod has a match in the last search".into());
+                return Err(tr("No installed mod has a match in the last search").into());
             }
             let n = found.len();
             s.mods.set_searched(found);
             s.show(Screen::Mods);
             s.filter = TextEdit::new(crate::model::IN_SEARCH);
             s.mods.set_filter(crate::model::IN_SEARCH);
-            format!(
-                "Showing the {n} mod{} with matches ({}): clear the filter to see every mod",
-                crate::ui::plural(n),
+            tr_n!(
+                n,
+                "Showing the {} mod with matches ({}): clear the filter to see every mod",
+                "Showing the {} mods with matches ({}): clear the filter to see every mod",
                 crate::model::IN_SEARCH
             )
         }
         Action::FindCancel => {
-            let running = s.find.running.as_ref().ok_or("No search is running")?;
+            let running = s
+                .find
+                .running
+                .as_ref()
+                .ok_or_else(|| tr("No search is running"))?;
             running.cancel.store(true, Ordering::Relaxed);
             if s.waker.is_none() {
                 poll(s);
             }
-            "Stopping the search…".into()
+            tr("Stopping the search…").into()
         }
         Action::FindWhere { place } => {
             if *place == Place::Selected && s.selected.is_none() {
-                return Err("Select a mod first".into());
+                return Err(tr("Select a mod first").into());
             }
             s.find.options.place = *place;
-            rerun(s, format!("Looking in: {}", place.label()))?
+            rerun(s, tr!("Looking in: {}", tr(place.label())))?
         }
         Action::FindSwitch { switch, on } => {
             let on = on.unwrap_or(!s.find.options.is_on(*switch));
             s.find.options.set(*switch, on);
             let said = match (Switch::LEAVE_OUT.contains(switch), on) {
-                (true, true) => format!("Leaving out {}", switch.label()),
-                (true, false) => format!("Reading {} too", switch.label()),
-                (false, true) => format!("{}: on", switch.label()),
-                (false, false) => format!("{}: off", switch.label()),
+                (true, true) => tr!("Leaving out {}", tr(switch.label())),
+                (true, false) => tr!("Reading {} too", tr(switch.label())),
+                (false, true) => tr!("{}: on", tr(switch.label())),
+                (false, false) => tr!("{}: off", tr(switch.label())),
             };
             let text = s.find.query.text.clone();
             if !text.is_empty() {
@@ -1799,7 +1810,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 return Err(why);
             }
             s.find.problem = None;
-            rerun(s, format!("Reading {text} files"))?
+            rerun(s, tr!("Reading {} files", text))?
         }
         Action::FindPreviewQuery { text } => {
             if s.find.preview_query.text != *text {
@@ -1807,7 +1818,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             }
             s.find.preview_pattern = Pattern::new(text, Switches::default()).ok();
             s.find.reveal_preview = text.is_empty();
-            "Preview search updated".into()
+            tr("Preview search updated").into()
         }
         Action::FindFilter { text } => {
             if s.find.filter.text != *text {
@@ -1815,23 +1826,21 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             }
             s.find.results.set_filter(text);
             s.find.renew();
-            format!("{} matches shown", s.find.results.matches_shown())
+            tr!("{} matches shown", s.find.results.matches_shown())
         }
         Action::FindPick { name } => {
-            let at = match name {
-                Some(name) => Some(
-                    s.find
-                        .results
-                        .group_named(name)
-                        .ok_or_else(|| format!("No match is in a mod named {name:?}"))?,
-                ),
-                None => None,
-            };
+            let at =
+                match name {
+                    Some(name) => Some(s.find.results.group_named(name).ok_or_else(|| {
+                        tr!("No match is in a mod named {}", format!("{name:?}"))
+                    })?),
+                    None => None,
+                };
             s.find.results.set_pick(at);
             s.find.renew();
             match name {
-                Some(name) => format!("Only {name}'s matches"),
-                None => "Every mod's matches".into(),
+                Some(name) => tr!("Only {}'s matches", name),
+                None => tr("Every mod's matches").into(),
             }
         }
         Action::FindSelect { row } => select(s, *row)?,
@@ -1841,16 +1850,16 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .find
                 .results
                 .step(&s.find.rows, from, *by)
-                .ok_or("No more matches that way")?;
+                .ok_or_else(|| tr("No more matches that way"))?;
             select(s, to)?
         }
         Action::FindFold { row } => {
             let at =
                 *s.find.rows.get(*row).ok_or_else(|| {
-                    format!("There are {} rows; {row} isn't one", s.find.rows.len())
+                    tr!("There are {} rows; {} isn't one", s.find.rows.len(), row)
                 })?;
             if !s.find.results.toggle(at) {
-                return Err("Only a mod's or a file's heading folds".into());
+                return Err(tr("Only a mod's or a file's heading folds").into());
             }
             // A line folded away hands the selection to its file.
             if let Some(current) = s.find.current
@@ -1869,47 +1878,50 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                     | Shown::File {
                         collapsed: true, ..
                     },
-                ) => "Folded".into(),
-                _ => "Unfolded".into(),
+                ) => tr("Folded").into(),
+                _ => tr("Unfolded").into(),
             }
         }
         Action::FindOpenResult => {
             let at = real_file(s)?;
             s.opening
                 .push(crate::info::Opening::Folder(at.file.clone()));
-            format!("Opened {}", at.shown)
+            tr!("Opened {}", at.shown)
         }
         Action::FindOpenFolder => {
             let at = real_file(s)?;
-            let folder = at.file.parent().ok_or("That file has no folder")?;
+            let folder = at
+                .file
+                .parent()
+                .ok_or_else(|| tr("That file has no folder"))?;
             s.opening
                 .push(crate::info::Opening::Folder(folder.to_path_buf()));
-            format!("Opened the folder of {}", at.shown)
+            tr!("Opened the folder of {}", at.shown)
         }
         Action::FindShowInMods => {
-            let at = s.find.located().ok_or("Select a match first")?;
+            let at = s.find.located().ok_or_else(|| tr("Select a match first"))?;
             let uid = at
                 .uid
-                .ok_or("That settings file belongs to a mod that isn't installed")?;
+                .ok_or_else(|| tr("That settings file belongs to a mod that isn't installed"))?;
             s.show(Screen::Mods);
             s.inspector = crate::workbench::Inspector::Details;
             crate::palette::go_to(s, uid)?;
-            format!("Selected {}", at.name)
+            tr!("Selected {}", at.name)
         }
         Action::FindCopyLine => {
-            let at = s.find.located().ok_or("Select a match first")?;
+            let at = s.find.located().ok_or_else(|| tr("Select a match first"))?;
             s.clipboard = Some(at.text.clone());
-            "Copied the line".into()
+            tr("Copied the line").into()
         }
         Action::FindCopyPath => {
-            let at = s.find.located().ok_or("Select a match first")?;
+            let at = s.find.located().ok_or_else(|| tr("Select a match first"))?;
             s.clipboard = Some(match s.find.made_up {
                 true => at.shown.clone(),
                 false => at.file.to_string_lossy().into_owned(),
             });
-            "Copied the file's path".into()
+            tr("Copied the file's path").into()
         }
-        _ => return Err("Not a Find in files action".into()),
+        _ => return Err(tr("Not a Find in files action").into()),
     })
 }
 

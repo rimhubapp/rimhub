@@ -38,7 +38,9 @@ mod language;
 mod layout;
 mod lists;
 mod live;
+mod local_copy;
 mod logs;
+mod mod_updates;
 mod model;
 mod notes;
 mod palette;
@@ -386,6 +388,7 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("downloads", downloads::scene),
+    ("downloads-changed", mod_updates::scene),
     // Made-up Workshop mods unsubscribed: done, held at each step, and one Steam refused.
     ("unsubscribe-queue", unsubscribe::scene),
     // The confirmation over the Mods screen, for an active Workshop mod and two inactive ones.
@@ -1285,7 +1288,31 @@ fn main() {
     let _ = rune::set_app_icon(include_bytes!("../assets/rimhub-256.png").as_slice());
     // A 1080p-sized window, shrunk to fit a smaller or scaled screen; headless runs get the
     // same size from their virtual 1920×1080 display.
-    rune::run_windows(|displays| [rune::WindowSpec::new("rimhub", spec(window_size(displays)))]);
+    rune::run_windows(|displays| {
+        let mut window =
+            rune::WindowSpec::new("rimhub", spec(window_size(displays))).map_app(|app| {
+                app.on_popup_menu(|s, request, _| s.row_popup = Some(request))
+                    .in_window_popup_menus(true)
+                    .on_placement(|s, placement, _| {
+                        if let Some(path) = &s.layout_path {
+                            layout::save_placement(path, placement);
+                        }
+                        false
+                    })
+            });
+        let temporary = std::env::args()
+            .chain(rune::extra_args().iter().cloned())
+            .any(|arg| matches!(arg.as_str(), "--fresh" | "--layout"));
+        if !temporary
+            && displays.iter().any(|display| display.id.is_some())
+            && let Some(saved) = layout::default_path()
+                .as_deref()
+                .and_then(layout::load_placement)
+        {
+            window = window.window_placement(saved);
+        }
+        [window]
+    });
 }
 
 /// The size RimHub opens at, in points: 1920×1080, or the primary display's work area when that's

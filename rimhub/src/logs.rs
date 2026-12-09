@@ -6,6 +6,8 @@
 //! string with the offsets where lines start, the panel builds only the rows on screen, and a
 //! filter is worked out once per edit (on a thread in a window) into a list of line numbers.
 
+use crate::language::tr;
+use crate::{tr, tr_n};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -212,20 +214,20 @@ impl Loaded {
         let started = Instant::now();
         let (name, text) = match source {
             Source::Game(settings) => {
-                let path = logs::files(&settings).into_iter().next().ok_or(
-                    "The game hasn't written a log yet: start RimWorld once, then open it again",
-                )?;
+                let path = logs::files(&settings).into_iter().next().ok_or_else(|| {
+                    tr("The game hasn't written a log yet: start RimWorld once, then open it again")
+                })?;
                 let text = logs::read(&path).map_err(|e| e.to_string())?;
                 (path.display().to_string(), text)
             }
             Source::File(path) => {
                 if !path.is_file() {
-                    return Err(format!("There's no log at {}", path.display()));
+                    return Err(tr!("There's no log at {}", path.display()));
                 }
                 let text = logs::read(&path).map_err(|e| e.to_string())?;
                 (path.display().to_string(), text)
             }
-            Source::Sample { lines, mods } => ("Sample log".to_string(), sample(lines, &mods)),
+            Source::Sample { lines, mods } => (tr("Sample log").into(), sample(lines, &mods)),
         };
         let mut starts = vec![0];
         starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
@@ -365,8 +367,8 @@ impl Logs {
             .find(|c| c.name == name)
             .cloned()
             .ok_or_else(|| match &name {
-                Some(name) => format!("No error in this log points at {name}"),
-                None => "Every error in this log points at a mod".to_string(),
+                Some(name) => tr!("No error in this log points at {}", name),
+                None => tr("Every error in this log points at a mod").into(),
             })?;
         self.only = Some(name);
         self.view = View::Errors;
@@ -374,14 +376,13 @@ impl Logs {
         if self.group.is_some_and(|g| !self.listed.contains(&g)) {
             self.group = None;
         }
-        let what = culprit.name.as_deref().unwrap_or("no mod");
-        Ok(format!(
-            "{} kind{} of error point{} at {what}, logged {} time{}",
+        let what = culprit.name.as_deref().unwrap_or_else(|| tr("no mod"));
+        Ok(tr_n!(
             culprit.kinds,
-            crate::ui::plural(culprit.kinds),
-            if culprit.kinds == 1 { "s" } else { "" },
-            culprit.times,
-            crate::ui::plural(culprit.times)
+            "{} kind of error points at {}, logged {}",
+            "{} kinds of error point at {}, logged {}",
+            what,
+            tr_n!(culprit.times, "{} time", "{} times")
         ))
     }
 
@@ -389,18 +390,22 @@ impl Logs {
     pub fn every_mod(&mut self) -> String {
         self.only = None;
         self.list_groups();
-        "Every error group shown".into()
+        tr("Every error group shown").into()
     }
 
     pub fn set_view(&mut self, view: View) -> Result<String, String> {
-        self.loaded.as_ref().ok_or("No log is open")?;
+        self.loaded.as_ref().ok_or_else(|| tr("No log is open"))?;
         self.view = view;
         self.groups_revision += 1;
         Ok(match view {
-            View::Errors => "Error groups".into(),
+            View::Errors => tr("Error groups").into(),
             View::Mods => {
                 let n = self.culprits().iter().filter(|c| c.name.is_some()).count();
-                format!("Errors by mod: {n} mod{} pointed at", crate::ui::plural(n))
+                tr_n!(
+                    n,
+                    "Errors by mod: {} mod pointed at",
+                    "Errors by mod: {} mods pointed at"
+                )
             }
         })
     }
@@ -425,12 +430,14 @@ impl Logs {
             Some(waker) => {
                 let (tx, rx) = channel();
                 let waker = waker.clone();
+                let locale = crate::language::current_locale();
                 std::thread::spawn(move || {
+                    crate::language::install(Some(locale));
                     let _ = tx.send(Loaded::read(source, owners));
                     waker();
                 });
                 self.reading = Some(rx);
-                Ok("Reading the log…".into())
+                Ok(tr("Reading the log…").into())
             }
             None => {
                 let loaded = Loaded::read(source, owners)?;
@@ -440,13 +447,12 @@ impl Logs {
     }
 
     fn landed(&mut self, loaded: Loaded, waker: Option<&Waker>) -> String {
-        let said = format!(
-            "Read {} lines of {} in {} ms: {} error group{}, {} errors, {} warnings",
+        let said = tr!(
+            "Read {} lines of {} in {} ms: {}, {} errors, {} warnings",
             loaded.lines(),
             loaded.name,
             loaded.millis,
-            loaded.groups.len(),
-            crate::ui::plural(loaded.groups.len()),
+            tr_n!(loaded.groups.len(), "{} error group", "{} error groups"),
             loaded.errors,
             loaded.warnings
         );
@@ -490,7 +496,7 @@ impl Logs {
             self.reading = None;
             said = Some(match result {
                 Ok(loaded) => self.landed(loaded, waker),
-                Err(why) => format!("Log not read: {why}"),
+                Err(why) => tr!("Log not read: {}", why),
             });
         }
         said
@@ -503,13 +509,13 @@ impl Logs {
             self.filter = TextEdit::new(text);
         }
         let Some(loaded) = self.loaded.clone() else {
-            return "No log is open".into();
+            return tr("No log is open").into();
         };
         if text.is_empty() {
             self.filtering = None;
             self.shown = None;
             self.revision += 1;
-            return format!("Every line shown: {}", loaded.lines());
+            return tr!("Every line shown: {}", loaded.lines());
         }
         match waker {
             Some(waker) => {
@@ -521,7 +527,7 @@ impl Logs {
                     waker();
                 });
                 self.filtering = Some(rx);
-                "Filtering…".into()
+                tr("Filtering…").into()
             }
             None => {
                 let lines = loaded.matching(text);
@@ -534,10 +540,11 @@ impl Logs {
         let n = lines.len();
         self.shown = Some(Arc::new(lines));
         self.revision += 1;
-        format!(
-            "{n} line{} match {:?}",
-            crate::ui::plural(n),
-            self.filter.text
+        tr_n!(
+            n,
+            "{} line matches {}",
+            "{} lines match {}",
+            format!("{:?}", self.filter.text)
         )
     }
 
@@ -573,11 +580,12 @@ impl Logs {
     /// Selects the `at`th group (0-based, as listed) and brings its first line into view,
     /// clearing a filter that hides it.
     pub fn select_group(&mut self, at: usize) -> Result<String, String> {
-        let loaded = self.loaded.clone().ok_or("No log is open")?;
+        let loaded = self.loaded.clone().ok_or_else(|| tr("No log is open"))?;
         let group = loaded.groups.get(at).ok_or_else(|| {
-            format!(
-                "There are {} error groups; {at} isn't one",
-                loaded.groups.len()
+            tr!(
+                "There are {} error groups; {} isn't one",
+                loaded.groups.len(),
+                at
             )
         })?;
         // A group outside the mod the list is narrowed to brings every group back.
@@ -586,7 +594,7 @@ impl Logs {
         }
         self.group = Some(at);
         self.show_line(group.line);
-        Ok(format!(
+        Ok(tr!(
             "{}× {} (first at line {})",
             group.count,
             cut(&group.head, 80),
@@ -596,12 +604,16 @@ impl Logs {
 
     /// Selects line `line` (1-based, as numbered) and brings it into view.
     pub fn select_line(&mut self, line: usize) -> Result<String, String> {
-        let lines = self.loaded.as_ref().ok_or("No log is open")?.lines();
+        let lines = self
+            .loaded
+            .as_ref()
+            .ok_or_else(|| tr("No log is open"))?
+            .lines();
         if line == 0 || line > lines {
-            return Err(format!("The log has lines 1 to {lines}"));
+            return Err(tr!("The log has lines 1 to {}", lines));
         }
         self.show_line(line - 1);
-        Ok(format!("Line {line}"))
+        Ok(tr!("Line {}", line))
     }
 
     fn show_line(&mut self, line: usize) {

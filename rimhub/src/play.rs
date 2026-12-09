@@ -30,22 +30,25 @@ pub fn launch(app: &mut crate::app::App) -> Result<String, String> {
 }
 
 fn ready_game(app: &App) -> Result<&Game, String> {
-    let game = app
-        .game
-        .as_ref()
-        .ok_or("Open your installed mods before launching RimWorld.")?;
+    let game = app.game.as_ref().ok_or_else(|| {
+        crate::language::tr("Open your installed mods before launching RimWorld.")
+    })?;
     if app.is_saving() {
-        return Err("Wait for Save to finish before launching RimWorld.".into());
+        return Err(
+            crate::language::tr("Wait for Save to finish before launching RimWorld.").into(),
+        );
     }
     if app.live.outside.is_some() || app.live.unavailable {
-        return Err(
-            "Resolve the outside change to ModsConfig.xml before launching RimWorld.".into(),
-        );
+        return Err(crate::language::tr(
+            "Resolve the outside change to ModsConfig.xml before launching RimWorld.",
+        )
+        .into());
     }
     if app.mods.changes() != 0 {
-        return Err(
-            "Use Save first to keep your load order changes before launching RimWorld.".into(),
-        );
+        return Err(crate::language::tr(
+            "Use Save first to keep your load order changes before launching RimWorld.",
+        )
+        .into());
     }
     Ok(game)
 }
@@ -54,22 +57,26 @@ fn live_waker(app: &App) -> Result<Waker, String> {
     if cfg!(test) || rune::is_headless() {
         return Err(HEADLESS.into());
     }
-    app.waker.clone().ok_or_else(|| HEADLESS.into())
+    app.waker
+        .clone()
+        .ok_or_else(|| crate::language::tr(HEADLESS).into())
 }
 
 fn queue(job: Job, launcher: impl Launcher + Send + 'static, waker: Waker) -> LaunchResult {
     PENDING.with_borrow_mut(|pending| {
         if pending.is_some() {
-            return Err("A RimWorld launch is already in progress.".into());
+            return Err(crate::language::tr("A RimWorld launch is already in progress.").into());
         }
         let (tx, rx) = mpsc::channel();
+        let locale = crate::language::current_locale();
         std::thread::Builder::new()
             .name("rimworld-launch".into())
             .spawn(move || {
+                crate::language::install(Some(locale));
                 let _ = tx.send(job.run(&launcher));
                 waker();
             })
-            .map_err(|why| format!("Could not schedule the RimWorld launch. {why}"))?;
+            .map_err(|why| crate::tr!("Could not schedule the RimWorld launch. {}", why))?;
         *pending = Some(rx);
         Ok(STARTING.into())
     })
@@ -82,10 +89,13 @@ pub fn poll(app: &mut App) -> bool {
             // The game started: every installed mod is seen, as RimStack records a launch.
             Some(Ok(Ok(said))) => {
                 crate::inactive::see_all(app);
+                crate::mod_updates::launched(app);
                 said
             }
             Some(Ok(Err(said))) => said,
-            Some(Err(TryRecvError::Disconnected)) => "The RimWorld launch was interrupted.".into(),
+            Some(Err(TryRecvError::Disconnected)) => {
+                crate::language::tr("The RimWorld launch was interrupted.").into()
+            }
             Some(Err(TryRecvError::Empty)) | None => return false,
         };
         *pending = None;
@@ -117,13 +127,15 @@ impl Job {
         use rimstack_core::base::sandbox;
         use rimstack_core::rimworld::paths;
 
-        let dir = game
-            .game_dir
-            .as_ref()
-            .ok_or("RimWorld's folder was not found. Set RIMSTACK_GAME to its folder.")?;
+        let dir = game.game_dir.as_ref().ok_or(crate::language::tr(
+            "RimWorld's folder was not found. Set RIMSTACK_GAME to its folder.",
+        ))?;
         let (_, data) = paths::app_dirs(paths::Os::running(), &game.home, &paths::from_environment);
         if !data.is_absolute() {
-            return Err("Your data folder could not be found for RimWorld save backups.".into());
+            return Err(crate::language::tr(
+                "Your data folder could not be found for RimWorld save backups.",
+            )
+            .into());
         }
         Ok(Self {
             game: dir.clone(),
@@ -137,7 +149,7 @@ impl Job {
     fn run(self, launcher: &dyn Launcher) -> LaunchResult {
         let check_running = || {
             if launcher.running(&self.game, &self.home) {
-                Err("RimWorld is already running.".to_owned())
+                Err(crate::language::tr("RimWorld is already running.").to_owned())
             } else {
                 Ok(())
             }
@@ -150,19 +162,19 @@ impl Job {
                 .unwrap_or_default()
                 .as_secs();
             if let Err(why) = saves::back_up(&newest.path, &self.backups, stamp, BACKUPS) {
-                warning = format!(" The newest save could not be backed up. {why}");
+                warning = crate::tr!(" The newest save could not be backed up. {}", why);
             }
             // A large copy can give the player time to start the game elsewhere.
             check_running()?;
         }
         launcher
             .start(self.method, &self.game)
-            .map_err(|why| format!("Could not launch RimWorld. {why}{warning}"))?;
+            .map_err(|why| crate::tr!("Could not launch RimWorld. {}{}", why, warning))?;
         let said = match self.method {
             Method::Steam => "Asked Steam to launch RimWorld.",
             Method::Direct => "Started RimWorld.",
         };
-        Ok(format!("{said}{warning}"))
+        Ok(format!("{}{warning}", crate::language::tr(said)))
     }
 }
 
@@ -202,11 +214,11 @@ fn start_steam() -> Result<(), String> {
     );
     let status = steam_command(&uri)
         .status()
-        .map_err(|why| format!("Could not open the Steam link. {why}"))?;
+        .map_err(|why| crate::tr!("Could not open the Steam link. {}", why))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("Could not open the Steam link ({status})."))
+        Err(crate::tr!("Could not open the Steam link ({}).", status))
     }
 }
 
@@ -214,12 +226,12 @@ fn start_steam() -> Result<(), String> {
 /// links, so pages the player chose to see in Steam go through the system's opener here.
 pub fn open_steam_link(uri: &str) -> Result<(), String> {
     if !uri.starts_with("steam://") {
-        return Err("That isn't a Steam link".into());
+        return Err(crate::language::tr("That isn't a Steam link").into());
     }
     steam_command(uri)
         .spawn()
         .map(drop)
-        .map_err(|why| format!("Could not open the Steam link. {why}"))
+        .map_err(|why| crate::tr!("Could not open the Steam link. {}", why))
 }
 
 fn steam_command(uri: &str) -> std::process::Command {
