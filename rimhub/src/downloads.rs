@@ -129,6 +129,11 @@ pub struct Entry {
     /// Explicit subscriptions always go through Steam, even when SteamCMD is available.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steam_subscription: bool,
+    /// Brings an installed mod up to date rather than adding one: a Git checkout pulled (its
+    /// folder is the source), a SteamCMD copy downloaded again, or Steam asked to download its
+    /// own copy (with `steam_subscription`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update: bool,
     /// The Workshop id, or the Git link.
     pub source: String,
     pub title: String,
@@ -165,6 +170,8 @@ pub struct Found {
 pub struct Job {
     pub kind: Kind,
     pub steam_subscription: bool,
+    /// See `Entry::update`.
+    pub update: bool,
     pub source: String,
     pub title: String,
     pub size: Option<u64>,
@@ -360,6 +367,22 @@ impl Downloads {
         n
     }
 
+    /// Queues an update of an installed mod (see `Entry::update`), waiting for the queue to run.
+    /// False when it's queued already.
+    pub fn queue_update(&mut self, kind: Kind, source: &str, title: &str, by_steam: bool) -> bool {
+        if self.queued(source) {
+            return false;
+        }
+        let id = self.push(kind, source.to_owned(), title.to_owned(), None);
+        if let Some(e) = self.entry_mut(id) {
+            e.update = true;
+            e.steam_subscription = by_steam;
+            e.note = crate::language::tr("Update of the installed copy").into();
+        }
+        self.changed(true);
+        true
+    }
+
     /// Reads the paste again and marks each line new, installed, repeated or already queued.
     pub fn set_paste(&mut self, text: &str) {
         let (mut pasted, not_understood) = parse(text);
@@ -442,6 +465,7 @@ impl Downloads {
             id,
             kind,
             steam_subscription: false,
+            update: false,
             source,
             title,
             state: State::Queued,
@@ -651,6 +675,21 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     }
 }
 
+/// Runs what's queued, as Download does, without taking the paste: updates queued from the
+/// update check use it.
+pub fn start_queue(s: &mut App) -> Result<(), String> {
+    if s.game.is_some() && s.waker.is_none() {
+        return Err(crate::language::tr(
+            "Downloads run only in the window: headless runs never use the network",
+        )
+        .into());
+    }
+    s.downloads.started = true;
+    s.downloads.changed(true);
+    pump(s);
+    Ok(())
+}
+
 fn cancel(s: &mut App, id: u32) -> Result<String, String> {
     let d = &mut s.downloads;
     let running = matches!(&d.busy, Some((Some(at), _)) if *at == id);
@@ -788,6 +827,7 @@ fn start_next(s: &mut App) -> bool {
     let job = Job {
         kind: e.kind,
         steam_subscription: e.steam_subscription,
+        update: e.update,
         source: e.source.clone(),
         title: e.title.clone(),
         size: e.size,
@@ -888,6 +928,10 @@ fn land(s: &mut App, msg: Msg) {
             let stopped =
                 matches!(&s.downloads.busy, Some((_, stop)) if stop.load(Ordering::Relaxed));
             s.downloads.busy = None;
+            if s.downloads.entry(id).is_some_and(|e| e.update) {
+                updated(s, id, *got, stopped);
+                return;
+            }
             let landed = match *got {
                 Ok(landed) => {
                     let uid = s.mods.add_installed(landed.m.clone());
@@ -918,6 +962,43 @@ fn land(s: &mut App, msg: Msg) {
             }
             s.downloads.changed(true);
         }
+    }
+}
+
+/// An update finished: the mod is already in the lists, so nothing is added; the update check
+/// is told, so its row goes.
+fn updated(s: &mut App, id: u32, got: Result<Landed, String>, stopped: bool) {
+    let Some((kind, source, title)) = s
+        .downloads
+        .entry(id)
+        .map(|e| (e.kind, e.source.clone(), e.title.clone()))
+    else {
+        return;
+    };
+    let uid = got.as_ref().ok().and_then(|landed| s.find(&landed.m.id));
+    let succeeded = got.is_ok();
+    if let Some(e) = s.downloads.entry_mut(id) {
+        match got {
+            Ok(landed) => {
+                e.state = State::Done;
+                e.package_id = landed.m.id;
+                e.note = landed.note;
+                e.uid = uid;
+            }
+            Err(_) if stopped => {
+                e.state = State::Cancelled;
+                e.note.clear();
+            }
+            Err(why) => {
+                e.state = State::Failed { why };
+                e.note.clear();
+            }
+        }
+    }
+    s.downloads.changed(true);
+    if succeeded {
+        s.notice = crate::tr!("Updated {}", title);
+        crate::mod_updates::remote::updated(s, kind, &source);
     }
 }
 

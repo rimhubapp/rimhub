@@ -131,6 +131,7 @@ impl Downloader for Fake {
         Ok(Landed {
             m,
             note: match job.kind {
+                _ if job.update => "Updated (made up)".into(),
                 Kind::Git => "Cloned into the game's Mods folder (made up)".into(),
                 _ => "Downloaded into the game's Mods folder (made up)".into(),
             },

@@ -13,6 +13,8 @@ use crate::layout::Screen;
 use crate::model::Side;
 use crate::tr_n;
 
+pub mod remote;
+
 const MOST_ASKED: usize = 40;
 const MOST_NOTES: usize = 4;
 pub const PAGE_SIZE: usize = 40;
@@ -42,6 +44,8 @@ pub struct Updates {
     pub progress: Option<(usize, usize)>,
     pub refused: bool,
     notes: BTreeMap<String, Vec<Note>>,
+    /// Updates waiting upstream: Steam and Git asked (`remote`).
+    pub remote: remote::Remote,
 }
 
 struct Scan {
@@ -58,6 +62,7 @@ pub fn attach(app: &mut App, headless: bool) {
             .and_then(|lists| Some(lists.parent()?.join("at-launch.json"))),
         ..Updates::default()
     };
+    remote::attach(app, headless);
 }
 
 pub fn launched(app: &mut App) {
@@ -84,8 +89,8 @@ fn now() -> u64 {
 }
 
 pub fn poll(app: &mut App) -> bool {
+    let mut changed = remote::poll(app);
     let s = &mut app.mod_updates;
-    let mut changed = false;
     if let (Some(game), Some(file)) = (&app.game, &s.file) {
         let input = (game.config.clone(), game.mod_stamp);
         // Serialize capture and refresh so a late write can't replace a newer baseline.

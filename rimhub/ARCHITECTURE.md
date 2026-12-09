@@ -67,7 +67,9 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/info.rs` | `Info` (what Details shows beyond the row), made-up facts, `OpenFolder`/`OpenWorkshop` queuing | app, `rimstack-core` |
 | `src/downloads.rs` | `Downloads`: the paste, the queue, the `Downloader` trait, the downloads actions, landing jobs in `poll` | app, model |
 | `src/downloads/` | `parse` (core's link readers), `real` (core's SteamCMD, Steam subscribe, Git), `fake` (made-up, no network), `store` (`downloads.json`), `wiring` (which downloader a run gets, `--describe`, the scene) | `rimstack-core` |
-| `src/ui/downloads.rs` | The Downloads panel: paste box, what it understood, the virtualized queue | app, downloads |
+| `src/mod_updates.rs` | Mods changed since the game last started (`at-launch.json`, `Player.log`), their change notes, the `changed_*` actions | app, model, `rimstack-core` changes |
+| `src/mod_updates/remote.rs` | Updates waiting upstream: Steam asked about installed Workshop mods, SteamCMD copies and watched items, Git about each checkout in the Mods folder (`Ask`: `Web`, a fake in tests), on a thread landed in `poll`; by themselves only with `Prefs::mod_checks`, every `mod_check_minutes`; kept in `<data>/RimHub/updates.json` (RimStack's `LastCheck`); updates queued through Downloads (`Entry::update`); the `mod_update*` actions | app, downloads, `rimstack-core` kept::updates, sources::downloads, git |
+| `src/ui/downloads.rs` | The Downloads panel: Mod updates card, paste box, what it understood, the virtualized queue; Settings' Mod updates section | app, downloads, mod_updates |
 | `src/logs.rs` | The Logs panel's state: a log read, split into line offsets and its errors grouped and blamed (core's `mods::blame`: a mod's code in the trace, else its package ID in the first line), off-thread; the errors counted by mod (`View::Mods`) and narrowed to one (`only`); the filter (searched off-thread, newest edit wins) and the selection. A made-up log for scenes and tests. | `rimstack-core` logs |
 | `src/ui/logs.rs` | The Logs panel's body: the header (launch, time, version and build, every count named), error groups (title, rest of the line, ×N) or errors by mod (`logs-view`), the narrowed-to bar, the virtualized log (blocks of fixed-height lines), the line strip, the selected problem's pane (Show in log, Copy report, its mods with Go to mod, Logged, the stack trace with Wrap long lines), `reveal` from `poll` | app, logs |
 | `src/launches.rs` | The Logs screen's launches: `Pick` (last, previous, recorded n), `History` (the game's two logs' times and different-error counts, RimHub's recorded launches newest first, "started outside"), `Store` (`<data>/RimHub/launches.json`, RimStack's format, and kept copies of the game's logs in `<data>/RimHub/logs`), all read, noted and kept on the log-reading thread; Play records a launch on its own thread. Made-up launches for made-up mods. | `rimstack-core` launches, logs |
@@ -126,6 +128,13 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   (no waker) jobs run in place, so tests stay synchronous. Made-up mods get the `Fake`
   downloader; an installed game gets the real one in the window and an `Unavailable` one
   headless, so a test or `--snap` never reaches Steam or the network.
+- **Update checks ask the network only when the player does.** Check for updates, or the checks
+  by themselves turned on in Settings (off at first), run on a thread landed in `App::poll`,
+  whichever screen shows; `mod_updates::remote::window_effects` wakes the window when one is due.
+  Updating is always a press: a checkout is pulled fast-forward only (`git::update`), a SteamCMD
+  copy downloaded again and swapped in (`redownload::put_in_local`, recorded in
+  `steamcmd-copies.json`), Steam asked to download its own, all as Downloads queue rows. Made-up
+  mods get made-up answers; an installed game headless gets none.
 - **Headless means hands off.** `--snap`, `--tree`, `--script`, `--describe` and the rest neither
   read nor write the user's saved layout.
 - **Community data and your rules live beside the lists.** `communityRules.json`,

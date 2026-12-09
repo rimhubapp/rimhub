@@ -7,6 +7,11 @@
 //!   copy of this program, as RimStack does, so Steam doesn't think the game is running), and
 //!   the row waits for Steam to put the mod in its Workshop folder.
 //! - Git links go through `git::clone` into the game's Mods folder.
+//! - Updates of installed mods (`Job::update`) use the same paths: a checkout is pulled with
+//!   `git::update` (fast-forward only, so local changes make it refuse), a SteamCMD copy is
+//!   downloaded again and swapped in by `put_in_local`, and Steam is asked to download its own
+//!   copy (`download:<id>`). What SteamCMD downloaded is recorded in `steamcmd-copies.json`, so
+//!   the update check knows each copy's version.
 //! - Unsubscribing asks Steam through the same short-lived copy (`unsubscribe:<id,id,…>`), which
 //!   prints `unsubscribed:<id>` for each item Steam confirmed, as RimStack's does; the rest of
 //!   what Steam said comes back on its error stream.
@@ -30,6 +35,8 @@ const STEAM_WAIT: Duration = Duration::from_secs(20 * 60);
 pub struct Real {
     paths: Paths,
     own: PathBuf,
+    /// `steamcmd-copies.json`, RimStack's record of what SteamCMD put in the Mods folder.
+    copies: Option<PathBuf>,
 }
 
 impl Real {
@@ -41,6 +48,8 @@ impl Real {
         Some(Real {
             paths,
             own: super::store::own_folder()?,
+            copies: crate::mod_updates::remote::data_dir()
+                .map(|dir| dir.join("steamcmd-copies.json")),
         })
     }
 
@@ -83,7 +92,70 @@ impl Real {
             return Err("Cancelled".into());
         }
         said(Update::Installing);
-        redownload::put_in_local(fresh, &job.source, &local).map_err(|e| e.to_string())
+        let put =
+            redownload::put_in_local(fresh, &job.source, &local).map_err(|e| e.to_string())?;
+        // Kept so the update check can tell when Steam has a newer version than this copy.
+        if let (Some(file), Some(have)) = (&self.copies, fetched.versions().get(&job.source)) {
+            let mut copies = rimstack_core::kept::copies::Copies::read(file);
+            copies.downloaded(&job.source, *have);
+            if let Err(why) = copies.write(file) {
+                eprintln!("rimhub: {why}");
+            }
+        }
+        Ok(put)
+    }
+
+    /// Brings an installed mod up to date (`Job::update`).
+    fn update(
+        &self,
+        job: &Job,
+        said: &(dyn Fn(Update) + Sync),
+        cancel: &AtomicBool,
+    ) -> Result<(PathBuf, String), String> {
+        let local = self.local_mods()?;
+        match job.kind {
+            Kind::Git => {
+                let folder = PathBuf::from(&job.source);
+                // The check offers only checkouts in the game's Mods folder; nothing else is
+                // pulled, whatever a script asks.
+                if !folder.starts_with(&local) || folder == local {
+                    return Err(
+                        "Only a Git checkout in the game's Mods folder can be updated here".into(),
+                    );
+                }
+                let head = git::update(&folder).map_err(|e| e.to_string())?;
+                Ok((folder, format!("Pulled from Git: {head}")))
+            }
+            _ if job.steam_subscription => {
+                let workshop = self
+                    .paths
+                    .workshop
+                    .clone()
+                    .ok_or("Steam's Workshop folder wasn't found")?;
+                std::env::current_exe().map_err(|e| e.to_string())?;
+                let mut ask = self.steamworks(&format!("download:{}", job.source));
+                let ran = rimstack_core::base::program::run(
+                    &mut ask,
+                    rimstack_core::base::program::NETWORK,
+                )
+                .map_err(|e| format!("Steam was not asked: {e}"))?;
+                if !ran.status.success() {
+                    let why = String::from_utf8_lossy(&ran.stderr).trim().to_string();
+                    return Err(format!("Steam didn't start the update: {why}"));
+                }
+                Ok((
+                    workshop.join(&job.source),
+                    "Steam was asked to download the update".into(),
+                ))
+            }
+            _ => {
+                let steamcmd = redownload::steamcmd(&self.own).ok_or(
+                    "Downloading a local copy again needs SteamCMD: put it in RimHub's steamcmd folder or on PATH",
+                )?;
+                let folder = self.by_steamcmd(&steamcmd, job, said, cancel)?;
+                Ok((folder, "Downloaded again by SteamCMD".into()))
+            }
+        }
     }
 
     /// The short-lived copy of this program that asks Steam `request` (`subscribe:<id>`).
@@ -185,6 +257,15 @@ impl Downloader for Real {
         cancel: &AtomicBool,
     ) -> Result<Landed, String> {
         let (folder, note) = match job.kind {
+            _ if job.update => {
+                let (folder, note) = self.update(job, said, cancel)?;
+                let source = match folder.starts_with(self.local_mods().unwrap_or_default()) {
+                    true => Source::Local,
+                    false => Source::Workshop,
+                };
+                let m = read_mod(&folder, source, self.paths.game_version.as_deref())?;
+                return Ok(Landed { m, note });
+            }
             Kind::Git => {
                 let local = self.local_mods()?;
                 let folder = git::clone(&job.source, &local).map_err(|e| e.to_string())?;

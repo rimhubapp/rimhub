@@ -390,6 +390,18 @@ pub const SCENES: &[Scene] = &[
     }),
     ("downloads", downloads::scene),
     ("downloads-changed", mod_updates::scene),
+    // Made-up updates waiting: a checkout behind, an outdated SteamCMD copy, a Workshop mod,
+    // a watched item, and a checkout Git couldn't reach.
+    ("downloads-updates", mod_updates::remote::scene),
+    (
+        "downloads-updates-checking",
+        mod_updates::remote::scene_checking,
+    ),
+    ("settings-mod-updates", |s| {
+        mod_updates::remote::made_up(s);
+        let _ = s.apply(&Action::ModUpdatesAuto { on: true });
+        let _ = s.apply(&Action::SettingsOpen);
+    }),
     // Made-up Workshop mods unsubscribed: done, held at each step, and one Steam refused.
     ("unsubscribe-queue", unsubscribe::scene),
     // The confirmation over the Mods screen, for an active Workshop mod and two inactive ones.
@@ -1566,6 +1578,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
                 | first_run::poll(s)
                 | workshop::window_effects(s, tx)
                 | update_actions::window_effects(s, tx)
+                | mod_updates::remote::window_effects(s, tx)
         }),
         ..AppSpec::new(brand::NAME, size, agent::startup, ui::view)
     }

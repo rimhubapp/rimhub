@@ -77,8 +77,341 @@ pub fn body(s: &App, k: &Kit) -> El {
         .min_h(0.0)
         .items_center()
         .fill(sf.win)
+        .child(updates_card(s, k))
         .children(changed_card(s, k))
         .child(split)
+}
+
+/// A date for a Workshop time, in the player's time zone.
+fn day_of(secs: u64) -> String {
+    i64::try_from(secs)
+        .ok()
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+        .map_or_else(String::new, |date| {
+            date.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d")
+                .to_string()
+        })
+}
+
+/// Updates waiting upstream: what the last check found, Check for updates, and each mod's way
+/// to update.
+fn updates_card(s: &App, k: &Kit) -> El {
+    use crate::mod_updates::remote::{self, Via};
+
+    let r = &s.mod_updates.remote;
+    let rows = remote::shown(s);
+    let checking = r.checking();
+    let status = if checking {
+        tr("Checking for updates…").to_owned()
+    } else {
+        remote::checked_said(s)
+    };
+    let installed = rows
+        .iter()
+        .filter(|row| row.row.via != Via::Watched)
+        .count();
+    let head = row()
+        .key("downloads-updates-head")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .child(
+            text(tr("MOD UPDATES"))
+                .font(k.ty.text_xsmall_medium)
+                .color(k.c.text_muted),
+        )
+        .children((!rows.is_empty()).then(|| {
+            Badge::new(rows.len().to_string())
+                .variant(BadgeVariant::Accent)
+                .build(k)
+                .key("downloads-updates-count")
+        }))
+        .child(
+            text(status)
+                .key("downloads-updates-status")
+                .role("status")
+                .font(k.ty.small)
+                .color(if checking {
+                    k.c.text_accent
+                } else {
+                    k.c.text_faint
+                })
+                .shrink()
+                .truncate(),
+        )
+        .child(el().grow(1.0))
+        .children((installed > 1).then(|| {
+            Button::new(tr("Update all"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(checking)
+                .on_press(|s: &mut App| act(s, Action::ModUpdateAll))
+                .build(k)
+                .key("downloads-updates-all")
+                .help(tr("Queues every installed mod's update in Downloads"))
+        }))
+        .child(
+            Button::new(tr("Check for updates"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(checking)
+                .on_press(|s: &mut App| act(s, Action::ModUpdatesCheck))
+                .build(k)
+                .key("downloads-updates-check")
+                .help(tr(
+                    "Asks Steam about your Workshop mods and SteamCMD copies (only their ids are sent) and Git about each checkout in the Mods folder",
+                )),
+        );
+    let mut list = col().key("downloads-updates-list").w_full().gap(2.0);
+    for item in &rows {
+        let name = item.name();
+        let key = match item.uid {
+            Some(uid) => format!("downloads-update-{uid}"),
+            None => format!("downloads-update-w{}", item.row.id),
+        };
+        let said = match item.row.via {
+            Via::Git => crate::tr_n!(
+                usize::try_from(item.row.behind).unwrap_or(usize::MAX),
+                "{} commit behind",
+                "{} commits behind"
+            ),
+            Via::Watched => tr!("Updated on the Workshop {}", day_of(item.row.now)),
+            _ => tr!(
+                "Your copy is from {}; the Workshop's from {}",
+                day_of(item.row.have),
+                day_of(item.row.now)
+            ),
+        };
+        let place = match (item.uid, item.active) {
+            (None, _) => tr("Not installed"),
+            (Some(_), true) => tr("Active"),
+            (Some(_), false) => tr("Inactive"),
+        };
+        let go = {
+            let name = name.clone();
+            Button::new(tr(item.row.via.verb()))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| act(s, Action::ModUpdate { name: name.clone() }))
+                .build(k)
+                .key(format!("{key}-go"))
+        };
+        let notes = (item.row.via != Via::Git).then(|| {
+            let id = item.row.id.clone();
+            Button::new(tr("Change notes"))
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::WorkshopOpenPage {
+                            id: Some(id.clone()),
+                            change_notes: true,
+                        },
+                    )
+                })
+                .build(k)
+                .key(format!("{key}-notes"))
+        });
+        list = list.child(
+            row()
+                .key(key.clone())
+                .role("listitem")
+                .label(tr!("{}: {}", item.row.name, said))
+                .w_full()
+                .h(30.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(tr(item.row.via.label()))
+                        .font(k.ty.text_xsmall_medium)
+                        .color(match item.row.via {
+                            Via::Git => k.c.warning.fg,
+                            Via::Watched => k.c.text_accent,
+                            _ => k.c.text_muted,
+                        })
+                        .w(72.0)
+                        .truncate(),
+                )
+                .child(
+                    text(item.row.name.clone())
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(
+                    text(said)
+                        .key(format!("{key}-said"))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(el().grow(1.0))
+                .child(text(place).font(k.ty.small).color(k.c.text_faint))
+                .children(notes)
+                .child(go),
+        );
+    }
+    for (n, item) in r.report.unchecked.iter().enumerate() {
+        list = list.child(
+            row()
+                .key(format!("downloads-unchecked-{n}"))
+                .role("listitem")
+                .label(tr!("{}: not checked. {}", item.name, item.problem))
+                .w_full()
+                .h(26.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(tr("Git"))
+                        .font(k.ty.text_xsmall_medium)
+                        .color(k.c.danger.fg)
+                        .w(72.0),
+                )
+                .child(
+                    text(item.name.clone())
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(
+                    text(tr!("Not checked: {}", item.problem))
+                        .font(k.ty.small)
+                        .color(k.c.danger.fg)
+                        .shrink()
+                        .truncate(),
+                ),
+        );
+    }
+    let note = match (&r.report.problem, r.report.checked, rows.is_empty()) {
+        (Some(why), _, _) => Some((
+            tr!("Steam couldn't be asked about updates: {}", why),
+            k.c.warning.fg,
+        )),
+        (None, None, _) if !checking && !s.settings.prefs.mod_checks => Some((
+            tr("Nothing is asked until you check. Checks by themselves can be turned on in Settings.")
+                .to_owned(),
+            k.c.text_faint,
+        )),
+        (None, Some(_), true) if !checking && r.report.unchecked.is_empty() => Some((
+            tr("Every mod checked is up to date").to_owned(),
+            k.c.text_faint,
+        )),
+        _ => None,
+    };
+    let listed = !rows.is_empty() || !r.report.unchecked.is_empty();
+    col()
+        .key("downloads-updates")
+        .role("region")
+        .label(tr("Mod updates"))
+        .w_full()
+        .max_w(1280.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(6.0)
+        .fill(surfaces().panel)
+        .border_sides([0.0, 1.0, 1.0, 1.0], k.c.border_weak)
+        .child(head)
+        .children(note.map(|(said, tone)| {
+            text(said)
+                .key("downloads-updates-note")
+                .font(k.ty.small)
+                .color(tone)
+                .wrap()
+        }))
+        .children(listed.then(|| list.max_h(170.0).min_h(0.0).scroll(ScrollSpec::default())))
+}
+
+/// Settings' Mod updates section: checks by themselves, how often, and the last check.
+pub fn update_settings(s: &App, k: &Kit) -> El {
+    use crate::mod_updates::remote::{self, EVERY};
+    use rune_kit::{SegmentedControl, Switch};
+
+    let prefs = &s.settings.prefs;
+    let every = SegmentedControl::new(
+        &EVERY.map(|m| tr!("{} min", m)),
+        EVERY.iter().position(|&m| m == prefs.mod_check_minutes),
+    )
+    .label(tr("How often"))
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::ModUpdatesEvery { minutes: EVERY[i] }))
+    .build(k)
+    .key("settings-mod-updates-every");
+    let last = if s.mod_updates.remote.checking() {
+        tr("Checking for updates…").to_owned()
+    } else {
+        let r = &s.mod_updates.remote.report;
+        match (r.checked, r.available.len()) {
+            (None, _) => remote::checked_said(s),
+            (Some(_), 0) => tr!(
+                "{}; every mod checked is up to date",
+                remote::checked_said(s)
+            ),
+            (Some(_), n) => format!(
+                "{}; {}",
+                remote::checked_said(s),
+                crate::tr_n!(n, "{} mod has an update", "{} mods have an update")
+            ),
+        }
+    };
+    super::settings::section(tr("Mod updates"), &super::lucide::CLOCK, k)
+        .key("settings-mod-updates")
+        .child(super::settings::setting_row(
+            tr("Check for mod updates by themselves").into(),
+            tr("Asks Steam about your Workshop mods and SteamCMD copies (only their Workshop ids are sent) and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check for updates."),
+            Switch::new(prefs.mod_checks)
+                .label(tr("Check for mod updates by themselves"))
+                .hide_label()
+                .on_toggle(|s: &mut App| {
+                    let on = !s.settings.prefs.mod_checks;
+                    act(s, Action::ModUpdatesAuto { on })
+                })
+                .build(k)
+                .key("settings-mod-updates-auto"),
+            k,
+        ))
+        .child(
+            text(tr("How often"))
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted)
+                .mt(4.0),
+        )
+        .child(every)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(last)
+                        .key("settings-mod-updates-last")
+                        .role("status")
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .shrink()
+                        .wrap(),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    Button::new(tr("Check for updates"))
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .disabled(s.mod_updates.remote.checking())
+                        .on_press(|s: &mut App| act(s, Action::ModUpdatesCheck))
+                        .build(k)
+                        .key("settings-mod-updates-check"),
+                ),
+        )
+        .child(super::settings::hint(
+            tr("Updating is always your choice: each update waits in Downloads until you press it.")
+                .into(),
+            k,
+        ))
 }
 
 fn changed_card(s: &App, k: &Kit) -> Option<El> {
