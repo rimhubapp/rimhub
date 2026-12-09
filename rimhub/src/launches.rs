@@ -101,6 +101,8 @@ pub struct Recorded {
     pub removed: usize,
     pub added: usize,
     pub reordered: bool,
+    /// Its load order, for "Use its list".
+    pub ids: Vec<String>,
     pub opens: Opens,
 }
 
@@ -114,6 +116,8 @@ pub struct History {
     /// The newest log was written well after the newest recorded launch: the game was started
     /// some other way (from Steam, or during a mod hunt).
     pub outside: bool,
+    /// The newest recorded launch whose log held no errors.
+    pub clean: Option<Launch>,
 }
 
 fn written(path: &Path) -> u64 {
@@ -165,6 +169,7 @@ impl History {
                 removed: shown.removed,
                 added: shown.added,
                 reordered: shown.reordered,
+                ids: shown.ids,
                 opens: shown
                     .log
                     .map_or(Opens::Nothing, |log| Opens::Kept(PathBuf::from(log))),
@@ -177,24 +182,46 @@ impl History {
             previous,
             recorded,
             outside,
+            clean: launches::last_clean(record).cloned(),
         }
     }
 
     /// Made-up launches for made-up mods: the sample log, the one before, and a few recorded,
     /// one with a kept log and one never read.
-    pub fn sample(active: usize) -> History {
+    pub fn sample(active: &[String]) -> History {
         // 2026-12-07 14:00 UTC, the made-up log's day.
         const DAY: u64 = 86_400;
         let now = 1_796_652_000;
-        let launch = |days: u64, errors, removed, added, opens| Recorded {
-            time: now - days * DAY - 3_600,
-            errors,
-            mods: active.saturating_sub(added).saturating_add(removed),
-            removed,
-            added,
-            reordered: added + removed > 0,
-            opens,
+        // The load order now, as it was that day: the last `added` weren't in it yet, `removed`
+        // since-gone mods were, and the first two sat the other way round.
+        let launch = |days: u64, errors, removed: usize, added: usize, opens| {
+            let mut ids = active[..active.len().saturating_sub(added)].to_vec();
+            if added + removed > 0 && ids.len() > 2 {
+                ids.swap(1, 2);
+            }
+            ids.extend((0..removed).map(|n| format!("madeup.retired{n}")));
+            Recorded {
+                time: now - days * DAY - 3_600,
+                errors,
+                mods: ids.len(),
+                removed,
+                added,
+                reordered: added + removed > 0,
+                ids,
+                opens,
+            }
         };
+        let recorded = vec![
+            launch(1, Some(12), 0, 0, Opens::Sample(12_000)),
+            launch(3, None, 1, 2, Opens::Nothing),
+            launch(6, Some(0), 1, 2, Opens::Nothing),
+            launch(9, Some(4), 0, 1, Opens::Nothing),
+        ];
+        let clean = Some(Launch {
+            time: recorded[2].time,
+            ids: recorded[2].ids.clone(),
+            errors: Some(0),
+        });
         History {
             last: Some(GameLog {
                 written: now,
@@ -204,13 +231,9 @@ impl History {
                 written: now - DAY,
                 errors: None,
             }),
-            recorded: vec![
-                launch(1, Some(12), 0, 0, Opens::Sample(12_000)),
-                launch(3, None, 1, 2, Opens::Nothing),
-                launch(6, Some(0), 2, 0, Opens::Nothing),
-                launch(9, Some(4), 0, 1, Opens::Nothing),
-            ],
+            recorded,
             outside: true,
+            clean,
         }
     }
 
@@ -421,10 +444,10 @@ mod tests {
 
     #[test]
     fn counts_already_read_survive_a_newer_read_of_the_same_logs() {
-        let mut old = History::sample(10);
+        let mut old = History::sample(&ids(&["a", "b", "c"]));
         old.read_as(Pick::Last, 5);
         old.read_as(Pick::Previous, 3);
-        let mut newer = History::sample(10);
+        let mut newer = History::sample(&ids(&["a", "b", "c"]));
         newer.previous.as_mut().unwrap().written += 1;
         let renewed = old.renewed(newer);
         assert_eq!(renewed.errors(Pick::Last), Some(5));

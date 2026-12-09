@@ -5,7 +5,7 @@
 use crate::language::tr;
 use crate::{tr, tr_n};
 
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use rune::{Color, El, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 
 use super::act;
@@ -140,6 +140,22 @@ fn entry(s: &App, pick: Pick, k: &Kit) -> El {
 }
 
 /// The launches column; `None` when there's nothing to list (a log opened by its path).
+/// Arrows, Home and End read the launch above or below, as RimStack's column does.
+fn keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let picks = s.logs.history.picks();
+    let shown = s.logs.reading_pick.or(s.logs.picked);
+    let at = picks.iter().position(|&p| Some(p) == shown);
+    let Some(to) = super::logs::step(ev, at, picks.len()) else {
+        return false;
+    };
+    // A log still being read keeps the keys quiet rather than refusing each one.
+    if Some(to) != at && !s.logs.is_reading() {
+        act(s, Action::LogsPick { log: picks[to] });
+        tx.scroll_into_view_in("logs-recorded", key(picks[to]));
+    }
+    true
+}
+
 pub fn column(s: &App, k: &Kit) -> Option<El> {
     let history = &s.logs.history;
     if history.len() == 0 {
@@ -191,6 +207,8 @@ pub fn column(s: &App, k: &Kit) -> Option<El> {
             .key("logs-launches")
             .role("listbox")
             .label(tr("Launches"))
+            .focusable(true)
+            .on_key(keys)
             .w(WIDTH)
             .h_full()
             .min_h(0.0)
@@ -242,6 +260,21 @@ pub fn record(s: &App, launch: &Recorded, k: &Kit) -> El {
             .build(k)
             .key("logs-record-back")
     });
+    let use_list = match s.logs.picked {
+        Some(Pick::Recorded(at)) => Some(
+            Button::new(tr("Use its list"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(differs.is_empty())
+                .on_press(move |s: &mut App| act(s, Action::LogsUseList { launch: Some(at) }))
+                .build(k)
+                .key("logs-record-use")
+                .help(tr(
+                    "Uses this launch's load order as the list on the Mods screen. Save writes it.",
+                )),
+        ),
+        _ => None,
+    };
     col()
         .key("logs-record")
         .role("region")
@@ -285,5 +318,12 @@ pub fn record(s: &App, launch: &Recorded, k: &Kit) -> El {
                 .color(k.c.text_base)
                 .wrap(),
         )
-        .children(back.map(|b| row().pt(8.0).child(b)))
+        .child(
+            row()
+                .pt(8.0)
+                .gap(8.0)
+                .flex_wrap()
+                .children(use_list)
+                .children(back),
+        )
 }

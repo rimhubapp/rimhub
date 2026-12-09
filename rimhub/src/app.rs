@@ -507,6 +507,48 @@ pub enum Action {
     LogsWrapTrace {
         on: bool,
     },
+    /// Whether long lines in the log wrap.
+    LogsWrapLines {
+        on: bool,
+    },
+    /// Narrows the error groups to those whose first line or mods hold `text`.
+    LogsFilterErrors {
+        text: String,
+    },
+    /// Opens out (or folds) the errors like group `at`, which differ only in their last word.
+    LogsToggleRun {
+        at: usize,
+    },
+    /// Highlights the `at`th mod of the Mods view, without narrowing to it.
+    LogsSelectMod {
+        at: usize,
+    },
+    /// Whether the since-the-last-clean-launch card lists the mods.
+    LogsSinceList {
+        on: bool,
+    },
+    /// Makes a recorded launch's load order (without `launch`, the last clean one's) the list
+    /// on the Mods screen. Nothing is written until Save.
+    LogsUseList {
+        #[serde(default)]
+        launch: Option<usize>,
+    },
+    /// Reads the log shown again.
+    LogsReread,
+    /// Opens the log's file with the system's program for it.
+    LogsOpenFile,
+    /// Copies the log's path.
+    LogsCopyPath,
+    /// Copies line `line` (1-based), or the selected one.
+    LogsCopyLine {
+        #[serde(default)]
+        line: Option<usize>,
+    },
+    /// Opens the menu of line `line` (1-based), or of the selected one.
+    LogsLineMenu {
+        #[serde(default)]
+        line: Option<usize>,
+    },
     /// Goes to a mod an error points at, on the Mods screen.
     LogsGoToMod {
         name: String,
@@ -2053,6 +2095,17 @@ impl App {
             },
             Action::LogsPick { log } => self.pick_log(*log)?,
             Action::LogsWrapTrace { on } => self.logs.set_wrap_trace(*on),
+            Action::LogsWrapLines { .. }
+            | Action::LogsFilterErrors { .. }
+            | Action::LogsToggleRun { .. }
+            | Action::LogsSelectMod { .. }
+            | Action::LogsSinceList { .. }
+            | Action::LogsUseList { .. }
+            | Action::LogsReread
+            | Action::LogsOpenFile
+            | Action::LogsCopyPath
+            | Action::LogsCopyLine { .. }
+            | Action::LogsLineMenu { .. } => return crate::logs::run(self, action),
             Action::LogsGenerate { lines } => {
                 let mods = self
                     .mods
@@ -2064,8 +2117,13 @@ impl App {
                     .collect();
                 let lines = (*lines).clamp(1, 2_000_000);
                 self.logs.sample_lines = lines;
+                let active = crate::logs::ids_now(self);
                 self.open_log(
-                    crate::logs::Source::Sample { lines, mods },
+                    crate::logs::Source::Sample {
+                        lines,
+                        mods,
+                        active,
+                    },
                     Some(crate::launches::Pick::Last),
                 )?
             }
@@ -2459,7 +2517,7 @@ impl App {
 
     /// Shows a launch from the Logs screen's launches column: reads its log (the game's, a kept
     /// copy, or a made-up one for made-up mods), or shows what was recorded of it.
-    fn pick_log(&mut self, pick: crate::launches::Pick) -> Result<String, String> {
+    pub(crate) fn pick_log(&mut self, pick: crate::launches::Pick) -> Result<String, String> {
         use crate::launches::{Opens, Pick};
         use crate::logs::Source;
         if self.logs.is_reading() {
@@ -2467,6 +2525,7 @@ impl App {
         }
         let made_up = |s: &Self, lines: usize| Source::Sample {
             lines,
+            active: crate::logs::ids_now(s),
             mods: s
                 .mods
                 .list(Side::Active)
@@ -2517,7 +2576,7 @@ impl App {
 
     /// Reads a log for the Logs panel and opens the panel if it's closed. `pick` is the launch
     /// it's shown as in the launches column; `None` for a log opened by its path.
-    fn open_log(
+    pub(crate) fn open_log(
         &mut self,
         source: crate::logs::Source,
         pick: Option<crate::launches::Pick>,
@@ -3181,6 +3240,134 @@ mod tests {
                 log: Pick::Recorded(2)
             }
         ));
+    }
+
+    #[test]
+    fn a_recorded_load_order_is_used_as_an_unsaved_edit_that_undo_takes_back() {
+        let mut a = app();
+        assert!(a.apply(&Action::LogsUseList { launch: None }).is_err());
+        a.apply(&Action::LogsGenerate { lines: 500 }).unwrap();
+        let before = crate::logs::ids_now(&a);
+        let since = crate::logs::since(&a).unwrap();
+        assert_eq!((since.added.len(), since.removed.len()), (2, 1));
+        assert!(since.reordered);
+        assert!(
+            since.added.iter().all(|name| a.find(name).is_some()),
+            "by name: {:?}",
+            since.added
+        );
+
+        a.apply(&Action::LogsSinceList { on: true }).unwrap();
+        assert!(a.logs.since_open);
+        a.apply(&Action::LogsUseList { launch: None }).unwrap();
+        let said = a.notice.clone();
+        assert!(said.contains("Save writes it"), "{said}");
+        assert!(said.contains("madeup.retired0"), "left out: {said}");
+        assert_eq!(a.screen, crate::layout::Screen::Mods);
+        assert_ne!(crate::logs::ids_now(&a), before);
+        assert!(a.mods.changes() > 0, "an edit, not a save");
+        // The card follows the load order.
+        let since = crate::logs::since(&a).unwrap();
+        assert!(since.added.is_empty() && !since.reordered);
+        a.apply(&Action::Undo).unwrap();
+        assert_eq!(crate::logs::ids_now(&a), before);
+
+        a.apply(&Action::LogsUseList { launch: Some(3) }).unwrap();
+        assert_eq!(crate::logs::ids_now(&a).len(), before.len() - 1);
+        assert!(a.apply(&Action::LogsUseList { launch: Some(99) }).is_err());
+    }
+
+    #[test]
+    fn look_alike_errors_fold_and_the_groups_filter_by_text_or_mod() {
+        let mut a = app();
+        assert!(
+            a.apply(&Action::LogsFilterErrors { text: "x".into() })
+                .is_err()
+        );
+        a.apply(&Action::LogsGenerate { lines: 5_000 }).unwrap();
+        let loaded = a.logs.loaded.clone().unwrap();
+        let start = (0..loaded.groups.len())
+            .find(|&at| a.logs.run(at).is_some())
+            .expect("the sample holds a run of look-alikes");
+        let (more, open) = a.logs.run(start).unwrap();
+        assert!(more >= 2 && !open);
+        let folded = a.logs.listed().len();
+        assert_eq!(folded + more, loaded.groups.len());
+        a.apply(&Action::LogsToggleRun { at: start }).unwrap();
+        assert_eq!(a.logs.listed().len(), folded + more);
+        // Folding with a hidden member selected selects the one it folds under.
+        a.apply(&Action::LogsSelectGroup { at: start + 1 }).unwrap();
+        a.apply(&Action::LogsToggleRun { at: start }).unwrap();
+        assert_eq!(a.logs.group, Some(start));
+        // Selecting a folded error opens its run.
+        a.apply(&Action::LogsSelectGroup { at: start + 1 }).unwrap();
+        assert!(a.logs.listed().contains(&(start + 1)));
+        assert!(a.apply(&Action::LogsToggleRun { at: 9_999 }).is_err());
+
+        a.apply(&Action::LogsFilterErrors {
+            text: "MUFFALO".into(),
+        })
+        .unwrap();
+        assert_eq!(a.logs.listed().len(), more + 1, "every one that matches");
+        let name = loaded
+            .groups
+            .iter()
+            .find_map(|g| g.mods.first().cloned())
+            .unwrap();
+        a.apply(&Action::LogsFilterErrors { text: name.clone() })
+            .unwrap();
+        assert!(!a.logs.listed().is_empty());
+        let wanted = name.to_lowercase();
+        assert!(a.logs.listed().iter().all(|&at| {
+            let g = &loaded.groups[at];
+            g.head.to_lowercase().contains(&wanted)
+                || g.mods.iter().any(|m| m.to_lowercase().contains(&wanted))
+        }));
+
+        a.apply(&Action::LogsSelectMod { at: 1 }).unwrap();
+        assert_eq!(a.logs.culprit, Some(1));
+        assert!(a.apply(&Action::LogsSelectMod { at: 999 }).is_err());
+    }
+
+    #[test]
+    fn a_log_is_read_again_its_path_and_lines_copied_and_its_file_opened() {
+        let mut a = app();
+        assert!(a.apply(&Action::LogsReread).is_err(), "no log yet");
+        assert!(a.apply(&Action::LogsCopyLine { line: None }).is_err());
+        a.apply(&Action::LogsGenerate { lines: 300 }).unwrap();
+        let err = a.apply(&Action::LogsCopyPath).unwrap_err();
+        assert!(err.contains("made up"), "{err}");
+        assert!(a.apply(&Action::LogsOpenFile).is_err());
+        a.apply(&Action::LogsReread).unwrap();
+        assert_eq!(a.logs.loaded.as_ref().unwrap().lines(), 300);
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Player.log");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        a.apply(&Action::LogsOpen {
+            path: Some(path.display().to_string()),
+        })
+        .unwrap();
+        a.apply(&Action::LogsCopyPath).unwrap();
+        assert_eq!(a.clipboard.take(), Some(path.display().to_string()));
+        a.apply(&Action::LogsOpenFile).unwrap();
+        assert_eq!(a.opening.len(), 1);
+        a.apply(&Action::LogsCopyLine { line: Some(2) }).unwrap();
+        assert_eq!(a.clipboard.take().as_deref(), Some("two"));
+        a.apply(&Action::LogsSelectLine { line: 1 }).unwrap();
+        a.apply(&Action::LogsCopyLine { line: None }).unwrap();
+        assert_eq!(a.clipboard.take().as_deref(), Some("one"));
+        assert!(a.apply(&Action::LogsCopyLine { line: Some(3) }).is_err());
+        a.apply(&Action::LogsLineMenu { line: Some(2) }).unwrap();
+        assert_eq!(a.logs.line, Some(1));
+        assert_eq!(a.mod_menu.wanted, Some(crate::mod_menu::Wanted::LogLine(1)));
+        // Read again picks up what the game has written since.
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        a.apply(&Action::LogsReread).unwrap();
+        assert_eq!(a.logs.loaded.as_ref().unwrap().lines(), 3);
+
+        a.apply(&Action::LogsWrapLines { on: true }).unwrap();
+        assert!(a.logs.wrap_lines);
     }
 
     #[test]

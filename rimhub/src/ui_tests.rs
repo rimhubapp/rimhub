@@ -366,10 +366,89 @@ fn find_the_broken_mod_in_the_logs_header_starts_a_hunt() {
     assert!(rt.find("logs-hunt").is_none(), "not offered while one runs");
 }
 
+fn tap(rt: &mut Runtime<App>, key: rune::Key, at: &mut f64) {
+    rt.key(rune::KeyEvent {
+        key,
+        mods: Default::default(),
+    });
+    *at += 1.0 / 60.0;
+    rt.frame(*at);
+}
+
+#[test]
+fn arrows_move_through_the_log_lines_the_error_groups_and_the_launches() {
+    use rune::Key;
+    let mut rt = logs_runtime(5_000);
+    let mut at = 3.0 / 60.0;
+    rt.click("log-3");
+    tap(&mut rt, Key::Down, &mut at);
+    assert_eq!(rt.state.logs.line, Some(4));
+    tap(&mut rt, Key::End, &mut at);
+    rt.frame(1.0);
+    let last = rt.state.logs.loaded.as_ref().unwrap().lines() - 1;
+    assert_eq!(rt.state.logs.line, Some(last));
+    assert!(visible_lines(&rt).contains(&last));
+
+    let first = rt.state.logs.listed()[0];
+    let second = rt.state.logs.listed()[1];
+    at = 2.0;
+    rt.click(&format!("logs-group-{first}"));
+    tap(&mut rt, Key::Down, &mut at);
+    assert_eq!(rt.state.logs.group, Some(second));
+
+    rt.click("logs-launch-last");
+    at = 3.0;
+    tap(&mut rt, Key::Down, &mut at);
+    assert_eq!(rt.state.logs.picked, Some(crate::launches::Pick::Previous));
+}
+
+#[test]
+fn a_right_click_on_a_line_copies_it_and_wrapped_lines_grow_without_building_more() {
+    let mut rt = rune::App::new(rune::AppSpec::new("test", SIZE, app, ui::view))
+        .on_popup_menu(|s, request, _| s.row_popup = Some(request))
+        .in_window_popup_menus(true)
+        .headless_runtime(SIZE, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        s.apply(&crate::app::Action::LogsGenerate { lines: 200_000 })
+            .unwrap();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.settle_all();
+    rt.frame(2.0 / 60.0);
+    let row = rect(&rt, "log-1");
+    rt.secondary_down(row[0] + 100.0, row[1] + row[3] / 2.0);
+    rt.secondary_up(row[0] + 100.0, row[1] + row[3] / 2.0);
+    rt.frame(3.0 / 60.0);
+    rt.frame(4.0 / 60.0);
+    assert!(rt.find("mod-context-item-copy-line").is_some());
+    rt.click("mod-context-item-copy-line");
+    rt.frame(5.0 / 60.0);
+
+    ui::logs::work::take();
+    rt.click("logs-wrap-lines");
+    for t in 6..10 {
+        rt.frame(t as f64 / 60.0);
+    }
+    assert!(rt.state.logs.wrap_lines);
+    let tallest = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("log-")))
+        .map(|e| e.rect[3])
+        .fold(0.0, f32::max);
+    assert!(
+        tallest > ui::logs::LINE * 1.5,
+        "a long warning wraps: {tallest}"
+    );
+    let work = ui::logs::work::take();
+    assert!(work.built < 2_000, "only what's on screen: {work:?}");
+}
+
 #[test]
 fn clicking_an_error_group_jumps_the_log_to_its_first_line() {
     let mut rt = logs_runtime(20_000);
-    let last = rt.state.logs.loaded.as_ref().unwrap().groups.len() - 1;
+    let last = *rt.state.logs.listed().last().unwrap();
     let line = rt.state.logs.loaded.as_ref().unwrap().groups[last].line;
     assert!(!visible_lines(&rt).contains(&line), "starts elsewhere");
     rt.update(|s, _| {

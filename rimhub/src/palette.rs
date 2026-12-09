@@ -154,6 +154,14 @@ pub fn commands(s: &App) -> Vec<Entry> {
             Action::IssueStep { by: 1 },
         ));
     }
+    if s.logs.loaded.is_some() {
+        out.push(entry(
+            "Game",
+            say!("Read the log again"),
+            &[],
+            Action::LogsReread,
+        ));
+    }
     match &s.hunt {
         None if !s.mods.list(Side::Active).is_empty() => {
             out.push(entry(

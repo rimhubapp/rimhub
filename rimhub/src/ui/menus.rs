@@ -63,6 +63,12 @@ pub fn tag_context(
     place(anchor, tx);
 }
 
+/// A log line's menu.
+pub fn line_context(s: &mut App, line: usize, anchor: impl Into<rune::PopupAnchor>, tx: &mut Tx) {
+    s.mod_menu.open = Some(crate::mod_menu::Wanted::LogLine(line));
+    place(anchor, tx);
+}
+
 fn place(anchor: impl Into<rune::PopupAnchor>, tx: &mut Tx) {
     let nothing = PopupMenu::new().item(PopupItem::new("menu", "menu"));
     tx.popup_menu(nothing, anchor, |_: &mut App, _, _| {});
@@ -80,6 +86,11 @@ pub fn open_wanted(s: &mut App, tx: &mut Tx) -> bool {
         Wanted::Tag(side, first) => {
             tag_context(s, side, first, format!("{}-tag-{first}", side.key()), tx)
         }
+        Wanted::LogLine(line) => {
+            if let Some(key) = super::logs::line_key(s, line) {
+                line_context(s, line, key, tx);
+            }
+        }
     }
     true
 }
@@ -91,7 +102,7 @@ fn glyph(id: &str) -> Option<&'static rune::Icon> {
         "toggle-off" | "unsubscribe" => &lucide::MINUS,
         "open-folder" => &lucide::FOLDER,
         "open-page" | "git-page" => &lucide::LINK,
-        "copy-name" | "copy-id" | "copy-link" | "copy-local" => &lucide::COPY,
+        "copy-name" | "copy-id" | "copy-link" | "copy-local" | "copy-line" => &lucide::COPY,
         "page-steam" | "page-browser" | "replacement" => &lucide::EXTERNAL,
         "subscribe" | "git-update" => &lucide::DOWNLOAD,
         "warn-again" | "version-warn" => &lucide::ALERT,
@@ -120,6 +131,7 @@ pub fn row_menu(
     let entries = match wanted {
         Wanted::Mod(uid) => crate::mod_menu::mod_entries(s, uid),
         Wanted::Tag(side, first) => crate::mod_menu::tag_entries(s, side, first),
+        Wanted::LogLine(line) => crate::mod_menu::line_entries(line),
     };
     let close = |s: &mut App, tx: &mut Tx| {
         s.row_popup = None;
@@ -141,8 +153,14 @@ pub fn row_menu(
     }
     let point = request.point();
     let mut menu = Menu::new("mod-context")
-        .label(tr("Mod menu"))
-        .min_width(230.0)
+        .label(match wanted {
+            Wanted::LogLine(_) => tr("Log line menu"),
+            _ => tr("Mod menu"),
+        })
+        .min_width(match wanted {
+            Wanted::LogLine(_) => 160.0,
+            _ => 230.0,
+        })
         .open(true)
         .at(point.x, point.y)
         .on_close_tx(move |s: &mut App, tx: &mut Tx| close(s, tx));
