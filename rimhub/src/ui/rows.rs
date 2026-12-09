@@ -26,6 +26,8 @@ pub const INACTIVE_ROW: f32 = 25.0;
 pub const ACTIVE_ROW: f32 = 38.0;
 /// A category heading: slim, bold, with a continuous 3px category rail on its left.
 pub const HEADING: f32 = 25.0;
+/// A tag's heading inside a category: a little slimmer than the category's.
+pub const TAG_HEADING: f32 = 22.0;
 /// The load order's column header and the inset advisory banner.
 pub const COLUMNS: f32 = 24.0;
 /// The load order's preview: 52×30 landscape thumbnail, like RimStack's 64×40 scaled for dense rows.
@@ -50,6 +52,7 @@ fn row_height(s: &App, side: Side, r: Option<&Row>) -> f32 {
     let extra = s.settings.prefs.mod_rows.extra_height();
     match (r, side) {
         (Some(Row::Header { .. }), _) => HEADING,
+        (Some(Row::Sub { .. }), _) => TAG_HEADING,
         (_, Side::Active) => ACTIVE_ROW + extra,
         (_, Side::Inactive) => INACTIVE_ROW + extra,
     }
@@ -144,7 +147,10 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
             s.sort.is_some(),
             s.settings.prefs.ignored_version.is_some(),
             s.settings.prefs.mod_rows,
-            s.settings.prefs.hidden_columns.as_slice(),
+            (
+                s.settings.prefs.hidden_columns.as_slice(),
+                s.settings.prefs.column_order.as_slice(),
+            ),
             s.notes.colour_revision,
         ))
         .virtual_rows(
@@ -177,6 +183,9 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        // A dragged mod held near the list's top or bottom edge scrolls it, as RimStack's does:
+        // a 40-point band, quickening to the edge.
+        .scroll_drag_auto_scroll(rune::DragAutoScroll::new(40.0, 900.0))
         .child(rows)
         .scroll_bar(k);
     let viewport_row = row()
@@ -332,7 +341,6 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
 /// The load order's column header, aligned with `active_row`'s cells.
 fn columns(s: &App, k: &Kit) -> El {
     use crate::prefs::ModColumn;
-    let shows = |column| s.settings.prefs.shows_column(column);
     let label = |t: &str| {
         text(t.to_owned())
             .font(k.ty.text_xsmall)
@@ -356,18 +364,34 @@ fn columns(s: &App, k: &Kit) -> El {
                 .grow(1.0 - AUTHOR_FRAC)
                 .min_w(NAME_MIN_W),
         )
-        .children(shows(ModColumn::Author).then(|| {
-            label(tr("Author"))
-                .w(0.0)
-                .grow(AUTHOR_FRAC)
-                .min_w(0.0)
-                .truncate()
+        .children(s.settings.prefs.shown_columns().into_iter().map(|column| {
+            let cell = match column {
+                ModColumn::Author => label(tr("Author"))
+                    .w(0.0)
+                    .grow(AUTHOR_FRAC)
+                    .min_w(0.0)
+                    .truncate(),
+                ModColumn::Version => label(tr("Version")).w(VERSION_W),
+                ModColumn::Dependencies => row().w(DEP_W).justify_end().child(label(tr("Deps"))),
+            };
+            // Ctrl+Left and Ctrl+Right on a heading move its column.
+            cell.key(format!("active-column-{}", column.key()))
+                .role("columnheader")
+                .focusable(true)
+                .help(tr("Ctrl+Left or Ctrl+Right moves this column"))
+                .on_key(move |s: &mut App, ev: &rune::KeyEvent, _: &mut Tx| {
+                    let by = match ev.key {
+                        rune::Key::Left => -1,
+                        rune::Key::Right => 1,
+                        _ => return false,
+                    };
+                    if !(ev.mods.ctrl || ev.mods.cmd) {
+                        return false;
+                    }
+                    act(s, Action::ModColumnMove { column, by });
+                    true
+                })
         }))
-        .children(shows(ModColumn::Version).then(|| label(tr("Version")).w(VERSION_W)))
-        .children(
-            shows(ModColumn::Dependencies)
-                .then(|| row().w(DEP_W).justify_end().child(label(tr("Deps")))),
-        )
 }
 
 /// A heading's key: its category, and where a category's mods are split in two (a load order
@@ -384,6 +408,8 @@ fn row_key(s: &App, side: Side, i: usize) -> String {
                 true => format!("{}-h-{}-{i}", side.key(), category.key()),
             }
         }
+        // A mod is under one heading of its tag at a time, so its first mod names it.
+        Some(Row::Sub { first, .. }) => format!("{}-tag-{first}", side.key()),
         Some(Row::Mod(uid)) => format!("mod-{uid}"),
         None => format!("{}-gone-{i}", side.key()),
     }
@@ -396,6 +422,11 @@ fn list_row(s: &App, side: Side, i: usize, ctx: &ListCtx<'_>) -> El {
             count,
             collapsed,
         }) => heading(s, side, i, category, count, collapsed, ctx.k),
+        Some(Row::Sub {
+            first,
+            count,
+            collapsed,
+        }) => tag_heading(s, side, i, first, count, collapsed, ctx.k),
         Some(Row::Mod(uid)) => match s.mods.get(uid) {
             Some(m) if side == Side::Active => active_row(s, uid, m, ctx),
             Some(m) => inactive_row(s, uid, m, ctx),
@@ -460,6 +491,84 @@ fn heading(
                 ),
         )
         .on_press(move |s: &mut App| s.mods.toggle_category(side, category))
+}
+
+/// A tag's heading: its name and how many mods it holds, pressed to fold them; right-click for
+/// the tag's menu.
+fn tag_heading(
+    s: &App,
+    side: Side,
+    i: usize,
+    first: u32,
+    count: usize,
+    collapsed: bool,
+    k: &Kit,
+) -> El {
+    let Some(m) = s.mods.get(first) else {
+        return el().h(TAG_HEADING);
+    };
+    let tag = m.sub.clone();
+    let category = m.category;
+    row()
+        .key(row_key(s, side, i))
+        .role("button")
+        .label(format!("{tag} ({count})"))
+        .expanded(!collapsed)
+        .w_full()
+        .h(TAG_HEADING)
+        .pl(2.0)
+        .center_y()
+        .child(el().w(3.0).h_full().radius(1.5).fill(hue(category)))
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .ml(GUTTER_W)
+                .mr(4.0)
+                .pl(if side == Side::Active { 14.0 } else { 16.0 })
+                .gap(6.0)
+                .radius(4.0)
+                .center_y()
+                .hover(k.c.hover)
+                .child(
+                    icon(
+                        if collapsed {
+                            &icons::CHEVRON
+                        } else {
+                            &icons::CHEVRON_DOWN
+                        },
+                        9.0,
+                    )
+                    .color(k.c.icon_muted),
+                )
+                .child(icon(&lucide::TAG, 11.0).color(k.c.icon_muted))
+                .child(
+                    text(tag)
+                        .font(k.ty.small)
+                        .color(k.c.text_base)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(count.to_string())
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_faint),
+                ),
+        )
+        .on_press(move |s: &mut App| {
+            act(
+                s,
+                Action::TagFold {
+                    side,
+                    name: format!("#{first}"),
+                },
+            )
+        })
+        .on_secondary_press(move |s: &mut App, press, tx| {
+            super::menus::tag_context(s, side, first, press, tx);
+        })
 }
 
 fn is_outdated_shown(s: &App, m: &Mod) -> bool {
@@ -854,7 +963,6 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         None => el().w(CAT_ICON_W),
     };
     use crate::prefs::ModColumn;
-    let shows = |column| s.settings.prefs.shows_column(column);
     let has_blocker = d.has_blocker() || error;
     let has_order_warn = d.has_order_warning() || legacy_order_err;
     let mut inner = row()
@@ -877,26 +985,25 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         .child(cat_cell)
         .child(thumbnail(pixels, uid, m, k))
         .child(name)
-        .children(shows(ModColumn::Author).then(|| {
-            text(m.author.clone())
-                .font(k.ty.small)
-                .color(secondary(k, selected))
-                .w(0.0)
-                .grow(AUTHOR_FRAC)
-                .min_w(0.0)
-                .truncate()
-        }))
-        .children(shows(ModColumn::Version).then(|| {
-            text(m.version.clone())
-                .font(k.ty.small)
-                .color(secondary(k, selected))
-                .w(VERSION_W)
-                .truncate()
-        }))
-        .children(
-            shows(ModColumn::Dependencies)
-                .then(|| active_dep_slot(s, uid, m, place, d, error, legacy_order_err, k)),
-        );
+        .children(s.settings.prefs.shown_columns().into_iter().map(|column| {
+            match column {
+                ModColumn::Author => text(m.author.clone())
+                    .font(k.ty.small)
+                    .color(secondary(k, selected))
+                    .w(0.0)
+                    .grow(AUTHOR_FRAC)
+                    .min_w(0.0)
+                    .truncate(),
+                ModColumn::Version => text(m.version.clone())
+                    .font(k.ty.small)
+                    .color(secondary(k, selected))
+                    .w(VERSION_W)
+                    .truncate(),
+                ModColumn::Dependencies => {
+                    active_dep_slot(s, uid, m, place, d, error, legacy_order_err, k)
+                }
+            }
+        }));
     inner = if selected {
         inner.fill(sf.chosen)
     } else if has_blocker

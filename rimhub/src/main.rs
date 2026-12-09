@@ -42,6 +42,7 @@ mod lists;
 mod live;
 mod local_copy;
 mod logs;
+mod mod_menu;
 mod mod_updates;
 mod model;
 mod notes;
@@ -523,6 +524,62 @@ pub const SCENES: &[Scene] = &[
             }],
         )
     }),
+    // The mod menu on a Workshop mod that has a tag, and on a Git checkout.
+    ("mod-menu", |s| {
+        let uid = s.mods.list(model::Side::Active)[11];
+        act_all(
+            s,
+            &[
+                Action::Select {
+                    name: format!("#{uid}"),
+                },
+                Action::ModMenu {
+                    name: format!("#{uid}"),
+                },
+            ],
+        )
+    }),
+    ("mod-menu-git", |s| {
+        let uid = s.mods.list(model::Side::Active)[0];
+        act_all(
+            s,
+            &[Action::ModMenu {
+                name: format!("#{uid}"),
+            }],
+        )
+    }),
+    // The menu with four mods chosen: the counts, and the tag taken off only where it is.
+    ("mod-menu-many", |s| {
+        let active = s.mods.list(model::Side::Active).to_vec();
+        let mods: Vec<String> = [11, 12, 13, 14]
+            .iter()
+            .map(|&n| format!("#{}", active[n]))
+            .collect();
+        act_all(
+            s,
+            &[
+                Action::SelectMods {
+                    mods: mods.clone(),
+                    how: selection::How::Only,
+                },
+                Action::ModMenu {
+                    name: mods[0].clone(),
+                },
+            ],
+        )
+    }),
+    // A tag's heading and its menu.
+    ("tag-menu", |s| {
+        let uid = s.mods.list(model::Side::Active)[11];
+        act_all(
+            s,
+            &[Action::TagMenu {
+                side: model::Side::Active,
+                name: format!("#{uid}"),
+            }],
+        )
+    }),
+    ("keyboard", |s| act_all(s, &[Action::ShortcutsOpen])),
     ("details-rich", |s| {
         act_all(
             s,

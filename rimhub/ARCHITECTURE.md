@@ -67,6 +67,8 @@ with Activate all (`new_activate`, one undo step) and Mark as seen (`new_seen`; 
 | `src/ui/chrome.rs` | Top bar (brand, list selector, tabs, search, gear, Play), left rail, customize bar, status bar | app, layout, menus |
 | `src/ui/panels.rs` | Panel frame, customize grip bar, panel headers (Inactive, Load order, Inspector), Swipe, Overview | app, model, rows |
 | `src/ui/rows.rs` | Virtualized Inactive rows (single line) and Active load-order table (columns, advisory banner, previews) | app, model, images |
+| `src/mod_menu.rs` | The mod menu's and the tag headings' entries (`mod_entries`, `tag_entries`: built from state, read by tests without a window), the actions behind the new ones (`mod_open_page`, `mod_copy`, `mod_workshop_page`, `mod_git_page` read off-thread and landed in `poll`, `mod_git_update` through Downloads, `tag_fold`, `shortcuts_open`, `mod_column_move`), the menus a key or an action asks for | app, model, notes, downloads, info |
+| `src/ui/shortcuts.rs` | The Keyboard page (F1, `?`): RimStack's groups of keys as a modal | app |
 | `src/ui/inspector.rs` | Polymorphic right-hand inspector views: Sort preview and Issues list | app, sorting, model |
 | `src/ui/hunt.rs` | The inspector's Mod hunt view (round, progress, Save / Play / answer steps, suspects, the result) and the load order header's `Hunt · round n` chip | app, hunt |
 | `src/ui/menus.rs` | Dropdown triggers & root-layer overlays: List selector, Active overflow (`⋯`), Inactive categories | app, model, layout |
@@ -232,6 +234,7 @@ with Activate all (`new_activate`, one undo step) and Mark as seen (`new_seen`; 
 - **Settings is a screen, not a tab.** `Panel::Settings` lives on `Screen::Settings`, opened by
   the toolbar's gear; it never shows in the tray, and Ctrl+Tab steps only `Screen::TABS`.
 - **Inspectors share the right-hand slot.** `Panel::Details` renders `Details`, `Issues`, `Sort` preview or the Mod hunt in place so the load order never narrows; if `Details` is closed, `Panel::Sort` docks beside the load order transiently and closes when kept or cancelled.
+- **The mod menu is drawn in the window.** Rune's pop-up can't carry glyphs, headings or a danger colour, so a right-click, the Menu key, Shift+F10 or `mod_menu` asks Rune for a pop-up only to learn where it goes, and `ui::menus::row_menu` draws `mod_menu::mod_entries` there (`App::mod_menu.open` says which). A tag heading is a `Row::Sub` inside a category run (the load order's order is never changed, only headed); folding it is `tag_fold`. "Ignore the game version mismatch" is a note's `version_ok`, which `Mods` treats as the works-on list does. Nothing in the menu reads a disk on the window's thread, and the entries RimHub can't do safely are left out: Download again with SteamCMD (it replaces a Workshop folder).
 - **Layout editing lives in Customize mode.** Panel grips, close/maximize buttons, presets, and the closed-panel tray appear only while `App::is_customizing()` is true; `CustomizeCancel` (or Escape) restores the pre-edit layout.
 
 ## Testing layers

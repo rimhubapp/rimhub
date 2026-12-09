@@ -2,8 +2,8 @@
 //! panel header, the top bar), and its open surface at the window's root, so a menu opened from
 //! a clipped panel isn't clipped with it. Which menu is open is view state (`App::menu`).
 
-use rune::{El, PointerPress, PopupItem, PopupMenu, Tx};
-use rune_kit::{Kit, Menu, MenuItem};
+use rune::{El, PopupItem, PopupMenu, Tx};
+use rune_kit::{Kit, Menu, MenuEntry, MenuItem};
 
 use super::{act, lucide};
 use crate::app::{Action, App};
@@ -37,125 +37,155 @@ pub fn toggle(s: &mut App, key: &'static str) {
     s.menu = if s.menu == Some(key) { None } else { Some(key) };
 }
 
-pub fn mod_context(s: &mut App, uid: u32, press: PointerPress, tx: &mut Tx) {
-    let Some((side, _)) = s.mods.place(uid) else {
+/// A mod's menu (right-click, the Menu key, Shift+F10): its entries are built in `mod_menu`,
+/// where they can be read without a window. A pop-up is asked for only so Rune finds where it
+/// goes (the click, or the row when a key asked); `row_menu` draws the entries in the window.
+pub fn mod_context(s: &mut App, uid: u32, anchor: impl Into<rune::PopupAnchor>, tx: &mut Tx) {
+    if crate::mod_menu::mod_entries(s, uid).is_empty() {
         return;
+    }
+    s.mod_menu.open = Some(crate::mod_menu::Wanted::Mod(uid));
+    place(anchor, tx);
+}
+
+/// A tag heading's menu.
+pub fn tag_context(
+    s: &mut App,
+    side: Side,
+    first: u32,
+    anchor: impl Into<rune::PopupAnchor>,
+    tx: &mut Tx,
+) {
+    if crate::mod_menu::tag_entries(s, side, first).is_empty() {
+        return;
+    }
+    s.mod_menu.open = Some(crate::mod_menu::Wanted::Tag(side, first));
+    place(anchor, tx);
+}
+
+fn place(anchor: impl Into<rune::PopupAnchor>, tx: &mut Tx) {
+    let nothing = PopupMenu::new().item(PopupItem::new("menu", "menu"));
+    tx.popup_menu(nothing, anchor, |_: &mut App, _, _| {});
+}
+
+/// Opens the menu an action or a key asked for (`App::mod_menu`), anchored on its row. Runs from
+/// `open_pending`, which has the window's `Tx`; true when one was opened.
+pub fn open_wanted(s: &mut App, tx: &mut Tx) -> bool {
+    use crate::mod_menu::Wanted;
+    let Some(wanted) = s.mod_menu.wanted.take() else {
+        return false;
     };
-    let targets = crate::selection::chosen(s);
-    let targets = if targets.contains(&uid) {
-        targets
-    } else {
-        vec![uid]
+    match wanted {
+        Wanted::Mod(uid) => mod_context(s, uid, format!("mod-{uid}"), tx),
+        Wanted::Tag(side, first) => {
+            tag_context(s, side, first, format!("{}-tag-{first}", side.key()), tx)
+        }
+    }
+    true
+}
+
+/// The glyph a menu entry wears, by its id: one small monochrome icon per line, as RimStack's.
+fn glyph(id: &str) -> Option<&'static rune::Icon> {
+    Some(match id {
+        "toggle-on" | "group-new" => &lucide::PLUS,
+        "toggle-off" | "unsubscribe" => &lucide::MINUS,
+        "open-folder" => &lucide::FOLDER,
+        "open-page" | "git-page" => &lucide::LINK,
+        "copy-name" | "copy-id" | "copy-link" | "copy-local" => &lucide::COPY,
+        "page-steam" | "page-browser" | "replacement" => &lucide::EXTERNAL,
+        "subscribe" | "git-update" => &lucide::DOWNLOAD,
+        "warn-again" | "version-warn" => &lucide::ALERT,
+        "version-ignore" => &lucide::CHECK,
+        "textures" => &lucide::IMAGE,
+        "bin" => &lucide::TRASH,
+        "group-remove" | "tag-off" => &lucide::X,
+        "colours" => &lucide::PALETTE,
+        id if id.starts_with("group-") => &lucide::TAG,
+        "tag-fold" => &lucide::LAYERS,
+        _ => return None,
+    })
+}
+
+/// A mod's or a tag's menu, drawn where its pop-up request says: a compact column of one-line
+/// entries with their glyphs, hairlines between groups, a muted heading over a group that needs a
+/// name, and destructive entries in the error colour.
+pub fn row_menu(
+    s: &App,
+    k: &Kit,
+    request: &rune::PopupMenuRequest,
+    wanted: crate::mod_menu::Wanted,
+    layer: &mut Vec<El>,
+) {
+    use crate::mod_menu::{Entry, Wanted};
+    let entries = match wanted {
+        Wanted::Mod(uid) => crate::mod_menu::mod_entries(s, uid),
+        Wanted::Tag(side, first) => crate::mod_menu::tag_entries(s, side, first),
     };
-    let name = format!("#{uid}");
-    let mut entries = vec![(
-        "toggle",
-        if side == Side::Active {
-            tr("Deactivate this one")
-        } else {
-            tr("Activate")
-        },
-        Action::Toggle { name: name.clone() },
-    )];
-    if crate::community::replacement(s, uid).is_some() {
-        entries.push((
-            "replacement",
-            tr("Use this instead"),
-            Action::ReplacementOpen { name: name.clone() },
-        ));
+    let close = |s: &mut App, tx: &mut Tx| {
+        s.row_popup = None;
+        s.mod_menu.open = None;
+        s.mod_menu.colours_open = false;
+        tx.resolve_popup_menu(None);
+    };
+    fn line(i: &crate::mod_menu::Item) -> MenuItem {
+        let mut m = MenuItem::new(i.title.clone())
+            .key(format!("mod-context-item-{}", i.id))
+            .danger(i.danger);
+        if i.checked {
+            m = m.checked(true);
+        }
+        if let Some(g) = glyph(&i.id) {
+            m = m.icon(g);
+        }
+        m
     }
-    if s.has_ignored_warnings(uid) {
-        entries.push((
-            "warn-again",
-            tr("Warn again"),
-            Action::WarnAgain { name: name.clone() },
-        ));
-    }
-    entries.push((
-        "textures",
-        tr("Texture conflicts"),
-        Action::ModTextureConflicts { name: name.clone() },
-    ));
-    entries.push((
-        "group",
-        tr("Group under a new tag…"),
-        Action::ModGroupAsk {
-            mods: crate::selection::names(&targets),
-        },
-    ));
-    if crate::copy_removal::movable(s, &targets) > 0 {
-        entries.push((
-            "bin",
-            tr("Move to the Recycle Bin…"),
-            Action::RecycleAsk {
-                mods: crate::selection::names(&targets),
-            },
-        ));
-    }
-    let workshop: Vec<_> = targets
-        .iter()
-        .copied()
-        .filter(|&uid| crate::unsubscribe::available(s, uid))
-        .collect();
-    if crate::local_copy::available(s, uid) {
-        entries.push((
-            "copy-local",
-            tr("Copy to Local…"),
-            Action::CopyToLocal { name: name.clone() },
-        ));
-    }
-    if !workshop.is_empty() {
-        entries.push((
-            "unsubscribe",
-            tr("Unsubscribe…"),
-            Action::Unsubscribe {
-                mods: crate::selection::names(&workshop),
-            },
-        ));
-    } else if let Some(m) = s.mods.get(uid)
-        && let Some(id) = s
-            .mods
-            .workshop_name(&m.id)
-            .map(|w| w.workshop_id.clone())
-            .or_else(|| s.info(uid).and_then(|info| info.workshop))
-        && crate::downloads::can_subscribe(s, &id)
-    {
-        entries.push((
-            "subscribe",
-            tr("Subscribe in Steam"),
-            Action::DownloadsSubscribe { id },
-        ));
-    }
-    let menu = entries
-        .iter()
-        .fold(PopupMenu::new(), |menu, (id, title, _)| {
-            menu.item(PopupItem::new(*id, *title))
-        });
-    let mut colours = PopupMenu::new().item(PopupItem::new("colour-auto", tr("Automatic")));
-    let chosen = s.mods.get(uid).and_then(|m| s.mod_colour(m));
-    for colour in rimstack_core::mods::list::Category::ALL {
-        colours = colours.item(
-            PopupItem::new(format!("colour-{}", colour.key()), tr(colour.label()))
-                .checked(Some(colour) == chosen),
-        );
-    }
-    tx.popup_menu(
-        menu.submenu(tr("Mod colour"), colours),
-        press,
-        move |s: &mut App, picked, _| {
-            if let Some((_, _, action)) = entries.iter().find(|(id, _, _)| Some(*id) == picked) {
-                act(s, action.clone());
-            } else if let Some(colour) = picked.and_then(|item| item.strip_prefix("colour-")) {
-                act(
-                    s,
-                    Action::ModColour {
-                        name: name.clone(),
-                        colour: (colour != "auto").then(|| colour.to_owned()),
-                    },
-                );
+    let point = request.point();
+    let mut menu = Menu::new("mod-context")
+        .label(tr("Mod menu"))
+        .min_width(230.0)
+        .open(true)
+        .at(point.x, point.y)
+        .on_close_tx(move |s: &mut App, tx: &mut Tx| close(s, tx));
+    for entry in entries {
+        menu = match entry {
+            Entry::Item(i) if !i.enabled => menu,
+            Entry::Item(i) => {
+                let action = i.action.clone();
+                menu.item(line(&i).on_select_tx(move |s: &mut App, tx: &mut Tx| {
+                    close(s, tx);
+                    act(s, action.clone());
+                }))
             }
-        },
-    );
+            Entry::Separator => menu.separator(),
+            Entry::Heading(text) => menu.group_label(text),
+            Entry::Sub(title, inside) => {
+                let open = s.mod_menu.colours_open;
+                let inside = inside
+                    .into_iter()
+                    .filter_map(|e| match e {
+                        Entry::Item(i) => {
+                            let action = i.action.clone();
+                            Some(MenuEntry::item(line(&i).on_select_tx(
+                                move |s: &mut App, tx: &mut Tx| {
+                                    close(s, tx);
+                                    act(s, action.clone());
+                                },
+                            )))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                menu.item(
+                    MenuItem::new(title)
+                        .key("mod-context-item-colours")
+                        .icon(&lucide::PALETTE)
+                        .submenu(inside, open)
+                        .on_submenu(|s: &mut App, open| s.mod_menu.colours_open = open),
+                )
+            }
+        };
+    }
+    let _ = menu.build(k, layer);
 }
 
 pub(super) fn item(label: impl Into<String>, key: &str, action: Action) -> MenuItem {

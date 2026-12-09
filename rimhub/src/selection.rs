@@ -247,6 +247,19 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             set(s, first, all);
             Ok(count_said(s))
         }
+        Action::SelectInvert { side } => {
+            let all = shown(s, *side);
+            let now: HashSet<u32> = chosen(s)
+                .into_iter()
+                .filter(|&u| side_of(s, u) == Some(*side))
+                .collect();
+            let left: Vec<u32> = all.into_iter().filter(|u| !now.contains(u)).collect();
+            let Some(&first) = left.first() else {
+                return Err(tr("Every mod shown is selected already").into());
+            };
+            set(s, first, left);
+            Ok(count_said(s))
+        }
         Action::SelectClear => {
             if !is_many(s) {
                 return Ok(tr("Only one mod is selected").into());

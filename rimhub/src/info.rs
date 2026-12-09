@@ -33,6 +33,8 @@ pub struct Info {
     pub folder: Option<PathBuf>,
     /// The Workshop item id, for a Workshop mod.
     pub workshop: Option<String>,
+    /// The page the mod's author gave in its About.xml (`<url>`), as written.
+    pub url: Option<String>,
     pub source: &'static str,
     pub versions: Vec<String>,
     /// As its About.xml says it: BBCode and the game's own tags, read by `markup::blocks`.
@@ -108,6 +110,9 @@ impl App {
             preview: installed.preview.clone(),
             folder: Some(installed.path.clone()),
             workshop: m.workshop.then(|| installed.folder.clone()),
+            url: about
+                .and_then(|a| a.url.clone())
+                .filter(|u| !u.trim().is_empty()),
             source: installed.source_label(),
             versions: about
                 .map(|a| a.supported_versions.clone())

@@ -61,6 +61,9 @@ pub struct Prefs {
     pub mod_rows: ModRows,
     /// Optional columns hidden in the active mod list.
     pub hidden_columns: Vec<ModColumn>,
+    /// The order of the load order's optional columns, as the player moved them
+    /// (`ModColumn::ordered` fills in any left out); empty is the usual order.
+    pub column_order: Vec<ModColumn>,
     /// Workshop pages open in the Steam client rather than the browser.
     pub workshop_in_steam: bool,
     /// Confirmations the player said not to show again, by key (`confirm::SETTINGS`): their
@@ -103,6 +106,18 @@ impl ModColumn {
         }
     }
 
+    /// `order` with every column in it once: columns it leaves out follow in their usual place,
+    /// so a settings file from before columns moved, or a damaged one, still shows all three.
+    pub fn ordered(order: &[ModColumn]) -> Vec<ModColumn> {
+        let mut out: Vec<ModColumn> = Vec::new();
+        for &c in order.iter().chain(Self::ALL.iter()) {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        out
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Author => named("Author"),
@@ -123,6 +138,14 @@ pub enum Asked {
 impl Prefs {
     pub fn shows_column(&self, column: ModColumn) -> bool {
         !self.hidden_columns.contains(&column)
+    }
+
+    /// The optional columns shown, in the order the player put them.
+    pub fn shown_columns(&self) -> Vec<ModColumn> {
+        ModColumn::ordered(&self.column_order)
+            .into_iter()
+            .filter(|&c| self.shows_column(c))
+            .collect()
     }
 
     /// Whether RimHub asks before `what`.
@@ -221,6 +244,7 @@ impl Default for Prefs {
             patch_hints: true,
             mod_rows: ModRows::Compact,
             hidden_columns: Vec::new(),
+            column_order: Vec::new(),
             workshop_in_steam: false,
             not_asked: Vec::new(),
             dont_ask: Default::default(),
@@ -465,6 +489,7 @@ mod tests {
             patch_hints: false,
             mod_rows: ModRows::Large,
             hidden_columns: vec![ModColumn::Version],
+            column_order: vec![ModColumn::Version, ModColumn::Author],
             workshop_in_steam: true,
             not_asked: vec![Asked::Recycle],
             dont_ask: ["unsubscribe".to_string()].into(),
