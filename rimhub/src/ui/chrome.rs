@@ -44,13 +44,19 @@ fn note(s: &App, screen: Screen, compact: bool) -> Option<String> {
     match screen {
         Screen::Mods => (s.mods.changes() > 0).then(|| "•".to_string()),
         Screen::Downloads => downloads::count(s),
-        Screen::Logs => s.logs.loaded.as_ref().filter(|l| l.errors > 0).map(|l| {
-            if compact || l.errors >= 10_000 {
-                compact_count(l.errors)
-            } else {
-                super::logs::thousands(l.errors)
-            }
-        }),
+        // Different errors, as the Errors tab and the launches count them: a repeat counts once.
+        Screen::Logs => s
+            .logs
+            .loaded
+            .as_ref()
+            .filter(|l| l.distinct() > 0)
+            .map(|l| {
+                if compact || l.distinct() >= 10_000 {
+                    compact_count(l.distinct())
+                } else {
+                    super::logs::thousands(l.distinct())
+                }
+            }),
         Screen::Find => s.find.is_running().then(|| "…".to_string()),
         Screen::Workshop => s.workshop.searching.then(|| "…".to_string()),
         Screen::Textures => s.textures.is_running().then(|| "…".to_string()),
