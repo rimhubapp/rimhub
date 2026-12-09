@@ -35,6 +35,7 @@ mod images;
 mod inactive;
 mod info;
 mod language;
+mod launches;
 mod layout;
 mod lists;
 mod live;
@@ -452,6 +453,57 @@ pub const SCENES: &[Scene] = &[
         if let Some(&at) = s.logs.listed().first() {
             act_all(s, &[Action::LogsSelectGroup { at }]);
         }
+    }),
+    // The launches column on the previous launch, read, with a problem picked.
+    ("logs-previous", |s| {
+        act_all(
+            s,
+            &[
+                Action::LogsGenerate { lines: 20_000 },
+                Action::LogsPick {
+                    log: launches::Pick::Previous,
+                },
+                Action::LogsSelectGroup { at: 0 },
+            ],
+        )
+    }),
+    // A recorded launch whose log wasn't kept: what was recorded of it.
+    ("logs-record", |s| {
+        act_all(
+            s,
+            &[
+                Action::LogsGenerate { lines: 20_000 },
+                Action::LogsPick {
+                    log: launches::Pick::Recorded(1),
+                },
+            ],
+        )
+    }),
+    // A problem with a stack trace, its long lines wrapped; one blamed by its Workshop folder.
+    ("logs-problem", |s| {
+        act_all(s, &[Action::LogsGenerate { lines: 20_000 }]);
+        let groups = s.logs.loaded.as_ref().map(|l| l.groups.clone());
+        let at = groups.and_then(|g| g.iter().position(|g| g.trace.len() > 2));
+        act_all(
+            s,
+            &[
+                Action::LogsSelectGroup {
+                    at: at.unwrap_or(0),
+                },
+                Action::LogsWrapTrace { on: true },
+            ],
+        );
+    }),
+    ("logs-problem-path", |s| {
+        act_all(s, &[Action::LogsGenerate { lines: 20_000 }]);
+        let groups = s.logs.loaded.as_ref().map(|l| l.groups.clone());
+        let at = groups.and_then(|g| g.iter().position(|g| g.head.contains("/294100/")));
+        act_all(
+            s,
+            &[Action::LogsSelectGroup {
+                at: at.unwrap_or(0),
+            }],
+        );
     }),
     // The first run's steps, on made-up folders; the first with no game found.
     ("first-run", |s| {

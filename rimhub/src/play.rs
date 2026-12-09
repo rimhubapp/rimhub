@@ -25,7 +25,13 @@ thread_local! {
 pub fn launch(app: &mut crate::app::App) -> Result<String, String> {
     let game = ready_game(app)?;
     let waker = live_waker(app)?;
-    let job = Job::new(game)?;
+    let mut job = Job::new(game)?;
+    // Recorded for the Logs screen's launches, once the game has started.
+    job.record = app
+        .logs
+        .store
+        .clone()
+        .map(|store| (store, app.mods.active_ids()));
     queue(job, SystemLauncher, waker)
 }
 
@@ -120,6 +126,8 @@ struct Job {
     saves: PathBuf,
     backups: PathBuf,
     method: Method,
+    /// Where to record the launch and the load order it started with.
+    record: Option<(crate::launches::Store, Vec<String>)>,
 }
 
 impl Job {
@@ -143,6 +151,7 @@ impl Job {
             saves: game.settings_dir().join("Saves"),
             backups: data.join(crate::brand::FOLDER).join("save-backups"),
             method: launch_method(dir, sandbox::sandboxed()),
+            record: None,
         })
     }
 
@@ -170,6 +179,12 @@ impl Job {
         launcher
             .start(self.method, &self.game)
             .map_err(|why| crate::tr!("Could not launch RimWorld. {}{}", why, warning))?;
+        // Only a launch that started is recorded, as RimStack records them.
+        if let Some((store, ids)) = &self.record
+            && let Err(why) = store.record(ids, crate::launches::now())
+        {
+            eprintln!("rimhub: launch not recorded: {why}");
+        }
         let said = match self.method {
             Method::Steam => "Asked Steam to launch RimWorld.",
             Method::Direct => "Started RimWorld.",
@@ -304,6 +319,7 @@ mod tests {
                 saves: self.root.join("Saves"),
                 backups: self.root.join(crate::brand::FOLDER).join("save-backups"),
                 method: Method::Direct,
+                record: None,
             }
         }
     }
@@ -423,6 +439,34 @@ mod tests {
         assert!(poll(&mut app));
         assert_eq!(app.notice, "Started RimWorld.");
         assert!(!poll(&mut app));
+    }
+
+    #[test]
+    fn a_started_launch_is_recorded_with_its_load_order_and_a_failed_one_is_not() {
+        let fixture = Fixture::new();
+        let store = crate::launches::Store {
+            dir: fixture.root.join(crate::brand::FOLDER),
+        };
+        let ids = vec!["ludeon.rimworld".to_string(), "ann.roads".to_string()];
+        let failing = FakeLauncher {
+            running: false,
+            start: |_: Method, _: &Path| Err("no".to_string()),
+        };
+        let mut job = fixture.job();
+        job.record = Some((store.clone(), ids.clone()));
+        assert!(job.run(&failing).is_err());
+        assert!(!store.file().exists(), "a failed start records nothing");
+        let starting = FakeLauncher {
+            running: false,
+            start: |_: Method, _: &Path| Ok(()),
+        };
+        let mut job = fixture.job();
+        job.record = Some((store.clone(), ids.clone()));
+        job.run(&starting).unwrap();
+        let record = rimstack_core::kept::launches::read(&store.file());
+        assert_eq!(record.len(), 1);
+        assert_eq!(record[0].ids, ids);
+        assert_eq!(record[0].errors, None);
     }
 
     #[test]

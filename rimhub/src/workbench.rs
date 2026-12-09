@@ -308,33 +308,11 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .logs
                 .selected_group()
                 .ok_or(tr("Select an error group to copy its trace"))?;
-            // RimStack's report: the error, its trace, the game and the likely mod, so it can be
-            // pasted to a mod's author as it is.
-            let game = format!(
-                "RimWorld {}
-",
-                s.mods.current_game()
-            );
-            let from = g.mods.first().map_or(String::new(), |m| {
-                format!(
-                    "Likely mod: {m}
-"
-                )
-            });
-            let text = format!(
-                "{}
-{}
-
-{game}{from}Logged {} time{}, first at line {} of the log.",
-                g.head,
-                g.trace.join(
-                    "
-"
-                ),
-                g.count,
-                crate::ui::plural(g.count),
-                g.line + 1
-            );
+            // RimStack's report: the error, how often, the game, the mods it points at and its
+            // trace, so it can be pasted to a mod's author as it is. The log's own version and
+            // build first; the game's when the log doesn't say.
+            let version = s.logs.loaded.as_ref().and_then(|l| l.version.as_deref());
+            let text = crate::logs::report(g, version, &s.mods.current_game());
             s.clipboard = Some(text);
             tr("Copied the error, its stack trace and the mod it points at").into()
         }

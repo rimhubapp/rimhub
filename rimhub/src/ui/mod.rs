@@ -15,6 +15,7 @@ mod hunt;
 mod icons;
 pub mod inactive;
 mod inspector;
+mod launches;
 mod lists;
 pub mod logs;
 mod lucide;

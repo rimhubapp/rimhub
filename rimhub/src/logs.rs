@@ -18,13 +18,23 @@ use rimstack_core::mods::library::Installed;
 use rimstack_core::rimworld::logs::{self, Level};
 use rune::{TextEdit, Waker};
 
+use crate::launches::{History, Pick, Store};
+
 /// Lines longer than this are cut where they're listed; the detail strip shows them whole.
 pub const LISTED_CHARS: usize = 240;
 
 /// Where a log comes from.
 pub enum Source {
-    /// The newest log the game wrote, found under its settings folder.
-    Game(PathBuf),
+    /// One of the game's two logs, found under its settings folder: the newest, or with
+    /// `previous` the one before it. With a `store` (an installed game in a real window), the
+    /// launches are noted and both logs kept there; `active` is the load order now, the package
+    /// IDs, to say what changed since each recorded launch.
+    Game {
+        settings: PathBuf,
+        previous: bool,
+        store: Option<Store>,
+        active: Vec<String>,
+    },
     File(PathBuf),
     /// A made-up log of about `lines` lines, for made-up mods, scenes and tests.
     Sample {
@@ -41,6 +51,8 @@ pub struct Owner {
     /// The name the mod is shown by, which the panel and its actions use.
     pub name: String,
     pub package_id: String,
+    /// Its Workshop ID, when it's a Workshop mod: an error that names its folder's path names it.
+    pub workshop: Option<String>,
     /// The official game and DLCs are never blamed by their package ID: errors name them all the
     /// time about other mods' content.
     pub official: bool,
@@ -60,6 +72,7 @@ impl Owner {
     pub fn made_up(name: String) -> Owner {
         Owner {
             package_id: made_up_id(&name),
+            workshop: Some(made_up_workshop(&name)),
             name,
             official: false,
             code: Code::MadeUp,
@@ -73,10 +86,15 @@ impl Owner {
             .as_ref()
             .map(|a| a.package_id.clone())
             .unwrap_or_default();
-        let official = installed.source == rimstack_core::rimworld::paths::Source::Official;
+        use rimstack_core::rimworld::paths::Source;
+        let official = installed.source == Source::Official;
+        let workshop = (installed.source == Source::Workshop)
+            .then(|| installed.folder.clone())
+            .filter(|f| is_workshop_id(f));
         Owner {
             name,
             package_id,
+            workshop,
             official,
             code: if active {
                 Code::Read(Box::new(installed))
@@ -103,6 +121,19 @@ pub fn made_up_id(name: &str) -> String {
     format!("madeup.{}", assembly_of(name))
 }
 
+/// A made-up mod's Workshop ID: ten digits from its name, the same each run.
+pub fn made_up_workshop(name: &str) -> String {
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("3{:09}", hash % 1_000_000_000)
+}
+
+/// Workshop IDs are long numbers; a short one would match any number in an error.
+fn is_workshop_id(folder: &str) -> bool {
+    folder.len() >= 6 && folder.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// The errors' groups with the mods each points at, and the errors counted by mod, through
 /// `rimstack-core`'s `mods::blame`. Mods are named by their shown names.
 fn blame(text: &str, owners: Owners) -> (Vec<Group>, Vec<Culprit>) {
@@ -113,6 +144,7 @@ fn blame(text: &str, owners: Owners) -> (Vec<Group>, Vec<Culprit>) {
     let mut assemblies: HashMap<String, ModId> = HashMap::new();
     let mut ids: Vec<(String, ModId)> = Vec::new();
     let mut names: HashMap<ModId, String> = HashMap::with_capacity(owners.len());
+    let mut package_ids: HashMap<ModId, String> = HashMap::with_capacity(owners.len());
     for (at, owner) in owners.into_iter().enumerate() {
         match owner.code {
             Code::MadeUp => {
@@ -126,9 +158,16 @@ fn blame(text: &str, owners: Owners) -> (Vec<Group>, Vec<Culprit>) {
             Code::None => {}
         }
         if !owner.official && !owner.package_id.is_empty() {
-            ids.push((owner.package_id, id(at)));
+            ids.push((owner.package_id.clone(), id(at)));
+        }
+        // A Workshop mod's folder in a path (`…/294100/<its ID>/…`) names it as surely as its
+        // package ID: core looks for both as whole words in the error's first line, after the
+        // code in its trace.
+        if let Some(workshop) = owner.workshop.filter(|w| is_workshop_id(w)) {
+            ids.push((workshop, id(at)));
         }
         names.insert(id(at), owner.name);
+        package_ids.insert(id(at), owner.package_id);
     }
     let groups = logs::errors(text);
     let clues = blame::Clues {
@@ -140,6 +179,11 @@ fn blame(text: &str, owners: Owners) -> (Vec<Group>, Vec<Culprit>) {
     let groups = pointed
         .into_iter()
         .map(|p| Group {
+            ids: p
+                .mods
+                .iter()
+                .map(|n| package_ids.get(&n.mod_id).cloned().unwrap_or_default())
+                .collect(),
             mods: p.mods.into_iter().map(|n| n.name).collect(),
             head: p.head,
             count: p.count,
@@ -186,14 +230,91 @@ pub struct Group {
     pub line: usize,
     pub trace: Vec<String>,
     /// The mods it points at, by shown name: the surest first (its code in the trace, else its
-    /// package ID in the first line).
+    /// package ID or its Workshop folder in the first line).
     pub mods: Vec<String>,
+    /// Their package IDs, in the same order; empty for one that has none.
+    pub ids: Vec<String>,
+}
+
+/// An error whose first line has a colon this soon is titled by what's before it.
+const LONGEST_TITLE: usize = 90;
+
+impl Group {
+    /// The error's title and the rest of its first line, as RimStack lists them: "Exception
+    /// ticking X" over "System.NullReferenceException: …". With no short colon, all title.
+    pub fn title_and_detail(&self) -> (&str, &str) {
+        title_and_detail(&self.head)
+    }
+}
+
+/// A problem as plain text, to paste to a mod's author or a forum: its title, how often and
+/// where, the game's version and build, the mods it points at with their package IDs, the line
+/// logged and its stack trace. Always in English, as RimStack's is, so its reader can read it.
+/// `game` stands in when the log doesn't say its version.
+pub fn report(group: &Group, version: Option<&str>, game: &str) -> String {
+    use std::fmt::Write;
+    let (title, _) = group.title_and_detail();
+    let mut out = String::new();
+    let times = if group.count == 1 { "time" } else { "times" };
+    let _ = writeln!(out, "{title}");
+    let _ = writeln!(
+        out,
+        "Logged {} {times}, first at line {} of the log.",
+        group.count,
+        group.line + 1
+    );
+    match version {
+        Some(version) => {
+            let _ = writeln!(out, "RimWorld {version}");
+        }
+        None if !game.is_empty() => {
+            let _ = writeln!(out, "RimWorld {game}");
+        }
+        None => {}
+    }
+    for (at, name) in group.mods.iter().enumerate() {
+        let id = group.ids.get(at).filter(|id| !id.is_empty());
+        let named = match id {
+            Some(id) => format!("{name} ({id})"),
+            None => name.clone(),
+        };
+        let lead = if at == 0 { "Likely mod" } else { "Also in" };
+        let _ = writeln!(out, "{lead}: {named}");
+    }
+    let _ = write!(out, "\nLogged:\n{}\n", group.head.trim_end());
+    if !group.trace.is_empty() {
+        let _ = write!(out, "\nStack trace:\n{}\n", group.trace.join("\n"));
+    }
+    out
+}
+
+pub fn title_and_detail(head: &str) -> (&str, &str) {
+    // A colon that ends a word: never a drive's (`D:/…`) or a time's.
+    let colon = head.match_indices(':').map(|(at, _)| at).find(|&at| {
+        head[at + 1..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
+    });
+    match colon {
+        Some(at) if (1..=LONGEST_TITLE).contains(&head[..at].chars().count()) => {
+            (head[..at].trim_end(), head[at + 1..].trim())
+        }
+        _ => (head.trim_end(), ""),
+    }
 }
 
 /// A log read and grouped. Shared with filter threads, so it's never copied.
 pub struct Loaded {
     /// What the log is: its path, or "Sample log".
     pub name: String,
+    /// The game's version and build as the log says it: "1.7.5028 rev893".
+    pub version: Option<String>,
+    /// When the file was written, in seconds since 1970.
+    pub written: u64,
+    /// The launches column, read beside a game log (and made up beside a sample); `None`
+    /// leaves the one shown as it is.
+    pub history: Option<History>,
     text: String,
     /// `text` in ASCII lower case, so a byte offset in one is the same in the other.
     lower: String,
@@ -212,22 +333,43 @@ impl Loaded {
     /// Blocks on the disk and on the whole log: call it off the window's thread.
     pub fn read(source: Source, owners: Owners) -> Result<Loaded, String> {
         let started = Instant::now();
-        let (name, text) = match source {
-            Source::Game(settings) => {
-                let path = logs::files(&settings).into_iter().next().ok_or_else(|| {
-                    tr("The game hasn't written a log yet: start RimWorld once, then open it again")
+        // A game log reads the launches too, and notes its errors once they're counted.
+        let mut game = None;
+        let (name, text, written, mut history) = match source {
+            Source::Game {
+                settings,
+                previous,
+                store,
+                active,
+            } => {
+                let found = crate::launches::game_logs(&settings);
+                let path = found.get(usize::from(previous)).cloned().ok_or_else(|| {
+                    if previous {
+                        tr("The game has kept no log of an earlier launch")
+                    } else {
+                        tr("The game hasn't written a log yet: start RimWorld once, then open it again")
+                    }
                 })?;
                 let text = logs::read(&path).map_err(|e| e.to_string())?;
-                (path.display().to_string(), text)
+                let written = file_written(&path);
+                let name = path.display().to_string();
+                game = Some((found, path, store, active, previous));
+                (name, text, written, None)
             }
             Source::File(path) => {
                 if !path.is_file() {
                     return Err(tr!("There's no log at {}", path.display()));
                 }
                 let text = logs::read(&path).map_err(|e| e.to_string())?;
-                (path.display().to_string(), text)
+                let written = file_written(&path);
+                (path.display().to_string(), text, written, None)
             }
-            Source::Sample { lines, mods } => (tr("Sample log").into(), sample(lines, &mods)),
+            Source::Sample { lines, mods } => {
+                let history = History::sample(mods.len());
+                let written = history.last.map_or(0, |l| l.written);
+                let text = sample(lines, &mods);
+                (tr("Sample log").into(), text, written, Some(history))
+            }
         };
         let mut starts = vec![0];
         starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
@@ -239,6 +381,13 @@ impl Loaded {
         let (mut groups, culprits) = blame(&text, owners);
         // The worst first; ties stay in the order they first happened.
         groups.sort_by_key(|g| std::cmp::Reverse(g.count));
+        if let Some((found, path, store, active, previous)) = game {
+            if let Some(store) = &store {
+                let read = (!previous).then_some((path.as_path(), groups.len()));
+                crate::launches::note_and_keep(store, &found, read);
+            }
+            history = Some(History::read(&found, store.as_ref(), &active));
+        }
         let errors = levels.iter().filter(|l| **l == Some(Level::Error)).count();
         let warnings = levels
             .iter()
@@ -246,6 +395,9 @@ impl Loaded {
             .count();
         Ok(Loaded {
             name,
+            version: logs::game_version(&text),
+            written,
+            history,
             lower: text.to_ascii_lowercase(),
             text,
             starts,
@@ -260,6 +412,12 @@ impl Loaded {
 
     pub fn lines(&self) -> usize {
         self.starts.len() - 1
+    }
+
+    /// How many different errors it holds: one that repeats counts once. The number the
+    /// launches, the Errors tab and the screen's tab all show.
+    pub fn distinct(&self) -> usize {
+        self.groups.len()
     }
 
     /// Line `at` (0-based) without its line break; empty past the end.
@@ -294,6 +452,27 @@ impl Loaded {
     }
 }
 
+fn file_written(path: &std::path::Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+/// `text` with a place to break after each `.`, `/`, `\`, `(` and `,`, as RimStack's trace has:
+/// a path or a long type name has no spaces to wrap at.
+pub fn breakable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    for c in text.chars() {
+        out.push(c);
+        if matches!(c, '.' | '/' | '\\' | '(' | ',') {
+            out.push('\u{200b}');
+        }
+    }
+    out
+}
+
 /// `text` cut to `most` characters, with an ellipsis when it was longer.
 pub fn cut(text: &str, most: usize) -> std::borrow::Cow<'_, str> {
     match text.char_indices().nth(most) {
@@ -326,6 +505,18 @@ pub struct Logs {
     pub groups_revision: u64,
     reading: Option<Receiver<Result<Loaded, String>>>,
     filtering: Option<Receiver<(String, Vec<u32>)>>,
+    /// The launches column: the game's two logs and the launches recorded.
+    pub history: History,
+    /// Which launch is shown; `None` for a log opened by its path.
+    pub picked: Option<Pick>,
+    /// The launch whose log is being read, shown as picked once it lands.
+    pub reading_pick: Option<Pick>,
+    /// Where RimHub keeps launches and logs: only for an installed game in a real window.
+    pub store: Option<Store>,
+    /// Whether the selected problem's stack trace wraps its long lines.
+    pub wrap_trace: bool,
+    /// How long the last made-up log was, so picking it again makes the same one.
+    pub sample_lines: usize,
 }
 
 impl Logs {
@@ -439,23 +630,77 @@ impl Logs {
                 self.reading = Some(rx);
                 Ok(tr("Reading the log…").into())
             }
-            None => {
-                let loaded = Loaded::read(source, owners)?;
-                Ok(self.landed(loaded, None))
-            }
+            None => match Loaded::read(source, owners) {
+                Ok(loaded) => Ok(self.landed(loaded, None)),
+                Err(why) => {
+                    self.reading_pick = None;
+                    Err(why)
+                }
+            },
         }
     }
 
-    fn landed(&mut self, loaded: Loaded, waker: Option<&Waker>) -> String {
+    /// The recorded launch at `at` whose log wasn't kept: the right side shows what RimHub
+    /// recorded of it instead of a log.
+    pub fn show_record(&mut self, at: usize) -> Result<String, String> {
+        let launch = self.history.recorded.get(at).ok_or_else(|| {
+            tr!(
+                "There are {} recorded launches; {} isn't one",
+                self.history.recorded.len(),
+                at
+            )
+        })?;
+        let when = crate::launches::moment(launch.time);
+        self.picked = Some(Pick::Recorded(at));
+        self.groups_revision += 1;
+        Ok(tr!(
+            "The launch of {}: its log wasn't kept, only its load order",
+            when
+        ))
+    }
+
+    /// The recorded launch shown without a log, if one is.
+    pub fn record_shown(&self) -> Option<&crate::launches::Recorded> {
+        match self.picked? {
+            Pick::Recorded(at) => self
+                .history
+                .recorded
+                .get(at)
+                .filter(|r| r.opens == crate::launches::Opens::Nothing),
+            _ => None,
+        }
+    }
+
+    pub fn set_wrap_trace(&mut self, on: bool) -> String {
+        self.wrap_trace = on;
+        if on {
+            tr("Long lines in the stack trace wrap").into()
+        } else {
+            tr("Long lines in the stack trace stay on one line").into()
+        }
+    }
+
+    fn landed(&mut self, mut loaded: Loaded, waker: Option<&Waker>) -> String {
         let said = tr!(
-            "Read {} lines of {} in {} ms: {}, {} errors, {} warnings",
+            "Read {} lines of {} in {} ms: {}, logged {}; {}",
             loaded.lines(),
             loaded.name,
             loaded.millis,
-            tr_n!(loaded.groups.len(), "{} error group", "{} error groups"),
-            loaded.errors,
-            loaded.warnings
+            tr_n!(
+                loaded.distinct(),
+                "{} different error",
+                "{} different errors"
+            ),
+            tr_n!(loaded.errors, "{} time", "{} times"),
+            tr_n!(loaded.warnings, "{} warning", "{} warnings")
         );
+        if let Some(history) = loaded.history.take() {
+            self.history = self.history.renewed(history);
+        }
+        self.picked = self.reading_pick.take();
+        if let Some(pick) = self.picked {
+            self.history.read_as(pick, loaded.distinct());
+        }
         self.loaded = Some(Arc::new(loaded));
         self.line = None;
         self.group = None;
@@ -496,7 +741,10 @@ impl Logs {
             self.reading = None;
             said = Some(match result {
                 Ok(loaded) => self.landed(loaded, waker),
-                Err(why) => tr!("Log not read: {}", why),
+                Err(why) => {
+                    self.reading_pick = None;
+                    tr!("Log not read: {}", why)
+                }
             });
         }
         said
@@ -653,7 +901,12 @@ pub fn sample(lines: usize, mods: &[String]) -> String {
     };
     let fallback = ["Sample Mod".to_string()];
     let mods = if mods.is_empty() { &fallback[..] } else { mods };
-    let mut written = 0;
+    // The game says its version and build near the top, as a real log does.
+    let _ = writeln!(
+        out,
+        "2026-12-07 00:00:00.000 INFO  [Verse] RimWorld 1.7.4321 rev123"
+    );
+    let mut written = 1;
     while written < lines {
         let r = next();
         let (h, m, s, ms) = (
@@ -701,6 +954,15 @@ pub fn sample(lines: usize, mods: &[String]) -> String {
                     out,
                     "{stamp} ERROR Mod {} has a def with a missing texture: Things/Item/Thing{n}",
                     made_up_id(a_mod)
+                );
+                written += 1;
+            }
+            // An error that names a mod only by its Workshop folder, in a made-up path.
+            14 => {
+                let _ = writeln!(
+                    out,
+                    "{stamp} ERROR Failed to load texture at D:/Games/Steam/steamapps/workshop/content/294100/{}/Textures/Item{n}.png: the file is damaged",
+                    made_up_workshop(a_mod)
                 );
                 written += 1;
             }
@@ -821,6 +1083,89 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.contains("no log"), "{err}");
+    }
+
+    #[test]
+    fn a_title_is_the_first_line_before_a_short_colon() {
+        assert_eq!(
+            title_and_detail(
+                "Tried loading mod with the same packageId multiple times: Ann.Lib. Ignoring the duplicates."
+            ),
+            (
+                "Tried loading mod with the same packageId multiple times",
+                "Ann.Lib. Ignoring the duplicates."
+            )
+        );
+        assert_eq!(title_and_detail("XML error"), ("XML error", ""));
+        assert_eq!(
+            title_and_detail("Failed to load D:/Mods/a.png: damaged"),
+            ("Failed to load D:/Mods/a.png", "damaged")
+        );
+        assert_eq!(title_and_detail(": none"), (": none", ""));
+        let long = format!("{}: tail", "x".repeat(91));
+        assert_eq!(title_and_detail(&long), (long.as_str(), ""));
+    }
+
+    #[test]
+    fn the_version_is_read_and_an_error_naming_a_workshop_folder_points_at_its_mod() {
+        let log = loaded(20_000);
+        assert_eq!(log.version.as_deref(), Some("1.7.4321 rev123"));
+        let path = log
+            .groups
+            .iter()
+            .find(|g| g.head.contains("/294100/"))
+            .expect("the sample has a path error");
+        assert_eq!(path.mods.len(), 1, "{path:?}");
+        let owner = &path.mods[0];
+        assert!(path.head.contains(&made_up_workshop(owner)), "{path:?}");
+        assert_eq!(path.ids, [made_up_id(owner)]);
+        assert!(
+            log.culprits
+                .iter()
+                .any(|c| c.name.as_ref() == Some(owner) && c.times >= path.count),
+            "counted against it in the Mods view too"
+        );
+        assert!(log.history.as_ref().is_some_and(|h| h.len() > 2));
+    }
+
+    #[test]
+    fn a_report_holds_the_title_count_game_mods_message_and_trace() {
+        let group = Group {
+            head: "Exception ticking Ann.Roads: System.NullReferenceException: Object reference not set".into(),
+            count: 3,
+            line: 41,
+            trace: vec![
+                "  at Ann.Roads.Tick () [0x0001] in <1f>:0".into(),
+                "  at Verse.TickManager.DoSingleTick () [0x0002] in <1f>:0".into(),
+            ],
+            mods: vec!["Better Roads".into(), "Hats Galore".into()],
+            ids: vec!["ann.roads".into(), String::new()],
+        };
+        let text = report(&group, Some("1.7.4321 rev123"), "1.6");
+        assert_eq!(
+            text,
+            "Exception ticking Ann.Roads\n\
+             Logged 3 times, first at line 42 of the log.\n\
+             RimWorld 1.7.4321 rev123\n\
+             Likely mod: Better Roads (ann.roads)\n\
+             Also in: Hats Galore\n\
+             \n\
+             Logged:\n\
+             Exception ticking Ann.Roads: System.NullReferenceException: Object reference not set\n\
+             \n\
+             Stack trace:\n  at Ann.Roads.Tick () [0x0001] in <1f>:0\n  at Verse.TickManager.DoSingleTick () [0x0002] in <1f>:0\n"
+        );
+        let bare = Group {
+            trace: Vec::new(),
+            mods: Vec::new(),
+            ids: Vec::new(),
+            count: 1,
+            ..group
+        };
+        let text = report(&bare, None, "1.6");
+        assert!(text.contains("Logged 1 time,"), "{text}");
+        assert!(text.contains("RimWorld 1.6\n"), "{text}");
+        assert!(!text.contains("Stack trace") && !text.contains("Likely mod"));
     }
 
     #[test]

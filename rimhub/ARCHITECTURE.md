@@ -69,7 +69,9 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/downloads/` | `parse` (core's link readers), `real` (core's SteamCMD, Steam subscribe, Git), `fake` (made-up, no network), `store` (`downloads.json`), `wiring` (which downloader a run gets, `--describe`, the scene) | `rimstack-core` |
 | `src/ui/downloads.rs` | The Downloads panel: paste box, what it understood, the virtualized queue | app, downloads |
 | `src/logs.rs` | The Logs panel's state: a log read, split into line offsets and its errors grouped and blamed (core's `mods::blame`: a mod's code in the trace, else its package ID in the first line), off-thread; the errors counted by mod (`View::Mods`) and narrowed to one (`only`); the filter (searched off-thread, newest edit wins) and the selection. A made-up log for scenes and tests. | `rimstack-core` logs |
-| `src/ui/logs.rs` | The Logs panel's body: error groups or errors by mod (`logs-view`), the narrowed-to bar, the virtualized log (blocks of fixed-height lines), the detail strip, `reveal` from `poll` | app, logs |
+| `src/ui/logs.rs` | The Logs panel's body: the header (launch, time, version and build, every count named), error groups (title, rest of the line, ×N) or errors by mod (`logs-view`), the narrowed-to bar, the virtualized log (blocks of fixed-height lines), the line strip, the selected problem's pane (Show in log, Copy report, its mods with Go to mod, Logged, the stack trace with Wrap long lines), `reveal` from `poll` | app, logs |
+| `src/launches.rs` | The Logs screen's launches: `Pick` (last, previous, recorded n), `History` (the game's two logs' times and different-error counts, RimHub's recorded launches newest first, "started outside"), `Store` (`<data>/RimHub/launches.json`, RimStack's format, and kept copies of the game's logs in `<data>/RimHub/logs`), all read, noted and kept on the log-reading thread; Play records a launch on its own thread. Made-up launches for made-up mods. | `rimstack-core` launches, logs |
+| `src/ui/launches.rs` | The launches column (each with a red/green/quiet pill: errors, Clean, Not read) and what was recorded of a launch whose log wasn't kept | app, launches |
 | `src/saves.rs` | `Saves`: the game's saves read off-thread (`rimworld::saves` headers, RimSaves folders, facts and pictures), each compared with the load order (`Compared::of`, cached by `Mods::revision`), made-up saves for made-up mods, the saves actions | app, lists, `rimstack-core` saves |
 | `src/ui/saves.rs` | The Saves screen: the virtualized list of saves, the selected save against the load order, its keys | app, saves |
 | `src/find.rs` | Find in files: the options, core's `mods::find` search run on a thread (streamed batches, Stop), made-up files for made-up mods, the results grouped by mod and file (RimStack's `Results`, keyed by `uid`), the preview read, the `find_*` actions; recent searches (`kept::searches` in `<data>/RimHub/searches.json`, RimStack's read until RimHub has its own) and `find_recent`; `find_show_mods` hands the mods with matches to the Mods filter's `in:search` (`Mods::set_searched`) | app, model, `rimstack-core` find, searches |
@@ -169,6 +171,13 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   files (from 1.7, Workshop mods, which Steam restores) and removing all converted ones wait for
   `textures_confirm`. RimStack's manifest and record are read until RimHub has its own; never
   written. Made-up mods get made-up textures and touch nothing.
+- **Launches are RimHub's own.** Play records each launch that started in
+  `<data>/RimHub/launches.json`; reading a game log notes the newest launch's different errors
+  and copies the game's two logs into `<data>/RimHub/logs` (the newest 10), all off the UI
+  thread. Only an installed game in a real window has a `Store`; headless runs and tests write
+  nothing. A recorded launch opens only a log inside that folder. Every count of errors the
+  player sees (the tab's badge, the Errors tab, the launches) is of different errors; the header
+  also says how many times they were logged.
 - **Saves are read, never written.** Showing the Saves screen reads the installed game's
   `Saves` folder on a thread (`App::poll` lands it; headless in place); made-up mods get made-up
   saves and nothing is read. The comparison with the load order isn't read: it's worked out from

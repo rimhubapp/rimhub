@@ -114,16 +114,17 @@ pub(crate) fn note(s: &App, screen: Screen, compact: bool) -> Option<Mark> {
     match screen {
         Screen::Mods => (s.mods.changes() > 0).then(|| Mark::hint("•")),
         Screen::Downloads => downloads_mark(s),
+        // Different errors, as the Errors tab and the launches count them: a repeat counts once.
         Screen::Logs => s
             .logs
             .loaded
             .as_ref()
-            .filter(|l| l.errors > 0)
+            .filter(|l| l.distinct() > 0)
             .map(|l| Mark {
-                text: if compact || l.errors >= 10_000 {
-                    compact_count(l.errors)
+                text: if compact || l.distinct() >= 10_000 {
+                    compact_count(l.distinct())
                 } else {
-                    super::logs::thousands(l.errors)
+                    super::logs::thousands(l.distinct())
                 },
                 tone: Tone::Danger,
                 pill: true,

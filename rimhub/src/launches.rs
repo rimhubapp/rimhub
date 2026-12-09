@@ -1,0 +1,442 @@
+//! The Logs screen's launches column: the log the game wrote last (`Player.log`), the one before
+//! it (`Player-prev.log`), and the launches RimHub recorded, as RimStack lists them.
+//!
+//! **Where they live.** Play records each launch it starts (when, and the load order) in
+//! `launches.json` in `<data>/RimHub` (`brand::FOLDER`), RimStack's file and format
+//! (`kept::launches`). The game keeps only its last two logs, so each time a game log is read
+//! RimHub copies both into `<data>/RimHub/logs`, named by when they were written (core's
+//! `logs::keep`, the newest `KEPT_LOGS`); a recorded launch opens the copy written after it. A
+//! launch's error count is noted the first time a log written after it is read. All of it runs
+//! on the thread that reads the log, and only for an installed game in a real window: headless
+//! runs and tests get no `Store` and touch nothing. RimStack's own record isn't read: its launches
+//! weren't started by RimHub, and its kept logs are its own.
+
+use std::path::{Path, PathBuf};
+
+use rimstack_core::kept::launches::{self, Launch};
+use rimstack_core::rimworld::logs;
+
+/// Kept copies of the game's logs, as RimStack keeps by default.
+pub const KEPT_LOGS: usize = 10;
+/// A log written this long after the newest recorded launch was started some other way.
+const SAME_LAUNCH_SECS: u64 = 120;
+
+/// Which log the Logs screen shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pick {
+    /// The newest log the game wrote.
+    #[default]
+    Last,
+    /// The one before it.
+    Previous,
+    /// A recorded launch, 0 the newest.
+    Recorded(usize),
+}
+
+/// RimHub's own folder for launches and kept logs: `<data>/RimHub`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Store {
+    pub dir: PathBuf,
+}
+
+impl Store {
+    pub fn file(&self) -> PathBuf {
+        self.dir.join("launches.json")
+    }
+
+    pub fn logs(&self) -> PathBuf {
+        self.dir.join("logs")
+    }
+
+    /// Under the system's data folder; `None` when there's no home to find it from.
+    pub fn default_dir() -> Option<Store> {
+        use rimstack_core::rimworld::paths;
+        let env = &paths::from_environment;
+        let home = paths::home(env);
+        if home.as_os_str().is_empty() {
+            return None;
+        }
+        let (_, data) = paths::app_dirs(paths::Os::running(), &home, env);
+        data.is_absolute().then(|| Store {
+            dir: data.join(crate::brand::FOLDER),
+        })
+    }
+
+    /// Notes a launch Play just started. Slow: call it off the window's thread.
+    pub fn record(&self, ids: &[String], now: u64) -> Result<(), String> {
+        launches::record(&self.file(), ids, now).map_err(|e| e.to_string())
+    }
+}
+
+/// Where a recorded launch's log comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opens {
+    /// A copy RimHub kept in its own folder.
+    Kept(PathBuf),
+    /// A made-up log of this many lines.
+    Sample(usize),
+    /// No log was kept: only the load order is known.
+    Nothing,
+}
+
+/// One of the game's two logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameLog {
+    /// When it was written, in seconds since 1970; 0 when unknown.
+    pub written: u64,
+    /// How many different errors it holds; `None` until it's read.
+    pub errors: Option<usize>,
+}
+
+/// A launch RimHub recorded, as listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    /// Seconds since 1970.
+    pub time: u64,
+    /// How many different errors its log held; `None` until one written after it is read.
+    pub errors: Option<usize>,
+    pub mods: usize,
+    /// Its load order against the one now.
+    pub removed: usize,
+    pub added: usize,
+    pub reordered: bool,
+    pub opens: Opens,
+}
+
+/// What the launches column lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    pub last: Option<GameLog>,
+    pub previous: Option<GameLog>,
+    /// Newest first.
+    pub recorded: Vec<Recorded>,
+    /// The newest log was written well after the newest recorded launch: the game was started
+    /// some other way (from Steam, or during a mod hunt).
+    pub outside: bool,
+}
+
+fn written(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The game's logs, newest first: `Logs/Player.log` and `Player-prev.log` (or 1.6's, in the
+/// settings folder).
+pub fn game_logs(settings: &Path) -> Vec<PathBuf> {
+    logs::files(settings)
+}
+
+impl History {
+    /// Reads the record and the game's logs' times. Slow: off the window's thread.
+    ///
+    /// `active` is the load order now, to say what changed since each launch.
+    pub fn read(found: &[PathBuf], store: Option<&Store>, active: &[String]) -> History {
+        let game_log = |at: usize| {
+            found.get(at).map(|path| GameLog {
+                written: written(path),
+                errors: None,
+            })
+        };
+        let (last, previous) = (game_log(0), game_log(1));
+        let (record, kept) = match store {
+            Some(store) => (launches::read(&store.file()), logs::kept(&store.logs())),
+            None => (Vec::new(), Vec::new()),
+        };
+        History::of(last, previous, &record, active, &kept)
+    }
+
+    fn of(
+        last: Option<GameLog>,
+        previous: Option<GameLog>,
+        record: &[Launch],
+        active: &[String],
+        kept: &[(u64, PathBuf)],
+    ) -> History {
+        let recorded: Vec<Recorded> = launches::shown(record, active, kept)
+            .into_iter()
+            .map(|shown| Recorded {
+                time: shown.time,
+                errors: shown.errors,
+                mods: shown.mods,
+                removed: shown.removed,
+                added: shown.added,
+                reordered: shown.reordered,
+                opens: shown
+                    .log
+                    .map_or(Opens::Nothing, |log| Opens::Kept(PathBuf::from(log))),
+            })
+            .collect();
+        let newest = recorded.first().map_or(0, |r| r.time);
+        let outside = last.is_some_and(|l| l.written > newest + SAME_LAUNCH_SECS);
+        History {
+            last,
+            previous,
+            recorded,
+            outside,
+        }
+    }
+
+    /// Made-up launches for made-up mods: the sample log, the one before, and a few recorded,
+    /// one with a kept log and one never read.
+    pub fn sample(active: usize) -> History {
+        // 2026-12-07 14:00 UTC, the made-up log's day.
+        const DAY: u64 = 86_400;
+        let now = 1_796_652_000;
+        let launch = |days: u64, errors, removed, added, opens| Recorded {
+            time: now - days * DAY - 3_600,
+            errors,
+            mods: active.saturating_sub(added).saturating_add(removed),
+            removed,
+            added,
+            reordered: added + removed > 0,
+            opens,
+        };
+        History {
+            last: Some(GameLog {
+                written: now,
+                errors: None,
+            }),
+            previous: Some(GameLog {
+                written: now - DAY,
+                errors: None,
+            }),
+            recorded: vec![
+                launch(1, Some(12), 0, 0, Opens::Sample(12_000)),
+                launch(3, None, 1, 2, Opens::Nothing),
+                launch(6, Some(0), 2, 0, Opens::Nothing),
+                launch(9, Some(4), 0, 1, Opens::Nothing),
+            ],
+            outside: true,
+        }
+    }
+
+    /// Takes in a newer read of the history, keeping the error counts already known for the
+    /// game's logs that are still the same files.
+    pub fn renewed(&self, mut newer: History) -> History {
+        let keep = |old: Option<GameLog>, new: &mut Option<GameLog>| {
+            if let (Some(old), Some(new)) = (old, new.as_mut())
+                && old.written == new.written
+                && new.errors.is_none()
+            {
+                new.errors = old.errors;
+            }
+        };
+        keep(self.last, &mut newer.last);
+        keep(self.previous, &mut newer.previous);
+        newer
+    }
+
+    /// Notes `errors` against the log `pick` shows.
+    pub fn read_as(&mut self, pick: Pick, errors: usize) {
+        match pick {
+            Pick::Last => {
+                if let Some(log) = self.last.as_mut() {
+                    log.errors = Some(errors);
+                }
+            }
+            Pick::Previous => {
+                if let Some(log) = self.previous.as_mut() {
+                    log.errors = Some(errors);
+                }
+            }
+            Pick::Recorded(at) => {
+                if let Some(launch) = self.recorded.get_mut(at) {
+                    launch.errors = Some(errors);
+                }
+            }
+        }
+    }
+
+    /// How many entries the column lists.
+    pub fn len(&self) -> usize {
+        usize::from(self.last.is_some())
+            + usize::from(self.previous.is_some())
+            + self.recorded.len()
+    }
+
+    /// The entries in the order listed.
+    pub fn picks(&self) -> Vec<Pick> {
+        let last = self.last.map(|_| Pick::Last);
+        let previous = self.previous.map(|_| Pick::Previous);
+        last.into_iter()
+            .chain(previous)
+            .chain((0..self.recorded.len()).map(Pick::Recorded))
+            .collect()
+    }
+
+    /// The error count shown beside `pick`: `None` for "not read".
+    pub fn errors(&self, pick: Pick) -> Option<usize> {
+        match pick {
+            Pick::Last => self.last?.errors,
+            Pick::Previous => self.previous?.errors,
+            Pick::Recorded(at) => self.recorded.get(at)?.errors,
+        }
+    }
+
+    pub fn time(&self, pick: Pick) -> Option<u64> {
+        match pick {
+            Pick::Last => self.last.map(|l| l.written),
+            Pick::Previous => self.previous.map(|l| l.written),
+            Pick::Recorded(at) => self.recorded.get(at).map(|r| r.time),
+        }
+        .filter(|&t| t > 0)
+    }
+}
+
+/// After a game log is read on its thread: notes the newest recorded launch's outcome when the
+/// log was written after it, and keeps copies of both of the game's logs. Errors are reported,
+/// never fatal: the log is shown either way.
+pub fn note_and_keep(store: &Store, found: &[PathBuf], read: Option<(&Path, usize)>) {
+    if let Some((path, errors)) = read {
+        let file = store.file();
+        let mut record = launches::read(&file);
+        if launches::note_outcome(&mut record, written(path), errors)
+            && let Err(why) = launches::write(&file, &record)
+        {
+            eprintln!("rimhub: launch outcome not noted: {why}");
+        }
+    }
+    // The older first, so a full folder drops the oldest copies.
+    for log in found.iter().take(2).rev() {
+        if let Err(why) = logs::keep(log, &store.logs(), KEPT_LOGS) {
+            eprintln!("rimhub: log not kept: {why}");
+        }
+    }
+}
+
+/// A recorded launch's kept log, only if it's in RimHub's own kept-logs folder.
+pub fn kept_log(store: Option<&Store>, path: &Path) -> Result<PathBuf, String> {
+    let inside = store.is_some_and(|s| path.parent() == Some(s.logs().as_path()));
+    if inside && path.is_file() {
+        Ok(path.to_path_buf())
+    } else {
+        Err(crate::tr!("{} is not a kept log", path.display()))
+    }
+}
+
+/// Seconds since 1970 as the player's local date and time.
+pub fn moment(seconds: u64) -> String {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// Seconds since 1970, now.
+pub fn now() -> u64 {
+    std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn ids(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_recorded_launch_is_listed_newest_first_with_its_kept_log_and_what_changed() {
+        let dir = temp();
+        let store = Store {
+            dir: dir.path().join(crate::brand::FOLDER),
+        };
+        store.record(&ids(&["a", "b"]), 100).unwrap();
+        store.record(&ids(&["a", "b", "c"]), 200).unwrap();
+        std::fs::create_dir_all(store.logs()).unwrap();
+        std::fs::write(store.logs().join("250.log"), "kept").unwrap();
+        let history = History::read(&[], Some(&store), &ids(&["b", "a"]));
+        assert_eq!(history.recorded.len(), 2);
+        let newest = &history.recorded[0];
+        assert_eq!(newest.time, 200);
+        assert_eq!(newest.opens, Opens::Kept(store.logs().join("250.log")));
+        assert_eq!((newest.removed, newest.added), (1, 0));
+        assert_eq!(history.recorded[1].opens, Opens::Nothing);
+        assert_eq!(history.errors(Pick::Recorded(0)), None, "not read yet");
+        assert_eq!(history.picks(), [Pick::Recorded(0), Pick::Recorded(1)]);
+        assert!(!history.outside, "no game log");
+    }
+
+    #[test]
+    fn reading_a_later_log_notes_the_launch_and_keeps_both_game_logs() {
+        let dir = temp();
+        let store = Store {
+            dir: dir.path().join(crate::brand::FOLDER),
+        };
+        let game = dir.path().join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let (last, prev) = (game.join("Player.log"), game.join("Player-prev.log"));
+        std::fs::write(&prev, "older").unwrap();
+        std::fs::write(&last, "newer").unwrap();
+        store.record(&ids(&["a"]), 1).unwrap();
+        note_and_keep(&store, &[last.clone(), prev.clone()], Some((&last, 7)));
+        assert_eq!(launches::read(&store.file())[0].errors, Some(7));
+        assert!(!logs::kept(&store.logs()).is_empty());
+        // Nothing is written beside the game's logs.
+        assert_eq!(std::fs::read_dir(&game).unwrap().count(), 2);
+        let refused = kept_log(Some(&store), &last).unwrap_err();
+        assert!(refused.contains("not a kept log"), "{refused}");
+        let (_, copy) = logs::kept(&store.logs()).pop().unwrap();
+        assert_eq!(kept_log(Some(&store), &copy).unwrap(), copy);
+        assert!(kept_log(None, &copy).is_err());
+    }
+
+    #[test]
+    fn a_log_written_long_after_the_newest_launch_was_started_outside() {
+        let log = |written| {
+            Some(GameLog {
+                written,
+                errors: None,
+            })
+        };
+        let record = [Launch {
+            time: 1_000,
+            ids: Vec::new(),
+            errors: None,
+        }];
+        assert!(!History::of(log(1_100), None, &record, &[], &[]).outside);
+        assert!(History::of(log(1_200), None, &record, &[], &[]).outside);
+        assert!(History::of(log(5_000), None, &[], &[], &[]).outside);
+        assert!(
+            !History::of(None, None, &[], &[], &[]).outside,
+            "no log, no start"
+        );
+    }
+
+    #[test]
+    fn counts_already_read_survive_a_newer_read_of_the_same_logs() {
+        let mut old = History::sample(10);
+        old.read_as(Pick::Last, 5);
+        old.read_as(Pick::Previous, 3);
+        let mut newer = History::sample(10);
+        newer.previous.as_mut().unwrap().written += 1;
+        let renewed = old.renewed(newer);
+        assert_eq!(renewed.errors(Pick::Last), Some(5));
+        assert_eq!(renewed.errors(Pick::Previous), None, "a different file");
+        assert_eq!(renewed.len(), 6);
+    }
+
+    #[test]
+    fn a_pick_reads_as_json_the_way_actions_write_it() {
+        let pick: Pick = serde_json::from_str("{\"recorded\": 2}").unwrap();
+        assert_eq!(pick, Pick::Recorded(2));
+        let pick: Pick = serde_json::from_str("\"previous\"").unwrap();
+        assert_eq!(pick, Pick::Previous);
+    }
+}

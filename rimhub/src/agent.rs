@@ -154,6 +154,10 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
         }
         crate::notes::attach(app);
     }
+    // Launches and kept logs too: recorded and read only for the installed game in a window.
+    app.logs.store = (app.game.is_some() && !headless)
+        .then(crate::launches::Store::default_dir)
+        .flatten();
     // A mod hunt under way is the player's too: kept, and picked up, only in a real window.
     crate::hunt::attach(app, headless);
     // So are recent searches.
@@ -470,6 +474,15 @@ pub fn describe(app: &App) -> Value {
     if let (Some(all), serde_json::Value::Array(more)) = (actions.as_array_mut(), more) {
         all.extend(more);
     }
+    // The Logs screen's launches and its problem pane.
+    let logs = json!([
+            {"do": "logs_pick", "log": "last"}, {"do": "logs_pick", "log": "previous"},
+            {"do": "logs_pick", "log": {"recorded": 0}},
+            {"do": "logs_wrap_trace", "on": true},
+    ]);
+    if let (Some(all), serde_json::Value::Array(logs)) = (actions.as_array_mut(), logs) {
+        all.extend(logs);
+    }
     json!({
         "app": crate::brand::NAME,
         "source": app.source,
@@ -516,7 +529,11 @@ pub fn describe(app: &App) -> Value {
         "downloads": crate::downloads::describe(app),
         "logs": app.logs.loaded.as_ref().map(|l| json!({
             "name": l.name, "lines": l.lines(), "shown": app.logs.rows(), "errors": l.errors,
-            "warnings": l.warnings, "filter": app.logs.filter.text, "selected_line": app.logs.line.map(|n| n + 1),
+            "different_errors": l.distinct(), "version": l.version, "picked": app.logs.picked,
+            "launches": app.logs.history.picks().into_iter().map(|p| json!({
+                "pick": p, "time": app.logs.history.time(p), "errors": app.logs.history.errors(p),
+            })).collect::<Vec<_>>(),
+            "wrap_trace": app.logs.wrap_trace, "warnings": l.warnings, "filter": app.logs.filter.text, "selected_line": app.logs.line.map(|n| n + 1),
             "groups": l.groups.iter().take(20).map(|g| json!({"count": g.count, "line": g.line + 1, "head": g.head, "mods": g.mods})).collect::<Vec<_>>(),
             "view": app.logs.view, "only": app.logs.only, "listed": app.logs.listed().len(),
             "by_mod": l.culprits.iter().take(20).map(|c| json!({"mod": c.name, "kinds": c.kinds, "times": c.times})).collect::<Vec<_>>(),
@@ -558,7 +575,10 @@ pub fn describe(app: &App) -> Value {
                 "find-preview", "find-preview-query", "find-type-<extension>", "find-show-in-mods", "find-open", "find-open-folder", "find-copy-line"],
             "logs": ["logs-filter", "logs-lines", "logs-groups", "logs-detail", "logs-open", "logs-sample", "log-<line, 0-based>", "logs-group-<at>",
                      "logs-view", "logs-culprits", "logs-culprit-<n>", "logs-only", "logs-only-go", "logs-only-clear",
-                     "logs-show-in-mods", "logs-go-mod-<n>", "logs-copy-trace"],
+                     "logs-launches", "logs-launch-last", "logs-launch-previous", "logs-launch-<n>", "logs-title",
+                     "logs-summary", "logs-record", "logs-record-back", "logs-problem", "logs-problem-title",
+                     "logs-problem-count", "logs-problem-show", "logs-problem-mods", "logs-go-mod-<n>",
+                     "logs-problem-logged", "logs-problem-trace", "logs-wrap-trace", "logs-copy-trace"],
             "first_run": ["first-run", "first-step-<n>", "first-title", "first-content", "first-back", "first-skip", "first-next",
                           "first-start", "first-found-<folder>", "first-folder-<folder>", "first-folder-<folder>-auto",
                           "first-db-<database>", "first-sort-community", "first-themes", "first-text-size", "first-ui-scale", "first-nav"],

@@ -418,6 +418,16 @@ pub enum Action {
     },
     /// Lists every error group again.
     LogsEveryMod,
+    /// Shows a launch's log from the launches column: `"last"` (the newest the game wrote),
+    /// `"previous"` (the one before), or `{"recorded": n}` (a launch RimHub recorded, 0 the
+    /// newest; its kept log, or what was recorded of it when none was kept).
+    LogsPick {
+        log: crate::launches::Pick,
+    },
+    /// Whether the selected problem's stack trace wraps its long lines.
+    LogsWrapTrace {
+        on: bool,
+    },
     /// Goes to a mod an error points at, on the Mods screen.
     LogsGoToMod {
         name: String,
@@ -1801,19 +1811,20 @@ impl App {
                 }
                 tr("Settings: theme, text size and motion").into()
             }
-            Action::LogsOpen { path } => {
-                let source = match (path, &self.game) {
-                    (Some(path), _) => crate::logs::Source::File(PathBuf::from(path)),
-                    (None, Some(game)) => crate::logs::Source::Game(game.settings_dir()),
-                    (None, None) => {
-                        return Err(tr(
-                            "These are made-up mods with no game log: give a path, or try a sample log",
-                        )
-                        .into());
-                    }
-                };
-                self.open_log(source)?
-            }
+            Action::LogsOpen { path } => match path {
+                Some(path) => {
+                    self.open_log(crate::logs::Source::File(PathBuf::from(path)), None)?
+                }
+                None if self.game.is_some() => self.pick_log(crate::launches::Pick::Last)?,
+                None => {
+                    return Err(tr(
+                        "These are made-up mods with no game log: give a path, or try a sample log",
+                    )
+                    .into());
+                }
+            },
+            Action::LogsPick { log } => self.pick_log(*log)?,
+            Action::LogsWrapTrace { on } => self.logs.set_wrap_trace(*on),
             Action::LogsGenerate { lines } => {
                 let mods = self
                     .mods
@@ -1823,10 +1834,12 @@ impl App {
                     .map(|m| m.name.clone())
                     .take(24)
                     .collect();
-                self.open_log(crate::logs::Source::Sample {
-                    lines: (*lines).clamp(1, 2_000_000),
-                    mods,
-                })?
+                let lines = (*lines).clamp(1, 2_000_000);
+                self.logs.sample_lines = lines;
+                self.open_log(
+                    crate::logs::Source::Sample { lines, mods },
+                    Some(crate::launches::Pick::Last),
+                )?
             }
             Action::LogsFilter { text } => self.logs.filter_by(text, self.waker.as_ref()),
             Action::LogsSelectGroup { at } => self.logs.select_group(*at)?,
@@ -2167,11 +2180,75 @@ impl App {
         }
     }
 
-    /// Reads a log for the Logs panel and opens the panel if it's closed.
-    fn open_log(&mut self, source: crate::logs::Source) -> Result<String, String> {
+    /// Shows a launch from the Logs screen's launches column: reads its log (the game's, a kept
+    /// copy, or a made-up one for made-up mods), or shows what was recorded of it.
+    fn pick_log(&mut self, pick: crate::launches::Pick) -> Result<String, String> {
+        use crate::launches::{Opens, Pick};
+        use crate::logs::Source;
         if self.logs.is_reading() {
             return Err(tr("Already reading a log").into());
         }
+        let made_up = |s: &Self, lines: usize| Source::Sample {
+            lines,
+            mods: s
+                .mods
+                .list(Side::Active)
+                .iter()
+                .filter_map(|&u| s.mods.get(u))
+                .map(|m| m.name.clone())
+                .take(24)
+                .collect(),
+        };
+        let source = match (pick, &self.game) {
+            (Pick::Last | Pick::Previous, Some(game)) => Source::Game {
+                settings: game.settings_dir(),
+                previous: pick == Pick::Previous,
+                store: self.logs.store.clone(),
+                active: self.mods.active_ids(),
+            },
+            (Pick::Last, None) => {
+                let lines = match self.logs.sample_lines {
+                    0 => 200_000,
+                    n => n,
+                };
+                made_up(self, lines)
+            }
+            (Pick::Previous, None) => made_up(self, 30_000),
+            (Pick::Recorded(at), _) => {
+                let launch = self.logs.history.recorded.get(at).ok_or_else(|| {
+                    tr!(
+                        "There are {} recorded launches; {} isn't one",
+                        self.logs.history.recorded.len(),
+                        at
+                    )
+                })?;
+                match launch.opens.clone() {
+                    Opens::Kept(path) => {
+                        Source::File(crate::launches::kept_log(self.logs.store.as_ref(), &path)?)
+                    }
+                    Opens::Sample(lines) if self.game.is_none() => made_up(self, lines),
+                    Opens::Sample(_) | Opens::Nothing => {
+                        let said = self.logs.show_record(at)?;
+                        self.show(Screen::Logs);
+                        return Ok(said);
+                    }
+                }
+            }
+        };
+        self.open_log(source, Some(pick))
+    }
+
+    /// Reads a log for the Logs panel and opens the panel if it's closed. `pick` is the launch
+    /// it's shown as in the launches column; `None` for a log opened by its path.
+    fn open_log(
+        &mut self,
+        source: crate::logs::Source,
+        pick: Option<crate::launches::Pick>,
+    ) -> Result<String, String> {
+        if self.logs.is_reading() {
+            return Err(tr("Already reading a log").into());
+        }
+        self.logs.reading_pick = pick;
         // Every mod, the load order's with their code: an error can name an inactive mod by its
         // package ID, but only a loaded mod's code can be in a trace.
         let owners: crate::logs::Owners = Side::ALL
@@ -2688,5 +2765,146 @@ mod tests {
         assert!(a.apply(&Action::LogsSelectLine { line: 0 }).is_err());
         a.apply(&Action::LogsSelectLine { line: 3 }).unwrap();
         assert_eq!(a.logs.line, Some(2));
+    }
+
+    #[test]
+    fn made_up_launches_open_their_logs_note_their_errors_and_show_a_record_without_one() {
+        use crate::launches::Pick;
+        let mut a = app();
+        a.apply(&Action::LogsGenerate { lines: 4_000 }).unwrap();
+        let distinct = a.logs.loaded.as_ref().unwrap().distinct();
+        assert_eq!(a.logs.picked, Some(Pick::Last));
+        assert_eq!(a.logs.history.errors(Pick::Last), Some(distinct));
+        assert_eq!(a.logs.history.errors(Pick::Previous), None, "not read yet");
+        assert!(a.logs.history.outside);
+
+        a.apply(&Action::LogsPick {
+            log: Pick::Previous,
+        })
+        .unwrap();
+        assert_eq!(a.logs.picked, Some(Pick::Previous));
+        let previous = a.logs.loaded.as_ref().unwrap().distinct();
+        assert_eq!(a.logs.history.errors(Pick::Previous), Some(previous));
+        assert_eq!(
+            a.logs.history.errors(Pick::Last),
+            Some(distinct),
+            "kept as read"
+        );
+
+        // A recorded launch without a kept log shows what was recorded; the log stays.
+        let lines = a.logs.loaded.as_ref().unwrap().lines();
+        a.apply(&Action::LogsPick {
+            log: Pick::Recorded(1),
+        })
+        .unwrap();
+        assert!(a.logs.record_shown().is_some());
+        assert_eq!(a.logs.loaded.as_ref().unwrap().lines(), lines);
+        a.apply(&Action::LogsPick {
+            log: Pick::Recorded(0),
+        })
+        .unwrap();
+        assert_eq!(a.logs.picked, Some(Pick::Recorded(0)));
+        assert!(a.logs.record_shown().is_none());
+        let err = a
+            .apply(&Action::LogsPick {
+                log: Pick::Recorded(99),
+            })
+            .unwrap_err();
+        assert!(err.contains("isn't one"), "{err}");
+
+        a.apply(&Action::LogsPick { log: Pick::Last }).unwrap();
+        assert_eq!(a.logs.loaded.as_ref().unwrap().lines(), 4_000);
+        assert!(!a.logs.wrap_trace);
+        a.apply(&Action::LogsWrapTrace { on: true }).unwrap();
+        assert!(a.logs.wrap_trace);
+
+        // An action names a launch as `--actions` writes it.
+        let pick: Action =
+            serde_json::from_str(r#"{"do": "logs_pick", "log": {"recorded": 2}}"#).unwrap();
+        assert!(matches!(
+            pick,
+            Action::LogsPick {
+                log: Pick::Recorded(2)
+            }
+        ));
+    }
+
+    #[test]
+    fn a_game_log_notes_the_recorded_launch_keeps_both_logs_and_opens_a_kept_one() {
+        use crate::launches::{Opens, Pick, Store};
+        let root = tempfile::tempdir().unwrap();
+        let settings = root.path().join("settings");
+        std::fs::create_dir_all(settings.join("Config")).unwrap();
+        std::fs::create_dir_all(settings.join("Logs")).unwrap();
+        let write = |name: &str, text: &str, secs: u64| {
+            let path = settings.join("Logs").join(name);
+            std::fs::write(&path, text).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        let stamp = "2026-12-07 10:00:00.000";
+        write(
+            "Player-prev.log",
+            &format!("{stamp} INFO  [Verse] RimWorld 1.7.1 rev1\n{stamp} ERROR XML error: one\n"),
+            1_000_000,
+        );
+        write(
+            "Player.log",
+            &format!(
+                "{stamp} INFO  [Verse] RimWorld 1.7.2 rev2\n{stamp} ERROR XML error: one\n{stamp} ERROR Could not load\n"
+            ),
+            2_000_000,
+        );
+        let mut a = app();
+        a.game = Some(Game::at(
+            settings.join("Config/ModsConfig.xml"),
+            Library::default(),
+        ));
+        let store = Store {
+            dir: root.path().join(crate::brand::FOLDER),
+        };
+        store.record(&["ann.roads".to_string()], 1_999_990).unwrap();
+        a.logs.store = Some(store.clone());
+
+        a.apply(&Action::LogsOpen { path: None }).unwrap();
+        let loaded = a.logs.loaded.clone().unwrap();
+        assert_eq!(loaded.version.as_deref(), Some("1.7.2 rev2"));
+        assert_eq!(loaded.distinct(), 2);
+        assert_eq!(
+            rimstack_core::kept::launches::read(&store.file())[0].errors,
+            Some(2),
+            "the launch's outcome is noted"
+        );
+        let history = &a.logs.history;
+        assert!(!history.outside, "written just after the launch");
+        assert_eq!(history.errors(Pick::Last), Some(2));
+        assert_eq!(history.errors(Pick::Recorded(0)), Some(2));
+        let Opens::Kept(kept) = history.recorded[0].opens.clone() else {
+            panic!("the log written after the launch is kept: {history:?}");
+        };
+        assert!(kept.starts_with(store.logs()));
+
+        a.apply(&Action::LogsPick {
+            log: Pick::Previous,
+        })
+        .unwrap();
+        let loaded = a.logs.loaded.clone().unwrap();
+        assert_eq!(loaded.version.as_deref(), Some("1.7.1 rev1"));
+        assert_eq!(a.logs.history.errors(Pick::Previous), Some(1));
+
+        a.apply(&Action::LogsPick {
+            log: Pick::Recorded(0),
+        })
+        .unwrap();
+        let loaded = a.logs.loaded.clone().unwrap();
+        assert_eq!(loaded.name, kept.display().to_string());
+        assert_eq!(a.logs.picked, Some(Pick::Recorded(0)));
+        // The game's folder holds only what the game wrote.
+        assert_eq!(std::fs::read_dir(settings.join("Logs")).unwrap().count(), 2);
     }
 }
