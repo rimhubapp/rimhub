@@ -2,6 +2,8 @@
 //! of a round (Save, play, say how it went), the suspects left, and at the end the mod found
 //! with the two ways out. Plus the load order header's chip that brings the view back.
 
+use crate::language::tr;
+use crate::tr;
 use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 
@@ -58,7 +60,7 @@ fn progress(h: &Hunt, k: &Kit) -> El {
         row()
             .key("hunt-progress")
             .role("progressbar")
-            .label(format!("Round {} of about {total}", h.round()))
+            .label(tr!("Round {} of about {}", h.round(), total))
             .w_full()
             .gap(3.0),
         |r, at| {
@@ -124,7 +126,7 @@ fn asking(s: &App, h: &Hunt, k: &Kit) -> El {
                 .center_y()
                 .child(icon(&lucide::SEARCH, 14.0).color(k.c.text_accent))
                 .child(
-                    text(format!("Round {}", h.round()))
+                    text(tr!("Round {}", h.round()))
                         .font(k.ty.body_medium)
                         .color(k.c.text_strong)
                         .key("hunt-round"),
@@ -151,12 +153,14 @@ fn asking(s: &App, h: &Hunt, k: &Kit) -> El {
         );
     let unsaved = s.mods.changes() > 0;
     let save = if s.game.is_none() {
-        text("Made-up mods can't be saved: start with --installed to hunt in your game")
-            .font(k.ty.small)
-            .color(k.c.text_faint)
-            .grow(1.0)
-            .min_w(0.0)
-            .wrap()
+        text(tr(
+            "Made-up mods can't be saved: start with --installed to hunt in your game",
+        ))
+        .font(k.ty.small)
+        .color(k.c.text_faint)
+        .grow(1.0)
+        .min_w(0.0)
+        .wrap()
     } else if unsaved || s.is_saving() {
         Button::new(if s.is_saving() { "Saving…" } else { "Save" })
             .icon(&lucide::SAVE)
@@ -172,9 +176,13 @@ fn asking(s: &App, h: &Hunt, k: &Kit) -> El {
             .gap(6.0)
             .center_y()
             .child(icon(&lucide::CHECK, 12.0).color(k.c.success.fg))
-            .child(text("Saved").font(k.ty.small_medium).color(k.c.success.fg))
+            .child(
+                text(tr("Saved"))
+                    .font(k.ty.small_medium)
+                    .color(k.c.success.fg),
+            )
     };
-    let play = Button::new("Play")
+    let play = Button::new(tr("Play"))
         .icon(&lucide::PLAY)
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
@@ -248,28 +256,30 @@ fn backup(s: &App, h: &Hunt, k: &Kit) -> Option<El> {
         Backup::Copying => (
             &lucide::CLOCK,
             k.c.text_muted,
-            "Copying your newest save first…".to_string(),
+            tr("Copying your newest save first…").to_string(),
         ),
         Backup::Copied { save, .. } => (
             &lucide::CHECK,
             k.c.text_muted,
-            format!("Your newest save, {save}, was copied before the hunt began."),
+            tr!("Your newest save, {}, was copied before the hunt began.", save),
         ),
         Backup::Failed { why } => (
             &lucide::ALERT,
             k.c.warning.fg,
-            format!("Your newest save wasn't copied: {why}"),
+            tr!("Your newest save wasn't copied: {}", why),
         ),
     };
     let open = matches!(h.backup, Backup::Copied { .. }).then(|| {
-        Button::new("Open the copies")
+        Button::new(tr("Open the copies"))
             .icon(&lucide::FOLDER)
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| act(s, Action::HuntOpenBackups))
             .build(k)
             .key("hunt-backups")
-            .help("Open RimHub's save-before-search folder, where the copy is kept")
+            .help(tr(
+                "Open RimHub's save-before-search folder, where the copy is kept",
+            ))
     });
     Some(
         row()
@@ -310,8 +320,9 @@ fn suspect_list(s: &App, h: &Hunt, suspects: &[u32], k: &Kit) -> El {
                 row()
                     .key(format!("hunt-suspect-{uid}"))
                     .role("button")
-                    .label(format!(
-                        "{name}, {} this round",
+                    .label(tr!(
+                        "{}, {} this round",
+                        name,
                         if is_on { "on" } else { "off" }
                     ))
                     .w_full()
@@ -351,13 +362,13 @@ fn suspect_list(s: &App, h: &Hunt, suspects: &[u32], k: &Kit) -> El {
         .w_full()
         .gap(6.0)
         .child(
-            text(format!("SUSPECTS · {}", suspects.len()))
+            text(tr!("SUSPECTS · {}", suspects.len()))
                 .font(k.ty.text_xsmall_medium)
                 .color(k.c.text_muted),
         )
         .child(rows)
         .children((more > 0).then(|| {
-            text(format!("and {more} more"))
+            text(tr!("and {} more", more))
                 .font(k.ty.small)
                 .color(k.c.text_faint)
                 .pl(20.0)
@@ -375,7 +386,7 @@ fn ended(s: &App, h: &Hunt, k: &Kit) -> El {
             k,
         )
     };
-    let note = text("Nothing reaches the game before Save.")
+    let note = text(tr("Nothing reaches the game before Save."))
         .font(k.ty.small)
         .color(k.c.text_faint);
     let rounds = h.answered as usize;
@@ -404,7 +415,7 @@ fn ended(s: &App, h: &Hunt, k: &Kit) -> El {
                     .key("hunt-found-name"),
             )
             .child(
-                text("is the mod that breaks the game.")
+                text(tr("is the mod that breaks the game."))
                     .font(k.ty.small)
                     .color(k.c.text_muted)
                     .wrap(),
@@ -427,7 +438,7 @@ fn ended(s: &App, h: &Hunt, k: &Kit) -> El {
             .children(backup(s, h, k))
             .child(
                 row().child(
-                    Button::new(format!("Show {found_name}"))
+                    Button::new(tr!("Show {}", found_name))
                         .variant(ButtonVariant::GhostMuted)
                         .control_size(ControlSize::Small)
                         .on_press_tx(move |s: &mut App, tx: &mut Tx| {
@@ -456,16 +467,18 @@ fn ended(s: &App, h: &Hunt, k: &Kit) -> El {
                 .center_y()
                 .child(icon(&lucide::INFO, 14.0).color(k.c.warning.fg))
                 .child(
-                    text("One of these breaks the game")
+                    text(tr("One of these breaks the game"))
                         .font(k.ty.body_medium)
                         .color(k.c.text_strong),
                 ),
         )
         .child(
-            text("They need each other, so no round can switch one off without the rest.")
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap(),
+            text(tr(
+                "They need each other, so no round can switch one off without the rest.",
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap(),
         )
         .child(suspect_list(s, h, &suspects, k))
         .child(as_was(ButtonVariant::Submit))
@@ -479,15 +492,15 @@ pub fn chip(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let label = match h.asking() {
-        true => format!("Hunt · round {}", h.round()),
-        false => "Hunt · done".into(),
+        true => tr!("Hunt · round {}", h.round()),
+        false => tr("Hunt · done").into(),
     };
     let fg = k.c.text_accent;
     Some(
         row()
             .key("active-hunt")
             .role("button")
-            .label(format!("{label}: show the mod hunt"))
+            .label(tr!("{}: show the mod hunt", label))
             .focusable(true)
             .h(24.0)
             .px(7.0)
@@ -507,7 +520,7 @@ pub fn chip(s: &App, k: &Kit) -> Option<El> {
                     },
                 )
             })
-            .help("Show the mod hunt in the inspector"),
+            .help(tr("Show the mod hunt in the inspector")),
     )
 }
 
@@ -515,8 +528,8 @@ pub fn chip(s: &App, k: &Kit) -> Option<El> {
 pub fn header_count(s: &App) -> Option<String> {
     let h = s.hunt.as_ref()?;
     Some(match (h.asking(), h.found()) {
-        (true, _) => format!("round {}", h.round()),
+        (true, _) => tr!("round {}", h.round()),
         (false, Some(_)) => "found".into(),
-        (false, None) => "can't narrow further".into(),
+        (false, None) => tr("can't narrow further").into(),
     })
 }

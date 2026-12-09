@@ -1,6 +1,8 @@
 //! The first run's window: the brand and the steps down the left, the step on show beside them,
 //! Back / Skip to Start / Next (or Start) at the bottom. RimStack's layout, in RimHub's tokens.
 
+use crate::language::tr;
+use crate::tr;
 use rune::{El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit, ScrollBar, SegmentedControl};
 
@@ -17,30 +19,30 @@ pub fn body(s: &App, f: &FirstRun, k: &Kit) -> El {
     let last = f.step + 1 == STEPS.len();
     let back = (f.step > 0).then(|| {
         let to = f.step - 1;
-        Button::new("Back")
+        Button::new(tr("Back"))
             .variant(ButtonVariant::Neutral)
             .on_press(move |s: &mut App| act(s, Action::FirstRunStep { step: to }))
             .build(k)
             .key("first-back")
     });
     let skip = (!last).then(|| {
-        Button::new("Skip to Start")
+        Button::new(tr("Skip to Start"))
             .variant(ButtonVariant::GhostMuted)
             .on_press(|s: &mut App| act(s, Action::FirstRunStart))
             .build(k)
             .key("first-skip")
-            .help("Keep everything as it is and start")
+            .help(tr("Keep everything as it is and start"))
     });
     let next = match last {
         false => {
             let to = f.step + 1;
-            Button::new("Next")
+            Button::new(tr("Next"))
                 .variant(ButtonVariant::Submit)
                 .on_press(move |s: &mut App| act(s, Action::FirstRunStep { step: to }))
                 .build(k)
                 .key("first-next")
         }
-        true => Button::new("Start")
+        true => Button::new(tr("Start"))
             .icon(&lucide::CHECK)
             .variant(ButtonVariant::Submit)
             .on_press(|s: &mut App| act(s, Action::FirstRunStart))
@@ -68,7 +70,7 @@ pub fn body(s: &App, f: &FirstRun, k: &Kit) -> El {
                 .w_full()
                 .gap(2.0)
                 .child(
-                    text(name)
+                    text(tr(name))
                         .key("first-title")
                         .font(TextStyle {
                             size: 18.0,
@@ -77,8 +79,20 @@ pub fn body(s: &App, f: &FirstRun, k: &Kit) -> El {
                         })
                         .color(k.c.text_strong),
                 )
-                .child(text(meaning).font(k.ty.ui).color(k.c.text_muted).wrap()),
+                .child(text(tr(meaning)).font(k.ty.ui).color(k.c.text_muted).wrap()),
         )
+        .children((f.step == 0).then(|| {
+            block(
+                tr("Language"),
+                vec![
+                    row()
+                        .w_full()
+                        .padding(12.0)
+                        .child(super::language_picker(s, "first-run", k)),
+                ],
+                k,
+            )
+        }))
         .children(step(s, f, k))
         .scroll_bar(k);
     let right = col()
@@ -146,13 +160,13 @@ fn side(f: &FirstRun, k: &Kit) -> El {
                 row()
                     .key(format!("first-step-{at}"))
                     .role("tab")
-                    .label(format!("Step {}: {name}", at + 1))
+                    .label(tr(name))
                     .a11y_selected(on)
                     .gap(10.0)
                     .center_y()
                     .child(mark)
                     .child(
-                        text(*name)
+                        text(tr(name))
                             .font(if on { k.ty.ui_medium } else { k.ty.ui })
                             .color(if on { k.c.text_strong } else { k.c.text_muted }),
                     )
@@ -176,7 +190,7 @@ fn side(f: &FirstRun, k: &Kit) -> El {
                 .mt(6.0),
         )
         .child(
-            text(crate::brand::TAGLINE)
+            text(tr(crate::brand::TAGLINE))
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
                 .wrap(),
@@ -192,26 +206,26 @@ fn step(s: &App, f: &FirstRun, k: &Kit) -> Vec<El> {
         2 => sorting(s, k),
         3 => appearance(s, k),
         _ => vec![block(
-            "After Start",
+            tr("After Start"),
             vec![
                 line(
                     Mark::Note,
-                    "Problems are counted above the load order, each with its fix",
+                    tr("Problems are counted above the load order, each with its fix"),
                     k,
                 ),
                 line(
                     Mark::Note,
-                    "Sort shows every move, and why, before anything changes",
+                    tr("Sort shows every move, and why, before anything changes"),
                     k,
                 ),
                 line(
                     Mark::Note,
-                    "Save writes ModsConfig.xml and keeps a copy of the file as it was",
+                    tr("Save writes ModsConfig.xml and copies the file as it was first"),
                     k,
                 ),
                 line(
                     Mark::Note,
-                    "This setup shows once; the folders and choices stay as you leave them",
+                    tr("This setup shows once; the folders and choices stay as you leave them"),
                     k,
                 ),
             ],
@@ -291,7 +305,7 @@ fn line(m: Mark, says: &str, k: &Kit) -> El {
 fn found(s: &App, f: &FirstRun, k: &Kit) -> Vec<El> {
     let Some(found) = &f.found else {
         return vec![
-            text("Looking for RimWorld…")
+            text(tr("Looking for RimWorld…"))
                 .key("first-looking")
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
@@ -305,36 +319,44 @@ fn found(s: &App, f: &FirstRun, k: &Kit) -> Vec<El> {
     let mods = match &found.mods {
         Ok((active, inactive)) => line(
             Mark::Found,
-            &format!("{active} active mods, {inactive} inactive, kept as they are"),
+            &tr!(
+                "{} active mods, {} inactive, kept as they are",
+                active,
+                inactive
+            ),
             k,
         ),
-        Err(why) => line(Mark::Missing, &format!("Mods couldn't be read: {why}"), k),
+        Err(why) => line(Mark::Missing, &tr!("Mods couldn't be read: {}", why), k),
     };
     let git = match &found.git {
-        Some(version) => line(Mark::Found, &format!("Git, version {version}"), k),
+        Some(version) => line(
+            Mark::Found,
+            &format!("Git, {}", tr!("version {}", version)),
+            k,
+        ),
         None => line(
             Mark::Note,
-            "Git isn't installed: a mod kept as a Git checkout can't be checked or updated",
+            tr("Git is not installed: a mod kept as a Git checkout cannot be checked or updated"),
             k,
         ),
     };
     let steamcmd = match found.steamcmd {
-        true => line(Mark::Found, "SteamCMD, installed", k),
+        true => line(Mark::Found, tr("SteamCMD installed"), k),
         false => line(
             Mark::Note,
-            "SteamCMD isn't installed: Downloads subscribes through Steam instead",
+            tr("SteamCMD isn't installed: Downloads subscribes through Steam instead"),
             k,
         ),
     };
     let mut blocks = vec![
-        block("Game", folders, k),
-        block("Current mod list", vec![mods], k),
-        block("Programs", vec![git, steamcmd], k),
+        block(tr("Game"), folders, k),
+        block(tr("Current mod list"), vec![mods], k),
+        block(tr("Programs"), vec![git, steamcmd], k),
     ];
     if f.is_looking() {
         blocks.insert(
             0,
-            text("Looking again…")
+            text(tr("Looking again…"))
                 .key("first-looking")
                 .font(k.ty.small)
                 .color(k.c.text_accent)
@@ -349,15 +371,15 @@ fn folder_line(s: &App, found: &Found, folder: Folder, k: &Kit) -> El {
     let at = found.folder(folder);
     let what = match (folder, &found.version) {
         (Folder::Game, Some(version)) => format!("RimWorld {version}"),
-        _ => folder.title().to_string(),
+        _ => tr(folder.title()).to_string(),
     };
     let chosen = s.settings.prefs.folders.get(folder).is_some();
     let key = folder.key();
-    let choose = Button::new(if at.is_some() {
+    let choose = Button::new(tr(if at.is_some() {
         "Change…"
     } else {
         "Choose…"
-    })
+    }))
     .variant(if at.is_some() {
         ButtonVariant::GhostMuted
     } else {
@@ -366,7 +388,7 @@ fn folder_line(s: &App, found: &Found, folder: Folder, k: &Kit) -> El {
     .control_size(ControlSize::Small)
     .on_press_tx(move |_: &mut App, tx: &mut Tx| {
         let options = FileDialogOptions {
-            title: format!("Choose the {} folder", folder.title()),
+            title: tr!("Choose the {} folder", tr(folder.title())),
             ..FileDialogOptions::new()
         };
         tx.open_folder(options, move |s: &mut App, picked, _: &mut Tx| {
@@ -378,19 +400,19 @@ fn folder_line(s: &App, found: &Found, folder: Folder, k: &Kit) -> El {
     })
     .build(k)
     .key(format!("first-folder-{key}"))
-    .help(format!("Choose the {} folder yourself", folder.title()));
+    .help(tr!("Choose the {} folder yourself", tr(folder.title())));
     let automatic = chosen.then(|| {
-        Button::new("Automatic")
+        Button::new(tr("Automatic"))
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| act(s, Action::FirstRunFolder { folder, path: None }))
             .build(k)
             .key(format!("first-folder-{key}-auto"))
-            .help("Go back to the folder found automatically")
+            .help(tr("Go back to the folder found automatically"))
     });
     let (m, place, tone) = match at {
         Some(path) => (Mark::Found, path.display().to_string(), k.c.text_muted),
-        None => (Mark::Missing, "Not found".to_string(), k.c.danger.fg),
+        None => (Mark::Missing, tr("Not found").to_string(), k.c.danger.fg),
     };
     row()
         .key(format!("first-found-{key}"))
@@ -422,14 +444,14 @@ fn community(s: &App, k: &Kit) -> Vec<El> {
         .into_iter()
         .map(|db| {
             let what = match db {
-                Database::Rules => "load-order rules players wrote, for Sort".to_string(),
+                Database::Rules => tr("load-order rules players wrote, for Sort").to_string(),
                 Database::WorksOn => {
-                    format!("mods known to work on RimWorld {game} without listing it")
+                    tr!("mods known to work on RimWorld {} without listing it", game)
                 }
                 Database::Replacements => {
-                    "newer mods that replace abandoned ones, in Issues".to_string()
+                    tr("newer mods that replace abandoned ones, in Issues").to_string()
                 }
-                Database::Names => "names for Workshop mods you don't have".to_string(),
+                Database::Names => tr("names for Workshop mods you don't have").to_string(),
             };
             let on = !off.contains(&db);
             row()
@@ -441,7 +463,7 @@ fn community(s: &App, k: &Kit) -> Vec<El> {
                 .center_y()
                 .child(
                     Checkbox::new(on)
-                        .label(db.title())
+                        .label(tr(db.title()))
                         .on_toggle(move |s: &mut App| {
                             let on = s.settings.prefs.databases_off.contains(&db);
                             act(s, Action::DatabaseToggle { database: db, on })
@@ -460,18 +482,18 @@ fn community(s: &App, k: &Kit) -> Vec<El> {
         })
         .collect();
     vec![
-        block("Community data", ticks, k),
+        block(tr("Community data"), ticks, k),
         block(
-            "Where it comes from",
+            tr("Where it comes from"),
             vec![
                 line(
                     Mark::Note,
-                    "RimSort's community rules and NoVersionWarning's list, from GitHub",
+                    tr("RimSort's community rules and NoVersionWarning's list, from GitHub"),
                     k,
                 ),
                 line(
                     Mark::Note,
-                    "Kept in RimHub's own folder; Settings downloads it again when you ask",
+                    tr("Kept in RimHub's own folder; Settings downloads it again when you ask"),
                     k,
                 ),
             ],
@@ -491,7 +513,7 @@ fn sorting(s: &App, k: &Kit) -> Vec<El> {
         .center_y()
         .child(
             Checkbox::new(rules)
-                .label("Community rules")
+                .label(tr("Community rules"))
                 .on_toggle(move |s: &mut App| {
                     let on = s.settings.prefs.databases_off.contains(&Database::Rules);
                     act(
@@ -506,7 +528,7 @@ fn sorting(s: &App, k: &Kit) -> Vec<El> {
                 .key("first-sort-community"),
         )
         .child(
-            text("for mods whose files don't say enough")
+            text(tr("for mods whose files don't say enough"))
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
                 .grow(1.0)
@@ -515,16 +537,16 @@ fn sorting(s: &App, k: &Kit) -> Vec<El> {
         );
     vec![
         block(
-            "Sort follows",
+            tr("Sort follows"),
             vec![
                 line(
                     Mark::Note,
-                    "Each mod's own rules, and the mods it needs: always",
+                    tr("Each mod's own rules, and the mods it needs: always"),
                     k,
                 ),
                 line(
                     Mark::Note,
-                    "Your own rules, set in a mod's Load order tab: always, before the rest",
+                    tr("Your own rules, set in a mod's Load order tab: always, before the rest"),
                     k,
                 ),
                 community,
@@ -546,10 +568,10 @@ fn sorting(s: &App, k: &Kit) -> Vec<El> {
             k,
         ),
         block(
-            "Either way",
+            tr("Either way"),
             vec![line(
                 Mark::Note,
-                "Sort shows every move and the rule behind it before anything changes",
+                tr("Sort shows every move and the rule behind it before anything changes"),
                 k,
             )],
             k,
@@ -576,7 +598,7 @@ fn appearance(s: &App, k: &Kit) -> Vec<El> {
             .iter()
             .position(|v| (v - prefs.text_scale).abs() < 0.03),
     )
-    .label("Text size")
+    .label(tr("Text size"))
     .fit()
     .on_pick(|s: &mut App, i, _: &mut Tx| {
         act(
@@ -592,7 +614,7 @@ fn appearance(s: &App, k: &Kit) -> Vec<El> {
         &UI_SCALES.iter().map(percent).collect::<Vec<_>>(),
         UI_SCALES.iter().position(|v| *v == prefs.ui_scale),
     )
-    .label("Interface size")
+    .label(tr("Interface size"))
     .fit()
     .on_pick(|s: &mut App, i, _: &mut Tx| {
         act(
@@ -605,10 +627,10 @@ fn appearance(s: &App, k: &Kit) -> Vec<El> {
     .build(k)
     .key("first-ui-scale");
     let nav = SegmentedControl::new(
-        &Nav::ALL.map(|n| n.label().to_owned()),
+        &Nav::ALL.map(|n| tr(n.label()).to_owned()),
         Nav::ALL.iter().position(|n| *n == prefs.nav),
     )
-    .label("Screens")
+    .label(tr("Screens"))
     .fit()
     .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::Navigation { nav: Nav::ALL[i] }))
     .build(k)
@@ -623,17 +645,22 @@ fn appearance(s: &App, k: &Kit) -> Vec<El> {
             .center_y()
             .flex_wrap()
             .child(
-                text(what.to_owned())
+                text(tr(what).to_owned())
                     .font(k.ty.ui)
                     .color(k.c.text_base)
-                    .w(150.0),
+                    .w(150.0)
+                    .wrap(),
             )
             .child(control)
     };
     vec![
-        block("Theme", vec![row().w_full().padding(12.0).child(themes)], k),
         block(
-            "Size and screens",
+            tr("Theme"),
+            vec![row().w_full().padding(12.0).child(themes)],
+            k,
+        ),
+        block(
+            tr("Size and screens"),
             vec![
                 pick("Text size", sizes),
                 pick("Interface size", ui),

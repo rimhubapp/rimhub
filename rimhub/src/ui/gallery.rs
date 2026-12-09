@@ -3,6 +3,8 @@
 //! Left and Right (or the wheel, or a swipe across the picture) step; Home and End go to the
 //! first and last; Escape or a click outside closes. The logic is in `crate::gallery`.
 
+use crate::language::tr;
+use crate::tr;
 use rune::{Drag, El, Key, KeyEvent, Phase, SurfaceFit, Tx, WheelEvent, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 
@@ -74,7 +76,7 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let panel = col()
         .key("gallery")
         .role("dialog")
-        .label(format!("{}'s pictures", o.title))
+        .label(tr!("{}'s pictures", o.title))
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -110,21 +112,21 @@ fn top(o: &Open, k: &Kit) -> El {
     let label = o.items.get(o.at).map(|i| i.label.clone());
     let count = match o.items.len() {
         0 => String::new(),
-        n => format!("{} of {n}", o.at + 1),
+        n => tr!("{} of {}", o.at + 1, n),
     };
     let workshop = match &o.extra {
         Extra::Offered | Extra::Failed(_) => Some(
-            Button::new("Workshop pictures")
+            Button::new(tr("Workshop pictures"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .icon(&lucide::DOWNLOAD)
                 .on_press(|s: &mut App| act(s, Action::GalleryWorkshop))
                 .build(k)
                 .key("gallery-workshop")
-                .help("Ask the Steam Workshop for this mod's preview, screenshots and description pictures"),
+                .help(tr("Ask the Steam Workshop for this mod's preview, screenshots and description pictures")),
         ),
         Extra::Asking => Some(
-            Button::new("Asking the Workshop…")
+            Button::new(tr("Asking the Workshop…"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(true)
@@ -175,8 +177,8 @@ fn top(o: &Open, k: &Kit) -> El {
             IconButton::new(&icons::CLOSE)
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .label("Close the pictures")
-                .help("Close (Esc)")
+                .label(tr("Close the pictures"))
+                .help(tr("Close (Esc)"))
                 .on_press(|s: &mut App| act(s, Action::GalleryClose))
                 .build(k)
                 .key("gallery-close"),
@@ -188,8 +190,9 @@ fn arrow(key: &str, glyph: &'static rune::Icon, label: &str, by: i32, on: bool, 
         .variant(IconButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
         .label(label.to_owned())
-        .help(format!(
-            "{label} ({})",
+        .help(tr!(
+            "{} ({})",
+            label,
             if by < 0 { "Left arrow" } else { "Right arrow" }
         ))
         .disabled(!on)
@@ -299,7 +302,7 @@ fn note(key: &str, glyph: &'static rune::Icon, said: &str, k: &Kit) -> El {
 fn failed(o: &Open, why: &str, k: &Kit) -> El {
     let at = o.at;
     note("gallery-failed", &lucide::CIRCLE_ALERT, why, k).child(
-        Button::new("Try again")
+        Button::new(tr("Try again"))
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| act(s, Action::GalleryGo { index: at }))
@@ -318,7 +321,7 @@ fn thumbs(s: &App, o: &Open, k: &Kit) -> El {
         });
     el().key("gallery-thumbs")
         .role("list")
-        .label("Pictures")
+        .label(tr("Pictures"))
         .w_full()
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
         .scroll_x()
@@ -351,7 +354,7 @@ fn thumb(s: &App, n: usize, item: &Item, on: bool, k: &Kit) -> El {
     };
     el().key(format!("gallery-thumb-{n}"))
         .role("button")
-        .label(format!("Picture {}: {}", n + 1, item.label))
+        .label(tr!("Picture {}: {}", n + 1, item.label))
         .a11y_selected(on)
         .focusable(true)
         .size(THUMB_W, THUMB_H)

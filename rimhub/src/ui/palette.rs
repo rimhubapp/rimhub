@@ -1,12 +1,14 @@
 //! The command palette's window: a modal over everything, a field to type in and the matches,
 //! each with its shortcut. Up and Down move, Return runs, Escape closes.
 
+use crate::language::tr;
+use crate::tr;
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Dialog, Keybind, KeybindVariant, Kit, ScrollBar, TextInput};
 
 use super::act;
 use crate::app::{Action, App};
-use crate::palette::{Entry, matches};
+use crate::palette::{Entry, Run, matches};
 
 const SHOWN: usize = 60;
 
@@ -55,8 +57,8 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let found = matches(s, &s.palette.query.text);
     let at = s.palette.at.min(found.len().saturating_sub(1));
     let field = TextInput::new(&s.palette.query)
-        .placeholder("Type a command, or a mod's name to go to it")
-        .label("Command palette")
+        .placeholder(tr("Type a command, or a mod's name to go to it"))
+        .label(tr("Command palette"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(None)
         .autofocus()
@@ -71,7 +73,7 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         |c, (i, e)| c.child(item(i, e, i == at, k)),
     );
     let empty = found.is_empty().then(|| {
-        text("Nothing matches")
+        text(tr("No matches"))
             .key("palette-empty")
             .font(k.ty.ui)
             .color(k.c.text_faint)
@@ -89,7 +91,7 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(hint_of(&["Esc"], "close", k))
         .child(el().grow(1.0))
         .child(
-            text(format!(
+            text(tr!(
                 "{} match{}",
                 found.len(),
                 if found.len() == 1 { "" } else { "es" }
@@ -130,13 +132,17 @@ fn hint_of(keys: &[&str], says: &str, k: &Kit) -> El {
         .center_y()
         .child(Keybind::new(keys).variant(KeybindVariant::Ghost).build(k))
         .child(
-            text(says.to_string())
+            text(tr(says).to_owned())
                 .font(k.ty.small)
                 .color(k.c.text_faint),
         )
 }
 
 fn item(i: usize, e: &Entry, on: bool, k: &Kit) -> El {
+    let label = match e.run {
+        Run::Act(_) => tr(&e.label),
+        Run::GoTo(_) => &e.label,
+    };
     let keys: Vec<&str> = e
         .keys
         .iter()
@@ -145,7 +151,7 @@ fn item(i: usize, e: &Entry, on: bool, k: &Kit) -> El {
     let mut r = row()
         .key(format!("palette-item-{i}"))
         .role("option")
-        .label(e.label.clone())
+        .label(label.to_owned())
         .a11y_selected(on)
         .w_full()
         .h(34.0)
@@ -155,7 +161,7 @@ fn item(i: usize, e: &Entry, on: bool, k: &Kit) -> El {
         .center_y()
         .hover(k.c.hover)
         .child(
-            text(e.label.clone())
+            text(label.to_owned())
                 .font(k.ty.ui)
                 .color(k.c.text_strong)
                 .shrink()
@@ -163,7 +169,7 @@ fn item(i: usize, e: &Entry, on: bool, k: &Kit) -> El {
         )
         .child(el().grow(1.0))
         .child(
-            text(e.group)
+            text(tr(e.group))
                 .font(k.ty.small)
                 .color(k.c.text_faint)
                 .shrink()

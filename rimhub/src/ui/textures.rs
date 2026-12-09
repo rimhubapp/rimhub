@@ -10,6 +10,8 @@
 //! The logic is in `crate::textures`; this only builds actions. Every list is `virtual_rows` of
 //! one fixed height.
 
+use crate::language::tr;
+use crate::tr;
 use std::borrow::Cow;
 
 use rimstack_core::mods::textures::State;
@@ -150,24 +152,28 @@ pub fn body(s: &App, k: &Kit) -> El {
 }
 
 fn read_button(s: &App, k: &Kit) -> El {
-    Button::new("Read again")
+    Button::new(tr("Read again"))
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .disabled(s.textures.is_running())
         .on_press(|s: &mut App| act(s, Action::TexturesRead))
         .build(k)
         .key("textures-read")
-        .help("Count every mod's textures again, after mods changed outside RimHub")
+        .help(tr(
+            "Count every mod's textures again, after mods changed outside RimHub",
+        ))
 }
 
 fn stop_button(k: &Kit) -> El {
-    Button::new("Stop")
+    Button::new(tr("Stop"))
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .on_press(|s: &mut App| act(s, Action::TexturesStop))
         .build(k)
         .key("textures-stop")
-        .help("Stops after the mod it's on; what is already done stays done")
+        .help(tr(
+            "Stops after the current mod; what is already done is kept",
+        ))
 }
 
 /// A segmented control of `(key, label, on)` tabs.
@@ -216,7 +222,7 @@ fn header(s: &App, k: &Kit) -> El {
         .map(|part| {
             (
                 format!("textures-part-{}", part.key()),
-                part.label().to_string(),
+                tr(part.label()).to_string(),
                 t.part == part,
                 Action::TexturesPart { part },
             )
@@ -226,7 +232,7 @@ fn header(s: &App, k: &Kit) -> El {
         Part::Conflicts => {
             let n = t.pairs().len();
             match n {
-                0 => "No two active mods share a texture".to_string(),
+                0 => tr("No two active mods share a texture").to_string(),
                 n => format!(
                     "{n} pair{} of active mods share textures; the later one's is used",
                     plural(n)
@@ -237,7 +243,7 @@ fn header(s: &App, k: &Kit) -> El {
             let rows = t.rows();
             let total: usize = rows.iter().map(|r| r.sum.textures).sum();
             let have = total - rows.iter().map(|r| r.sum.not_converted()).sum::<usize>();
-            format!(
+            tr!(
                 "{} of {} textures have a DDS",
                 thousands(have),
                 thousands(total)
@@ -390,14 +396,14 @@ fn confirm(s: &App, ask: Ask, k: &Kit) -> El {
                 .gap(2.0)
                 .child(text(said).font(k.ty.small_medium).color(tone.fg).wrap())
                 .children(first.map(|f| {
-                    text(format!("The first of them: {f}"))
+                    text(tr!("The first of them: {}", f))
                         .font(k.ty.text_xsmall)
                         .color(k.c.text_muted)
                         .truncate()
                 })),
         )
         .child(
-            Button::new("Cancel")
+            Button::new(tr("Cancel"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::TexturesCancelAsk))
@@ -456,7 +462,7 @@ fn conflicts(s: &App, k: &Kit) -> El {
             k,
         )
         .child(
-            Button::new("Show DDS files")
+            Button::new(tr("Show DDS files"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::TexturesPart { part: Part::Dds }))
@@ -476,8 +482,8 @@ fn conflicts(s: &App, k: &Kit) -> El {
 fn pair_list(s: &App, k: &Kit) -> El {
     let t = &s.textures;
     let mut input = TextInput::new(&t.filter)
-        .placeholder("Filter textures and mods")
-        .label("Filter the conflicting textures by name or mod")
+        .placeholder(tr("Filter textures and mods"))
+        .label(tr("Filter the conflicting textures by name or mod"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(None)
         .on_edit(|s: &mut App| &mut s.textures.filter)
@@ -494,7 +500,7 @@ fn pair_list(s: &App, k: &Kit) -> El {
         .key("textures-line-rows")
         .w_full()
         .growth(GrowthSpec::default())
-        .virtual_rows_version(t.revision)
+        .virtual_rows_version((t.revision, s.settings.prefs.language.as_deref()))
         .virtual_rows(
             n,
             LINE,
@@ -530,7 +536,7 @@ fn pair_list(s: &App, k: &Kit) -> El {
                 .wrap(),
             )
             .child(
-                Button::new("Clear the filter")
+                Button::new(tr("Clear filter"))
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
                     .on_press(|s: &mut App| {
@@ -547,7 +553,7 @@ fn pair_list(s: &App, k: &Kit) -> El {
         _ => col()
             .key("textures-lines")
             .role("listbox")
-            .label("Pairs of mods sharing textures")
+            .label(tr("Pairs of mods sharing textures"))
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -581,9 +587,9 @@ fn pair_row(s: &App, p: usize, k: &Kit) -> El {
     let (earlier, later) = (name(s, pair.earlier), name(s, pair.later));
     let n = pair.textures.len();
     let kept = pair.kept_earlier();
-    let mut under = format!("over {earlier}");
+    let mut under = tr!("over {}", earlier);
     if kept > 0 {
-        under += &format!(" · {kept} kept from it");
+        under += &tr!(" · {} kept from it", kept);
     }
     let (first, then) = (format!("#{}", pair.earlier), format!("#{}", pair.later));
     let mut r = row()
@@ -665,7 +671,7 @@ fn texture_row(s: &App, p: usize, at: usize, k: &Kit) -> El {
         .key(format!("textures-texture-{p}-{at}"))
         .role("option")
         .label(match shared.keeps_earlier() {
-            true => format!("{}, the earlier mod's is kept", shared.name),
+            true => tr!("{}, the earlier mod's is kept", shared.name),
             false => shared.name.clone(),
         })
         .a11y_selected(picked)
@@ -721,7 +727,7 @@ fn compare(s: &App, k: &Kit) -> El {
     let side = col()
         .key("textures-compare")
         .role("region")
-        .label("The picked texture from both mods")
+        .label(tr("The picked texture from both mods"))
         .grow(1.0)
         .min_w(0.0)
         .h_full()
@@ -800,8 +806,8 @@ fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> E
     };
     let at = place(s, uid).map_or(String::new(), |n| format!(" · #{n}"));
     let order = match earlier {
-        true => format!("Loads first{at}"),
-        false => format!("Loads later{at}"),
+        true => tr!("Loads first{}", at),
+        false => tr!("Loads later{}", at),
     };
     let status = match (used, hidden) {
         (true, _) => Badge::new("Used").variant(BadgeVariant::Success),
@@ -815,12 +821,12 @@ fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> E
         Some(pixels) => picture_view(
             s,
             format!("textures-picture-{which}"),
-            format!("{} from {}", shared.name, name(s, uid)),
+            tr!("{} from {}", shared.name, name(s, uid)),
             &pixels,
         ),
         None => missing_picture(
             format!("textures-picture-{which}"),
-            "Preview unavailable",
+            tr("Preview unavailable"),
             k,
         ),
     };
@@ -884,7 +890,7 @@ fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> E
                         .truncate(),
                 )
                 .child(
-                    Button::new(format!("Use this ({key_hint})"))
+                    Button::new(tr!("Use this ({})", key_hint))
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .disabled(used || s.textures.is_running())
@@ -1127,7 +1133,7 @@ fn wipe(s: &App, pair: &Pair, shared: &Shared, k: &Kit) -> El {
             ),
             None => missing_picture(WIPE_PICTURE, "Loading previews…", k),
         },
-        _ => missing_picture(WIPE_PICTURE, "Preview unavailable", k),
+        _ => missing_picture(WIPE_PICTURE, tr("Preview unavailable"), k),
     };
     let side = |uid: u32, earlier: bool| {
         let used = match earlier {
@@ -1180,7 +1186,7 @@ fn difference(s: &App, pair: &Pair, k: &Kit) -> El {
     let (picture, said, bad) = match &t.difference {
         Some((_, Ok(d))) => {
             let said = match d.differing {
-                0 => "The two pictures are the same".to_string(),
+                0 => tr("The two pictures are the same").to_string(),
                 n => format!(
                     "{} of {} pixels differ ({:.1}%), shown as in {}{}",
                     thousands(n as usize),
@@ -1197,7 +1203,7 @@ fn difference(s: &App, pair: &Pair, k: &Kit) -> El {
             (t.framed(&d.pixels, None), said, false)
         }
         Some((_, Err(why))) => (None, why.clone(), true),
-        None => (None, "Working out the difference…".to_string(), false),
+        None => (None, tr("Working out the difference…").to_string(), false),
     };
     col()
         .key("textures-difference")
@@ -1211,7 +1217,7 @@ fn difference(s: &App, pair: &Pair, k: &Kit) -> El {
             Some(pixels) => picture_view(
                 s,
                 "textures-difference-picture",
-                "The pixels that differ",
+                tr("The pixels that differ"),
                 &pixels,
             ),
             None => el()
@@ -1236,7 +1242,7 @@ fn pair_actions(s: &App, pair: &Pair, k: &Kit) -> El {
     let kept = pair.kept_earlier();
     let n = pair.textures.len();
     let busy = s.textures.is_running();
-    let all_earlier = Button::new(format!("Use all {n} of the earlier mod's"))
+    let all_earlier = Button::new(tr!("Use all {} of the earlier mod's", n))
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .disabled(busy || kept == n)
@@ -1251,11 +1257,13 @@ fn pair_actions(s: &App, pair: &Pair, k: &Kit) -> El {
         })
         .build(k)
         .key("textures-use-all-earlier")
-        .help(format!(
-            "Sets aside {later}'s copies of these textures so {earlier}'s are used; they can be put back"
+        .help(tr!(
+            "Sets aside {}'s copies of these textures so {}'s are used; they can be put back",
+            later,
+            earlier
         ));
     let put_back = (kept > 0).then(|| {
-        Button::new(format!("Put back {kept} of the later mod's"))
+        Button::new(tr!("Put back {} of the later mod's", kept))
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .disabled(busy)
@@ -1270,8 +1278,9 @@ fn pair_actions(s: &App, pair: &Pair, k: &Kit) -> El {
             })
             .build(k)
             .key("textures-use-all-later")
-            .help(format!(
-                "Puts {later}'s textures back under their own names, as the game uses them by itself"
+            .help(tr!(
+                "Puts {}'s textures back under their own names, as the game uses them by itself",
+                later
             ))
     });
     row()
@@ -1288,7 +1297,7 @@ fn pair_actions(s: &App, pair: &Pair, k: &Kit) -> El {
         .children(put_back)
         .child(el().grow(1.0))
         .child(
-            text("↑ ↓ next texture · 1 2 use left or right")
+            text(tr("↑ ↓ next texture · 1 2 use left or right"))
                 .font(k.ty.text_xsmall)
                 .color(k.c.text_faint),
         )
@@ -1362,7 +1371,7 @@ fn dds_summary(s: &App, k: &Kit) -> El {
     let mut chips = Vec::new();
     if png > 0 {
         chips.push(
-            Badge::new(format!("{} PNG → {} DDS", bytes_said(png), bytes_said(dds)))
+            Badge::new(tr!("{} PNG → {} DDS", bytes_said(png), bytes_said(dds)))
                 .variant(BadgeVariant::Neutral)
                 .build(k)
                 .key("textures-sizes"),
@@ -1377,7 +1386,7 @@ fn dds_summary(s: &App, k: &Kit) -> El {
     }
     if stale > 0 && converts {
         chips.push(
-            Badge::new(format!("{} out of date", thousands(stale)))
+            Badge::new(tr!("{} out of date", thousands(stale)))
                 .variant(BadgeVariant::Warning)
                 .build(k),
         );
@@ -1397,7 +1406,7 @@ fn dds_summary(s: &App, k: &Kit) -> El {
     if converts {
         actions = actions
             .child(
-                Button::new("Convert remaining")
+                Button::new(tr("Convert remaining"))
                     .variant(if waiting > 0 {
                         ButtonVariant::Submit
                     } else {
@@ -1408,43 +1417,43 @@ fn dds_summary(s: &App, k: &Kit) -> El {
                     .on_press(|s: &mut App| act(s, Action::TexturesConvert { name: None }))
                     .build(k)
                     .key("textures-convert-all")
-                    .help("Writes a .dds beside each .png that has none, inside each mod's own folder. The .png files are not changed."),
+                    .help(tr("Writes a .dds beside each .png that has none, inside each mod's own folder. The .png files are not changed.")),
             )
             .child(
-                Button::new("Rebuild out of date")
+                Button::new(tr("Rebuild out of date"))
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
                     .disabled(busy || stale == 0)
                     .on_press(|s: &mut App| act(s, Action::TexturesRebuild))
                     .build(k)
                     .key("textures-rebuild")
-                    .help("Converts again where the .png changed after its .dds was made"),
+                    .help(tr("Converts again where the .png changed after its .dds was made.")),
             );
     } else {
         actions = actions.child(
-            Button::new("Find spare DDS files")
+            Button::new(tr("Find spare DDS files"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(busy)
                 .on_press(|s: &mut App| act(s, Action::TexturesFindSpare))
                 .build(k)
                 .key("textures-find-spare")
-                .help("Decodes each DDS beside a PNG in the Workshop mods and finds those that show the same picture. From 1.7 the game makes its own from the PNG, so these only take room."),
+                .help(tr("Decodes each DDS beside a PNG in the Workshop mods and finds those that show the same picture. From 1.7 the game makes its own from the PNG, so these only take room.")),
         );
     }
     actions = actions
         .child(
-            Button::new("Check all mods")
+            Button::new(tr("Check all mods"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(busy)
                 .on_press(|s: &mut App| act(s, Action::TexturesAudit))
                 .build(k)
                 .key("textures-audit")
-                .help("Reads the header of every DDS file in the installed mods and finds those the game can't read. From 1.7 it also finds those that hide a texture the mod packed in Assets.zip."),
+                .help(tr("Reads the header of every DDS file in the installed mods and finds those the game can't read. From 1.7 it also finds those that hide a texture the mod packed in Assets.zip.")),
         )
         .children((made > 0).then(|| {
-            Button::new("Remove all converted…")
+            Button::new(tr("Remove all converted…"))
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .disabled(busy)
@@ -1458,7 +1467,7 @@ fn dds_summary(s: &App, k: &Kit) -> El {
                 })
                 .build(k)
                 .key("textures-remove-all")
-                .help("Deletes the .dds files RimHub or RimStack made, inside the mods' folders. Files they didn't make are not touched.")
+                .help(tr("Deletes the .dds files RimHub or RimStack made, inside the mods' folders. Files they didn't make are not touched."))
         }))
         .child(el().grow(1.0))
         .child(tabs("textures-mods", "Mods", mods_tabs, k));
@@ -1472,7 +1481,7 @@ fn dds_summary(s: &App, k: &Kit) -> El {
             row()
                 .key("textures-have")
                 .role("progressbar")
-                .label(format!("{have} of {total} textures have a DDS"))
+                .label(tr!("{} of {} textures have a DDS", have, total))
                 .w_full()
                 .h(6.0)
                 .radius(3.0)
@@ -1498,12 +1507,12 @@ fn dds_summary(s: &App, k: &Kit) -> El {
                 .center_y()
                 .flex_wrap()
                 .child(
-                    text(format!("{} of {}", thousands(have), thousands(total)))
+                    text(tr!("{} of {}", thousands(have), thousands(total)))
                         .font(k.ty.body_medium)
                         .color(k.c.text_strong),
                 )
                 .child(
-                    text("textures have a DDS")
+                    text(tr("textures have a DDS"))
                         .font(k.ty.small)
                         .color(k.c.text_muted),
                 )
@@ -1538,7 +1547,7 @@ fn table_head(k: &Kit) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
         .child(
-            text("Mod")
+            text(tr("Mod"))
                 .font(k.ty.text_xsmall_medium)
                 .color(k.c.text_faint)
                 .grow(1.0)
@@ -1564,7 +1573,7 @@ fn dds_rows(s: &App, k: &Kit) -> El {
             k,
         )
         .children((!t.all_mods).then(|| {
-            Button::new("Show every mod")
+            Button::new(tr("Show every mod"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::TexturesAllMods { on: true }))
@@ -1577,7 +1586,7 @@ fn dds_rows(s: &App, k: &Kit) -> El {
     col()
         .key("textures-rows")
         .role("listbox")
-        .label("Mods with textures")
+        .label(tr("Mods with textures"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -1587,7 +1596,10 @@ fn dds_rows(s: &App, k: &Kit) -> El {
                 .key("textures-row-list")
                 .w_full()
                 .growth(GrowthSpec::default())
-                .virtual_rows_version(t.revision.wrapping_add(u64::from(t.all_mods)))
+                .virtual_rows_version((
+                    t.revision.wrapping_add(u64::from(t.all_mods)),
+                    s.settings.prefs.language.as_deref(),
+                ))
                 .virtual_rows(
                     n,
                     ROW,
@@ -1632,7 +1644,7 @@ fn dds_row(s: &App, r: &DdsRow, usual: Option<State>, k: &Kit) -> El {
     });
     let dds = match (r.sum.dds_bytes > 0, converts) {
         (true, _) => megabytes(r.sum.dds_bytes),
-        (false, true) => "Not converted".into(),
+        (false, true) => tr("Not converted").into(),
         (false, false) => String::new(),
     };
     let uid = r.uid;
@@ -1700,7 +1712,7 @@ fn dds_side(s: &App, k: &Kit) -> El {
     let mut side = col()
         .key("textures-dds-side")
         .role("region")
-        .label("The picked mod's textures")
+        .label(tr("The picked mod's textures"))
         .w_frac(0.32)
         .min_w(260.0)
         .max_w(360.0)
@@ -1781,7 +1793,7 @@ fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
         );
     }
     buttons = buttons.child(
-        Button::new("Remove converted")
+        Button::new(tr("Remove converted"))
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(busy || r.made() == 0)
@@ -1795,7 +1807,7 @@ fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
             })
             .build(k)
             .key("textures-picked-remove")
-            .help("Deletes only the .dds files RimHub or RimStack made that haven't changed since; they can be converted again"),
+            .help(tr("Deletes only the .dds files RimHub or RimStack made that haven't changed since; they can be converted again")),
     );
     if converts {
         buttons = buttons.child(
@@ -1818,7 +1830,7 @@ fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
             })
             .build(k)
             .key("textures-picked-skip")
-            .help("Leaves this mod out of Convert remaining"),
+            .help(tr("Leaves this mod out of Convert remaining")),
         );
     }
     let facts = facts.into_iter().fold(
@@ -1869,18 +1881,18 @@ fn found(s: &App, k: &Kit) -> El {
     let (title, deed) = match f.kind {
         FoundKind::Refused => (
             "ALL MODS: DDS FILES TO SET ASIDE",
-            Button::new("Set all aside…")
+            Button::new(tr("Set all aside…"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(busy)
                 .on_press(|s: &mut App| act(s, Action::TexturesAsk { ask: Ask::SetAside }))
                 .build(k)
                 .key("textures-set-aside")
-                .help("Renames each to .dds.rimstack-bad, so the game loads the mod's own texture instead"),
+                .help(tr("Renames each to .dds.rimstack-bad, so the game loads the mod's own texture instead.")),
         ),
         FoundKind::Spare => (
             "WORKSHOP MODS: DDS FILES THAT REPEAT THEIR PNG",
-            Button::new("Delete them…")
+            Button::new(tr("Delete them…"))
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Small)
                 .disabled(busy)
@@ -1898,7 +1910,7 @@ fn found(s: &App, k: &Kit) -> El {
     };
     let n = f.files();
     let said = match (n, f.kind) {
-        (0, _) => "None".to_string(),
+        (0, _) => tr("None").to_string(),
         (n, FoundKind::Spare) => format!("{n} file{}, {}", plural(n), bytes_said(f.bytes())),
         (n, FoundKind::Refused) => format!("{n} file{}", plural(n)),
     };
@@ -1908,7 +1920,7 @@ fn found(s: &App, k: &Kit) -> El {
     let list = col()
         .key("textures-found-rows")
         .role("tree")
-        .label("Files found")
+        .label(tr("Files found"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -1918,7 +1930,7 @@ fn found(s: &App, k: &Kit) -> El {
                 .key("textures-found-list")
                 .w_full()
                 .growth(GrowthSpec::default())
-                .virtual_rows_version(f.revision)
+                .virtual_rows_version((f.revision, s.settings.prefs.language.as_deref()))
                 .virtual_rows(
                     count,
                     FILE,
@@ -1968,7 +1980,7 @@ fn found(s: &App, k: &Kit) -> El {
                 )
                 .children((n > 0).then_some(deed))
                 .child(
-                    Button::new("Close")
+                    Button::new(tr("Close"))
                         .variant(ButtonVariant::GhostMuted)
                         .control_size(ControlSize::Small)
                         .on_press(|s: &mut App| act(s, Action::TexturesCloseFound))
@@ -1995,7 +2007,7 @@ fn found_line(s: &App, line: FoundLine, k: &Kit) -> El {
             row()
                 .key(format!("textures-found-{g}"))
                 .role("treeitem")
-                .label(format!("{}, {counted}", group.name))
+                .label(tr!("{}, {}", group.name, counted))
                 .expanded(open)
                 .w_full()
                 .h(FILE)

@@ -2,6 +2,8 @@
 //! marks on its rows ("New", in the reference list). The logic is in `crate::inactive`,
 //! `crate::filter` and `crate::reference`; this only builds actions.
 
+use crate::language::tr;
+use crate::tr;
 use rune::{El, Icon, icon, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuEntry, MenuItem};
 
@@ -44,8 +46,8 @@ pub fn order_trigger(s: &App, k: &Kit) -> El {
     let button = IconButton::new(&ORDER)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label(format!("Order inactive mods: {said}"))
-        .help(format!("Order: {said}"))
+        .label(tr!("Order inactive mods: {}", said))
+        .help(tr!("Order: {}", said))
         .pressed(now.is_some())
         .expanded(s.menu == Some(menus::INACTIVE_ORDER))
         .on_press(|s: &mut App| menus::toggle(s, menus::INACTIVE_ORDER))
@@ -57,7 +59,7 @@ pub fn order_trigger(s: &App, k: &Kit) -> El {
 /// key on show again turns it round.
 pub fn order_menu(s: &App, m: Menu) -> Menu {
     let now = s.mods.inactive_by();
-    let m = m.group_label("Order inactive mods by");
+    let m = m.group_label(tr("Order inactive mods by"));
     std::iter::once(None)
         .chain(KEYS.into_iter().map(Some))
         .fold(m, |m, key| {
@@ -77,7 +79,7 @@ pub fn order_menu(s: &App, m: Menu) -> Menu {
                 item = item.shortcut(inactive::way(key, down));
             }
             if key.is_none() {
-                item = item.description("Under headings");
+                item = item.description(tr("Under headings"));
             }
             m.item(item)
         })
@@ -87,7 +89,7 @@ pub fn order_menu(s: &App, m: Menu) -> Menu {
 /// it's in the filter, its word beside it; the reference list's word; the categories.
 pub fn filter_menu(s: &App, mut m: Menu) -> Menu {
     let text = s.mods.filter().to_string();
-    m = m.group_label("Show only");
+    m = m.group_label(tr("Show only"));
     for w in WORDS {
         let word = w.word;
         let on = filter::has_word(&text, word);
@@ -113,12 +115,12 @@ pub fn filter_menu(s: &App, mut m: Menu) -> Menu {
         let word = filter::list_word(&name);
         let on = filter::has_word(&text, &word);
         m = m.item(
-            MenuItem::new(format!("In {name}"))
+            MenuItem::new(tr!("In {}", name))
                 .key("menu-word-reference")
                 .icon(&HISTORY)
                 .checked(on)
                 .shortcut(word.clone())
-                .help("The mods your reference list has")
+                .help(tr("The mods your reference list has"))
                 .on_select(move |s: &mut App| {
                     let text = filter::toggled(s.mods.filter(), &word);
                     set_filter(s, text);
@@ -126,7 +128,7 @@ pub fn filter_menu(s: &App, mut m: Menu) -> Menu {
         );
     }
     m = m.separator().item(
-        MenuItem::new("Categories")
+        MenuItem::new(tr("Categories"))
             .key("menu-categories")
             .icon(&lucide::LAYERS)
             .submenu(categories(s), s.inactive.categories_open)
@@ -134,7 +136,7 @@ pub fn filter_menu(s: &App, mut m: Menu) -> Menu {
     );
     if !s.inactive.new.is_empty() {
         m = m.item(
-            MenuItem::new("Mark new mods as seen")
+            MenuItem::new(tr("Mark new mods as seen"))
                 .key("menu-new-seen")
                 .icon(&lucide::CHECK)
                 .on_select(|s: &mut App| {
@@ -145,7 +147,7 @@ pub fn filter_menu(s: &App, mut m: Menu) -> Menu {
     }
     if !text.is_empty() {
         m = m.item(
-            MenuItem::new("Clear the filter")
+            MenuItem::new(tr("Clear filter"))
                 .key("menu-filter-clear")
                 .icon(&icons::CLOSE)
                 .on_select(|s: &mut App| set_filter(s, String::new())),
@@ -180,7 +182,7 @@ fn categories(s: &App) -> Vec<MenuEntry> {
     for category in Category::ALL {
         let shown = !s.mods.is_collapsed(Side::Inactive, category);
         out.push(MenuEntry::item(
-            MenuItem::new(category.label())
+            MenuItem::new(tr(category.label()))
                 .key(format!("menu-category-{}", category.key()))
                 .icon(icons::category(category))
                 .checked(shown)
@@ -235,7 +237,7 @@ pub fn new_chip(s: &App, k: &Kit) -> Option<El> {
         let on = filter::has_word(s.mods.filter(), filter::NEW);
         word_chip(
             "inactive-new",
-            format!("{n} new"),
+            tr!("{} new", n),
             format!(
                 "{n} inactive mod{} installed since the game was last started: show only them (is:new)",
                 super::plural(n)
@@ -260,7 +262,7 @@ pub fn reference_chip(s: &App, k: &Kit) -> Option<El> {
     let on = filter::has_word(s.mods.filter(), &word);
     Some(word_chip(
         "inactive-reference",
-        format!("{n} in {name}"),
+        tr!("{} in {}", n, name),
         format!(
             "{n} inactive mod{} {name} has: show only them ({word})",
             super::plural(n)
@@ -291,14 +293,18 @@ pub fn row_marks(s: &App, uid: u32, k: &Kit) -> Option<El> {
             row()
                 .key(format!("mod-{uid}-new"))
                 .role("img")
-                .label("New: installed since the game was last started")
+                .label(tr("New: installed since the game was last started"))
                 .h(16.0)
                 .px(5.0)
                 .center_y()
                 .radius(4.0)
                 .fill(k.c.info.bg)
-                .child(text("New").font(k.ty.text_xsmall_medium).color(k.c.info.fg))
-                .help("Installed since the game was last started"),
+                .child(
+                    text(tr("New"))
+                        .font(k.ty.text_xsmall_medium)
+                        .color(k.c.info.fg),
+                )
+                .help(tr("Installed since the game was last started")),
         );
     }
     if let Some(name) = referenced {
@@ -306,9 +312,9 @@ pub fn row_marks(s: &App, uid: u32, k: &Kit) -> Option<El> {
             row()
                 .key(format!("mod-{uid}-reference"))
                 .role("img")
-                .label(format!("In {name}"))
+                .label(tr!("In {}", name))
                 .child(icon(&HISTORY, 11.0).color(k.c.text_faint))
-                .help(format!("In your reference list, {name}")),
+                .help(tr!("In your reference list, {}", name)),
         );
     }
     Some(out)

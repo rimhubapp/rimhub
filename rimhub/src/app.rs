@@ -277,6 +277,11 @@ pub enum Action {
         id: u32,
     },
     DownloadsClearFinished,
+    /// Picks the language RimHub is shown in, by tag: `en`, `de`, `es`, `fr`, `it`, `pl`,
+    /// `pt`, `ru` or `ko`.
+    LanguageSet {
+        locale: String,
+    },
     /// Picks a theme by key: `rimhub-dark`, `rimhub-light`, `midnight`, `oled`, `daylight`,
     /// `contrast`, or `own` (the player's `theme.json`).
     ThemeSet {
@@ -1578,6 +1583,15 @@ impl App {
             | Action::DownloadsRetry { .. }
             | Action::DownloadsCancel { .. }
             | Action::DownloadsClearFinished => return crate::downloads::run(self, action),
+            Action::LanguageSet { locale } => {
+                let language = crate::language::find(locale).ok_or_else(|| {
+                    format!("{} isn't translated into \"{locale}\"", crate::brand::NAME)
+                })?;
+                self.settings.prefs.language = Some(language.locale.to_owned());
+                self.settings.changed();
+                // Said in the language just picked, which the next frame shows.
+                format!("{}: {}", language.word("Language"), language.name)
+            }
             Action::ThemeSet { theme } => self.settings.set_theme(*theme)?,
             Action::TextSize { scale } => self.settings.set_text_scale(*scale)?,
             Action::UiScale { scale } => self.settings.set_ui_scale(*scale)?,
@@ -2345,6 +2359,28 @@ mod tests {
         assert_eq!(a.mods.place(second).unwrap().0, Side::Active);
         a.apply(&Action::SwipeRestart).unwrap();
         assert_eq!(a.swipe_next(), Some(first));
+    }
+
+    #[test]
+    fn language_action_validates_and_persists_locale() {
+        let mut a = App::demo();
+        a.apply(&Action::LanguageSet {
+            locale: "fr".into(),
+        })
+        .unwrap();
+        assert_eq!(a.settings.prefs.language.as_deref(), Some("fr"));
+        assert!(
+            a.apply(&Action::LanguageSet {
+                locale: "xx".into()
+            })
+            .is_err()
+        );
+        let serialized = serde_json::to_string(&a.settings.prefs).unwrap();
+        assert_eq!(
+            crate::prefs::parse(&serialized).0.language.as_deref(),
+            Some("fr")
+        );
+        assert_eq!(crate::prefs::parse("{}").0.language, None);
     }
 
     #[test]

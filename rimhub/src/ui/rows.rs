@@ -3,6 +3,8 @@
 //! the category glyph, name, author, version) under a column header, with a banner for version
 //! advisories. Both scroll as virtual rows, headings slimmer than the mods under them.
 
+use crate::language::tr;
+use crate::{tr, tr_count, tr_n};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -12,7 +14,7 @@ use rune::{Color, El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
 
 use super::panels::hue;
-use super::{act, empty, icons, lucide, plural, surfaces};
+use super::{act, empty, icons, lucide, surfaces};
 use crate::app::{Action, App};
 use crate::deps::{DepGraph, DepPrompt, MinimapTick, ModDeps, Relation, ReqStatus, TickTone};
 use crate::model::{Row, Side};
@@ -124,6 +126,7 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows_version((
+            s.settings.prefs.language.as_deref(),
             s.mods.revision(),
             s.selected,
             s.sort.is_some(),
@@ -151,10 +154,10 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
     let viewport = col()
         .key(format!("list-{}", side.key()))
         .role("listbox")
-        .label(match side {
+        .label(tr(match side {
             Side::Active => "Load order",
             Side::Inactive => "Inactive mods",
-        })
+        }))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -246,10 +249,11 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
                     .border_sides([0.0, 0.0, 0.0, 2.0], tone)
                     .child(icon(&lucide::ALERT, 14.0).color(tone))
                     .child(
-                        text(format!(
-                            "{n} mod{} {} list RimWorld {game}",
-                            plural(n),
-                            if n == 1 { "doesn't" } else { "don't" }
+                        text(tr_n!(
+                            n,
+                            "{} mod does not list RimWorld {}",
+                            "{} mods do not list RimWorld {}",
+                            game
                         ))
                         .font(k.ty.small_medium)
                         .color(k.c.text_base)
@@ -258,7 +262,7 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
                     )
                     .child(el().grow(1.0))
                     .child(
-                        Button::new("Show")
+                        Button::new(tr("Show"))
                             .variant(ButtonVariant::Neutral)
                             .control_size(ControlSize::Small)
                             .on_press(|s: &mut App| {
@@ -271,16 +275,16 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
                             })
                             .build(k)
                             .key("advisories-show")
-                            .help("List them in the inspector"),
+                            .help(tr("List them in the inspector")),
                     )
                     .child(
-                        Button::new(format!("Ignore for {game}"))
+                        Button::new(tr!("Ignore for {}", game))
                             .variant(ButtonVariant::Neutral)
                             .control_size(ControlSize::Small)
                             .on_press(|s: &mut App| act(s, Action::IgnoreAdvisories { on: true }))
                             .build(k)
                             .key("advisories-ignore")
-                            .help("Stop showing these until the next game version"),
+                            .help(tr("Stop showing these until the next game version")),
                     ),
             ),
     )
@@ -289,7 +293,7 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
 /// The load order's column header, aligned with `active_row`'s cells.
 fn columns(k: &Kit) -> El {
     let label = |t: &str| {
-        text(t.to_owned())
+        text(tr(t).to_owned())
             .font(k.ty.text_xsmall)
             .color(k.c.text_muted)
     };
@@ -369,7 +373,7 @@ fn heading(
     row()
         .key(row_key(s, side, i))
         .role("button")
-        .label(format!("{} ({count})", category.label()))
+        .label(format!("{} ({count})", tr(category.label())))
         .expanded(!collapsed)
         .w_full()
         .h(HEADING)
@@ -401,7 +405,7 @@ fn heading(
                 )
                 .child(icon(icons::category(category), 12.0).color(hue(category)))
                 .child(
-                    text(category.label())
+                    text(tr(category.label()))
                         .font(k.ty.small_medium)
                         .color(k.c.text_strong),
                 )
@@ -426,17 +430,19 @@ fn version_pill(s: &App, m: &Mod, k: &Kit) -> Option<El> {
     let (tone, help) = if is_outdated_shown(s, m) {
         (
             k.c.warning.fg,
-            format!(
-                "Lists RimWorld {} at most: not confirmed on {game}",
-                m.latest_game
+            tr!(
+                "Lists RimWorld {} at most: not confirmed on {}",
+                m.latest_game.clone(),
+                game
             ),
         )
     } else if s.mods.works_anyway(m) {
         (
             k.c.success.fg,
-            format!(
-                "Lists RimWorld {} at most, but the community's works-on list says it works on {game}",
-                m.latest_game
+            tr!(
+                "Lists RimWorld {} at most, but the community's works-on list says it works on {}",
+                m.latest_game.clone(),
+                game
             ),
         )
     } else {
@@ -524,7 +530,7 @@ fn dep_help_active(s: &App, m: &Mod, place: usize, d: &ModDeps) -> String {
             out.push(item.clone());
         }
         if items.len() > 5 {
-            out.push(format!("…and {} more", items.len() - 5));
+            out.push(tr!("…and {} more", items.len() - 5));
         }
     };
     let reqs: Vec<String> = d
@@ -533,14 +539,14 @@ fn dep_help_active(s: &App, m: &Mod, place: usize, d: &ModDeps) -> String {
         .filter(|r| !matches!(r.status, ReqStatus::ActiveOk))
         .map(|r| match r.status {
             // The Workshop's name when its database knows the mod, as Issues says it.
-            ReqStatus::NotInstalled => format!(
+            ReqStatus::NotInstalled => tr!(
                 "Missing: {} (not installed)",
                 s.mods
                     .workshop_name(&r.package_id)
                     .map_or(r.name.as_str(), |w| w.name.as_str())
             ),
-            ReqStatus::Inactive => format!("Missing: {} (inactive)", r.name),
-            ReqStatus::OutOfOrder { at } => format!("Order: {} loads at #{}", r.name, at + 1),
+            ReqStatus::Inactive => tr!("Missing: {} (inactive)", r.name.clone()),
+            ReqStatus::OutOfOrder { at } => tr!("Order: {} loads at #{}", r.name.clone(), at + 1),
             ReqStatus::ActiveOk => String::new(),
         })
         .collect();
@@ -548,18 +554,22 @@ fn dep_help_active(s: &App, m: &Mod, place: usize, d: &ModDeps) -> String {
     let clashes: Vec<String> = d
         .incompatible_active
         .iter()
-        .filter_map(|&u| s.mods.get(u).map(|o| format!("Incompatible: {}", o.name)))
+        .filter_map(|&u| {
+            s.mods
+                .get(u)
+                .map(|o| tr!("Incompatible: {}", o.name.clone()))
+        })
         .collect();
     append(&mut lines, clashes);
     if !d.required_by_active.is_empty() {
-        lines.push(format!(
-            "Required by {} active mod{}",
+        lines.push(tr_n!(
             d.required_by_active.len(),
-            plural(d.required_by_active.len())
+            "Required by {} active mod",
+            "Required by {} active mods"
         ));
     }
     if d.has_blocker() || d.has_order_warning() {
-        lines.push("Click badge to open Load order tab".into());
+        lines.push(tr("Click badge to open Load order tab").into());
     }
     lines.join("\n")
 }
@@ -625,16 +635,17 @@ fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         }
     };
     let a11y = if !d.incompatible_active.is_empty() {
-        format!("{}, inactive, clashes with active mod", m.name)
+        tr!("{}, inactive, clashes with active mod", m.name.clone())
     } else if d.missing_count > 0 {
-        format!(
+        tr!(
             "{}, inactive, {} missing requirements",
-            m.name, d.missing_count
+            m.name.clone(),
+            d.missing_count
         )
     } else if !d.inactive_pull_in.is_empty() {
-        format!(
+        tr!(
             "{}, inactive, activating needs {} inactive mods",
-            m.name,
+            m.name.clone(),
             d.inactive_pull_in.len()
         )
     } else {
@@ -667,11 +678,11 @@ fn inactive_dep_cue(s: &App, uid: u32, d: &ModDeps, selected: bool, k: &Kit) -> 
         row()
             .key(format!("mod-{uid}-dep"))
             .role("status")
-            .label(format!("Incompatible with active mod {clashes}"))
+            .label(tr!("Incompatible with active mod {}", clashes.clone()))
             .px(3.0)
             .center_y()
             .child(icon(&icons::BAN, 12.0).color(k.c.danger.fg))
-            .help(format!("Incompatible with active: {clashes}"))
+            .help(tr!("Incompatible with active: {}", clashes))
     } else if d.missing_count > 0 {
         let missing: Vec<String> = d
             .requires
@@ -682,11 +693,11 @@ fn inactive_dep_cue(s: &App, uid: u32, d: &ModDeps, selected: bool, k: &Kit) -> 
         row()
             .key(format!("mod-{uid}-dep"))
             .role("status")
-            .label(format!("Missing {} requirement", d.missing_count))
+            .label(tr!("Missing {} requirement", d.missing_count))
             .px(3.0)
             .center_y()
             .child(icon(&lucide::CIRCLE_ALERT, 12.0).color(k.c.danger.fg))
-            .help(format!(
+            .help(tr!(
                 "Not installed: {}",
                 missing.into_iter().take(5).collect::<Vec<_>>().join(", ")
             ))
@@ -695,7 +706,7 @@ fn inactive_dep_cue(s: &App, uid: u32, d: &ModDeps, selected: bool, k: &Kit) -> 
         let list = names_of(&d.inactive_pull_in).join(", ");
         el().key(format!("mod-{uid}-dep"))
             .role("status")
-            .label(format!("Activating also needs {n} inactive mods"))
+            .label(tr!("Activating also needs {} inactive mods", n))
             .px(5.0)
             .py(1.0)
             .radius(4.0)
@@ -710,7 +721,7 @@ fn inactive_dep_cue(s: &App, uid: u32, d: &ModDeps, selected: bool, k: &Kit) -> 
                         k.c.text_muted
                     }),
             )
-            .help(format!("Activating also needs {n}: {list}"))
+            .help(tr!("Activating also needs {}: {}", n, list))
     } else {
         return None;
     };
@@ -883,20 +894,20 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
     };
     let mut a11y = format!("{}, #{place}", m.name);
     if !d.incompatible_active.is_empty() {
-        a11y.push_str(", incompatible");
+        a11y.push_str(&format!(", {}", tr("incompatible")));
     }
     let unmet = d.missing_count + d.inactive_req_count;
     if unmet > 0 {
-        a11y.push_str(&format!(", {unmet} error{}", plural(unmet)));
+        a11y.push_str(&format!(", {}", tr_n!(unmet, "{} error", "{} errors")));
     }
     if has_order_warn {
-        a11y.push_str(", out of order");
+        a11y.push_str(&format!(", {}", tr("out of order")));
     }
     if !d.required_by_active.is_empty() {
-        a11y.push_str(&format!(
-            ", required by {} mod{}",
+        a11y.push_str(&tr_n!(
             d.required_by_active.len(),
-            plural(d.required_by_active.len())
+            ", required by {} mod",
+            ", required by {} mods"
         ));
     }
     let mut r = mod_frame(
@@ -987,7 +998,7 @@ fn active_dep_slot(
     if d.has_blocker() || d.has_order_warning() || legacy_blocker || legacy_order {
         slot = slot
             .role("button")
-            .label(format!("Inspect dependencies for {}", m.name))
+            .label(tr!("Inspect dependencies for {}", m.name.clone()))
             .on_press(move |s: &mut App| {
                 s.selected = Some(uid);
                 act(
@@ -1053,13 +1064,15 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
         DepPrompt::NeedsInactive { target, needed } => {
             let t = *target;
             let n = needed.len();
-            let summary = format!(
-                "{} needs {n} inactive mod{} ({})",
+            let summary = tr_count!(
+                n,
+                "{} needs {} inactive mod ({})",
+                "{} needs {} inactive mods ({})",
                 mod_name(t),
-                plural(n),
+                n,
                 sample_list(needed)
             );
-            let p = Button::new(format!("+ Activate {n} needed"))
+            let p = Button::new(tr!("+ Activate {} needed", n))
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| {
@@ -1072,7 +1085,7 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
                 })
                 .build(k)
                 .key("dep-prompt-primary");
-            let sec = Button::new("Undo")
+            let sec = Button::new(tr("Undo"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::Undo))
@@ -1091,12 +1104,15 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
             let t = *target;
             let k_n = dependents.len();
             let full = mod_name(t);
-            let summary = format!(
-                "{full} is required by {k_n} active mod{} ({})",
-                plural(k_n),
+            let summary = tr_count!(
+                k_n,
+                "{} is required by {} active mod ({})",
+                "{} is required by {} active mods ({})",
+                full,
+                k_n,
                 sample_list(dependents)
             );
-            let p = Button::new(format!("Deactivate all {}", k_n + 1))
+            let p = Button::new(tr!("Deactivate all {}", k_n + 1))
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| {
@@ -1109,7 +1125,7 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
                 })
                 .build(k)
                 .key("dep-prompt-primary");
-            let sec = Button::new("Only this mod")
+            let sec = Button::new(tr("Only this mod"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| {
@@ -1134,13 +1150,16 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
         DepPrompt::MissingDep { target, missing } => {
             let first = missing.first().cloned().unwrap_or_default();
             let extra = if missing.len() > 1 {
-                format!(" (+{} more)", missing.len() - 1)
+                format!(" ({})", tr!("+{} more", missing.len() - 1))
             } else {
                 String::new()
             };
-            let summary = format!("{} needs missing {first}{extra}", mod_name(*target));
+            let summary = format!(
+                "{}{extra}",
+                tr!("{} needs missing {}", mod_name(*target), first.clone())
+            );
             let pkg = first;
-            let p = Button::new("Find")
+            let p = Button::new(tr("Find"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| {
@@ -1153,7 +1172,7 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
                 })
                 .build(k)
                 .key("dep-prompt-primary");
-            let sec = Button::new("Undo")
+            let sec = Button::new(tr("Undo"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::Undo))
@@ -1170,12 +1189,12 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
         }
         DepPrompt::ActiveClash { target, clashes } => {
             let clash = clashes[0];
-            let summary = format!(
+            let summary = tr!(
                 "{} is incompatible with active {}",
                 mod_name(*target),
                 mod_name(clash)
             );
-            let p = Button::new(format!("Deactivate {}", mod_name(clash)))
+            let p = Button::new(tr!("Deactivate {}", mod_name(clash)))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| {
@@ -1188,7 +1207,7 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
                 })
                 .build(k)
                 .key("dep-prompt-primary");
-            let sec = Button::new("Undo")
+            let sec = Button::new(tr("Undo"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::Undo))
@@ -1205,17 +1224,18 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
         }
         DepPrompt::PlayBlocked { count, first } => {
             let u = *first;
-            let summary = format!(
-                "{count} blocking issue{} in the load order before launching RimWorld",
-                plural(*count)
+            let summary = tr_n!(
+                *count,
+                "{} blocking issue in the load order before launching RimWorld",
+                "{} blocking issues in the load order before launching RimWorld"
             );
-            let p = Button::new("Launch anyway")
+            let p = Button::new(tr("Launch anyway"))
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::PlayForce))
                 .build(k)
                 .key("dep-prompt-primary");
-            let sec = Button::new("Inspect")
+            let sec = Button::new(tr("Inspect"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press_tx(move |s: &mut App, tx: &mut Tx| {
@@ -1275,7 +1295,7 @@ fn dep_prompt_bar(s: &App, k: &Kit) -> Option<El> {
                         IconButton::new(&icons::CLOSE)
                             .variant(IconButtonVariant::GhostMuted)
                             .control_size(ControlSize::Small)
-                            .label(dismiss_label)
+                            .label(tr(dismiss_label))
                             .on_press(|s: &mut App| act(s, Action::DismissPrompt))
                             .build(k)
                             .key("dep-prompt-dismiss"),

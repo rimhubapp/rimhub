@@ -2,10 +2,12 @@
 //! Settings and Play), the left rail when the player navigates that way, the customize bar, and
 //! the status bar. Nothing here acts on one panel's content: that lives in the panel's header.
 
+use crate::language::tr;
+use crate::{tr, tr_n};
 use rune::{Color, Cursor, El, Icon, Shadow, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, KeybindVariant, Kit};
 
-use super::{act, brand, downloads, icons, lucide, menus, plural, surfaces};
+use super::{act, brand, downloads, icons, lucide, menus, surfaces};
 use crate::app::{Action, App};
 use crate::layout::{self, PanelDrag, Preset, Screen};
 use crate::model::Side;
@@ -66,7 +68,7 @@ fn tabs(s: &App, k: &Kit) -> El {
         row()
             .key("tabs")
             .role("tablist")
-            .label("Screens")
+            .label(tr("Screens"))
             .padding(2.0)
             .gap(2.0)
             .radius(8.0)
@@ -78,7 +80,7 @@ fn tabs(s: &App, k: &Kit) -> El {
             let mut tab = row()
                 .key(format!("tab-{}", screen.key()))
                 .role("tab")
-                .label(screen.title())
+                .label(tr(screen.title()))
                 .a11y_selected(on)
                 .focusable(true)
                 .h(26.0)
@@ -87,7 +89,7 @@ fn tabs(s: &App, k: &Kit) -> El {
                 .center_y()
                 .radius(6.0)
                 .child(
-                    text(screen.title())
+                    text(tr(screen.title()))
                         .font(if on { k.ty.ui_medium } else { k.ty.ui })
                         .color(if on { k.c.text_strong } else { k.c.text_muted }),
                 )
@@ -142,7 +144,7 @@ pub fn rail(s: &App, k: &Kit) -> El {
         let mut cell = col()
             .key(format!("tab-{}", screen.key()))
             .role("tab")
-            .label(screen.title())
+            .label(tr(screen.title()))
             .a11y_selected(on)
             .focusable(true)
             .w(RAIL - 12.0)
@@ -152,7 +154,16 @@ pub fn rail(s: &App, k: &Kit) -> El {
             .justify_center()
             .radius(8.0)
             .child(glyph)
-            .child(text(screen.title()).font(k.ty.text_xsmall).color(tone))
+            // A long translation ("Einstellungen") is cut to the rail's width; the tooltip
+            // and the tab's label keep the whole name.
+            .child(
+                text(tr(screen.title()))
+                    .font(k.ty.text_xsmall)
+                    .color(tone)
+                    .max_w(RAIL - 14.0)
+                    .truncate(),
+            )
+            .help(tr(screen.title()))
             .on_press(move |s: &mut App| act(s, Action::Screen { screen }));
         cell = if on {
             cell.fill(sf.ctl_hi)
@@ -172,7 +183,7 @@ pub fn rail(s: &App, k: &Kit) -> El {
     col()
         .key("rail")
         .role("tablist")
-        .label("Screens")
+        .label(tr("Screens"))
         .w(RAIL)
         .h_full()
         .py(8.0)
@@ -201,13 +212,17 @@ pub fn rail(s: &App, k: &Kit) -> El {
 /// `List: <name> ▾`: the list in use, opening the kept lists to load and the Lists screen.
 fn list_selector(s: &App, k: &Kit) -> El {
     let sf = surfaces();
-    let name = s.lists.chosen.clone().unwrap_or_else(|| "Current".into());
+    let name = s
+        .lists
+        .chosen
+        .clone()
+        .unwrap_or_else(|| tr("Current").into());
     let open = s.menu == Some(menus::LIST);
     let dirty = s.mods.changes() > 0;
     let button = row()
         .key("list-select")
         .role("button")
-        .label(format!("List: {name}"))
+        .label(tr!("List: {}", name))
         .expanded(open)
         .focusable(true)
         .h(28.0)
@@ -219,7 +234,7 @@ fn list_selector(s: &App, k: &Kit) -> El {
         .border(1.0, k.c.border_weak)
         .hover(sf.ctl_hi)
         .child(icon(&lucide::LIST, 13.0).color(k.c.icon_muted))
-        .child(text("List:").font(k.ty.small).color(k.c.text_muted))
+        .child(text(tr("List:")).font(k.ty.small).color(k.c.text_muted))
         .child(
             text(name)
                 .font(k.ty.small_medium)
@@ -230,7 +245,7 @@ fn list_selector(s: &App, k: &Kit) -> El {
         .children(dirty.then(|| el().size(6.0, 6.0).radius(3.0).fill(k.c.warning.fg)))
         .child(icon(&icons::CHEVRON_DOWN, 10.0).color(k.c.icon_muted))
         .on_press(|s: &mut App| menus::toggle(s, menus::LIST))
-        .help("Load a kept list, or manage them");
+        .help(tr("Load a kept list, or manage them"));
     menus::trigger(s, menus::LIST, button, k)
 }
 
@@ -240,7 +255,7 @@ fn search(k: &Kit) -> El {
     row()
         .key("palette-open")
         .role("button")
-        .label("Search mods and commands (Ctrl+K)")
+        .label(tr("Search mods and commands (Ctrl+K)"))
         .focusable(true)
         .w(230.0)
         .min_w(120.0)
@@ -257,7 +272,7 @@ fn search(k: &Kit) -> El {
         .cursor(Cursor::Text)
         .child(icon(&lucide::SEARCH, 13.0).color(k.c.icon_muted))
         .child(
-            text("Search")
+            text(tr("Search"))
                 .font(k.ty.small)
                 .color(k.c.text_muted)
                 .grow(1.0)
@@ -274,7 +289,7 @@ fn search(k: &Kit) -> El {
 /// ▶ Play: the window's one filled button, on every screen, with a blocker badge when needed.
 fn play(s: &App, k: &Kit) -> El {
     let blockers = s.play_blocker_count();
-    let btn = Button::new("Play")
+    let btn = Button::new(tr("Play"))
         .icon(&lucide::PLAY)
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Small)
@@ -282,12 +297,16 @@ fn play(s: &App, k: &Kit) -> El {
         .build(k)
         .key("play")
         .help(match (s.game.as_ref(), blockers) {
-            (Some(_), 0) => "Start RimWorld with the saved load order".into(),
-            (Some(_), n) => format!(
-                "{n} blocking issue{} in load order: click Play to review Issues",
-                super::plural(n)
+            (Some(_), 0) => tr("Start RimWorld with the saved load order").into(),
+            (Some(_), n) => tr_n!(
+                n,
+                "{} blocking issue in load order: click Play to review Issues",
+                "{} blocking issues in load order: click Play to review Issues"
             ),
-            (None, _) => "Made-up mods have no game to start: run RimHub with --installed".into(),
+            (None, _) => tr!(
+                "Made-up mods have no game to start: run {} with --installed",
+                crate::brand::NAME
+            ),
         });
     if blockers == 0 {
         return btn;
@@ -296,7 +315,7 @@ fn play(s: &App, k: &Kit) -> El {
         row()
             .key("play-blockers")
             .role("button")
-            .label(format!("{blockers} blocking issues"))
+            .label(tr_n!(blockers, "{} blocking issue", "{} blocking issues"))
             .focusable(true)
             .h(22.0)
             .px(6.0)
@@ -320,7 +339,7 @@ fn play(s: &App, k: &Kit) -> El {
                     },
                 )
             })
-            .help("Review blocking load-order issues in the inspector"),
+            .help(tr("Review blocking load-order issues in the inspector")),
     )
 }
 
@@ -333,8 +352,8 @@ pub fn top_bar(s: &App, k: &Kit) -> El {
         .key("brand")
         .help(format!(
             "{} · {}",
-            crate::brand::TAGLINE,
-            crate::brand::CREDIT
+            tr(crate::brand::TAGLINE),
+            tr(crate::brand::CREDIT)
         ))
         .child(icon(&icons::HUB, 17.0).color(brand()))
         .child(text(crate::brand::NAME).font(k.ty.ui_medium).color(brand()));
@@ -343,7 +362,7 @@ pub fn top_bar(s: &App, k: &Kit) -> El {
         let mut btn = row()
             .key("settings-open")
             .role("button")
-            .label(if open { "Close Settings" } else { "Settings" })
+            .label(tr(if open { "Close Settings" } else { "Settings" }))
             .checked(open)
             .focusable(true)
             .size(28.0, 26.0)
@@ -354,7 +373,7 @@ pub fn top_bar(s: &App, k: &Kit) -> El {
             } else {
                 k.c.icon_muted
             }))
-            .help("Settings: theme, text size, navigation, layout")
+            .help(tr("Settings: theme, text size, navigation, layout"))
             .on_press(move |s: &mut App| {
                 act(
                     s,
@@ -408,7 +427,7 @@ pub fn customize_bar(s: &App, k: &Kit) -> El {
             let mut pill = row()
                 .key(format!("preset-{}", preset.key()))
                 .role("button")
-                .label(preset.label())
+                .label(tr(preset.label()))
                 .checked(on)
                 .focusable(true)
                 .h(24.0)
@@ -416,12 +435,12 @@ pub fn customize_bar(s: &App, k: &Kit) -> El {
                 .center_y()
                 .radius(6.0)
                 .child(
-                    text(preset.label())
+                    text(tr(preset.label()))
                         .font(if on { k.ty.small_medium } else { k.ty.small })
                         .color(if on { k.c.text_strong } else { k.c.text_muted }),
                 )
                 .on_press(move |s: &mut App| act(s, Action::Preset { preset }))
-                .help(preset.blurb());
+                .help(tr(preset.blurb()));
             pill = if on {
                 pill.fill(sf.ctl_hi).border(1.0, k.c.bg_accent.alpha(0.75))
             } else {
@@ -441,7 +460,7 @@ pub fn customize_bar(s: &App, k: &Kit) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_focus.alpha(0.5))
         .child(icon(&lucide::LAYOUT, 14.0).color(k.c.icon_accent))
         .child(
-            text("Customize layout")
+            text(tr("Customize layout"))
                 .font(k.ty.ui_medium)
                 .color(k.c.text_strong),
         )
@@ -452,7 +471,7 @@ pub fn customize_bar(s: &App, k: &Kit) -> El {
         .child(el().grow(1.0).min_w(0.0))
         .child(setup_buttons(s, k))
         .children((s.layout != default).then(|| {
-            Button::new("Restore default")
+            Button::new(tr("Restore default"))
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| {
@@ -463,16 +482,16 @@ pub fn customize_bar(s: &App, k: &Kit) -> El {
                 .key("customize-default")
         }))
         .child(
-            Button::new("Cancel")
+            Button::new(tr("Cancel"))
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::CustomizeCancel))
                 .build(k)
                 .key("customize-cancel")
-                .help("Put the layout back as it was (Escape)"),
+                .help(tr("Put the layout back as it was (Escape)")),
         )
         .child(
-            Button::new("Done")
+            Button::new(tr("Done"))
                 .icon(&lucide::CHECK)
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Small)
@@ -486,7 +505,7 @@ pub fn customize_bar(s: &App, k: &Kit) -> El {
 fn tray(s: &App, k: &Kit) -> El {
     let closed = layout::closed_on(&s.layout, s.screen);
     if closed.is_empty() {
-        return text("Every panel is open")
+        return text(tr("Every panel is open"))
             .key("tray")
             .font(k.ty.small)
             .color(k.c.text_muted);
@@ -496,13 +515,13 @@ fn tray(s: &App, k: &Kit) -> El {
             .key("tray")
             .gap(4.0)
             .center_y()
-            .help("Closed panels: drag one onto a panel's edge"),
+            .help(tr("Closed panels: drag one onto a panel's edge")),
         |r, panel| {
             r.child(
                 row()
                     .key(format!("tray-{}", panel.key()))
                     .role("button")
-                    .label(format!("Dock {}", panel.title()))
+                    .label(tr!("Dock {}", tr(panel.title())))
                     .focusable(true)
                     .h(26.0)
                     .px(8.0)
@@ -513,13 +532,17 @@ fn tray(s: &App, k: &Kit) -> El {
                     .hover(k.c.hover)
                     .cursor(Cursor::Grab)
                     .child(icon(icons::panel(panel), 13.0).color(k.c.icon_muted))
-                    .child(text(panel.title()).font(k.ty.small).color(k.c.text_base))
+                    .child(
+                        text(tr(panel.title()))
+                            .font(k.ty.small)
+                            .color(k.c.text_base),
+                    )
                     .on_press(move |s: &mut App| act(s, Action::Open { panel }))
                     .drag_payload(PanelDrag(panel))
-                    .drag_preview_label(panel.title())
-                    .help(format!(
+                    .drag_preview_label(tr(panel.title()))
+                    .help(tr!(
                         "{}: click to dock it on the right, or drag onto a panel's edge",
-                        panel.title()
+                        tr(panel.title())
                     )),
             )
         },
@@ -534,27 +557,32 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
     let sf = surfaces();
     let changes = s.mods.changes();
     let changed = if changes == 0 {
-        text("No changes").font(k.ty.small).color(k.c.text_muted)
+        text(tr("No changes"))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
     } else {
         text(match s.game {
-            Some(_) => format!("{changes} unsaved change{}", plural(changes)),
-            None => format!(
-                "{changes} change{} (made-up mods are never saved)",
-                plural(changes)
+            Some(_) => tr_n!(changes, "{} unsaved change", "{} unsaved changes"),
+            None => tr_n!(
+                changes,
+                "{} change (made-up mods are never saved)",
+                "{} changes (made-up mods are never saved)"
             ),
         })
         .font(k.ty.small)
         .color(k.c.warning.fg)
     };
     let customize = (!s.is_customizing()).then(|| {
-        Button::new("Layout")
+        Button::new(tr("Layout"))
             .icon(&lucide::LAYOUT)
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| act(s, Action::Customize))
             .build(k)
             .key("customize")
-            .help("Customize the layout: move, close and dock panels, or pick a preset")
+            .help(tr(
+                "Customize the layout: move, close and dock panels, or pick a preset",
+            ))
     });
     row()
         .key("status")
@@ -567,7 +595,7 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
         .fill(sf.bar)
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
         .child(
-            text(format!(
+            text(tr!(
                 "{} active · {} inactive",
                 s.mods.list(Side::Active).len(),
                 s.mods.list(Side::Inactive).len()
@@ -578,11 +606,11 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
         .child(changed)
         .child(
             text(if s.live.unavailable {
-                "ModsConfig.xml could not be read".into()
+                tr("ModsConfig.xml could not be read").into()
             } else if s.live.outside.is_some() {
-                "Load order changed outside RimHub".into()
+                tr!("Load order changed outside {}", crate::brand::NAME)
             } else {
-                s.notice.clone()
+                tr(&s.notice).to_owned()
             })
             .key("notice")
             .role("status")
@@ -593,7 +621,7 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
         )
         .children(s.live.outside.is_none().then(|| {
             text(if s.game.is_none() {
-                "Demo mode · --installed loads yours".to_owned()
+                tr("Demo mode · --installed loads yours").to_owned()
             } else {
                 s.source.clone()
             })
@@ -609,7 +637,7 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
                     ("Keep my order", "outside-keep", Action::KeepMyOrder),
                 ]
                 .map(|(label, key, action)| {
-                    Button::new(label)
+                    Button::new(tr(label))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::GhostMuted)
                         .on_press(move |s: &mut App| act(s, action.clone()))
@@ -623,7 +651,7 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
 
 /// Share this workbench as a code, apply someone else's, or put yours back after trying one.
 fn setup_buttons(s: &App, k: &Kit) -> El {
-    let copy = Button::new("Copy setup")
+    let copy = Button::new(tr("Copy setup"))
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .on_press(|s: &mut App| {
@@ -637,8 +665,10 @@ fn setup_buttons(s: &App, k: &Kit) -> El {
         })
         .build(k)
         .key("setup-copy")
-        .help("Copy a code for this layout (every tab, navigation and theme) to share");
-    let paste = Button::new("Paste setup")
+        .help(tr(
+            "Copy a code for this layout (every tab, navigation and theme) to share",
+        ));
+    let paste = Button::new(tr("Paste setup"))
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .on_press_tx(|_: &mut App, tx| {
@@ -655,15 +685,15 @@ fn setup_buttons(s: &App, k: &Kit) -> El {
         })
         .build(k)
         .key("setup-paste")
-        .help("Apply a setup code someone shared (from the clipboard)");
+        .help(tr("Apply a setup code someone shared (from the clipboard)"));
     let undo = s.setup_before.is_some().then(|| {
-        Button::new("Undo setup")
+        Button::new(tr("Undo setup"))
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| act(s, Action::SetupUndo))
             .build(k)
             .key("setup-undo")
-            .help("Put your own setup back")
+            .help(tr("Put your own setup back"))
     });
     row()
         .key("setup-share")

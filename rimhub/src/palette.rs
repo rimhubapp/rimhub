@@ -102,12 +102,7 @@ pub fn commands(s: &App) -> Vec<Entry> {
     }
     if !s.mods.filter().is_empty() {
         let text = String::new();
-        out.push(entry(
-            order,
-            "Clear the filter",
-            &[],
-            Action::Filter { text },
-        ));
+        out.push(entry(order, "Clear filter", &[], Action::Filter { text }));
     }
     let (errors, advisories) = s.issues();
     if !errors.is_empty() || !advisories.is_empty() {
@@ -430,11 +425,16 @@ pub fn matches(s: &App, query: &str) -> Vec<Entry> {
         return all;
     }
     let score = |text: &str| score_combobox_match(&q, text);
+    let language = crate::language::effective(s.settings.prefs.language.as_deref());
     let mut found: Vec<(i32, Entry)> = all
         .into_iter()
         .filter_map(|e| {
-            let best =
-                score(&e.label).max(score(&format!("{} {}", e.group, e.label)).map(|s| s - 4))?;
+            let label = language.word(&e.label);
+            let group = language.word(e.group);
+            let best = score(&e.label)
+                .max(score(&format!("{} {}", e.group, e.label)).map(|s| s - 4))
+                .max(score(label))
+                .max(score(&format!("{group} {label}")).map(|s| s - 4))?;
             Some((best + COMMAND_BONUS, e))
         })
         .collect();

@@ -1,6 +1,8 @@
 //! The Lists panel: keep the load order under a name, load, rename, delete and share lists as
 //! text. The logic is in `crate::lists`; this only builds actions.
 
+use crate::language::tr;
+use crate::tr;
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
     Badge, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar,
@@ -25,7 +27,7 @@ pub fn act_copying(s: &mut App, action: Action, tx: &mut Tx) {
     act(s, action);
     if let Some(text) = s.lists.exported.take() {
         tx.copy(text);
-        s.notice = format!("{}; copied to the clipboard", s.notice);
+        s.notice = tr!("{}; copied to the clipboard", s.notice);
     }
     if let Some(text) = s.clipboard.take() {
         tx.copy(text);
@@ -40,8 +42,8 @@ pub fn count(s: &App) -> String {
 pub fn body(s: &App, k: &Kit) -> El {
     let typed = s.lists.name.text.trim().to_string();
     let name = TextInput::new(&s.lists.name)
-        .placeholder("Name, e.g. Medieval run")
-        .label("List name")
+        .placeholder(tr("Name, e.g. Medieval run"))
+        .label(tr("List name"))
         .width(None)
         .on_edit(|s: &mut App| &mut s.lists.name)
         .on_submit(|s: &mut App, _: &mut Tx| save(s))
@@ -49,21 +51,21 @@ pub fn body(s: &App, k: &Kit) -> El {
         .key("lists-name")
         .grow(1.0)
         .min_w(0.0);
-    let save_button = Button::new("Save as list")
+    let save_button = Button::new(tr("Save as list"))
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Small)
         .disabled(typed.is_empty())
         .on_press(save)
         .build(k)
         .key("lists-save")
-        .help("Keep the load order under this name");
+        .help(tr("Keep the load order under this name"));
     let rename = s.lists.chosen.clone().filter(|c| {
         !typed.is_empty()
             && c != &typed
             && s.lists.find(c).is_some_and(|l| l.from == Origin::RimHub)
     });
     let rename = rename.map(|from| {
-        Button::new(format!("Rename {from}"))
+        Button::new(tr!("Rename {}", from))
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| {
@@ -78,7 +80,7 @@ pub fn body(s: &App, k: &Kit) -> El {
             })
             .build(k)
             .key("lists-rename")
-            .help("Give the picked list the name typed here")
+            .help(tr("Give the picked list the name typed here"))
     });
     let top = col()
         .key("lists-top")
@@ -96,7 +98,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         )
         .child(
             row().gap(8.0).wrap().children(rename).child(
-                Button::new("Copy the load order as text")
+                Button::new(tr("Copy the load order as text"))
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
                     .on_press_tx(|s: &mut App, tx| {
@@ -115,7 +117,7 @@ pub fn body(s: &App, k: &Kit) -> El {
             c.child(item(s, l, k))
         });
     let empty = s.lists.kept.is_empty().then(|| {
-        text("No lists yet. Name the load order above to keep it.")
+        text(tr("No lists yet. Name the load order above to keep it."))
             .key("lists-empty")
             .font(k.ty.small)
             .color(k.c.text_faint)
@@ -152,7 +154,7 @@ fn item(s: &App, l: &Kept, k: &Kit) -> El {
         .as_deref()
         .is_some_and(|c| c.eq_ignore_ascii_case(&l.name));
     let name = l.name.clone();
-    let load = Button::new("Load")
+    let load = Button::new(tr("Load"))
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .on_press({
@@ -161,11 +163,13 @@ fn item(s: &App, l: &Kept, k: &Kit) -> El {
         })
         .build(k)
         .key(format!("lists-load-{key}"))
-        .help("Put this list in the load order (undo takes it back; Save writes it)");
+        .help(tr(
+            "Put this list in the load order (undo takes it back; Save writes it)",
+        ));
     let copy = IconButton::new(&rune_kit::glyphs::COPY)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label(format!("Copy {} as text", l.name))
+        .label(tr!("Copy {} as text", l.name))
         .on_press_tx({
             let name = name.clone();
             move |s: &mut App, tx| {
@@ -180,7 +184,7 @@ fn item(s: &App, l: &Kept, k: &Kit) -> El {
         IconButton::new(&icons::CLOSE)
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
-            .label(format!("Delete {}", l.name))
+            .label(tr!("Delete {}", l.name))
             .on_press(move |s: &mut App| act(s, Action::ListDelete { name: name.clone() }))
             .build(k)
             .key(format!("lists-delete-{key}"))
@@ -283,14 +287,14 @@ fn missing(s: &App, k: &Kit) -> Option<El> {
 fn import(s: &App, k: &Kit) -> El {
     let has_text = !s.lists.paste.text.trim().is_empty();
     let area = TextArea::new(&s.lists.paste)
-        .placeholder("Paste a list from RimHub, RimStack or RimSort here")
-        .label("List to import")
+        .placeholder(tr("Paste a list from RimHub, RimStack or RimSort here"))
+        .label(tr("List to import"))
         .width(None)
         .rows(4)
         .on_edit(|s: &mut App| &mut s.lists.paste)
         .build(k)
         .key("lists-paste");
-    let paste = Button::new("Paste")
+    let paste = Button::new(tr("Paste"))
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .on_press_tx(|_: &mut App, tx| {
@@ -300,8 +304,8 @@ fn import(s: &App, k: &Kit) -> El {
         })
         .build(k)
         .key("lists-paste-clipboard")
-        .help("Put the clipboard's text in the box");
-    let import = Button::new("Import as list")
+        .help(tr("Put the clipboard's text in the box"));
+    let import = Button::new(tr("Import as list"))
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(!has_text)
@@ -312,12 +316,18 @@ fn import(s: &App, k: &Kit) -> El {
         })
         .build(k)
         .key("lists-import")
-        .help("Keep the pasted list under the name above (or \"Imported list\")");
+        .help(tr(
+            "Keep the pasted list under the name above (or \"Imported list\")",
+        ));
     col()
         .key("lists-import-box")
         .w_full()
         .gap(8.0)
-        .child(text("Import").font(k.ty.small_medium).color(k.c.text_muted))
+        .child(
+            text(tr("Import"))
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
+        )
         .child(area)
         .child(row().gap(8.0).child(paste).child(import))
 }
@@ -330,8 +340,8 @@ fn import_name(s: &App) -> String {
     }
     (1..)
         .map(|n| match n {
-            1 => "Imported list".to_string(),
-            n => format!("Imported list {n}"),
+            1 => tr("Imported list").to_string(),
+            n => tr!("Imported list {}", n),
         })
         .find(|name| s.lists.find(name).is_none())
         .unwrap_or_default()

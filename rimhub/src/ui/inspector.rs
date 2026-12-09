@@ -2,6 +2,8 @@
 //! Cancel) and Issues (the load order's errors, then its advisories). Each takes the Details
 //! panel's place, so the load order beside it never gets narrower.
 
+use crate::language::tr;
+use crate::tr;
 use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 
@@ -28,7 +30,7 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
         .key("sort-buttons")
         .gap(8.0)
         .child(
-            Button::new("Cancel")
+            Button::new(tr("Cancel"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::SortCancel))
@@ -36,7 +38,7 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
                 .key("sort-cancel"),
         )
         .child(
-            Button::new("Keep sort")
+            Button::new(tr("Keep sort"))
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::SortApply))
@@ -67,7 +69,7 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
                 .wrap(),
             )
             .child(
-                Button::new(format!("+ Activate {needed_count}"))
+                Button::new(tr!("+ Activate {}", needed_count))
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
                     .on_press(|s: &mut App| act(s, Action::ActivateAllNeeded))
@@ -80,7 +82,7 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
         .w_full()
         .gap(8.0)
         .child(
-            text(format!(
+            text(tr!(
                 "{} of {} mods would move. Nothing changes until you keep it.",
                 preview.moves.len(),
                 s.mods.list(Side::Active).len()
@@ -100,9 +102,12 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
                     row()
                         .key(format!("sort-move-{}", mv.uid))
                         .role("button")
-                        .label(format!(
+                        .label(tr!(
                             "{} moves from {} to {} {}",
-                            mv.name, mv.from, mv.to, mv.why
+                            mv.name,
+                            mv.from,
+                            mv.to,
+                            mv.why
                         ))
                         .w_full()
                         .px(6.0)
@@ -201,7 +206,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
             let fix = interactive
                 .then(|| match p.kind {
                     "inactive_req" | "dep_order" if deps_snap.of(uid).has_auto_fix() => Some(
-                        Button::new("Fix")
+                        Button::new(tr("Fix"))
                             .variant(ButtonVariant::Neutral)
                             .control_size(ControlSize::Small)
                             .on_press(move |s: &mut App| {
@@ -222,7 +227,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                         .find(|r| r.status == ReqStatus::NotInstalled)
                         .map(|r| r.package_id.clone())
                         .map(|pkg| {
-                            Button::new("Find")
+                            Button::new(tr("Find"))
                                 .variant(ButtonVariant::Neutral)
                                 .control_size(ControlSize::Small)
                                 .on_press(move |s: &mut App| {
@@ -238,7 +243,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                         }),
                     // Two copies of one mod in the load order: pick the one to keep.
                     "duplicate" if !s.copies_of(uid).is_empty() => Some(
-                        Button::new("Resolve")
+                        Button::new(tr("Resolve"))
                             .variant(ButtonVariant::Neutral)
                             .control_size(ControlSize::Small)
                             .on_press_tx(move |s: &mut App, tx: &mut Tx| {
@@ -260,7 +265,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                             .key(format!("issues-item-{idx}-fix")),
                     ),
                     "incompatible" => Some(
-                        Button::new("Resolve")
+                        Button::new(tr("Resolve"))
                             .variant(ButtonVariant::Neutral)
                             .control_size(ControlSize::Small)
                             .on_press_tx(move |s: &mut App, tx: &mut Tx| {
@@ -283,7 +288,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                     ),
                     // A rule of yours: move this mod below the ones it should follow.
                     "your_order" => Some(
-                        Button::new("Move")
+                        Button::new(tr("Move"))
                             .variant(ButtonVariant::Neutral)
                             .control_size(ControlSize::Small)
                             .on_press(move |s: &mut App| {
@@ -296,7 +301,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                             })
                             .build(k)
                             .key(format!("issues-item-{idx}-fix"))
-                            .label("Move it below the mod your rule names"),
+                            .label(tr("Move it below the mod your rule names")),
                     ),
                     _ => None,
                 })
@@ -359,7 +364,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
             .flex_wrap()
             .center_y()
             .children((needed_count > 0).then(|| {
-                Button::new(format!("+ Activate all {needed_count} needed"))
+                Button::new(tr!("+ Activate all {} needed", needed_count))
                     .variant(ButtonVariant::Submit)
                     .control_size(ControlSize::Small)
                     .on_press(|s: &mut App| act(s, Action::ActivateAllNeeded))
@@ -367,7 +372,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                     .key("issues-fix-all")
             }))
             .children(has_order_error.then(|| {
-                Button::new("Sort to fix")
+                Button::new(tr("Sort to fix"))
                     .icon(&lucide::SORT)
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
@@ -376,7 +381,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                     .key("issues-sort-fix")
             }))
             .children(show_launch_anyway.then(|| {
-                Button::new("Launch anyway")
+                Button::new(tr("Launch anyway"))
                     .variant(ButtonVariant::Danger)
                     .control_size(ControlSize::Small)
                     .on_press(|s: &mut App| act(s, Action::PlayForce))
@@ -384,14 +389,14 @@ pub fn issues(s: &App, k: &Kit) -> El {
                     .key("issues-play-anyway")
             }))
             .children(can_hunt.then(|| {
-                Button::new("Find the broken mod")
+                Button::new(tr("Find the broken mod"))
                     .icon(&lucide::SEARCH)
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
                     .on_press(|s: &mut App| act(s, Action::HuntStart))
                     .build(k)
                     .key("issues-hunt")
-                    .help("Switches half of the mods off; you play and say whether it still breaks, until one mod is left. Your list comes back at the end.")
+                    .help(tr("Deactivates half of the mods; you play and say whether it still breaks. This repeats until one mod is left. Your list is kept and comes back at the end."))
             }))
     });
     let game = s.mods.current_game();
@@ -411,7 +416,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                     .w_full()
                     .gap(6.0)
                     .child(
-                        text(format!("Blockers & order · {}", errors.len()))
+                        text(tr!("Blockers & order · {}", errors.len()))
                             .font(k.ty.small_medium)
                             .color(k.c.text_muted),
                     )
@@ -433,7 +438,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                                 row()
                                     .key("issues-advisories-toggle")
                                     .role("button")
-                                    .label(format!(
+                                    .label(tr!(
                                         "{} version advisories",
                                         if expanded { "Collapse" } else { "Expand" }
                                     ))
@@ -459,8 +464,9 @@ pub fn issues(s: &App, k: &Kit) -> El {
                                         .color(k.c.icon_muted),
                                     )
                                     .child(
-                                        text(format!(
-                                            "Don't list RimWorld {game} · {}",
+                                        text(tr!(
+                                            "Don't list RimWorld {} · {}",
+                                            game,
                                             advisories.len()
                                         ))
                                         .font(k.ty.small_medium)
@@ -470,7 +476,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                                     .on_press(|s: &mut App| act(s, Action::IssuesAdvisoriesToggle)),
                             )
                             .child(
-                                Button::new(format!("Ignore for {game}"))
+                                Button::new(tr!("Ignore for {}", game))
                                     .icon(&lucide::EYE_OFF)
                                     .variant(ButtonVariant::Neutral)
                                     .control_size(ControlSize::Small)

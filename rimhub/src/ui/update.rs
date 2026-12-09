@@ -1,3 +1,5 @@
+use crate::language::tr;
+use crate::tr;
 use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
 
@@ -7,7 +9,7 @@ use crate::layout::Screen;
 use crate::update_actions::Phase;
 
 fn button(key: &str, label: &str, enabled: bool, action: Action, k: &Kit) -> El {
-    Button::new(label)
+    Button::new(tr(label))
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(!enabled)
@@ -37,20 +39,23 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
     let failed = !busy && !updates.status.is_empty();
     let (title, detail) = match updates.phase {
         Phase::Downloading => (
-            format!("Downloading {name} {}…", release.version),
-            "The installer is checked against RimHub's signature before it runs.".to_string(),
+            tr!("Downloading {} {}…", name, release.version.clone()),
+            tr!(
+                "The installer is checked against {}'s signature before it runs.",
+                name
+            ),
         ),
         Phase::Launching | Phase::Started => (
-            format!("Installing {name} {}…", release.version),
-            format!("{name} closes while the installer runs."),
+            tr!("Installing {} {}…", name, release.version.clone()),
+            tr!("{} closes while the installer runs.", name),
         ),
         _ if failed => (
-            "The update didn't install".to_string(),
+            tr("The update didn't install").to_string(),
             updates.status.clone(),
         ),
         _ => (
-            format!("{name} {} is available", release.version),
-            format!("You have {}.", crate::update::current_version()),
+            tr!("{} {} is available", name, release.version.clone()),
+            tr!("You have {}.", crate::update::current_version()),
         ),
     };
     let tone = if failed { k.c.danger.fg } else { k.c.info.fg };
@@ -90,7 +95,7 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
                 k,
             ))
             .child(
-                Button::new(if failed { "Try again" } else { "Update" })
+                Button::new(tr(if failed { "Try again" } else { "Update" }))
                     .variant(ButtonVariant::Submit)
                     .control_size(ControlSize::Small)
                     .on_press(|s: &mut App| act(s, Action::UpdateInstall))
@@ -102,7 +107,7 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
         row()
             .key("update-notice")
             .role("region")
-            .label("Update available")
+            .label(tr("Update available"))
             .w_full()
             .px(16.0)
             .py(8.0)
@@ -122,12 +127,12 @@ pub fn settings(s: &App, k: &Kit) -> El {
     let supported = updates.supported();
     let idle = updates.phase == Phase::Idle;
     let status = match updates.phase {
-        Phase::Idle if !updates.status.is_empty() => updates.status.as_str(),
-        Phase::Idle if !supported => "Updates are unavailable in this session",
+        Phase::Idle if !updates.status.is_empty() => tr(updates.status.as_str()),
+        Phase::Idle if !supported => tr("Updates are unavailable in this session"),
         Phase::Idle => "",
-        Phase::Checking => "Checking for updates…",
-        Phase::Downloading => "Downloading and verifying the installer…",
-        Phase::Launching | Phase::Started => "Starting the installer…",
+        Phase::Checking => tr("Checking for updates…"),
+        Phase::Downloading => tr("Downloading and verifying the installer…"),
+        Phase::Launching | Phase::Started => tr("Starting the installer…"),
     };
     let sf = super::surfaces();
     let mut section = col().key("settings-updates").w_full().gap(8.0);
@@ -142,7 +147,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
     }
     section = section
         .child(
-            text("Updates")
+            text(tr("Updates"))
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted),
         )
@@ -153,7 +158,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
                 .flex_wrap()
                 .child(
                     Switch::new(s.settings.prefs.check_updates)
-                        .label("Check for updates automatically")
+                        .label(tr("Check for updates automatically"))
                         .disabled(!supported)
                         .on_toggle(|s: &mut App| {
                             act(
@@ -186,13 +191,13 @@ pub fn settings(s: &App, k: &Kit) -> El {
     }
     if let Some(release) = &updates.available {
         let notes = if release.notes.trim().is_empty() {
-            "No release notes were published.".into()
+            tr("No release notes were published.").into()
         } else {
             release.notes.clone()
         };
         section = section
             .child(
-                text(format!("Update available · {}", release.version))
+                text(format!("{} · {}", tr("Update available"), release.version))
                     .font(k.ty.small_medium)
                     .color(k.c.text_strong)
                     .wrap(),
@@ -216,7 +221,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
             )
             .child(
                 row().child(
-                    Button::new("Update")
+                    Button::new(tr("Update"))
                         .variant(ButtonVariant::Submit)
                         .control_size(ControlSize::Small)
                         .disabled(!idle)

@@ -1,6 +1,8 @@
 //! The Settings panel: theme (each choice applies at once, so picking is previewing), text size,
 //! interface size, reduced motion, and About.
 
+use crate::language::tr;
+use crate::tr;
 use rune::{El, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, ScrollBar, ScrollBarStyle, SegmentedControl, Slider,
@@ -33,12 +35,12 @@ pub fn body(s: &App, k: &Kit) -> El {
         |r, t| r.child(theme_card(&t, t.name == s.settings.theme().name, k)),
     );
     let own_hint = match (&s.settings.own, &s.settings.own_path) {
-        (Some(_), _) => "Your theme.json is read again whenever you save it.".to_owned(),
-        (None, Some(path)) => format!(
+        (Some(_), _) => tr("Your theme.json is read again whenever you save it.").to_owned(),
+        (None, Some(path)) => tr!(
             "Add your own: a theme.json at {} (see the README).",
             path.display()
         ),
-        (None, None) => format!(
+        (None, None) => tr!(
             "Add your own: a theme.json in the {} folder (see the README).",
             crate::brand::FOLDER
         ),
@@ -46,7 +48,7 @@ pub fn body(s: &App, k: &Kit) -> El {
     let percent = |v: &f32| format!("{}%", (v * 100.0).round());
     let scale_pct = percent(&prefs.text_scale);
     let text_reset = ((prefs.text_scale - 1.0).abs() > 0.01).then(|| {
-        Button::new("Reset")
+        Button::new(tr("Reset"))
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| act(s, Action::TextSize { scale: 1.0 }))
@@ -56,7 +58,7 @@ pub fn body(s: &App, k: &Kit) -> El {
     let text_slider = Slider::new("settings-text-slider", prefs.text_scale)
         .range(0.75..=1.5)
         .step(0.05)
-        .label("Text size")
+        .label(tr("Text size"))
         .hide_label()
         .value_text(scale_pct.clone())
         .control_size(ControlSize::Small)
@@ -78,7 +80,7 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text("Text size")
+                    text(tr("Text size"))
                         .font(k.ty.small_medium)
                         .color(k.c.text_muted),
                 )
@@ -104,7 +106,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         &UI_SCALES.iter().map(percent).collect::<Vec<_>>(),
         UI_SCALES.iter().position(|v| *v == prefs.ui_scale),
     )
-    .label("Interface size")
+    .label(tr("Interface size"))
     .fit()
     .on_pick(|s: &mut App, i, _: &mut Tx| {
         act(
@@ -117,15 +119,15 @@ pub fn body(s: &App, k: &Kit) -> El {
     .build(k)
     .key("settings-ui-scale");
     let nav = SegmentedControl::new(
-        &Nav::ALL.map(|n| n.label().to_owned()),
+        &Nav::ALL.map(|n| tr(n.label()).to_owned()),
         Nav::ALL.iter().position(|n| *n == prefs.nav),
     )
-    .label("Navigation")
+    .label(tr("Navigation"))
     .fit()
     .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::Navigation { nav: Nav::ALL[i] }))
     .build(k)
     .key("settings-nav");
-    let customize = Button::new("Customize layout…")
+    let customize = Button::new(tr("Customize layout…"))
         .icon(&lucide::LAYOUT)
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
@@ -135,13 +137,13 @@ pub fn body(s: &App, k: &Kit) -> El {
         })
         .build(k)
         .key("settings-customize");
-    let advisories_label = format!(
+    let advisories_label = tr!(
         "Show mods that don't list RimWorld {}",
         s.mods.current_game()
     );
     let advisories = setting_row(
         advisories_label.clone(),
-        "As one banner above the load order, not a warning on every row",
+        tr("As one banner above the load order, not a warning on every row"),
         Switch::new(prefs.ignored_version.is_none())
             .label(advisories_label)
             .hide_label()
@@ -154,10 +156,10 @@ pub fn body(s: &App, k: &Kit) -> El {
         k,
     );
     let motion = setting_row(
-        "Reduce motion".into(),
-        "Panels and controls change without sliding or growing",
+        tr("Reduce motion").into(),
+        tr("Panels and controls change without sliding or growing"),
         Switch::new(prefs.reduce_motion)
-            .label("Reduce motion")
+            .label(tr("Reduce motion"))
             .hide_label()
             .on_toggle(|s: &mut App| {
                 let on = !s.settings.prefs.reduce_motion;
@@ -180,37 +182,41 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .then(|| super::update::settings(s, k)),
         )
         .child(
-            section("Theme", &lucide::PALETTE, k)
+            section(tr("Language"), &lucide::LANGUAGES, k)
+                .child(super::language_picker(s, "settings", k)),
+        )
+        .child(
+            section(tr("Theme"), &lucide::PALETTE, k)
                 .child(themes)
                 .child(hint(own_hint, k)),
         )
         .child(
-            section("Scale", &lucide::TYPE, k)
+            section(tr("Scale"), &lucide::TYPE, k)
                 .child(text_size)
-                .child(section_label("Interface size", k))
+                .child(section_label(tr("Interface size"), k))
                 .child(ui_scale),
         )
         .child(
-            section("Layout", &lucide::PANEL_LEFT, k)
-                .child(section_label("Screens", k))
+            section(tr("Layout"), &lucide::PANEL_LEFT, k)
+                .child(section_label(tr("Screens"), k))
                 .child(nav)
                 .child(hint(
-                    "Top tabs keep the most room for mods; the left rail suits many screens."
+                    tr("Top tabs keep the most room for mods; the left rail suits many screens.")
                         .into(),
                     k,
                 ))
-                .child(section_label("Mod rows", k))
+                .child(section_label(tr("Mod rows"), k))
                 .child(mod_rows(s, "settings-mod-rows", k))
                 .child(row().child(customize)),
         )
         .child(
-            section("Load order", &lucide::LIST, k)
+            section(tr("Load order"), &lucide::LIST, k)
                 .child(advisories)
                 .child(setting_row(
-                    "Patch hints".into(),
-                    "Use the mods' patch files to suggest load order",
+                    tr("Patch hints").into(),
+                    tr("Use the mods' patch files to suggest load order"),
                     Switch::new(prefs.patch_hints)
-                        .label("Patch hints")
+                        .label(tr("Patch hints"))
                         .hide_label()
                         .on_toggle(|s: &mut App| {
                             act(
@@ -226,12 +232,12 @@ pub fn body(s: &App, k: &Kit) -> El {
                 )),
         )
         .child(
-            section("Workshop", &lucide::EXTERNAL, k)
-                .child(section_label("Open Workshop pages in", k))
+            section(tr("Workshop"), &lucide::EXTERNAL, k)
+                .child(section_label(tr("Open Workshop pages in"), k))
                 .child(workshop_destination(s, "settings-workshop-destination", k)),
         )
         .child(super::community::settings(s, k))
-        .child(section("Motion", &lucide::LAYERS, k).child(motion))
+        .child(section(tr("Motion"), &lucide::LAYERS, k).child(motion))
         .child(rule(k))
         .child(about(s, k));
     col()
@@ -295,7 +301,7 @@ pub(super) fn theme_card(t: &Theme, chosen: bool, k: &Kit) -> El {
                 .gap(6.0)
                 .center_y()
                 .child(icon(&icons::HUB, 12.0).color(t.brand))
-                .child(text("Aa").font(k.ty.small_medium).color(t.fg)),
+                .child(text(tr("Aa")).font(k.ty.small_medium).color(t.fg)),
         )
         .child(
             row()
@@ -333,7 +339,7 @@ pub(super) fn theme_card(t: &Theme, chosen: bool, k: &Kit) -> El {
                 .truncate(),
         )
         .on_press(move |s: &mut App| act(s, Action::ThemeSet { theme: name }))
-        .help(format!("Use {}", t.label));
+        .help(tr!("Use {}", t.label));
     if chosen {
         card = card.fill(k.c.bg_accent.alpha(0.12));
     }
@@ -395,7 +401,7 @@ fn about(s: &App, k: &Kit) -> El {
         .into_iter()
         .fold(row().gap(6.0).flex_wrap(), |r, (key, label, url)| {
             r.child(
-                Button::new(label)
+                Button::new(tr(label))
                     .icon(&lucide::LINK)
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
@@ -406,7 +412,7 @@ fn about(s: &App, k: &Kit) -> El {
                                   result: Result<(), rune::OpenUrlError>,
                                   _: &mut Tx| {
                                 if result.is_err() {
-                                    s.notice = format!("Couldn't open {url}");
+                                    s.notice = tr!("Couldn't open {}", url);
                                 }
                             },
                         );
@@ -434,18 +440,22 @@ fn about(s: &App, k: &Kit) -> El {
                                 .color(k.c.text_strong),
                         )
                         .child(
-                            text(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                            text(tr!("Version {}", env!("CARGO_PKG_VERSION")))
                                 .key("settings-version")
                                 .font(k.ty.small)
                                 .color(k.c.text_muted),
                         ),
                 ),
         )
-        .child(hint(crate::brand::TAGLINE.into(), k))
+        .child(hint(tr(crate::brand::TAGLINE).into(), k))
         .child(hint(
             format!(
-                "{}. RimHub is free software under the GPL-3.0-or-later. Icons by Lucide (ISC).",
-                crate::brand::CREDIT
+                "{}. {}",
+                tr(crate::brand::CREDIT),
+                tr!(
+                    "{} is free software under the GPL-3.0-or-later. Icons by Lucide (ISC).",
+                    crate::brand::NAME
+                )
             ),
             k,
         ))

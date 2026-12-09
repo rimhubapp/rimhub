@@ -7,6 +7,7 @@ use rune_kit::{Kit, Menu, MenuItem};
 
 use super::{act, lucide};
 use crate::app::{Action, App};
+use crate::language::tr;
 use crate::layout::Screen;
 use crate::model::Side;
 
@@ -66,7 +67,7 @@ fn menu(s: &App, key: &'static str) -> Menu {
 
 /// Find in files' recent searches, newest first, each run again with the options it had.
 fn recent_menu(s: &App, m: Menu) -> Menu {
-    let m = m.group_label("Search again");
+    let m = m.group_label(tr("Search again"));
     s.find
         .recent
         .all()
@@ -95,9 +96,9 @@ fn recent_menu(s: &App, m: Menu) -> Menu {
 /// The list selector's: each kept list to load, and the way to the Lists screen.
 fn list_menu(s: &App, mut m: Menu) -> Menu {
     if s.lists.kept.is_empty() {
-        m = m.group_label("No lists kept yet");
+        m = m.group_label(tr("No lists kept yet"));
     } else {
-        m = m.group_label("Load a list into the load order");
+        m = m.group_label(tr("Load a list into the load order"));
     }
     for (i, kept) in s.lists.kept.iter().enumerate() {
         let name = kept.name.clone();
@@ -113,7 +114,7 @@ fn list_menu(s: &App, mut m: Menu) -> Menu {
     }
     m.separator().item(
         item(
-            "Manage lists…",
+            tr("Manage lists…"),
             "lists-manage",
             Action::Screen {
                 screen: Screen::Lists,
@@ -126,13 +127,13 @@ fn list_menu(s: &App, mut m: Menu) -> Menu {
 /// The load order's overflow: what's used less than Sort and Save.
 fn more_menu(s: &App, mut m: Menu) -> Menu {
     if s.mods.changes() > 0 {
-        m = m.item(item("Revert to saved", "revert", Action::Revert).icon(&lucide::REVERT));
+        m = m.item(item(tr("Revert to saved"), "revert", Action::Revert).icon(&lucide::REVERT));
     }
     let (errors, advisories) = s.issues();
     if !errors.is_empty() || !advisories.is_empty() {
         m = m.item(
             item(
-                "Show issues",
+                tr("Show issues"),
                 "issues",
                 Action::Inspect {
                     view: crate::workbench::Inspector::Issues,
@@ -143,21 +144,26 @@ fn more_menu(s: &App, mut m: Menu) -> Menu {
     }
     if s.settings.prefs.ignored_version.is_some() {
         m = m.item(item(
-            "Show version advisories again",
+            tr("Show version advisories again"),
             "advisories-unhide",
             Action::IgnoreAdvisories { on: false },
         ));
     }
     m = match &s.hunt {
         None => m.item(
-            item("Find the broken mod…", "hunt-start", Action::HuntStart).icon(&lucide::SEARCH),
+            item(
+                format!("{}…", tr("Find the broken mod")),
+                "hunt-start",
+                Action::HuntStart,
+            )
+            .icon(&lucide::SEARCH),
         ),
         Some(_) => m.item(
-            item("Stop the mod hunt", "hunt-cancel", Action::HuntCancel).icon(&lucide::SEARCH),
+            item(tr("Stop the mod hunt"), "hunt-cancel", Action::HuntCancel).icon(&lucide::SEARCH),
         ),
     };
     m.item(item(
-        "Collapse every category",
+        tr("Collapse every category"),
         "active-collapse",
         Action::CollapseAll {
             side: Side::Active,
@@ -165,7 +171,7 @@ fn more_menu(s: &App, mut m: Menu) -> Menu {
         },
     ))
     .item(item(
-        "Open every category",
+        tr("Open every category"),
         "active-expand",
         Action::CollapseAll {
             side: Side::Active,
@@ -173,7 +179,7 @@ fn more_menu(s: &App, mut m: Menu) -> Menu {
         },
     ))
     .separator()
-    .item(item("Customize layout…", "customize", Action::Customize).icon(&lucide::LAYOUT))
+    .item(item(tr("Customize layout…"), "customize", Action::Customize).icon(&lucide::LAYOUT))
 }
 
 /// Inactive's filter menu: the filter's words, then each heading to open or collapse.
