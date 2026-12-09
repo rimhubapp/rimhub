@@ -26,6 +26,8 @@ use crate::{tr, tr_n};
 pub enum Copied {
     Name,
     PackageId,
+    /// The path of the mod's folder (Details' Copy path).
+    Folder,
     /// The mod's Steam Workshop page.
     Link,
 }
@@ -604,6 +606,16 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                     return Err(tr!("{} has no package ID to copy", shown));
                 }
                 Copied::PackageId => (m.id.clone(), tr!("Copied the package ID of {}", shown)),
+                Copied::Folder => {
+                    let folder = s
+                        .info(uid)
+                        .and_then(|i| i.folder)
+                        .ok_or_else(|| tr!("{} is made up: it has no folder to copy", shown))?;
+                    (
+                        folder.display().to_string(),
+                        tr!("Copied the folder path of {}", shown),
+                    )
+                }
                 Copied::Link => (
                     crate::info::workshop_page(&workshop_item(s, uid)?),
                     tr!("Copied the Workshop link of {}", shown),
@@ -1185,6 +1197,8 @@ mod tests {
             "mod_open_page",
             "mod_workshop_page",
             "mod_copy",
+            "latest_fetch",
+            "details_filing",
             "mod_git_page",
             "mod_git_update",
             "select_invert",
