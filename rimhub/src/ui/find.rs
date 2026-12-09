@@ -7,8 +7,8 @@
 //! rows in blocks of 32, keyed by the rows' revision, as the log is: landing a batch re-keys a few
 //! hundred blocks, never every row.
 
-use crate::language::tr;
-use crate::tr;
+use crate::language::{tr, upper};
+use crate::{tr, tr_count, tr_n};
 use std::borrow::Cow;
 
 use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, Span, Tx, col, el, icon, rich, row, text};
@@ -16,7 +16,7 @@ use rune_kit::{
     Button, ButtonVariant, Checkbox, ControlSize, Kit, RadioItem, ScrollBar, TextInput,
 };
 
-use super::{act, empty, icons, lucide, plural};
+use super::{act, empty, icons, lucide};
 use crate::app::{Action, App};
 use crate::find::{Place, RowRef, Shown, Switch};
 use crate::logs::{LISTED_CHARS, cut};
@@ -33,7 +33,7 @@ const MODS_LISTED: usize = 200;
 /// The panel header's count (only shown when the screen is split).
 pub fn count(s: &App) -> Option<String> {
     let n = s.find.results.mods_found();
-    (s.find.searched.is_some()).then(|| format!("{n} mod{}", plural(n)))
+    (s.find.searched.is_some()).then(|| tr_n!(n, "{} mod", "{} mods"))
 }
 
 fn height(at: RowRef) -> f32 {
@@ -254,7 +254,7 @@ fn side(s: &App, k: &Kit) -> El {
         .fold(col().px(12.0).gap(2.0), |c, place| {
             let label = match (place, &selected_name) {
                 (Place::Selected, Some(name)) => tr!("Only {}", name),
-                _ => place.label().to_string(),
+                _ => tr(place.label()).to_string(),
             };
             let mut item = RadioItem::new(label, f.options.place == place)
                 .on_select(move |s: &mut App| act(s, Action::FindWhere { place }));
@@ -265,7 +265,7 @@ fn side(s: &App, k: &Kit) -> El {
         });
     let check = |switch: Switch| {
         Checkbox::new(f.options.is_on(switch))
-            .label(switch.label())
+            .label(tr(switch.label()))
             .on_toggle(move |s: &mut App| act(s, Action::FindSwitch { switch, on: None }))
             .build(k)
             .key(format!("find-switch-{}", switch.key()))
@@ -319,11 +319,11 @@ fn side(s: &App, k: &Kit) -> El {
         .min_h(0.0)
         .border(1.0, k.c.border_weak)
         .scroll(ScrollSpec::default())
-        .child(heading("LOOK IN", k))
+        .child(heading(&upper("Look in"), k))
         .child(places)
-        .child(heading("MATCH", k))
+        .child(heading(&upper("Match"), k))
         .child(switches)
-        .child(heading("FILE TYPES", k))
+        .child(heading(&upper("File types"), k))
         .child(
             col().px(12.0).gap(4.0).child(types).child(offers).child(
                 text(tr("Extensions like xml, cs; . reads every text file"))
@@ -332,7 +332,7 @@ fn side(s: &App, k: &Kit) -> El {
                     .wrap(),
             ),
         )
-        .child(heading("LEAVE OUT FOLDERS", k))
+        .child(heading(&upper("Leave out folders"), k))
         .child(leave)
         .children(found_mods(s, k))
         .child(el().h(12.0))
@@ -351,12 +351,7 @@ fn found_mods(s: &App, k: &Kit) -> Option<El> {
         let mut r = row()
             .key(key)
             .role("option")
-            .label(tr!(
-                "{}: {} match{}",
-                name,
-                n,
-                if n == 1 { "" } else { "es" }
-            ))
+            .label(tr_count!(n, "{}: {} match", "{}: {} matches", name, n))
             .a11y_selected(chosen)
             .w_full()
             .h(26.0)
@@ -470,10 +465,11 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
             .center_y()
             .child(input.build(k).key("find-filter").shrink().min_w(120.0))
             .child(
-                text(tr!(
-                    "{} match{} shown",
-                    super::logs::thousands(n),
-                    if n == 1 { "" } else { "es" }
+                text(tr_count!(
+                    n,
+                    "{} match shown",
+                    "{} matches shown",
+                    super::logs::thousands(n)
                 ))
                 .key("find-shown")
                 .font(k.ty.small)
@@ -499,24 +495,23 @@ fn results(s: &App, k: &Kit) -> El {
         return empty::state(
             "find-empty",
             &lucide::TYPE,
-            "Find text in your mods' files",
-            Some(
-                "Finds a word or a pattern in the files of the mods, grouped by mod and file. \
-                 Choose where to look at the left; Ctrl+Shift+F comes here from anywhere.",
-            ),
+            tr("Find text in your mods' files"),
+            Some(tr(
+                "Finds a word or a pattern in the files of the mods, grouped by mod and file. Choose where to look at the left; Ctrl+Shift+F comes here from anywhere.",
+            )),
             k,
         );
     }
     if f.rows.is_empty() {
         let (says, hint) = match (f.is_running(), f.filter.text.is_empty()) {
-            (true, _) => ("Searching…", None),
+            (true, _) => (tr("Searching…"), None),
             (false, true) => (
-                "No matches",
-                Some(
+                tr("No matches"),
+                Some(tr(
                     "Nothing in these files matches. Try other words, more file types, or look in more places.",
-                ),
+                )),
             ),
-            (false, false) => ("No result holds the filter's text", None),
+            (false, false) => (tr("No result holds the filter's text"), None),
         };
         return empty::state("find-none", &lucide::SEARCH, says, hint, k);
     }
@@ -609,7 +604,12 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
             collapsed,
         } => base
             .role("treeitem")
-            .label(tr!("{}, {} matches in {} files", name, matches, files))
+            .label(tr!(
+                "{} · {} · {}",
+                name,
+                tr_n!(matches, "{} match", "{} matches"),
+                tr_n!(files, "{} file", "{} files")
+            ))
             .h(MOD)
             .px(10.0)
             .gap(8.0)
@@ -625,10 +625,10 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
             )
             .child(el().grow(1.0))
             .child(
-                text(format!(
-                    "{matches} match{} · {files} file{}",
-                    if matches == 1 { "" } else { "es" },
-                    plural(files)
+                text(tr!(
+                    "{} · {}",
+                    tr_n!(matches, "{} match", "{} matches"),
+                    tr_n!(files, "{} file", "{} files")
                 ))
                 .font(k.ty.small)
                 .color(k.c.text_faint),
@@ -650,7 +650,7 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
                 row()
                     .key(format!("find-fold-{r}"))
                     .role("button")
-                    .label(if collapsed { "Unfold" } else { "Fold" })
+                    .label(if collapsed { tr("Unfold") } else { tr("Fold") })
                     .size(18.0, 18.0)
                     .center()
                     .radius(4.0)
@@ -756,35 +756,35 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
             &lucide::PACKAGE,
             Action::FindShowInMods,
             "find-show-in-mods",
-            "Select this mod on the Mods screen",
+            tr("Select this mod on the Mods screen"),
             false,
         ));
     }
     if !f.made_up {
         actions = actions
             .child(small(
-                "Open file",
+                tr("Open file"),
                 &lucide::EXTERNAL,
                 Action::FindOpenResult,
                 "find-open",
-                "Open the file with the program the system uses for it (Return)",
+                tr("Open the file with the program the system uses for it (Return)"),
                 true,
             ))
             .child(small(
-                "Open folder",
+                tr("Open folder"),
                 &lucide::FOLDER,
                 Action::FindOpenFolder,
                 "find-open-folder",
-                "Open the folder the file is in",
+                tr("Open the folder the file is in"),
                 true,
             ));
     }
     actions = actions.child(small(
-        "Copy line",
+        tr("Copy line"),
         &lucide::COPY,
         Action::FindCopyLine,
         "find-copy-line",
-        "Copy the line (Ctrl+C)",
+        tr("Copy the line (Ctrl+C)"),
         true,
     ));
     let about = row()
@@ -895,7 +895,7 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
         let label = if matches == 0 {
             tr("No matching lines").into()
         } else {
-            format!("{matches} matching line{}", plural(matches))
+            tr_n!(matches, "{} matching line", "{} matching lines")
         };
         search = search.child(
             text(label)

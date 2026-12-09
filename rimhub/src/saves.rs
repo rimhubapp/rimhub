@@ -12,6 +12,8 @@
 //! to them: "use this save's mods" changes the load order in RimHub, one undo step, and the game
 //! gets it only on Save.
 
+use crate::language::tr;
+use crate::{tr, tr_n};
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -159,6 +161,48 @@ impl Said {
                     .map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
             }
         }
+    }
+}
+
+impl Said {
+    /// `sentence` in the language on screen, for the verdict box and the row's label. The
+    /// English `sentence` stays for the status bar's record and `--describe`.
+    pub fn shown(&self) -> String {
+        match self.verdict {
+            None | Some(Verdict::Unreadable) => tr("Can't be read").into(),
+            Some(Verdict::Same) => tr("Same mods, same order as the load order").into(),
+            Some(Verdict::Differs) => tr("Loads with the current load order").into(),
+            Some(Verdict::Breaks) => {
+                let missing = self.not_installed + self.not_active;
+                let mut parts = Vec::new();
+                if missing > 0 {
+                    parts.push(missing_shown(missing, self.not_installed));
+                }
+                if self.other_game {
+                    parts.push(tr("saved with another game version").into());
+                }
+                let said = parts.join("; ");
+                let mut chars = said.chars();
+                chars
+                    .next()
+                    .map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
+            }
+        }
+    }
+}
+
+/// `missing_said` in the language on screen.
+fn missing_shown(missing: usize, not_installed: usize) -> String {
+    let head = tr_n!(missing, "{} mod missing", "{} mods missing");
+    match (not_installed, missing - not_installed) {
+        (_, 0) => tr!("{}, not installed", head),
+        (0, _) => tr!("{}, not active", head),
+        (absent, inactive) => tr!(
+            "{}: {} not installed, {} not active",
+            head,
+            absent,
+            inactive
+        ),
     }
 }
 

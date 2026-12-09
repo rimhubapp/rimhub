@@ -7,7 +7,7 @@
 //! `logs::LISTED_CHARS` before it reaches the text shaper; the detail strip wraps it whole.
 
 use crate::language::tr;
-use crate::tr;
+use crate::{tr, tr_count, tr_n};
 use std::borrow::Cow;
 
 use rimstack_core::rimworld::logs::Level;
@@ -17,7 +17,7 @@ use rune_kit::{
     SegmentedControl, TextInput,
 };
 
-use super::{act, lucide, plural};
+use super::{act, lucide};
 use crate::app::{Action, App};
 use crate::logs::{LISTED_CHARS, Loaded, View, cut};
 
@@ -46,7 +46,7 @@ pub fn thousands(n: usize) -> String {
 pub fn count(s: &App) -> Option<String> {
     let loaded = s.logs.loaded.as_ref()?;
     let n = loaded.groups.len();
-    Some(format!("{n} error group{}", plural(n)))
+    Some(tr_n!(n, "{} error group", "{} error groups"))
 }
 
 /// Brings a line asked for (by a group, an action or a key) into view. Runs from `poll`, the one
@@ -100,8 +100,8 @@ fn buttons(s: &App, k: &Kit) -> El {
         .build(k)
         .key("logs-open")
         .help(match s.game {
-            Some(_) => "Read the newest log the game wrote",
-            None => "Made-up mods have no game log: start with --installed",
+            Some(_) => tr("Read the newest log the game wrote"),
+            None => tr("Made-up mods have no game log: start with --installed"),
         });
     let sample = Button::new(tr("Sample log"))
         .variant(ButtonVariant::GhostMuted)
@@ -116,9 +116,9 @@ fn buttons(s: &App, k: &Kit) -> El {
 
 fn empty(s: &App, k: &Kit) -> El {
     let says = if s.logs.is_reading() {
-        "Reading the log…"
+        tr("Reading the log…")
     } else {
-        "No log is open"
+        tr("No log is open")
     };
     col()
         .key("logs-empty")
@@ -285,7 +285,7 @@ fn narrowed(s: &App, k: &Kit) -> Option<El> {
     let only = s.logs.only.as_ref()?;
     let (name, tone) = match only {
         Some(name) => (name.clone(), k.c.text_base),
-        None => ("No mod recognised".to_string(), k.c.text_muted),
+        None => (tr("No mod recognised").to_string(), k.c.text_muted),
     };
     let go = only
         .clone()
@@ -375,14 +375,12 @@ fn culprit_row(s: &App, at: usize, k: &Kit) -> El {
     };
     let (name, tone) = match &c.name {
         Some(name) => (name.clone(), k.c.text_base),
-        None => ("No mod recognised".to_string(), k.c.text_muted),
+        None => (tr("No mod recognised").to_string(), k.c.text_muted),
     };
-    let said = format!(
-        "{} error{}, logged {} time{}",
-        c.kinds,
-        plural(c.kinds),
-        thousands(c.times),
-        plural(c.times)
+    let said = tr!(
+        "{}, logged {}",
+        tr_n!(c.kinds, "{} error", "{} errors"),
+        tr_count!(c.times, "{} time", "{} times", thousands(c.times))
     );
     let pick = c.name.clone();
     row()
@@ -561,7 +559,7 @@ fn lines(s: &App, k: &Kit) -> El {
         .scroll_bar(k);
     let none = (rows == 0).then(|| {
         col().w_full().grow(1.0).center().child(
-            text(format!("No line holds {:?}", s.logs.filter.text))
+            text(tr!("No line holds {}", format!("{:?}", s.logs.filter.text)))
                 .font(k.ty.ui)
                 .color(k.c.text_faint),
         )
@@ -674,10 +672,11 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
     };
     let level = loaded.level(line);
     let (_, colour) = tone(level, k);
-    let what = match level {
-        Some(Level::Error) => " · error",
-        Some(Level::Warning) => " · warning",
-        None => "",
+    let at = line + 1;
+    let line_said = match level {
+        Some(Level::Error) => tr!("Line {} · error", at),
+        Some(Level::Warning) => tr!("Line {} · warning", at),
+        None => tr!("Line {}", at),
     };
     let group = s
         .logs
@@ -685,20 +684,14 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .and_then(|at| loaded.groups.get(at))
         .filter(|g| g.line == line);
     let about = match group {
-        Some(g) if !g.mods.is_empty() => format!(
-            "Line {}{what} · {} time{} · points at {}",
-            line + 1,
-            g.count,
-            plural(g.count),
+        Some(g) if !g.mods.is_empty() => tr!(
+            "{} · {} · points at {}",
+            line_said,
+            tr_n!(g.count, "{} time", "{} times"),
             g.mods.join(", ")
         ),
-        Some(g) => format!(
-            "Line {}{what} · {} time{}",
-            line + 1,
-            g.count,
-            plural(g.count)
-        ),
-        None => format!("Line {}{what}", line + 1),
+        Some(g) => tr!("{} · {}", line_said, tr_n!(g.count, "{} time", "{} times")),
+        None => line_said,
     };
     let trace = group.map(|g| {
         g.trace
@@ -716,7 +709,7 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
             .key("logs-detail-actions")
             .gap(6.0)
             .children(g.mods.first().map(|name| {
-                Button::new(format!("Show {name} in Mods"))
+                Button::new(tr!("Show {} in Mods", name))
                     .icon(&super::lucide::PACKAGE)
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)

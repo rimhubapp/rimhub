@@ -18,6 +18,8 @@
 //! run only. "Show these mods" hands the mods with matches to the Mods screen's `in:search`
 //! filter, RimStack's word for it.
 
+use crate::language::tr;
+use crate::{tr, tr_n};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -1116,6 +1118,8 @@ pub struct Find {
     pub progress: Progress,
     /// The finished search's summary: matches, files, mods, skipped, stopped.
     pub said: Option<String>,
+    /// What `said` was made from, so the status line can say it in the language on screen.
+    pub finished: Option<Finished>,
     /// The text of the search on show; `None` before the first.
     pub searched: Option<String>,
     /// Whether the results on show are made up (no folders to open).
@@ -1179,6 +1183,7 @@ impl Default for Find {
             current: None,
             progress: Progress::default(),
             said: None,
+            finished: None,
             searched: None,
             made_up: false,
             preview: None,
@@ -1320,17 +1325,14 @@ impl Find {
     pub fn status(&self) -> Option<String> {
         if self.is_running() {
             let Progress { done, total } = self.progress;
-            return Some(format!(
-                "Searching… mods searched: {done} of {total} · {} match{} so far",
-                self.results.matches_shown(),
-                if self.results.matches_shown() == 1 {
-                    ""
-                } else {
-                    "es"
-                }
+            return Some(tr!(
+                "Searching… mods searched: {} of {} · {} so far",
+                done,
+                total,
+                tr_n!(self.results.matches_shown(), "{} match", "{} matches")
             ));
         }
-        self.said.clone()
+        self.finished.as_ref().map(Finished::shown)
     }
 
     fn land(&mut self, batch: Batch<Option<u32>>, name_of: &dyn Fn(Option<u32>) -> String) {
@@ -1381,9 +1383,51 @@ impl Find {
             parts.push("stopped".into());
         }
         let said = parts.join(" · ");
+        self.finished = Some(Finished {
+            matches: summary.matches,
+            files: r.files_found(),
+            mods: r.mods_found(),
+            skipped: self.skipped,
+            capped: r.capped(),
+            cancelled: summary.cancelled,
+        });
         self.said = Some(said.clone());
         self.running = None;
         said
+    }
+}
+
+/// The counts a finished search is summed up by.
+pub struct Finished {
+    matches: usize,
+    files: usize,
+    mods: usize,
+    skipped: usize,
+    capped: bool,
+    cancelled: bool,
+}
+
+impl Finished {
+    /// The summary in the language on screen: the same parts as the English `said`.
+    fn shown(&self) -> String {
+        let mut parts = match self.matches {
+            0 => vec![tr("No matches").to_string()],
+            n => vec![
+                tr_n!(n, "{} match", "{} matches"),
+                tr_n!(self.files, "{} file", "{} files"),
+                tr_n!(self.mods, "{} mod", "{} mods"),
+            ],
+        };
+        if self.skipped > 0 {
+            parts.push(tr_n!(self.skipped, "{} file skipped", "{} files skipped"));
+        }
+        if self.capped {
+            parts.push(tr!("showing the first {}", MOST_HITS));
+        }
+        if self.cancelled {
+            parts.push(tr("stopped").to_string());
+        }
+        parts.join(" · ")
     }
 }
 
@@ -1468,6 +1512,7 @@ fn start(s: &mut App, revised: bool) -> Result<String, String> {
     f.preview = None;
     f.previewing = None;
     f.said = None;
+    f.finished = None;
     f.skipped = 0;
     f.searched = Some(text.clone());
     f.made_up = matches!(corpus, Corpus::MadeUp { .. });
