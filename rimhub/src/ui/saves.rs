@@ -6,8 +6,8 @@
 //! (name and size, when and what with, what differs), so the list is `virtual_rows` with one
 //! known height and never measures a row it hasn't shown.
 
-use crate::language::tr;
-use crate::tr;
+use crate::language::{tr, upper};
+use crate::{tr, tr_n};
 use std::borrow::Cow;
 
 use rimstack_core::rimworld::saves::{Compared, Verdict};
@@ -16,7 +16,7 @@ use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextInput,
 };
 
-use super::{act, empty, lucide, plural, surfaces};
+use super::{act, empty, lucide, surfaces};
 use crate::app::{Action, App};
 use crate::saves::{LISTED, Said, Save};
 
@@ -26,7 +26,7 @@ pub const ROW: f32 = 66.0;
 /// The panel header's count (only shown when Saves shares a screen with other panels).
 pub fn count(s: &App) -> Option<String> {
     let n = s.saves.read.as_ref()?.saves.len();
-    Some(format!("{n} save{}", plural(n)))
+    Some(tr_n!(n, "{} save", "{} saves"))
 }
 
 /// A size in megabytes, one decimal.
@@ -49,11 +49,17 @@ fn when(modified: u64) -> String {
 pub fn body(s: &App, k: &Kit) -> El {
     let Some(read) = &s.saves.read else {
         return match s.saves.is_reading() {
-            true => empty::state("saves-empty", &lucide::SAVE, "Reading the saves…", None, k),
+            true => empty::state(
+                "saves-empty",
+                &lucide::SAVE,
+                tr("Reading the saves…"),
+                None,
+                k,
+            ),
             false => empty::state(
                 "saves-empty",
                 &lucide::SAVE,
-                "The saves aren't read yet",
+                tr("The saves aren't read yet"),
                 None,
                 k,
             )
@@ -64,8 +70,8 @@ pub fn body(s: &App, k: &Kit) -> El {
         return empty::state(
             "saves-empty",
             &lucide::SAVE,
-            "No saves yet",
-            Some("RimWorld keeps its saves in the Saves folder beside its settings. Save a game, then read them again."),
+            tr("No saves yet"),
+            Some(tr("RimWorld keeps its saves in the Saves folder beside its settings. Save a game, then read them again.")),
             k,
         )
         .child(row().gap(8.0).child(read_button(s, k)).child(folder_button(s, k)));
@@ -109,8 +115,8 @@ fn folder_button(s: &App, k: &Kit) -> El {
         .build(k)
         .key("saves-open-folder")
         .help(match made_up {
-            true => "Made-up saves have no folder: start with --installed",
-            false => "Open the game's saves folder",
+            true => tr("Made-up saves have no folder: start with --installed"),
+            false => tr("Open the game's saves folder"),
         })
 }
 
@@ -128,7 +134,7 @@ fn header(s: &App, k: &Kit) -> El {
             None => ("", false),
         })
         .collect();
-    let mut summary = format!("{n} save{}", plural(n));
+    let mut summary = tr_n!(n, "{} save", "{} saves");
     if let Some(version) = rimstack_core::rimworld::saves::version_all_share(&versions) {
         summary += &tr!(" · all from RimWorld {}", version);
     }
@@ -276,10 +282,13 @@ fn list(s: &App, k: &Kit) -> El {
             .gap(10.0)
             .padding(16.0)
             .child(
-                text(format!("No save's name holds {:?}", s.saves.filter.text))
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted)
-                    .wrap(),
+                text(tr!(
+                    "No save's name holds {}",
+                    format!("{:?}", s.saves.filter.text)
+                ))
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .wrap(),
             )
             .child(
                 Button::new(tr("Clear filter"))
@@ -324,11 +333,11 @@ fn chips(said: &Said, all_from: bool) -> Vec<(String, BadgeVariant)> {
     let mut chips = Vec::new();
     match said.verdict {
         Some(Verdict::Unreadable) | None => {
-            chips.push(("Can't be read".into(), BadgeVariant::Danger));
+            chips.push((tr("Can't be read").into(), BadgeVariant::Danger));
             return chips;
         }
         Some(Verdict::Same) => {
-            chips.push(("Same mods as now".into(), BadgeVariant::Success));
+            chips.push((tr("Same mods as now").into(), BadgeVariant::Success));
             return chips;
         }
         _ => {}
@@ -348,13 +357,13 @@ fn chips(said: &Said, all_from: bool) -> Vec<(String, BadgeVariant)> {
             true => BadgeVariant::Neutral,
             false => BadgeVariant::Warning,
         };
-        chips.push(("Other game version".into(), tone));
+        chips.push((tr("Other game version").into(), tone));
     }
     if said.added > 0 {
         chips.push((tr!("{} added", said.added), BadgeVariant::Neutral));
     }
     if said.reordered {
-        chips.push(("Reordered".into(), BadgeVariant::Neutral));
+        chips.push((tr("Reordered").into(), BadgeVariant::Neutral));
     }
     chips
 }
@@ -365,7 +374,7 @@ fn about(save: &Save, compared: Option<&Compared>, folder: bool) -> String {
         if !c.game_version.is_empty() {
             parts.push(tr!("RimWorld {}", c.game_version));
         }
-        parts.push(format!("{} mod{}", c.mods, plural(c.mods)));
+        parts.push(tr_n!(c.mods, "{} mod", "{} mods"));
     }
     if folder {
         parts.push(save.folder.clone());
@@ -404,7 +413,7 @@ fn save_row(s: &App, at: usize, k: &Kit) -> El {
     let mut r = row()
         .key(format!("saves-item-{at}"))
         .role("option")
-        .label(format!("{}, {}", save.name, said.sentence()))
+        .label(format!("{}, {}", save.name, said.shown()))
         .a11y_selected(selected)
         .w_full()
         .h(ROW)
@@ -531,8 +540,8 @@ fn compared(s: &App, k: &Kit) -> El {
         return side.child(empty::state(
             "saves-none-selected",
             &lucide::SAVE,
-            "Pick a save",
-            Some("Its mods are compared with the load order here."),
+            tr("Pick a save"),
+            Some(tr("Its mods are compared with the load order here.")),
             k,
         ));
     };
@@ -569,7 +578,7 @@ fn compared(s: &App, k: &Kit) -> El {
         .child(
             text(match &save.header {
                 Err(why) => tr!("Can't be read: {}", why),
-                Ok(_) => said.sentence(),
+                Ok(_) => said.shown(),
             })
             .font(k.ty.small_medium)
             .color(tone.1)
@@ -634,7 +643,7 @@ fn compared(s: &App, k: &Kit) -> El {
     }
     if !save.facts.is_empty() {
         content = content
-            .child(heading("COLONY".into(), k))
+            .child(heading(upper("Colony"), k))
             .child(save.facts.iter().fold(
                 col().key("saves-facts").w_full().gap(2.0),
                 |col, (name, value)| {
@@ -680,22 +689,20 @@ fn compared(s: &App, k: &Kit) -> El {
 fn differences(s: &App, c: &Compared, said: &Said, k: &Kit) -> El {
     let mut out = col().key("saves-differences").w_full().gap(4.0);
     if said.other_game {
-        out = out
-            .child(heading(tr("OTHER GAME VERSION").into(), k))
-            .child(
-                text(tr!(
-                    "Saved with RimWorld {}, not the installed version",
-                    c.game_version
-                ))
-                .font(k.ty.small)
-                .color(k.c.warning.fg)
-                .wrap(),
-            );
+        out = out.child(heading(upper("Other game version"), k)).child(
+            text(tr!(
+                "Saved with RimWorld {}, not the installed version",
+                c.game_version
+            ))
+            .font(k.ty.small)
+            .color(k.c.warning.fg)
+            .wrap(),
+        );
     }
     let cut = |n: usize| if s.saves.show_all { n } else { n.min(LISTED) };
     if !c.missing.is_empty() {
         out = out.child(heading(
-            tr!("MISSING FROM THE LOAD ORDER · {}", c.missing.len()),
+            tr!("Missing from the load order · {}", c.missing.len()).to_uppercase(),
             k,
         ));
         for gone in c.missing.iter().take(cut(c.missing.len())) {
@@ -703,14 +710,14 @@ fn differences(s: &App, c: &Compared, said: &Said, k: &Kit) -> El {
                 true => mod_line(
                     &lucide::MINUS,
                     &gone.name,
-                    Some("not active"),
+                    Some(tr("not active")),
                     k.c.warning.fg,
                     k,
                 ),
                 false => mod_line(
                     &lucide::CIRCLE_ALERT,
                     &gone.name,
-                    Some("not installed"),
+                    Some(tr("not installed")),
                     k.c.danger.fg,
                     k,
                 ),
@@ -721,7 +728,10 @@ fn differences(s: &App, c: &Compared, said: &Said, k: &Kit) -> El {
         }
     }
     if !c.added.is_empty() {
-        out = out.child(heading(tr!("ADDED SINCE · {}", c.added.len()), k));
+        out = out.child(heading(
+            tr!("Added since · {}", c.added.len()).to_uppercase(),
+            k,
+        ));
         for name in c.added.iter().take(cut(c.added.len())) {
             out = out.child(mod_line(&lucide::PLUS, name, None, k.c.icon_faint, k));
         }
@@ -730,7 +740,7 @@ fn differences(s: &App, c: &Compared, said: &Said, k: &Kit) -> El {
         }
     }
     if c.reordered {
-        out = out.child(heading("ORDER".into(), k)).child(
+        out = out.child(heading(upper("Order"), k)).child(
             text(tr("Shared mods are in a different order now"))
                 .font(k.ty.small)
                 .color(k.c.text_base)
@@ -772,7 +782,7 @@ fn keep_as_list(s: &App, save: &Save, k: &Kit) -> El {
     col()
         .w_full()
         .gap(6.0)
-        .child(heading(tr("KEEP AS A LIST").into(), k))
+        .child(heading(upper("Keep as a list"), k))
         .child(
             row().w_full().gap(8.0).center_y().child(input).child(
                 Button::new(tr("Keep"))
