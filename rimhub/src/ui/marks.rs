@@ -413,6 +413,15 @@ fn copies_block(s: &App, uid: u32, others: &[u32], k: &Kit) -> El {
                             .truncate(),
                     ),
             )
+            .flex_wrap()
+            .children(crate::copy_removal::available(s, u).then(|| {
+                Button::new("Remove local copy")
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| act(s, Action::CopyRemoveAsk { name: format!("#{u}") }))
+                    .build(k)
+                    .key(format!("details-copy-{u}-remove"))
+            }))
             .children(offer.then(|| {
                 Button::new(label)
                     .variant(ButtonVariant::Neutral)
@@ -444,6 +453,31 @@ fn copies_block(s: &App, uid: u32, others: &[u32], k: &Kit) -> El {
                 .pb(4.0),
         )
         .children(rows)
+        .children(s.copy_removal.prompt(&all).map(|message| {
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(text(message).font(k.ty.small).color(k.c.text_base).wrap())
+                .child(
+                    row()
+                        .gap(6.0)
+                        .flex_wrap()
+                        .child(
+                            Button::new("Move to Recycle Bin")
+                                .variant(ButtonVariant::Neutral)
+                                .on_press(|s: &mut App| act(s, Action::CopyRemoveConfirm))
+                                .build(k)
+                                .key("details-copy-remove-confirm"),
+                        )
+                        .child(
+                            Button::new("Cancel")
+                                .variant(ButtonVariant::Neutral)
+                                .on_press(|s: &mut App| act(s, Action::CopyRemoveCancel))
+                                .build(k)
+                                .key("details-copy-remove-cancel"),
+                        ),
+                )
+        }))
 }
 
 fn lookalikes_block(s: &App, uids: &[u32], k: &Kit) -> El {

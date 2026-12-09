@@ -5,8 +5,7 @@
 //! copy in RimHub's load order (`rimstack-core` resolves the local copy first, a Workshop one
 //! when written with `_steam`). So "which copy is used" is "which copy is in the load order", and
 //! choosing another is `copy_use`: one undo step that puts it where the other was, reaching the
-//! game on Save. RimStack also offers to move the local copy to the recycle bin; RimHub doesn't
-//! delete mods (see AGENTS.md's safety rules), and choosing the copy covers what that was for.
+//! game on Save. An inactive local duplicate can also be moved to the Recycle Bin.
 //!
 //! Copies share a `model::rule_key` (the package ID without `_steam`; a made-up mod's name).
 //! The groups are worked out once per set of mods (`Mods::total`), not per frame.
