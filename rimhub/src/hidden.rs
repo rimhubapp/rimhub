@@ -46,6 +46,8 @@ struct Done {
     /// Each texture whose state changed: `true` set aside, `false` put back. The Textures
     /// screen follows these without reading the disk again.
     changed: Vec<(PathBuf, bool)>,
+    /// What takes it back from the journal; `None` when nothing was renamed and recorded.
+    undo: Option<serde_json::Value>,
 }
 
 /// The PNGs set aside in the mod at `folder`, by either record.
@@ -223,16 +225,22 @@ fn work(mut ours: Hidden, mut theirs: Hidden, path: PathBuf, op: Op, shown: Stri
         Ok(said)
     })();
     let after = aside_in(&ours, &theirs, &scope);
-    let changed = before
+    let changed: Vec<(PathBuf, bool)> = before
         .difference(&after)
         .map(|p| (p.clone(), false))
         .chain(after.difference(&before).map(|p| (p.clone(), true)))
         .collect();
+    // Only a change recorded can be taken back.
+    let undo = said
+        .is_ok()
+        .then(|| crate::textures::journalled(&changed))
+        .flatten();
     Done {
         ours,
         theirs,
         said,
         changed,
+        undo,
     }
 }
 
@@ -320,6 +328,10 @@ fn land(s: &mut App, done: Done) -> Result<String, String> {
     s.hidden.ours = done.ours;
     s.hidden.theirs = done.theirs;
     crate::textures::set_aside_changed(s, &done.changed);
+    if let (Ok(what), Some(undo)) = (&done.said, done.undo) {
+        s.history
+            .note(crate::textures::JOURNAL, "image", what.clone(), undo);
+    }
     done.said
 }
 
@@ -385,6 +397,12 @@ fn made_up_run(s: &mut App, uid: u32, shown: &str, action: &Action) -> Result<St
         s.hidden.made_up.remove(&uid);
     }
     crate::textures::made_up_set_aside_changed(s, uid, &changed);
+    // With a game, this is a mod that isn't installed: there's nothing to keep a record of.
+    if s.game.is_none() {
+        let undo = crate::textures::made_up_journalled(uid, &changed);
+        s.history
+            .note(crate::textures::JOURNAL, "image", said.clone(), undo);
+    }
     Ok(said)
 }
 
@@ -560,6 +578,55 @@ mod tests {
     }
 
     #[test]
+    fn files_tab_changes_are_in_the_journal_and_taken_back() {
+        let (tmp, mut s, dir) = installed();
+        s.hidden = SetAside::at(tmp.path().join("data/RimHub/hidden.json"), None);
+        s.textures.files = Some(crate::textures::Files {
+            own: tmp.path().join("data/RimHub"),
+            theirs: tmp.path().join("data/RimStack"),
+        });
+        let (wall, dds) = (
+            dir.join("Textures/Things/Wall.png"),
+            dir.join("Textures/Things/Wall.dds"),
+        );
+        s.apply(&hide("Textures/Things/Wall.png")).unwrap();
+        let entry = s.history.kept.journal.last().unwrap().clone();
+        assert_eq!(entry.kind, crate::textures::JOURNAL);
+        assert!(entry.what.contains("Wall.png"), "{}", entry.what);
+        assert!(s.history.takes_back(&entry));
+
+        s.apply(&Action::HistoryTakeBack { id: entry.id }).unwrap();
+        assert!(wall.exists() && dds.exists(), "{}", s.notice);
+        assert!(s.set_aside(0).is_empty());
+
+        // Putting back is a change of its own, and taking it back sets the file aside again.
+        s.apply(&hide("Textures/Things/Wall.png")).unwrap();
+        s.apply(&Action::UnhideAll {
+            name: "Walls".into(),
+        })
+        .unwrap();
+        let entry = s.history.kept.journal.last().unwrap().clone();
+        s.apply(&Action::HistoryTakeBack { id: entry.id }).unwrap();
+        assert!(!wall.exists() && !dds.exists(), "{}", s.notice);
+        assert_eq!(s.set_aside(0), ["Textures/Things/Wall.png"]);
+    }
+
+    #[test]
+    fn made_up_files_tab_changes_are_in_the_journal_and_taken_back() {
+        let mut s = App::demo();
+        let name = s.mods.get(0).unwrap().name.clone();
+        let file = "Textures/Things/Wall.png";
+        s.apply(&Action::HideFile {
+            name,
+            file: file.into(),
+        })
+        .unwrap();
+        let entry = s.history.kept.journal.last().unwrap().clone();
+        s.apply(&Action::HistoryTakeBack { id: entry.id }).unwrap();
+        assert!(s.set_aside(0).is_empty());
+    }
+
+    #[test]
     fn a_file_steam_restored_is_never_overwritten() {
         let (tmp, mut s, dir) = installed();
         s.hidden = SetAside::at(tmp.path().join("hidden.json"), None);
@@ -572,6 +639,11 @@ mod tests {
         })
         .unwrap();
         assert!(s.notice.contains("already back"), "{}", s.notice);
+        assert_eq!(
+            s.history.kept.journal.len(),
+            1,
+            "nothing was renamed, so there's nothing new to take back"
+        );
         assert_eq!(fs::read_to_string(&door).unwrap(), "restored");
         assert!(
             dir.join("Textures/Things/Door.png.rimstack-hidden")
