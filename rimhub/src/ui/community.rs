@@ -1,6 +1,8 @@
 //! Settings' Community data section, and the Details view's "Your rules" block (in the Load order
 //! tab): the rules of your own that name the selected mod, and the buttons that add one.
 
+use crate::language::tr;
+use crate::{tr, tr_n};
 use rune::{El, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Switch};
 
@@ -17,22 +19,20 @@ pub fn settings(s: &App, k: &Kit) -> El {
     let switches = Database::ALL.map(|db| {
         let on = !off.contains(&db);
         let what = match db {
-            Database::Rules => "Load-order rules players wrote, for mods whose files don't say enough. Sort follows them.".to_owned(),
-            Database::WorksOn => format!(
-                "Mods known to work on RimWorld {game} without listing it. They get no version advisory."
-            ),
-            Database::Replacements => "Maintained versions of abandoned mods (Use This Instead). Issues and Details suggest them.".to_owned(),
-            Database::Names => "Names of Workshop mods you don't have, so a missing requirement shows its name and can be fetched. A large download.".to_owned(),
+            Database::Rules => tr("Load-order rules players wrote, for mods whose files don't say enough. Sort follows them.").to_owned(),
+            Database::WorksOn => tr!("Mods known to work on RimWorld {} without listing it. They get no version advisory.", game),
+            Database::Replacements => tr("Maintained versions of abandoned mods (Use This Instead). Issues and Details suggest them.").to_owned(),
+            Database::Names => tr("Names of Workshop mods you don't have, so a missing requirement shows its name and can be fetched. A large download.").to_owned(),
         };
         let held = s
             .community
             .summary(db)
-            .unwrap_or_else(|| "Not downloaded".into());
+            .unwrap_or_else(|| tr("Not downloaded").into());
         setting_row(
-            db.title().into(),
+            tr(db.title()).into(),
             &format!("{what}\n{held}"),
             Switch::new(on)
-                .label(db.title())
+                .label(tr(db.title()))
                 .hide_label()
                 .on_toggle(move |s: &mut App| {
                     let on = s.settings.prefs.databases_off.contains(&db);
@@ -51,7 +51,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
         (false, false) => "Download",
     };
     let all_off = Database::ALL.iter().all(|d| off.contains(d));
-    let fetch = Button::new(label)
+    let fetch = Button::new(tr(label))
         .icon(&lucide::DOWNLOAD)
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
@@ -60,7 +60,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
         .build(k)
         .key("settings-community-fetch");
     let kept = match &s.community.dir {
-        Some(dir) => format!(" Kept in {}.", dir.display()),
+        Some(dir) => tr!(" Kept in {}.", dir.display()),
         None => String::new(),
     };
     let problem = s.community.problem.as_ref().map(|why| {
@@ -70,7 +70,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
             .gap(6.0)
             .child(icon(&lucide::CIRCLE_ALERT, 13.0).color(k.c.danger.fg))
             .child(
-                text(format!("Last download failed: {why}"))
+                text(tr!("Last download failed: {}", why))
                     .font(k.ty.small)
                     .color(k.c.danger.fg)
                     .grow(1.0)
@@ -80,7 +80,9 @@ pub fn settings(s: &App, k: &Kit) -> El {
     });
     let n = s.yours.rules.len();
     let yours = match n {
-        0 => "Your own load rules outrank both. Add one from a mod's Load order tab.".to_owned(),
+        0 => {
+            tr("Your own load rules outrank both. Add one from a mod's Load order tab.").to_owned()
+        }
         n => format!(
             "You have {n} load rule{} of your own: they outrank both. See them in a mod's Load order tab.",
             super::plural(n)
@@ -90,9 +92,9 @@ pub fn settings(s: &App, k: &Kit) -> El {
     let import = s.yours.rimsort.as_ref().map(|_| {
         let importing = s.yours.is_importing();
         setting_row(
-            "RimSort's own rules".into(),
-            "Rules you made in RimSort. Importing adds the ones you don't have here; yours stay.",
-            Button::new(if importing { "Importing…" } else { "Import" })
+            tr("RimSort's own rules").into(),
+            tr("Rules you made in RimSort. Importing adds the ones you don't have here; yours stay."),
+            Button::new(tr(if importing { "Importing…" } else { "Import" }))
                 .icon(&lucide::DOWNLOAD)
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
@@ -100,19 +102,20 @@ pub fn settings(s: &App, k: &Kit) -> El {
                 .on_press(|s: &mut App| act(s, Action::UserRulesImport))
                 .build(k)
                 .key("settings-yours-import")
-                .label("Import RimSort's own rules"),
+                .label(tr("Import RimSort's own rules")),
             k,
         )
     });
     let ignored = s.settings.prefs.replacements_ignored.len();
     let unignore = (ignored > 0).then(|| {
         setting_row(
-            "Ignored replacements".into(),
-            &format!(
-                "{ignored} mod{} won't get a replacement suggested.",
-                super::plural(ignored)
+            tr("Ignored replacements").into(),
+            &tr_n!(
+                ignored,
+                "{} mod won't get a replacement suggested.",
+                "{} mods won't get a replacement suggested."
             ),
-            Button::new("Suggest again")
+            Button::new(tr("Suggest again"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::ReplacementIgnore { name: None }))
@@ -121,10 +124,13 @@ pub fn settings(s: &App, k: &Kit) -> El {
             k,
         )
     });
-    section("Community data", &lucide::LIBRARY, k)
+    section(tr("Community data"), &lucide::LIBRARY, k)
         .key("settings-community")
         .child(hint(
-            format!("Downloaded from GitHub only when you ask, never in the background.{kept}"),
+            tr!(
+                "Downloaded from GitHub only when you ask, never in the background.{}",
+                kept
+            ),
             k,
         ))
         .children(switches)
@@ -141,15 +147,15 @@ pub fn replaced(s: &App, uid: u32, k: &Kit) -> Option<El> {
     let new = crate::community::replacement(s, uid)?;
     let versions = match new.versions.is_empty() {
         true => String::new(),
-        false => format!(" · for {}", new.versions.join(", ")),
+        false => tr!(" · for {}", new.versions.join(", ")),
     };
     let by = match new.author.is_empty() {
         true => String::new(),
-        false => format!(" by {}", new.author),
+        false => tr!(" by {}", new.author),
     };
     let (id, name) = (new.workshop_id.clone(), new.name.clone());
     let mut buttons = row().gap(4.0).flex_wrap().child(
-        Button::new("Get it")
+        Button::new(tr("Get it"))
             .icon(&lucide::DOWNLOAD)
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
@@ -163,12 +169,12 @@ pub fn replaced(s: &App, uid: u32, k: &Kit) -> Option<El> {
             })
             .build(k)
             .key("details-replaced-get")
-            .label(format!("Get {name} in Downloads")),
+            .label(tr!("Get {} in Downloads", name)),
     );
     // A made-up replacement has no page to open.
     if s.game.is_some() {
         buttons = buttons.child(
-            Button::new("Workshop page")
+            Button::new(tr("Workshop page"))
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
@@ -185,7 +191,7 @@ pub fn replaced(s: &App, uid: u32, k: &Kit) -> Option<El> {
         );
     }
     buttons = buttons.child(
-        Button::new("Ignore")
+        Button::new(tr("Ignore"))
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| {
@@ -198,7 +204,7 @@ pub fn replaced(s: &App, uid: u32, k: &Kit) -> Option<El> {
             })
             .build(k)
             .key("details-replaced-ignore")
-            .label("Don't suggest a replacement for this mod again"),
+            .label(tr("Don't suggest a replacement for this mod again")),
     );
     Some(
         col()
@@ -216,7 +222,7 @@ pub fn replaced(s: &App, uid: u32, k: &Kit) -> Option<El> {
                     .gap(8.0)
                     .child(icon(&lucide::INFO, 13.0).color(k.c.info.fg))
                     .child(
-                        text(format!("Replaced by {}{by}{versions}", new.name))
+                        text(tr!("Replaced by {}{}{}", new.name, by, versions))
                             .font(k.ty.small_medium)
                             .color(k.c.text_base)
                             .grow(1.0)
@@ -244,7 +250,7 @@ pub fn issues_replacements(s: &App, k: &Kit) -> Option<El> {
         let mut r = row()
             .key(format!("issues-replacement-{uid}"))
             .role("button")
-            .label(format!("{} has a replacement: {}", old.name, new.name))
+            .label(tr!("{} has a replacement: {}", old.name, new.name))
             .w_full()
             .px(8.0)
             .py(5.0)
@@ -262,7 +268,7 @@ pub fn issues_replacements(s: &App, k: &Kit) -> Option<El> {
                     .wrap(),
             )
             .child(
-                Button::new("Get")
+                Button::new(tr("Get"))
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
                     .on_press(move |s: &mut App| {
@@ -275,16 +281,13 @@ pub fn issues_replacements(s: &App, k: &Kit) -> Option<El> {
                     })
                     .build(k)
                     .key(format!("issues-replacement-{uid}-get"))
-                    .label(format!("Get {} in Downloads", new.name)),
+                    .label(tr!("Get {} in Downloads", new.name)),
             )
             .child(
                 IconButton::new(&lucide::EYE_OFF)
                     .variant(IconButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
-                    .label(format!(
-                        "Don't suggest a replacement for {} again",
-                        old.name
-                    ))
+                    .label(tr!("Don't suggest a replacement for {} again", old.name))
                     .on_press(move |s: &mut App| {
                         act(
                             s,
@@ -316,7 +319,7 @@ pub fn issues_replacements(s: &App, k: &Kit) -> Option<El> {
             .w_full()
             .gap(6.0)
             .child(
-                text(format!("Have a replacement · {}", uids.len()))
+                text(tr!("Have a replacement · {}", uids.len()))
                     .font(k.ty.small_medium)
                     .color(k.c.text_muted),
             )
@@ -355,10 +358,10 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
             _ => false,
         };
         let state = match (mine, place(other)) {
-            (Some(_), Some(at)) if broken => format!("#{} · out of order", at + 1),
+            (Some(_), Some(at)) if broken => tr!("#{} · out of order", at + 1),
             (Some(_), Some(at)) => format!("#{}", at + 1),
-            (_, None) if other.is_some() => "not active".into(),
-            (_, None) => "not installed".into(),
+            (_, None) if other.is_some() => tr("not active").into(),
+            (_, None) => tr("not installed").into(),
             (None, Some(at)) => format!("#{}", at + 1),
         };
         // The mod that has to go lower: this one when it should load after, else the other.
@@ -366,7 +369,7 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
             .then_some(if after { Some(uid) } else { other })
             .flatten()
             .map(|lower| {
-                Button::new("Move")
+                Button::new(tr("Move"))
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
                     .on_press(move |s: &mut App| {
@@ -379,7 +382,7 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
                     })
                     .build(k)
                     .key(format!("details-yours-{i}-fix"))
-                    .label(format!("Move to keep your rule with {other_name}"))
+                    .label(tr!("Move to keep your rule with {}", other_name))
             });
         let (first, then) = (first.clone(), then.clone());
         let what = if after { "After" } else { "Before" };
@@ -411,7 +414,7 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
                 IconButton::new(&icons::CLOSE)
                     .variant(IconButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
-                    .label(format!("Remove your rule: {what} {other_name}"))
+                    .label(tr!("Remove your rule: {} {}", what, other_name))
                     .on_press(move |s: &mut App| {
                         // Rules from RimStack can name mods no longer installed: remove by key.
                         act(
@@ -443,7 +446,7 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
             .w_full()
             .gap(6.0)
             .child(
-                text(format!(
+                text(tr!(
                     "Click the mod {} should load {} · Escape cancels",
                     m.name,
                     if how == Pick::After {
@@ -459,7 +462,7 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
             )
             .child(
                 row().child(
-                    Button::new("Cancel")
+                    Button::new(tr("Cancel"))
                         .variant(ButtonVariant::GhostMuted)
                         .control_size(ControlSize::Small)
                         .on_press(|s: &mut App| act(s, Action::UserRulePick { how: None }))
@@ -474,8 +477,8 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
             .child(add("Load before…", Pick::Before, "details-yours-before")),
     };
     let title = match rows.len() {
-        0 => "YOUR RULES".to_owned(),
-        n => format!("YOUR RULES ({n})"),
+        0 => tr("YOUR RULES").to_owned(),
+        n => tr!("YOUR RULES ({})", n),
     };
     col()
         .key("details-yours")

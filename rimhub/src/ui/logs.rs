@@ -6,6 +6,8 @@
 //! number, and re-keyed only when the rows change (`Logs::revision`). A row cuts its line at
 //! `logs::LISTED_CHARS` before it reaches the text shaper; the detail strip wraps it whole.
 
+use crate::language::tr;
+use crate::tr;
 use std::borrow::Cow;
 
 use rimstack_core::rimworld::logs::Level;
@@ -90,7 +92,7 @@ pub fn body(s: &App, k: &Kit) -> El {
 }
 
 fn buttons(s: &App, k: &Kit) -> El {
-    let game = Button::new("Open game log")
+    let game = Button::new(tr("Open game log"))
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(s.game.is_none() || s.logs.is_reading())
@@ -101,14 +103,14 @@ fn buttons(s: &App, k: &Kit) -> El {
             Some(_) => "Read the newest log the game wrote",
             None => "Made-up mods have no game log: start with --installed",
         });
-    let sample = Button::new("Sample log")
+    let sample = Button::new(tr("Sample log"))
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .disabled(s.logs.is_reading())
         .on_press(|s: &mut App| act(s, Action::LogsGenerate { lines: 200_000 }))
         .build(k)
         .key("logs-sample")
-        .help("A made-up 200,000-line log, to try the panel on");
+        .help(tr("A made-up 200,000-line log, to try the panel on"));
     row().gap(6.0).center_y().child(game).child(sample)
 }
 
@@ -126,7 +128,7 @@ fn empty(s: &App, k: &Kit) -> El {
         .padding(24.0)
         .child(text(says).font(k.ty.ui_medium).color(k.c.text_base))
         .child(
-            text("Open the game's newest log, or a sample one.")
+            text(tr("Open the game's newest log, or a sample one."))
                 .font(k.ty.ui)
                 .color(k.c.text_muted),
         )
@@ -135,7 +137,7 @@ fn empty(s: &App, k: &Kit) -> El {
 
 fn header(s: &App, loaded: &Loaded, k: &Kit) -> El {
     let reading = s.logs.is_reading().then(|| {
-        text("Reading…")
+        text(tr("Reading…"))
             .font(k.ty.small_medium)
             .color(k.c.text_accent)
     });
@@ -148,7 +150,7 @@ fn header(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .center_y()
         .border(1.0, k.c.border_weak)
         .child(
-            text(format!(
+            text(tr!(
                 "{} lines · {} errors · {} warnings",
                 thousands(loaded.lines()),
                 thousands(loaded.errors),
@@ -175,14 +177,18 @@ fn header(s: &App, loaded: &Loaded, k: &Kit) -> El {
 /// starts. Not offered while one runs.
 fn hunt(s: &App, k: &Kit) -> Option<El> {
     s.hunt.is_none().then(|| {
-        Button::new("Find the broken mod")
+        Button::new(tr("Find the broken mod"))
             .icon(&lucide::SEARCH)
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| act(s, Action::HuntStart))
             .build(k)
             .key("logs-hunt")
-            .help("Find the broken mod. Switches half of the mods off; you play and say whether it still breaks, until one mod is left. Your list comes back at the end.")
+            .help(format!(
+                "{}. {}",
+                tr("Find the broken mod"),
+                tr("Deactivates half of the mods; you play and say whether it still breaks. This repeats until one mod is left. Your list is kept and comes back at the end.")
+            ))
     })
 }
 
@@ -190,16 +196,13 @@ fn groups(s: &App, loaded: &Loaded, k: &Kit) -> El {
     let view = s.logs.view;
     let mods = loaded.culprits.iter().filter(|c| c.name.is_some()).count();
     let picker = SegmentedControl::new(
-        &[
-            format!("Errors {}", loaded.groups.len()),
-            format!("Mods {mods}"),
-        ],
+        &[tr!("Errors {}", loaded.groups.len()), tr!("Mods {}", mods)],
         Some(match view {
             View::Errors => 0,
             View::Mods => 1,
         }),
     )
-    .label("List the errors by")
+    .label(tr("List the errors by"))
     .fit()
     .on_pick(|s: &mut App, at, _: &mut Tx| {
         let view = [View::Errors, View::Mods][at.min(1)];
@@ -207,7 +210,9 @@ fn groups(s: &App, loaded: &Loaded, k: &Kit) -> El {
     })
     .build(k)
     .key("logs-view")
-    .help("Each error group, or the errors counted by the mod they point at");
+    .help(tr(
+        "Each error group, or the errors counted by the mod they point at",
+    ));
     let head = row()
         .key("logs-groups-head")
         .w_full()
@@ -238,7 +243,7 @@ fn group_list(s: &App, loaded: &Loaded, k: &Kit) -> El {
     let n = s.logs.listed().len();
     if loaded.groups.is_empty() {
         return col().w_full().grow(1.0).center().padding(16.0).child(
-            text("No errors in this log")
+            text(tr("No errors in this log"))
                 .font(k.ty.ui)
                 .color(k.c.text_faint),
         );
@@ -248,7 +253,7 @@ fn group_list(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .key("logs-groups-rows")
         .w_full()
         .growth(GrowthSpec::default())
-        .virtual_rows_version(s.logs.groups_revision)
+        .virtual_rows_version((s.logs.groups_revision, s.settings.prefs.language.as_deref()))
         .virtual_row_heights(|_: &App, _| GROUP)
         .virtual_row_heights_version(s.logs.groups_revision)
         .virtual_rows(
@@ -266,7 +271,7 @@ fn group_list(s: &App, loaded: &Loaded, k: &Kit) -> El {
     col()
         .key("logs-groups")
         .role("listbox")
-        .label("Error groups")
+        .label(tr("Error groups"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -286,7 +291,7 @@ fn narrowed(s: &App, k: &Kit) -> Option<El> {
         .clone()
         .filter(|name| s.find(name).is_some())
         .map(|name| {
-            Button::new("Go to mod")
+            Button::new(tr("Go to mod"))
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .on_press_tx(move |s: &mut App, tx: &mut Tx| {
@@ -298,7 +303,7 @@ fn narrowed(s: &App, k: &Kit) -> Option<El> {
     let clear = IconButton::new(&super::icons::CLOSE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label("Show every error")
+        .label(tr("Show every error"))
         .on_press(|s: &mut App| act(s, Action::LogsEveryMod))
         .build(k)
         .key("logs-only-clear");
@@ -306,7 +311,7 @@ fn narrowed(s: &App, k: &Kit) -> Option<El> {
         row()
             .key("logs-only")
             .role("status")
-            .label(format!("Only the errors of {name}"))
+            .label(tr!("Only the errors of {}", name))
             .w_full()
             .h(34.0)
             .pl(12.0)
@@ -333,7 +338,7 @@ fn culprit_list(s: &App, loaded: &Loaded, k: &Kit) -> El {
     let n = loaded.culprits.len();
     if n == 0 {
         return col().w_full().grow(1.0).center().padding(16.0).child(
-            text("No errors in this log")
+            text(tr("No errors in this log"))
                 .font(k.ty.ui)
                 .color(k.c.text_faint),
         );
@@ -343,7 +348,7 @@ fn culprit_list(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .key("logs-culprits-rows")
         .w_full()
         .growth(GrowthSpec::default())
-        .virtual_rows_version(s.logs.groups_revision)
+        .virtual_rows_version((s.logs.groups_revision, s.settings.prefs.language.as_deref()))
         .virtual_row_heights(|_: &App, _| GROUP)
         .virtual_row_heights_version(s.logs.groups_revision)
         .virtual_rows(
@@ -355,7 +360,7 @@ fn culprit_list(s: &App, loaded: &Loaded, k: &Kit) -> El {
     col()
         .key("logs-culprits")
         .role("listbox")
-        .label("Mods the errors point at")
+        .label(tr("Mods the errors point at"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -383,8 +388,8 @@ fn culprit_row(s: &App, at: usize, k: &Kit) -> El {
     row()
         .key(format!("logs-culprit-{at}"))
         .role("option")
-        .label(format!("{name}: {said}"))
-        .help("Show its errors")
+        .label(tr!("{}: {}", name, said))
+        .help(tr("Show its errors"))
         .w_full()
         .h(GROUP)
         .px(12.0)
@@ -427,14 +432,14 @@ fn group_row(s: &App, at: usize, k: &Kit) -> El {
     };
     let selected = s.logs.group == Some(at);
     let (where_, tone) = match (g.mods.first(), g.mods.len()) {
-        (Some(name), 1) => (format!("→ {name}"), k.c.text_accent),
-        (Some(name), n) => (format!("→ {name} +{}", n - 1), k.c.text_accent),
-        (None, _) => (format!("line {}", g.line + 1), k.c.text_faint),
+        (Some(name), 1) => (tr!("→ {}", name), k.c.text_accent),
+        (Some(name), n) => (tr!("→ {} +{}", name, n - 1), k.c.text_accent),
+        (None, _) => (tr!("line {}", g.line + 1), k.c.text_faint),
     };
     let mut r = row()
         .key(format!("logs-group-{at}"))
         .role("option")
-        .label(format!("{} times: {}", g.count, cut(&g.head, 120)))
+        .label(tr!("{} times: {}", g.count, cut(&g.head, 120)))
         .a11y_selected(selected)
         .w_full()
         .h(GROUP)
@@ -477,8 +482,8 @@ fn group_row(s: &App, at: usize, k: &Kit) -> El {
 
 fn filter_bar(s: &App, loaded: &Loaded, k: &Kit) -> El {
     let mut builder = TextInput::new(&s.logs.filter)
-        .placeholder("Filter the log")
-        .label("Filter the log")
+        .placeholder(tr("Filter the log"))
+        .label(tr("Filter the log"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(Some(280.0))
         .on_edit(|s: &mut App| &mut s.logs.filter)
@@ -492,11 +497,11 @@ fn filter_bar(s: &App, loaded: &Loaded, k: &Kit) -> El {
     let input = builder.build(k).key("logs-filter");
     let shown = s.logs.rows();
     let said = if s.logs.is_filtering() {
-        "Filtering…".to_string()
+        tr("Filtering…").to_string()
     } else if s.logs.filter.text.is_empty() {
-        format!("{} lines", thousands(loaded.lines()))
+        tr!("{} lines", thousands(loaded.lines()))
     } else {
-        format!(
+        tr!(
             "{} of {} lines",
             thousands(shown),
             thousands(loaded.lines())
@@ -529,7 +534,7 @@ fn lines(s: &App, k: &Kit) -> El {
         .w_full()
         .growth(GrowthSpec::default())
         // Keys change only when the rows do, so a commit never walks the blocks to find out.
-        .virtual_rows_version(s.logs.revision)
+        .virtual_rows_version((s.logs.revision, s.settings.prefs.language.as_deref()))
         // Every block but the last is full; a known height lets a jump land exactly.
         .virtual_row_heights(|s: &App, b| block_lines(s, b).len() as f32 * LINE)
         .virtual_row_heights_version(s.logs.revision)
@@ -546,7 +551,7 @@ fn lines(s: &App, k: &Kit) -> El {
     let viewport = col()
         .key("logs-lines")
         .role("listbox")
-        .label("Log lines")
+        .label(tr("Log lines"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -651,7 +656,7 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
     let strip = col()
         .key("logs-detail")
         .role("region")
-        .label("Selected line")
+        .label(tr("Selected line"))
         .w_full()
         .h(120.0)
         .px(12.0)
@@ -662,7 +667,7 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .scroll(ScrollSpec::default());
     let Some(line) = s.logs.line else {
         return strip.child(
-            text("Select a line or an error group to read it whole")
+            text(tr("Select a line or an error group to read it whole"))
                 .font(k.ty.small)
                 .color(k.c.text_faint),
         );
@@ -733,7 +738,7 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
                     .key(format!("logs-go-mod-{}", at + 1))
             }))
             .child(
-                Button::new("Copy report")
+                Button::new(tr("Copy report"))
                     .icon(&super::lucide::COPY)
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)

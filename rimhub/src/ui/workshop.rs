@@ -7,6 +7,8 @@
 //! time (Show more asks for the next), so the cards are a plain column of rows rather than
 //! `virtual_rows`: a few dozen cards, each a fixed size worked out from the window's width.
 
+use crate::language::{tr, upper};
+use crate::tr;
 use std::cell::Cell;
 
 use rimstack_core::base::markup;
@@ -161,10 +163,10 @@ fn header(s: &App, k: &Kit) -> El {
     let w = &s.workshop;
     let wide = width(s) >= WIDE;
     let mut query = TextInput::new(&w.query)
-        .placeholder(
-            "Search the Workshop, or w:id  t:tag  d:expansion  m:needs  a:author  or a link",
-        )
-        .label("Search the Workshop")
+        .placeholder(tr(
+            "Search, or w: id  t: tag  d: expansion  m: needs a mod  a: author  or a link",
+        ))
+        .label(tr("Search the Workshop"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(None)
         .on_edit(|s: &mut App| &mut s.workshop.query)
@@ -178,7 +180,7 @@ fn header(s: &App, k: &Kit) -> El {
     }
     let filters = (!wide).then(|| {
         let open = w.filters_open;
-        Button::new("Filters")
+        Button::new(tr("Filters"))
             .icon(&lucide::FUNNEL)
             .variant(if open {
                 ButtonVariant::Neutral
@@ -190,12 +192,12 @@ fn header(s: &App, k: &Kit) -> El {
             .on_press(move |s: &mut App| act(s, Action::WorkshopFilters { open: !open }))
             .build(k)
             .key("workshop-filters-toggle")
-            .help("Show or hide the filters")
+            .help(tr("Show or hide the filters"))
     });
     let queued = s.downloads.count(|st| !st.finished());
     let downloads = Button::new(match queued {
-        0 => "Downloads".to_string(),
-        n => format!("Downloads · {n}"),
+        0 => tr("Downloads").to_string(),
+        n => tr!("Downloads · {}", n),
     })
     .icon(&lucide::DOWNLOAD)
     .variant(ButtonVariant::GhostMuted)
@@ -210,7 +212,9 @@ fn header(s: &App, k: &Kit) -> El {
     })
     .build(k)
     .key("workshop-downloads")
-    .help("The Downloads queue: what's added here waits there for Download");
+    .help(tr(
+        "The Downloads queue: what's added here waits there for Download",
+    ));
     row()
         .key("workshop-header")
         .w_full()
@@ -227,7 +231,7 @@ fn header(s: &App, k: &Kit) -> El {
                 .child(query.build(k).key("workshop-query").w_full()),
         )
         .child(
-            Button::new("Search")
+            Button::new(tr("Search"))
                 .icon(&lucide::SEARCH)
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Small)
@@ -235,7 +239,7 @@ fn header(s: &App, k: &Kit) -> El {
                 .on_press(|s: &mut App| act(s, Action::WorkshopSearch { text: None }))
                 .build(k)
                 .key("workshop-search")
-                .help("Search the Workshop (Return)"),
+                .help(tr("Search the Workshop")),
         )
         .child(el().grow(1.0))
         .child(downloads)
@@ -266,7 +270,7 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
                     .truncate(),
             )
             .child(
-                Button::new("Back to results")
+                Button::new(tr("Back to results"))
                     .icon(&lucide::ARROW_LEFT)
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
@@ -371,7 +375,7 @@ fn facet(f: &Facet, dlc: bool, k: &Kit) -> El {
         }))
         .child(tick(
             format!("workshop-keep-{stem}"),
-            format!("Only show {}", f.label),
+            tr!("Only show {}", f.label),
             &lucide::PLUS,
             f.include,
             false,
@@ -380,7 +384,7 @@ fn facet(f: &Facet, dlc: bool, k: &Kit) -> El {
         ))
         .child(tick(
             format!("workshop-hide-{stem}"),
-            format!("Hide {}", f.label),
+            tr!("Hide {}", f.label),
             &lucide::MINUS,
             f.exclude,
             true,
@@ -478,10 +482,11 @@ fn source_section(s: &App, k: &Kit) -> El {
         } else {
             ""
         };
-        sec = sec.child(line(format!(
-            "Workshop database: {} mods · {}{from}",
+        sec = sec.child(line(tr!(
+            "Workshop database: {} mods · {}{}",
             super::logs::thousands(db.items),
-            crate::info::date(db.at)
+            crate::info::date(db.at),
+            from
         )));
         if !w.key_mode() {
             sec = sec.child(
@@ -496,7 +501,9 @@ fn source_section(s: &App, k: &Kit) -> El {
                 .on_press(|s: &mut App| act(s, Action::WorkshopDatabaseDownload))
                 .build(k)
                 .key("workshop-database-again")
-                .help("Download the Workshop database again, for what's new since"),
+                .help(tr(
+                    "Download the Workshop database again, for what's new since",
+                )),
             );
         }
     }
@@ -511,19 +518,21 @@ fn source_section(s: &App, k: &Kit) -> El {
                 k,
             ))
             .child(
-                Button::new("Forget the key")
+                Button::new(tr("Forget the key"))
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
                     .on_press(|s: &mut App| act(s, Action::WorkshopKeyForget))
                     .build(k)
                     .key("workshop-key-forget")
-                    .help("Remove the key from the credential store; search the database"),
+                    .help(tr(
+                        "Remove the key from the credential store; search the database",
+                    )),
             );
     }
     let input = TextInput::new(&w.key_input)
         .secure()
-        .placeholder("Steam Web API key")
-        .label("Steam Web API key")
+        .placeholder(tr("Steam Web API key"))
+        .label(tr("Steam Web API key"))
         .width(None)
         .on_edit(|s: &mut App| &mut s.workshop.key_input)
         .on_submit(|s: &mut App, _: &mut Tx| act(s, Action::WorkshopKeyKeep { key: None }))
@@ -543,7 +552,7 @@ fn source_section(s: &App, k: &Kit) -> El {
                 .on_press(|s: &mut App| act(s, Action::WorkshopKeyKeep { key: None }))
                 .build(k)
                 .key("workshop-key-keep")
-                .help("Check the key with Steam, then keep it"),
+                .help(tr("Check the key with Steam, then keep it")),
         );
     if let Some(note) = &w.key.note {
         sec = sec.child(
@@ -591,14 +600,14 @@ fn results_bar(s: &App, k: &Kit) -> El {
     };
     let offers = w.sort_offers();
     let sort = (w.related.is_none() && offers.len() > 1).then(|| {
-        let button = Button::new(w.sort_label())
+        let button = Button::new(tr(w.sort_label()))
             .icon(&lucide::SORT)
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| menus::toggle(s, menus::WORKSHOP_SORT))
             .build(k)
             .key("workshop-sort")
-            .help("Sort the results");
+            .help(tr("Sort the results"));
         menus::trigger(s, menus::WORKSHOP_SORT, button, k)
     });
     row()
@@ -616,10 +625,11 @@ fn results_bar(s: &App, k: &Kit) -> El {
                 .min_w(0.0)
                 .truncate(),
         )
-        .children(
-            w.searching
-                .then(|| text("Searching…").font(k.ty.small).color(k.c.text_accent)),
-        )
+        .children(w.searching.then(|| {
+            text(tr("Searching…"))
+                .font(k.ty.small)
+                .color(k.c.text_accent)
+        }))
         .child(el().grow(1.0))
         .children(sort)
 }
@@ -664,7 +674,7 @@ fn chips(s: &App, k: &Kit) -> Option<El> {
         row()
             .key(key)
             .role("button")
-            .label(format!("Remove the filter {label}"))
+            .label(tr!("Remove the filter {}", label))
             .focusable(true)
             .h(24.0)
             .px(8.0)
@@ -696,7 +706,7 @@ fn chips(s: &App, k: &Kit) -> Option<El> {
     }
     if bar.chips.len() > 1 {
         r = r.child(
-            Button::new("Clear filters")
+            Button::new(tr("Clear filters"))
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::WorkshopClear { chip: None }))
@@ -708,7 +718,7 @@ fn chips(s: &App, k: &Kit) -> Option<El> {
         let on = w.asked.collections;
         r = r.child(el().grow(1.0)).child(
             rune_kit::SegmentedControl::new(&["Items", "Collections"], Some(usize::from(on)))
-                .label("Items or collections")
+                .label(tr("Items or collections"))
                 .fit()
                 .on_pick(|s: &mut App, at: usize, _: &mut Tx| {
                     act(
@@ -896,7 +906,7 @@ fn stars(on: &[bool], k: &Kit) -> Option<El> {
             row()
                 .gap(1.0)
                 .role("img")
-                .label(format!("{filled} of 5 stars")),
+                .label(tr!("{} of 5 stars", filled)),
             |r, lit| {
                 let glyph = if *lit {
                     &rune_kit::glyphs::STAR_FILLED
@@ -922,7 +932,7 @@ fn card(s: &App, r: &Row, each: f32, k: &Kit) -> El {
     let star_row = w.stars.get(&r.id).and_then(|on| stars(on, k));
     let action = match st {
         Standing::New => Some(
-            Button::new("Add")
+            Button::new(tr("Add"))
                 .icon(&lucide::PLUS)
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
@@ -937,7 +947,7 @@ fn card(s: &App, r: &Row, each: f32, k: &Kit) -> El {
                 })
                 .build(k)
                 .key(format!("workshop-card-add-{}", r.id))
-                .help("Queue it on Downloads"),
+                .help(tr("Queue it on Downloads")),
         ),
         _ => standing_badge(st, k),
     };
@@ -975,11 +985,11 @@ fn card(s: &App, r: &Row, each: f32, k: &Kit) -> El {
                 )
                 .child(
                     text(match &r.author {
-                        Some(a) => format!("by {a}"),
+                        Some(a) => tr!("by {}", a),
                         None => r
                             .versions
                             .last()
-                            .map_or(String::new(), |v| format!("for {v}")),
+                            .map_or(String::new(), |v| tr!("for {}", v)),
                     })
                     .font(k.ty.small)
                     .color(k.c.text_muted)
@@ -1032,7 +1042,7 @@ fn grid(s: &App, c: &Cut, k: &Kit) -> El {
             .on_press(|s: &mut App| act(s, Action::WorkshopMore))
             .build(k)
             .key("workshop-more")
-            .help(format!(
+            .help(tr!(
                 "{} of {} shown",
                 w.rows.len(),
                 super::logs::thousands(w.total)
@@ -1042,7 +1052,7 @@ fn grid(s: &App, c: &Cut, k: &Kit) -> El {
     col()
         .key("workshop-grid")
         .role("list")
-        .label("Workshop results")
+        .label(tr("Workshop results"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -1085,7 +1095,7 @@ fn details(s: &App, c: &Cut, k: &Kit) -> El {
             IconButton::new(&super::icons::CLOSE)
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .label("Close the details")
+                .label(tr("Close the details"))
                 .on_press(|s: &mut App| act(s, Action::WorkshopSelect { id: None }))
                 .build(k)
                 .key("workshop-details-close"),
@@ -1096,7 +1106,7 @@ fn details(s: &App, c: &Cut, k: &Kit) -> El {
             .w_full()
             .padding(24.0)
             .center()
-            .child(text("Opening…").font(k.ty.ui).color(k.c.text_muted)),
+            .child(text(tr("Opening…")).font(k.ty.ui).color(k.c.text_muted)),
     };
     let mut d = col()
         .key("workshop-details")
@@ -1174,9 +1184,9 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
     .map(|p| {
         p.key("workshop-hero")
             .role("button")
-            .label(format!("{} preview: show it large", shown.title))
+            .label(tr!("{} preview: show it large", shown.title))
             .focusable(true)
-            .help("Show its pictures large")
+            .help(tr("Show its pictures large"))
             .on_press(|s: &mut App| {
                 act(
                     s,
@@ -1338,7 +1348,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                         let at = gallery_index(w, shown, n);
                         e.key(format!("workshop-shot-{n}"))
                             .role("button")
-                            .label(format!("Screenshot {}: show it large", n + 1))
+                            .label(tr!("Screenshot {}: show it large", n + 1))
                             .focusable(true)
                             .on_press(move |s: &mut App| {
                                 act(
@@ -1361,7 +1371,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
             .key("workshop-description")
             .w_full()
             .gap(8.0)
-            .child(section("DESCRIPTION", k))
+            .child(section(&upper("Description"), k))
             .children(
                 blocks
                     .iter()
@@ -1374,7 +1384,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
             .key("workshop-requires-list")
             .w_full()
             .gap(4.0)
-            .child(section("REQUIRES", k))
+            .child(section(&upper("Requires"), k))
             .children(shown.requires.iter().map(|need| {
                 let st = standing(s, &need.id);
                 let nid = need.id.clone();
@@ -1388,7 +1398,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                     .child(
                         row()
                             .role("link")
-                            .label(format!("Open {}", need.title))
+                            .label(tr!("Open {}", need.title))
                             .focusable(true)
                             .grow(1.0)
                             .min_w(0.0)
@@ -1429,7 +1439,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
             .key("workshop-facts")
             .w_full()
             .gap(3.0)
-            .child(section("DETAILS", k));
+            .child(section(&upper("Details"), k));
         for (label, value) in &shown.stats {
             f = f.child(
                 row()
@@ -1456,7 +1466,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
             .key("workshop-dlc")
             .w_full()
             .gap(6.0)
-            .child(section("NEEDS THE EXPANSION", k))
+            .child(section(&upper("Needs the expansion"), k))
             .child(
                 shown
                     .dlc
@@ -1488,7 +1498,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                         .wrap(),
                 )
                 .children(shown.author.as_ref().map(|a| {
-                    text(format!("by {a}"))
+                    text(tr!("by {}", a))
                         .font(k.ty.small)
                         .color(k.c.text_muted)
                         .wrap()
@@ -1499,7 +1509,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
         .child(actions)
         .child(related)
         .children(shown.problem.as_ref().map(|p| {
-            text(format!("Steam couldn't be asked: {p}"))
+            text(tr!("Steam couldn't be asked: {}", p))
                 .key("workshop-details-problem")
                 .font(k.ty.small)
                 .color(k.c.danger.fg)

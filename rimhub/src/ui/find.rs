@@ -7,6 +7,8 @@
 //! rows in blocks of 32, keyed by the rows' revision, as the log is: landing a batch re-keys a few
 //! hundred blocks, never every row.
 
+use crate::language::tr;
+use crate::tr;
 use std::borrow::Cow;
 
 use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, Span, Tx, col, el, icon, rich, row, text};
@@ -130,8 +132,8 @@ pub fn body(s: &App, k: &Kit) -> El {
 fn header(s: &App, k: &Kit) -> El {
     let f = &s.find;
     let mut query = TextInput::new(&f.query)
-        .placeholder("Text to find in mods' files (Ctrl+Shift+F)")
-        .label("Text to find in mods' files")
+        .placeholder(tr("Text to find in mods' files (Ctrl+Shift+F)"))
+        .label(tr("Text to find in mods' files"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(None)
         .invalid(f.problem.is_some())
@@ -145,14 +147,14 @@ fn header(s: &App, k: &Kit) -> El {
         query = query.clear_button();
     }
     let go = match f.is_running() {
-        true => Button::new("Stop")
+        true => Button::new(tr("Stop"))
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| act(s, Action::FindCancel))
             .build(k)
             .key("find-stop")
-            .help("Stop searching; what was found stays"),
-        false => Button::new("Search")
+            .help(tr("Stop searching; what was found stays")),
+        false => Button::new(tr("Search"))
             .icon(&lucide::SEARCH)
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Small)
@@ -160,7 +162,9 @@ fn header(s: &App, k: &Kit) -> El {
             .on_press(|s: &mut App| act(s, Action::FindStart { text: None }))
             .build(k)
             .key("find-search")
-            .help("Search the files of the mods chosen at the left (Return)"),
+            .help(tr(
+                "Search the files of the mods chosen at the left (Return)",
+            )),
     };
     let (said, colour) = match (&f.problem, f.status()) {
         (Some(why), _) => (why.clone(), k.c.danger.fg),
@@ -184,14 +188,16 @@ fn header(s: &App, k: &Kit) -> El {
         )
         .child(go)
         .children((!f.recent.all().is_empty()).then(|| {
-            let button = Button::new("Recent")
+            let button = Button::new(tr("Recent"))
                 .icon(&lucide::CLOCK)
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| super::menus::toggle(s, super::menus::RECENT))
                 .build(k)
                 .key("find-recent")
-                .help("The searches made before, to run again with their options");
+                .help(tr(
+                    "The searches made before, to run again with their options",
+                ));
             super::menus::trigger(s, super::menus::RECENT, button, k)
         }))
         .child(
@@ -216,9 +222,10 @@ fn progress(s: &App, k: &Kit) -> Option<El> {
         row()
             .key("find-progress")
             .role("progressbar")
-            .label(format!(
+            .label(tr!(
                 "Mods searched: {} of {}",
-                f.progress.done, f.progress.total
+                f.progress.done,
+                f.progress.total
             ))
             .w_full()
             .h(2.0)
@@ -246,7 +253,7 @@ fn side(s: &App, k: &Kit) -> El {
         .into_iter()
         .fold(col().px(12.0).gap(2.0), |c, place| {
             let label = match (place, &selected_name) {
-                (Place::Selected, Some(name)) => format!("Only {name}"),
+                (Place::Selected, Some(name)) => tr!("Only {}", name),
                 _ => place.label().to_string(),
             };
             let mut item = RadioItem::new(label, f.options.place == place)
@@ -272,8 +279,8 @@ fn side(s: &App, k: &Kit) -> El {
             r.child(check(w))
         });
     let types = TextInput::new(&f.types)
-        .placeholder("xml, cs  or  .")
-        .label("File types to read")
+        .placeholder(tr("xml, cs  or  ."))
+        .label(tr("File types to read"))
         .width(None)
         .on_edit(|s: &mut App| &mut s.find.types)
         .on_change(|s: &mut App, _: &mut Tx| {
@@ -286,7 +293,7 @@ fn side(s: &App, k: &Kit) -> El {
         row().key("find-type-offers").gap(4.0).flex_wrap(),
         |r, offer| {
             let label = if offer.ext == "." {
-                "Every text file".into()
+                tr("Every text file").into()
             } else {
                 format!("{} · {}", offer.ext, offer.count)
             };
@@ -319,7 +326,7 @@ fn side(s: &App, k: &Kit) -> El {
         .child(heading("FILE TYPES", k))
         .child(
             col().px(12.0).gap(4.0).child(types).child(offers).child(
-                text("Extensions like xml, cs; . reads every text file")
+                text(tr("Extensions like xml, cs; . reads every text file"))
                     .font(k.ty.text_xsmall)
                     .color(k.c.text_faint)
                     .wrap(),
@@ -344,8 +351,10 @@ fn found_mods(s: &App, k: &Kit) -> Option<El> {
         let mut r = row()
             .key(key)
             .role("option")
-            .label(format!(
-                "{name}: {n} match{}",
+            .label(tr!(
+                "{}: {} match{}",
+                name,
+                n,
                 if n == 1 { "" } else { "es" }
             ))
             .a11y_selected(chosen)
@@ -382,11 +391,11 @@ fn found_mods(s: &App, k: &Kit) -> Option<El> {
     let mut list = col()
         .key("find-mods")
         .role("listbox")
-        .label("Mods with matches")
+        .label(tr("Mods with matches"))
         .w_full()
         .child(item(
             "find-mod-all".into(),
-            "All mods".into(),
+            tr("All mods").into(),
             all,
             picked.is_none(),
             None,
@@ -404,11 +413,11 @@ fn found_mods(s: &App, k: &Kit) -> Option<El> {
     Some(
         col()
             .w_full()
-            .child(heading(&format!("MODS WITH MATCHES · {}", found.len()), k))
+            .child(heading(&tr!("MODS WITH MATCHES · {}", found.len()), k))
             .child(list)
             .children((more > 0).then(|| {
                 row().px(12.0).h(24.0).center_y().child(
-                    text(format!("and {more} more: filter to narrow them"))
+                    text(tr!("and {} more: filter to narrow them", more))
                         .font(k.ty.text_xsmall)
                         .color(k.c.text_faint),
                 )
@@ -422,8 +431,8 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let mut input = TextInput::new(&f.filter)
-        .placeholder("Filter these results")
-        .label("Filter these results")
+        .placeholder(tr("Filter these results"))
+        .label(tr("Filter these results"))
         .leading_icon(&lucide::FUNNEL)
         .width(Some(280.0))
         .on_edit(|s: &mut App| &mut s.find.filter)
@@ -438,8 +447,8 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
     let mods = f.results.uids().len();
     let show = (mods > 0 && !f.is_running()).then(|| {
         Button::new(match mods {
-            1 => "Show this mod in the list".to_string(),
-            n => format!("Show these {n} mods in the list"),
+            1 => tr("Show this mod in the list").to_string(),
+            n => tr!("Show these {} mods in the list", n),
         })
         .icon(&lucide::LIST)
         .variant(ButtonVariant::Neutral)
@@ -447,7 +456,9 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
         .on_press(|s: &mut App| act(s, Action::FindShowMods))
         .build(k)
         .key("find-show-mods")
-        .help("Goes to Mods and keeps only the mods with matches (in:search)")
+        .help(tr(
+            "Goes to Mods and keeps only the mods with matches (in:search)",
+        ))
     });
     Some(
         row()
@@ -459,7 +470,7 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
             .center_y()
             .child(input.build(k).key("find-filter").shrink().min_w(120.0))
             .child(
-                text(format!(
+                text(tr!(
                     "{} match{} shown",
                     super::logs::thousands(n),
                     if n == 1 { "" } else { "es" }
@@ -514,7 +525,7 @@ fn results(s: &App, k: &Kit) -> El {
         .key("find-rows-list")
         .w_full()
         .growth(GrowthSpec::default())
-        .virtual_rows_version(f.revision)
+        .virtual_rows_version((f.revision, s.settings.prefs.language.as_deref()))
         .virtual_row_heights(|s: &App, b| {
             block_rows(s, b)
                 .map(|r| height(s.find.rows[r]))
@@ -530,7 +541,7 @@ fn results(s: &App, k: &Kit) -> El {
     col()
         .key("find-rows")
         .role("listbox")
-        .label("Matches")
+        .label(tr("Matches"))
         .w_full()
         .grow(1.0)
         // On a short window the preview gives way first: the matches are what's searched for.
@@ -598,7 +609,7 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
             collapsed,
         } => base
             .role("treeitem")
-            .label(format!("{name}, {matches} matches in {files} files"))
+            .label(tr!("{}, {} matches in {} files", name, matches, files))
             .h(MOD)
             .px(10.0)
             .gap(8.0)
@@ -689,8 +700,8 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
             let mut r_el = base
                 .role("treeitem")
                 .label(match gap {
-                    true => "Lines left out".to_string(),
-                    false => format!("Line {number}: {}", cut(&line, 120)),
+                    true => tr("Lines left out").to_string(),
+                    false => tr!("Line {}: {}", number, cut(&line, 120)),
                 })
                 .a11y_selected(selected)
                 .h(LINE)
@@ -741,7 +752,7 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
     let mut actions = row().key("find-preview-actions").gap(6.0).center_y();
     if at.uid.is_some() {
         actions = actions.child(small(
-            &format!("Show {} in Mods", cut(&at.name, 28)),
+            &tr!("Show {} in Mods", cut(&at.name, 28)),
             &lucide::PACKAGE,
             Action::FindShowInMods,
             "find-show-in-mods",
@@ -781,7 +792,7 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
         .gap(8.0)
         .center_y()
         .child(
-            text(format!("{} · {} · line {}", at.name, at.shown, at.line))
+            text(tr!("{} · {} · line {}", at.name, at.shown, at.line))
                 .key("find-preview-about")
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted)
@@ -791,8 +802,8 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
         .child(el().grow(1.0))
         .child(actions);
     let input = TextInput::new(&f.preview_query)
-        .placeholder("Search preview")
-        .label("Search the loaded preview")
+        .placeholder(tr("Search preview"))
+        .label(tr("Search the loaded preview"))
         .width(None)
         .clear_button()
         .on_edit(|s: &mut App| &mut s.find.preview_query)
@@ -809,7 +820,7 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
     let mut ready = false;
     let lines = match f.preview.as_ref().filter(|p| p.at == at) {
         None => col().child(
-            text("Reading the file…")
+            text(tr("Reading the file…"))
                 .font(k.ty.small)
                 .color(k.c.text_faint),
         ),
@@ -882,7 +893,7 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
     let mut search = row().w_full().px(12.0).gap(8.0).center_y().child(input);
     if ready && f.preview_pattern.is_some() {
         let label = if matches == 0 {
-            "No matching lines".into()
+            tr("No matching lines").into()
         } else {
             format!("{matches} matching line{}", plural(matches))
         };
@@ -897,7 +908,7 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
         col()
             .key("find-preview")
             .role("region")
-            .label("The file around the match")
+            .label(tr("The file around the match"))
             .w_full()
             .h(240.0)
             .shrink()

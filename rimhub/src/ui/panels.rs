@@ -2,6 +2,8 @@
 //! edge to edge with hairlines between them. Customizing the layout swaps every header for a
 //! title bar that drags the panel, with maximize and close.
 
+use crate::language::tr;
+use crate::{tr, tr_n};
 use rimstack_core::mods::list::Category;
 use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
@@ -61,7 +63,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
     col()
         .key(format!("panel-{}-card", p.key()))
         .role("region")
-        .label(p.title())
+        .label(tr(p.title()))
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -77,7 +79,7 @@ fn count_of(s: &App, side: Side) -> String {
     if shown == all {
         thousands(all)
     } else {
-        format!("{} of {}", thousands(shown), thousands(all))
+        tr!("{} of {}", thousands(shown), thousands(all))
     }
 }
 
@@ -128,7 +130,7 @@ fn header(s: &App, p: Panel, k: &Kit) -> El {
                 _ => None,
             };
             bar(key, k)
-                .child(title(p.title(), k))
+                .child(title(tr(p.title()), k))
                 .children(n.map(|c| count(c, k)))
         }
     }
@@ -138,8 +140,8 @@ fn header(s: &App, p: Panel, k: &Kit) -> El {
 /// closed. Ctrl+F reaches it from anywhere on the Mods screen.
 pub fn filter(s: &App, k: &Kit) -> El {
     let mut input = TextInput::new(&s.filter)
-        .placeholder("Filter mods (Ctrl+F)")
-        .label("Filter both lists")
+        .placeholder(tr("Filter mods (Ctrl+F)"))
+        .label(tr("Filter both lists"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(None)
         .on_edit(|s: &mut App| &mut s.filter)
@@ -155,7 +157,7 @@ pub fn filter(s: &App, k: &Kit) -> El {
         .build(k)
         .key("filter")
         .help(
-            "Filter both lists by name, author, package ID or category, or by a word such as              is:new, is:workshop, has:code or author:name; ! leaves out (Ctrl+F)",
+            tr("Filter both lists by name, author, package ID or category, or by a word such as              is:new, is:workshop, has:code or author:name; ! leaves out (Ctrl+F)"),
         )
 }
 
@@ -166,14 +168,16 @@ fn inactive_header(s: &App, key: String, k: &Kit) -> El {
     let categories = IconButton::new(&lucide::FUNNEL)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label("Filter and categories")
-        .help("Show only new, Workshop, local mods and more; open or collapse categories")
+        .label(tr("Filter and categories"))
+        .help(tr(
+            "Show only new, Workshop, local mods and more; open or collapse categories",
+        ))
         .pressed(worded)
         .expanded(s.menu == Some(menus::CATEGORIES))
         .on_press(|s: &mut App| menus::toggle(s, menus::CATEGORIES))
         .build(k);
     bar(key, k)
-        .child(title("Inactive", k))
+        .child(title(tr("Inactive"), k))
         .child(count(count_of(s, Side::Inactive), k).key("inactive-count"))
         .child(el().w(4.0))
         .child(filter(s, k).grow(1.0).min_w(60.0))
@@ -198,10 +202,14 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
             let blocker_n = n - order_n;
             let label = match (blocker_n, order_n) {
                 (b, o) if b > 0 && o > 0 => {
-                    format!("{b} error{} · {o} order", plural(b))
+                    format!(
+                        "{} · {}",
+                        tr_n!(b, "{} error", "{} errors"),
+                        tr!("{} order", o)
+                    )
                 }
-                (0, o) => format!("{o} order"),
-                (b, _) => format!("{b} error{}", plural(b)),
+                (0, o) => tr!("{} order", o),
+                (b, _) => tr_n!(b, "{} error", "{} errors"),
             };
             let (fg, bg, glyph) = if blocker_n > 0 {
                 (k.c.danger.fg, k.c.danger.bg, &lucide::CIRCLE_ALERT)
@@ -213,7 +221,7 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
             let n = advisories.len();
             (
                 n,
-                format!("{n} warning{}", plural(n)),
+                tr_n!(n, "{} warning", "{} warnings"),
                 k.c.warning.fg,
                 k.c.warning.bg,
                 &lucide::ALERT,
@@ -227,7 +235,7 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
                 row()
                     .key("active-issues")
                     .role("button")
-                    .label(format!("{label}: show issues"))
+                    .label(tr!("{}: show issues", label.clone()))
                     .focusable(true)
                     .h(24.0)
                     .px(7.0)
@@ -247,7 +255,7 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
                             },
                         )
                     })
-                    .help(format!("Show all {n} issues in the inspector")),
+                    .help(tr!("Show all {} issues in the inspector", n)),
             )
             .child(step(
                 &lucide::CHEVRON_UP,
@@ -267,8 +275,8 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
     let undo = IconButton::new(&icons::UNDO)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label("Undo")
-        .help("Undo (Ctrl+Z)")
+        .label(tr("Undo"))
+        .help(tr("Undo (Ctrl + Z)"))
         .disabled(!s.mods.can_undo())
         .on_press(|s: &mut App| act(s, Action::Undo))
         .build(k)
@@ -276,8 +284,8 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
     let redo = IconButton::new(&icons::REDO)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label("Redo")
-        .help("Redo (Ctrl+Shift+Z)")
+        .label(tr("Redo"))
+        .help(tr("Redo (Ctrl + Shift + Z)"))
         .disabled(!s.mods.can_redo())
         .on_press(|s: &mut App| act(s, Action::Redo))
         .build(k)
@@ -286,7 +294,7 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
     let sort = row()
         .key("sort")
         .role("button")
-        .label("Sort")
+        .label(tr("Sort"))
         .checked(sorting)
         .focusable(true)
         .h(24.0)
@@ -298,18 +306,20 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
         .border(1.0, sf.moved.alpha(if sorting { 0.55 } else { 0.35 }))
         .hover(sf.moved.alpha(0.24))
         .child(icon(&lucide::SORT, 13.0).color(sf.moved))
-        .child(text("Sort").font(k.ty.small_medium).color(sf.moved))
+        .child(text(tr("Sort")).font(k.ty.small_medium).color(sf.moved))
         .on_press(|s: &mut App| act(s, Action::Sort))
-        .help("Work out the load order from the mods' rules; every move is shown before it's kept");
+        .help(tr(
+            "Work out the load order from the mods' rules; every move is shown before it's kept",
+        ));
     let changes = s.mods.changes();
     let help = match (&s.game, s.is_saving()) {
-        (_, true) => "Writing ModsConfig.xml".to_string(),
-        (None, _) => "Made-up mods can't be saved: start with --installed".to_string(),
+        (_, true) => tr("Writing ModsConfig.xml").to_string(),
+        (None, _) => tr("Made-up mods can't be saved: start with --installed").to_string(),
         (Some(_), _) => {
-            "Write ModsConfig.xml; the previous one is kept beside it (Ctrl+S)".to_string()
+            tr("Write ModsConfig.xml; the previous one is kept beside it (Ctrl+S)").to_string()
         }
     };
-    let save = Button::new(if s.is_saving() { "Saving…" } else { "Save" })
+    let save = Button::new(tr(if s.is_saving() { "Saving…" } else { "Save" }))
         .icon(&lucide::SAVE)
         // Play is the one filled button; unsaved changes outline Save instead.
         .variant(if changes > 0 {
@@ -326,8 +336,8 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
     let more = IconButton::new(&lucide::ELLIPSIS)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label("More load order actions")
-        .help("Revert, categories, customize the layout")
+        .label(tr("More load order actions"))
+        .help(tr("Revert, categories, customize the layout"))
         .expanded(s.menu == Some(menus::MORE))
         .on_press(|s: &mut App| menus::toggle(s, menus::MORE))
         .build(k);
@@ -335,7 +345,7 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
     let filter = (!s.layout.contains(&Panel::Inactive)).then(|| filter(s, k).w(200.0));
     bar(key, k)
         .gap(4.0)
-        .child(title("Load order", k))
+        .child(title(tr("Load order"), k))
         .child(count(count_of(s, Side::Active), k).key("active-count"))
         .children(issues.map(|i| el().pl(4.0).child(i)))
         .children(super::hunt::chip(s, k).map(|c| el().pl(4.0).child(c)))
@@ -352,7 +362,7 @@ fn step(glyph: &'static rune::Icon, by: isize, label: &str, key: &str, k: &Kit) 
     IconButton::new(glyph)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label(label)
+        .label(tr(label))
         .on_press_tx(move |s: &mut App, tx: &mut Tx| super::go(s, Action::IssueStep { by }, tx))
         .build(k)
         .key(key.to_owned())
@@ -368,7 +378,7 @@ fn inspector_header(s: &App, p: Panel, key: String, k: &Kit) -> El {
     let back = IconButton::new(&lucide::ARROW_LEFT)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label("Back to Details")
+        .label(tr("Back to Details"))
         .on_press(|s: &mut App| {
             act(
                 s,
@@ -380,13 +390,13 @@ fn inspector_header(s: &App, p: Panel, key: String, k: &Kit) -> El {
         .build(k)
         .key("inspector-back");
     match view {
-        View::Details => bar(key, k).child(title("Details", k)),
+        View::Details => bar(key, k).child(title(tr("Details"), k)),
         View::Issues => {
             let (errors, advisories) = s.issues();
             bar(key, k)
                 .pl(4.0)
                 .child(back)
-                .child(title("Issues", k))
+                .child(title(tr("Issues"), k))
                 .child(count(
                     format!(
                         "{} error{} · {} advisor{}",
@@ -401,16 +411,18 @@ fn inspector_header(s: &App, p: Panel, key: String, k: &Kit) -> El {
         View::Hunt => bar(key, k)
             .pl(4.0)
             .child(back)
-            .child(title("Mod hunt", k))
+            .child(title(tr("Mod hunt"), k))
             .children(super::hunt::header_count(s).map(|c| count(c, k))),
-        View::Sort => bar(key, k)
-            .child(title("Sort preview", k))
-            .children(s.sort.as_ref().map(|p| {
-                count(
-                    format!("{} move{}", p.moves.len(), plural(p.moves.len())),
-                    k,
-                )
-            })),
+        View::Sort => {
+            bar(key, k)
+                .child(title(tr("Sort preview"), k))
+                .children(s.sort.as_ref().map(|p| {
+                    count(
+                        format!("{} move{}", p.moves.len(), plural(p.moves.len())),
+                        k,
+                    )
+                }))
+        }
     }
 }
 
@@ -425,18 +437,18 @@ fn grip_bar(s: &App, p: Panel, k: &Kit) -> El {
     })
     .variant(IconButtonVariant::GhostMuted)
     .control_size(ControlSize::Small)
-    .label(if maximized {
+    .label(tr(if maximized {
         "Restore layout"
     } else {
         "Fill the window"
-    })
+    }))
     .on_press(move |s: &mut App| act(s, Action::Maximize { panel: p }))
     .build(k)
     .key(format!("panel-{}-maximize", p.key()));
     let close = IconButton::new(&icons::CLOSE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label(format!("Close {}", p.title()))
+        .label(tr!("Close {}", tr(p.title())))
         .on_press(move |s: &mut App| act(s, Action::Close { panel: p }))
         .build(k)
         .key(format!("panel-{}-close", p.key()));
@@ -451,15 +463,15 @@ fn grip_bar(s: &App, p: Panel, k: &Kit) -> El {
         .fill(k.c.bg_accent.alpha(0.10))
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_focus.alpha(0.5))
         .cursor(Cursor::Grab)
-        .help(p.blurb())
+        .help(tr(p.blurb()))
         .child(icon(&icons::GRIP, 14.0).color(k.c.icon_muted))
         .child(icon(icons::panel(p), 14.0).color(k.c.icon_muted))
-        .child(title(p.title(), k).shrink())
+        .child(title(tr(p.title()), k).shrink())
         .child(el().grow(1.0))
         .child(max)
         .child(close)
         .drag_payload(PanelDrag(p))
-        .drag_preview_label(p.title())
+        .drag_preview_label(tr(p.title()))
         .on_double_press(move |s: &mut App| act(s, Action::Maximize { panel: p }))
 }
 
@@ -475,10 +487,12 @@ pub(super) fn field(label: &str, value: String, k: &Kit) -> El {
         .w_full()
         .gap(12.0)
         .child(
-            text(label.to_owned())
+            // English label, looked up here; a long translation wraps rather than overlap.
+            text(tr(label).to_owned())
                 .font(k.ty.small)
                 .color(k.c.text_faint)
-                .w(96.0),
+                .w(96.0)
+                .wrap(),
         )
         .child(
             text(value)
@@ -507,7 +521,7 @@ fn swipe(s: &App, k: &Kit) -> El {
             k,
         )
         .child(
-            Button::new("Start over")
+            Button::new(tr("Start over"))
                 .variant(ButtonVariant::Neutral)
                 .on_press(|s: &mut App| act(s, Action::SwipeRestart))
                 .build(k)
@@ -530,7 +544,7 @@ fn swipe(s: &App, k: &Kit) -> El {
                 .center_y()
                 .child(el().size(10.0, 10.0).radius(3.0).fill(hue(m.category)))
                 .child(
-                    text(m.category.label())
+                    text(tr(m.category.label()))
                         .font(k.ty.small_medium)
                         .color(k.c.text_muted),
                 ),
@@ -542,7 +556,7 @@ fn swipe(s: &App, k: &Kit) -> El {
                 .wrap(),
         )
         .child(
-            text(format!("by {}", m.author))
+            text(tr!("by {}", m.author.clone()))
                 .font(k.ty.ui)
                 .color(k.c.text_muted),
         )
@@ -551,14 +565,14 @@ fn swipe(s: &App, k: &Kit) -> El {
     let buttons = row()
         .gap(10.0)
         .child(
-            Button::new("Skip  ←")
+            Button::new(tr("Skip  ←"))
                 .variant(ButtonVariant::Neutral)
                 .on_press(|s: &mut App| act(s, Action::SwipeSkip))
                 .build(k)
                 .key("swipe-skip"),
         )
         .child(
-            Button::new("Add  →")
+            Button::new(tr("Add  →"))
                 .variant(ButtonVariant::Submit)
                 .on_press(|s: &mut App| act(s, Action::SwipeAdd))
                 .build(k)
@@ -590,7 +604,7 @@ fn overview(s: &App, k: &Kit) -> El {
                     .gap(10.0)
                     .center_y()
                     .child(
-                        text(category.label())
+                        text(tr(category.label()))
                             .font(k.ty.small)
                             .color(k.c.text_muted)
                             .w(130.0)
@@ -619,7 +633,7 @@ fn overview(s: &App, k: &Kit) -> El {
         .gap(12.0)
         .scroll(ScrollSpec::default())
         .child(
-            text("Load order by category")
+            text(tr("Load order by category"))
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted),
         )

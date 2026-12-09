@@ -32,6 +32,7 @@ mod hunt;
 mod images;
 mod inactive;
 mod info;
+mod language;
 mod layout;
 mod lists;
 mod live;
@@ -707,6 +708,38 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("settings", |s| act_all(s, &[Action::SettingsOpen])),
+    // Translations run longer than English: German and Russian are the widest, so these are
+    // where clipped text shows first.
+    ("settings-german", |s| {
+        act_all(
+            s,
+            &[
+                Action::LanguageSet {
+                    locale: "de".into(),
+                },
+                Action::SettingsOpen,
+            ],
+        )
+    }),
+    ("workbench-russian", |s| {
+        act_all(
+            s,
+            &[Action::LanguageSet {
+                locale: "ru".into(),
+            }],
+        )
+    }),
+    ("first-run-russian", |s| {
+        act_all(
+            s,
+            &[
+                Action::LanguageSet {
+                    locale: "ru".into(),
+                },
+                Action::FirstRunShow { step: Some(0) },
+            ],
+        )
+    }),
     // A mod hunt two rounds in, and one that found its mod.
     ("hunt", |s| {
         act_all(

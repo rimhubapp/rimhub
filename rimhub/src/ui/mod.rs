@@ -29,6 +29,8 @@ pub mod textures;
 pub mod update;
 pub mod workshop;
 
+use crate::language::tr;
+use crate::tr;
 use rune::{Color, Cx, El, KeyEvent, Tx, col, el, row};
 use rune_kit::shell::Dock;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
@@ -89,7 +91,7 @@ pub fn open_pending(s: &mut App, tx: &mut Tx) -> bool {
             crate::info::Opening::Page(url) => tx.open_url(url).err().map(|e| e.to_string()),
         };
         if let Some(why) = refused {
-            s.notice = format!("Couldn't open it: {why}");
+            s.notice = tr!("Couldn't open it: {}", why);
         }
     }
     // Text an action left for the clipboard (a setup code, a trace, a package ID), whichever
@@ -100,6 +102,7 @@ pub fn open_pending(s: &mut App, tx: &mut Tx) -> bool {
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let prefs = &s.settings.prefs;
+    crate::language::install(prefs.language.as_deref());
     crate::theme::install(&s.settings.theme(), prefs.text_scale);
     cx.zoom(prefs.ui_scale);
     if prefs.reduce_motion {
@@ -227,7 +230,7 @@ fn empty_dock(k: &Kit) -> El {
     )
     .h_full()
     .child(
-        Button::new("Restore default")
+        Button::new(tr("Restore default"))
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| {
@@ -446,4 +449,44 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     }
     true
+}
+
+/// Offer the same language choices in Settings and at the start of setup.
+fn language_picker(s: &App, prefix: &str, k: &Kit) -> El {
+    use crate::language::{LANGUAGES, effective, tr};
+
+    let selected = effective(s.settings.prefs.language.as_deref()).locale;
+    LANGUAGES.iter().fold(
+        row()
+            .key(format!("{prefix}-languages"))
+            .role("group")
+            .label(tr("Language"))
+            .w_full()
+            .gap(6.0)
+            .flex_wrap(),
+        |choices, language| {
+            let locale = language.locale;
+            let active = selected == locale;
+            choices.child(
+                Button::new(language.name)
+                    .variant(if active {
+                        ButtonVariant::Submit
+                    } else {
+                        ButtonVariant::Neutral
+                    })
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::LanguageSet {
+                                locale: locale.into(),
+                            },
+                        )
+                    })
+                    .build(k)
+                    .key(format!("{prefix}-language-{locale}"))
+                    .a11y_selected(active),
+            )
+        },
+    )
 }

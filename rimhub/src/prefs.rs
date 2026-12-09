@@ -17,6 +17,9 @@ pub const UI_SCALES: [f32; 5] = [0.85, 1.0, 1.15, 1.3, 1.5];
 #[serde(default)]
 pub struct Prefs {
     pub theme: ThemeName,
+    /// The language RimHub is shown in (`language::LANGUAGES`' tag). `None` until a first
+    /// start picks the system's; one RimHub doesn't have shows as English.
+    pub language: Option<String>,
     pub text_scale: f32,
     pub ui_scale: f32,
     pub reduce_motion: bool,
@@ -75,6 +78,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             theme: ThemeName::default(),
+            language: None,
             text_scale: 1.0,
             ui_scale: 1.0,
             reduce_motion: false,
@@ -125,10 +129,13 @@ impl Settings {
     /// The saved choices and the player's theme, read once at start (before the window opens).
     pub fn load() -> Settings {
         let path = theme::own_path().map(|p| p.with_file_name("settings.json"));
-        let (prefs, from_before_setup) = path
+        let (mut prefs, from_before_setup) = path
             .as_deref()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .map_or_else(|| (Prefs::default(), false), |json| parse(&json));
+        if prefs.language.is_none() {
+            prefs.language = Some(crate::language::system().to_owned());
+        }
         let own_path = theme::own_path();
         let own = own_path.as_deref().and_then(theme::read_own);
         Settings {
@@ -301,6 +308,7 @@ mod tests {
     fn prefs_round_trip_and_old_files_fill_in_defaults() {
         let prefs = Prefs {
             theme: ThemeName::Contrast,
+            language: Some("de".into()),
             text_scale: 0.75,
             ui_scale: 1.3,
             reduce_motion: true,
@@ -327,6 +335,10 @@ mod tests {
         assert_eq!(old.text_scale, 1.0);
         assert_eq!(old.nav, Nav::Rail, "settings that never chose get the rail");
         assert!(old.check_updates);
+        assert_eq!(
+            old.language, None,
+            "a file from before languages picks the system's"
+        );
     }
 
     #[test]

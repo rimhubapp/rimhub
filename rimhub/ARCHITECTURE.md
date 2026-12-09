@@ -51,6 +51,7 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
 | `src/workbench.rs` | Customize mode, inspector views (`Details`, `Issues`, `Sort`), issue stepping, Play, navigation style, Logs jump-back | app, model, layout, play |
 | `src/hunt.rs` | Mod hunt: core's `Bisect` beside the load order it began with (by `uid`); `hunt_start`/`hunt_answer`/`hunt_cancel`/`hunt_drop_found`, each round put on the load order only (the game gets it on Save); `Keeper`: the hunt kept in `<data>/RimHub/bisect.json` (RimStack's format plus rounds and the save copied) and picked up at start, the newest save copied to `<data>/RimHub/save-before-search` first, both on one thread landed in `poll`; `hunt_open_backups` | app, model, lists, `rimstack-core` bisect, saves |
 | `src/play.rs` | Game launch entry point (`launch(app)`) | app |
+| `src/language.rs` | `LANGUAGES` (RimStack's nine catalogs from `crates/app/assets/languages`, with RimHub's own wordings from `languages/` laid over them through `translate::table`), the language installed for the frame, `tr`/`upper` and the `tr!`/`tr_n!`/`tr_count!` macros (core's `Sentence`, so places fill and plurals count the language's way) | `rimstack-core` translate, sentence |
 | `src/agent.rs` | Start-up flags (`--installed`, `--layout`, `--actions`, `--fresh`) and `--describe` | app, layout |
 | `src/ui/mod.rs` | Window root: view composition, dock, `on_key`, `kit()`, `reveal`, `open_pending` | app, chrome, panels |
 | `src/ui/chrome.rs` | Top bar (brand, list selector, tabs, search, gear, Play), left rail, customize bar, status bar | app, layout, menus |
@@ -189,6 +190,17 @@ list in the Lists panel, collapsing a category heading, and divider ratios while
   (Workshop pictures and description pictures over the network, on a thread landed in `poll`),
   into the Workshop browser's previews folder under core's cap; what the details column already
   fetched shows at once. Its big pictures have their own bounded `Images`, so thumbnails stay.
+- **Only what a player reads is translated.** The UI passes English to `tr("…")` or `tr!("… {}", x)`
+  where it shows text; keys, roles, actions, filter words and saved files stay English. The
+  language is a thread-local installed by `ui::view` each frame (`prefs.language`, picked in
+  Settings and on the first run's first step; the system's language on first start), so helpers
+  and virtual rows need no `App`. A text neither table has shows in English. Virtual lists put
+  the language in their `virtual_rows_version` so a switch rebuilds them. RimHub's own wordings
+  live in `languages/<name>.json`; `language::tests` checks each keeps its English's `{}` places.
+  Not yet translated: action notices in the status bar (their sentences are built in `app.rs`
+  and the feature modules), mod and Workshop text, theme names, and most RimHub-only texts
+  outside Settings, the first run and the workbench's chrome, which show in English until
+  `languages/` has them.
 - **Settings is a screen, not a tab.** `Panel::Settings` lives on `Screen::Settings`, opened by
   the toolbar's gear; it never shows in the tray, and Ctrl+Tab steps only `Screen::TABS`.
 - **Inspectors share the right-hand slot.** `Panel::Details` renders `Details`, `Issues`, `Sort` preview or the Mod hunt in place so the load order never narrows; if `Details` is closed, `Panel::Sort` docks beside the load order transiently and closes when kept or cancelled.

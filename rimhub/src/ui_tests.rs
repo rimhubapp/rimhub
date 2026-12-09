@@ -629,3 +629,41 @@ fn the_workshops_preview_opens_large_and_steps_by_key_thumbnail_swipe_and_wheel(
     tick(&mut rt);
     assert!(!rt.state.gallery.is_open(), "Escape closes it");
 }
+
+#[test]
+fn picking_a_language_in_settings_relabels_the_window_at_once() {
+    let mut a = app();
+    a.apply(&crate::app::Action::SettingsOpen).unwrap();
+    let mut rt = runtime(a);
+    let label = |rt: &Runtime<App>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .and_then(|e| e.label)
+    };
+    assert_eq!(label(&rt, "settings-open").as_deref(), Some("Settings"));
+    let german = rect(&rt, "settings-language-de");
+    let (x, y) = (german[0] + german[2] / 2.0, german[1] + german[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for t in 2..5 {
+        rt.frame(t as f64 / 60.0);
+    }
+    assert_eq!(rt.state.settings.prefs.language.as_deref(), Some("de"));
+    assert_eq!(
+        label(&rt, "settings-open").as_deref(),
+        Some("Einstellungen")
+    );
+    // Other screens speak it too once they show.
+    rt.update(|s, _| {
+        s.apply(&crate::app::Action::SettingsClose).unwrap();
+    });
+    for t in 5..8 {
+        rt.frame(t as f64 / 60.0);
+    }
+    assert_eq!(
+        label(&rt, "list-active").as_deref(),
+        Some("Ladereihenfolge")
+    );
+    crate::language::install(None);
+}

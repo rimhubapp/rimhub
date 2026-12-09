@@ -2,6 +2,8 @@
 //! marks), the compare button on each list, and the comparison itself. The logic is in
 //! `crate::reference`; this only builds actions.
 
+use crate::language::tr;
+use crate::tr;
 use rune::{El, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem,
@@ -18,8 +20,8 @@ pub fn compare_button(name: &str, key: &str, k: &Kit) -> El {
     IconButton::new(&COMPARE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label(format!("Compare {name} with the load order"))
-        .help("Compare with the load order, or another list")
+        .label(tr!("Compare {} with the load order", name))
+        .help(tr("Compare with the load order, or another list"))
         .on_press(move |s: &mut App| {
             act(
                 s,
@@ -40,7 +42,7 @@ pub fn reference_row(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let chosen = s.reference.list.clone();
-    let said = chosen.clone().unwrap_or_else(|| "None".into());
+    let said = chosen.clone().unwrap_or_else(|| tr("None").into());
     let button = Button::new(said)
         .icon(&HISTORY)
         .variant(ButtonVariant::GhostMuted)
@@ -48,17 +50,19 @@ pub fn reference_row(s: &App, k: &Kit) -> Option<El> {
         .on_press(|s: &mut App| menus::toggle(s, menus::LIST_REFERENCE))
         .build(k)
         .key("lists-reference")
-        .help("Pick a list whose mods Inactive marks, to build the load order again from it");
+        .help(tr(
+            "Pick a list whose mods Inactive marks, to build the load order again from it",
+        ));
     Some(
         row()
             .key("lists-reference-row")
             .w_full()
             .gap(6.0)
             .center_y()
-            .child(text("Reference").font(k.ty.small).color(k.c.text_muted))
+            .child(text(tr("Reference")).font(k.ty.small).color(k.c.text_muted))
             .child(menus::trigger(s, menus::LIST_REFERENCE, button, k))
             .children(chosen.map(|_| {
-                text("marked in Inactive")
+                text(tr("marked in Inactive"))
                     .font(k.ty.small)
                     .color(k.c.text_faint)
                     .truncate()
@@ -71,8 +75,8 @@ pub fn reference_row(s: &App, k: &Kit) -> Option<El> {
 /// The reference picker's menu: none, or any kept list.
 pub fn reference_menu(s: &App, m: Menu) -> Menu {
     let now = s.reference.list.clone();
-    let m = m.group_label("Mark the inactive mods of").item(
-        MenuItem::new("No list")
+    let m = m.group_label(tr("Mark the inactive mods of")).item(
+        MenuItem::new(tr("No list"))
             .key("menu-reference-none")
             .checked(now.is_none())
             .on_select(|s: &mut App| {
@@ -123,7 +127,7 @@ pub fn compare_menu(s: &App, m: Menu) -> Menu {
             })
     };
     let compared = s.reference.compare.as_ref().map(|(n, _)| n.clone());
-    let mut m = m.group_label("Compare with").item(pick(
+    let mut m = m.group_label(tr("Compare with")).item(pick(
         LOAD_ORDER.into(),
         "menu-compare-load-order".into(),
         None,
@@ -186,8 +190,8 @@ fn line(
 
 fn more(hidden: usize, open: bool, k: &Kit) -> El {
     let (label, on) = match open {
-        true => (format!("Show the first {LISTED}"), false),
-        false => (format!("{hidden} more"), true),
+        true => (tr!("Show the first {}", LISTED), false),
+        false => (tr!("{} more", hidden), true),
     };
     row().child(
         Button::new(label)
@@ -213,25 +217,25 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
             n.min(LISTED)
         }
     };
-    let against = Button::new(c.right.clone())
+    let against = Button::new(tr(&c.right))
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .icon(&lucide::LIST)
         .on_press(|s: &mut App| menus::toggle(s, menus::LIST_COMPARE))
         .build(k)
         .key("lists-compare-with")
-        .help("Compare with the load order or another list");
+        .help(tr("Compare with the load order or another list"));
     let close = IconButton::new(&icons::CLOSE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .label("Close the comparison")
+        .label(tr("Close the comparison"))
         .on_press(|s: &mut App| act(s, Action::ListCompareClose))
         .build(k)
         .key("lists-compare-close");
     let mut out = col()
         .key("lists-comparison")
         .role("region")
-        .label(format!("{} compared with {}", c.left, c.right))
+        .label(tr!("{} compared with {}", tr(&c.left), tr(&c.right)))
         .w_full()
         .gap(4.0)
         .child(
@@ -241,7 +245,7 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
                 .center_y()
                 .child(icon(&COMPARE, 14.0).color(k.c.text_muted))
                 .child(
-                    text(c.left.clone())
+                    text(tr(&c.left).to_owned())
                         .font(k.ty.ui_medium)
                         .color(k.c.text_strong)
                         .truncate()
@@ -254,11 +258,11 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
                 .child(close),
         )
         .child(
-            text(format!(
+            text(tr!(
                 "{} in both · {} only in {} · {} only in {}",
                 c.both,
                 c.only_left.len(),
-                c.left,
+                tr(&c.left),
                 c.only_right.len(),
                 lower(&c.right)
             ))
@@ -270,7 +274,7 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
     let section = |out: El, title: String, lines: &[Line], glyph, tone| {
         let mut out = out.child(heading(title, k));
         for l in lines.iter().take(cut(lines.len())) {
-            let why = (!l.installed).then(|| "not installed".to_string());
+            let why = (!l.installed).then(|| tr("not installed").to_string());
             out = out.child(line(glyph, &l.name, why, tone, k));
         }
         if lines.len() > LISTED {
@@ -281,7 +285,11 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
     if !c.only_left.is_empty() {
         out = section(
             out,
-            format!("ONLY IN {} · {}", c.left.to_uppercase(), c.only_left.len()),
+            tr!(
+                "ONLY IN {} · {}",
+                tr(&c.left).to_uppercase(),
+                c.only_left.len()
+            ),
             &c.only_left,
             &lucide::MINUS,
             k.c.warning.fg,
@@ -290,9 +298,9 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
     if !c.only_right.is_empty() {
         out = section(
             out,
-            format!(
+            tr!(
                 "ONLY IN {} · {}",
-                c.right.to_uppercase(),
+                tr(&c.right).to_uppercase(),
                 c.only_right.len()
             ),
             &c.only_right,
@@ -301,7 +309,7 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
         );
     }
     if !c.moved.is_empty() {
-        out = out.child(heading(format!("IN ANOTHER PLACE · {}", c.moved.len()), k));
+        out = out.child(heading(tr!("IN ANOTHER PLACE · {}", c.moved.len()), k));
         for m in c.moved.iter().take(cut(c.moved.len())) {
             out = out.child(line(
                 &lucide::SORT,
@@ -331,7 +339,7 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
 
 fn lower(name: &str) -> String {
     match name {
-        LOAD_ORDER => "the load order".into(),
+        LOAD_ORDER => tr("the load order").into(),
         n => n.into(),
     }
 }

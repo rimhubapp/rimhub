@@ -3,6 +3,8 @@
 //! and the Files tab's "Set aside", "Copies" and "Look alike" sections. The logic is in
 //! `crate::notes`, `crate::hidden` and `crate::copies`; this only builds actions.
 
+use crate::language::tr;
+use crate::tr;
 use rune::{El, Icon, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextArea, TextInput,
@@ -38,7 +40,7 @@ pub fn marks(s: &App, uid: u32, k: &Kit) -> Option<El> {
     }
     let copies = s.copies_of(uid).len();
     if copies > 0 {
-        said.push(format!("installed {} times", copies + 1));
+        said.push(tr!("installed {} times", copies + 1));
         glyphs.push(&lucide::COPY);
     }
     let aside = s.set_aside(uid).len();
@@ -104,7 +106,7 @@ pub fn under_badges(s: &App, uid: u32, k: &Kit) -> Option<El> {
             let mut c = col()
                 .key("details-note")
                 .role("button")
-                .label("Your note (click to edit)")
+                .label(tr("Your note (click to edit)"))
                 .focusable(true)
                 .w_full()
                 .px(10.0)
@@ -146,7 +148,7 @@ pub fn under_badges(s: &App, uid: u32, k: &Kit) -> Option<El> {
         row()
             .key("details-copies-line")
             .role("button")
-            .label(format!("{said} See the Files tab"))
+            .label(tr!("{} See the Files tab", said))
             .focusable(true)
             .w_full()
             .px(8.0)
@@ -198,8 +200,8 @@ fn editor(s: &App, uid: u32, k: &Kit) -> El {
         .gap(6.0)
         .child(
             TextArea::new(&s.notes.text)
-                .placeholder("Your note: why it's here, what to watch for")
-                .label("Your note")
+                .placeholder(tr("Your note: why it's here, what to watch for"))
+                .label(tr("Your note"))
                 .width(None)
                 .auto_grow(2, 6)
                 .on_edit(|s: &mut App| &mut s.notes.text)
@@ -208,8 +210,8 @@ fn editor(s: &App, uid: u32, k: &Kit) -> El {
         )
         .child(
             TextInput::new(&s.notes.tags)
-                .placeholder("Tags, e.g. raids, late game")
-                .label("Tags")
+                .placeholder(tr("Tags, e.g. raids, late game"))
+                .label(tr("Tags"))
                 .width(None)
                 .on_edit(|s: &mut App| &mut s.notes.tags)
                 .on_submit(move |s: &mut App, _: &mut Tx| keep(s))
@@ -221,7 +223,7 @@ fn editor(s: &App, uid: u32, k: &Kit) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(
-                    Button::new("Keep note")
+                    Button::new(tr("Keep note"))
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .on_press(keep)
@@ -229,7 +231,7 @@ fn editor(s: &App, uid: u32, k: &Kit) -> El {
                         .key("details-note-keep"),
                 )
                 .child(
-                    Button::new("Cancel")
+                    Button::new(tr("Cancel"))
                         .variant(ButtonVariant::GhostMuted)
                         .control_size(ControlSize::Small)
                         .on_press(|s: &mut App| act(s, Action::NoteCancel))
@@ -237,7 +239,7 @@ fn editor(s: &App, uid: u32, k: &Kit) -> El {
                         .key("details-note-cancel"),
                 )
                 .child(
-                    text("Only you see it. Empty removes it.")
+                    text(tr("Only you see it. Empty removes it."))
                         .font(k.ty.text_xsmall)
                         .color(k.c.text_faint)
                         .shrink()
@@ -298,7 +300,7 @@ fn set_aside(uid: u32, files: &[String], busy: bool, k: &Kit) -> El {
                 IconButton::new(&icons::UNDO)
                     .variant(IconButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
-                    .label(format!("Put back {file}"))
+                    .label(tr!("Put back {}", file))
                     .disabled(busy)
                     .on_press(move |s: &mut App| {
                         act(
@@ -317,13 +319,9 @@ fn set_aside(uid: u32, files: &[String], busy: bool, k: &Kit) -> El {
         .key("details-aside")
         .w_full()
         .gap(2.0)
-        .child(heading(format!("Set aside ({n})"), k))
+        .child(heading(tr!("Set aside ({})", n), k))
         .child(
-            text(format!(
-                "Renamed with .rimstack-hidden, so the game skips {}. Nothing is deleted; Steam brings {} back when it updates the mod.",
-                if n == 1 { "it" } else { "them" },
-                if n == 1 { "it" } else { "them" },
-            ))
+            text(tr!("Renamed with .rimstack-hidden, so the game skips {}. Nothing is deleted; Steam brings {} back when it updates the mod.", if n == 1 { "it" } else { "them" }, if n == 1 { "it" } else { "them" }))
             .font(k.ty.small)
             .color(k.c.text_muted)
             .wrap()
@@ -396,7 +394,7 @@ fn copies_block(s: &App, uid: u32, others: &[u32], k: &Kit) -> El {
                             .gap(6.0)
                             .center_y()
                             .child(
-                                text(format!("From the {}", s.copy_place(u)))
+                                text(tr!("From the {}", s.copy_place(u)))
                                     .font(k.ty.ui)
                                     .color(k.c.text_base),
                             )
@@ -407,7 +405,7 @@ fn copies_block(s: &App, uid: u32, others: &[u32], k: &Kit) -> El {
                             })),
                     )
                     .child(
-                        text(format!("{} · {state}", super::panels::or_dash(&version)))
+                        text(tr!("{} · {}", super::panels::or_dash(&version), state))
                             .font(k.ty.text_xsmall)
                             .color(k.c.text_faint)
                             .truncate(),
@@ -427,16 +425,16 @@ fn copies_block(s: &App, uid: u32, others: &[u32], k: &Kit) -> El {
                     })
                     .build(k)
                     .key(format!("details-copy-{u}-use"))
-                    .help("The load order takes this copy in the other's place; the game gets it on Save")
+                    .help(tr("The load order takes this copy in the other's place; the game gets it on Save"))
             }))
     });
     col()
         .key("details-copies")
         .w_full()
         .gap(2.0)
-        .child(heading(format!("Copies ({})", all.len()), k))
+        .child(heading(tr!("Copies ({})", all.len()), k))
         .child(
-            text("The game loads the copy that's in the load order.")
+            text(tr("The game loads the copy that's in the load order."))
                 .font(k.ty.small)
                 .color(k.c.text_muted)
                 .wrap()
@@ -451,13 +449,13 @@ fn lookalikes_block(s: &App, uids: &[u32], k: &Kit) -> El {
         let m = s.mods.get(u)?;
         let where_ = match s.mods.place(u) {
             Some((Side::Active, at)) => format!("#{}", at + 1),
-            _ => "not active".into(),
+            _ => tr("not active").into(),
         };
         Some(
             row()
                 .key(format!("details-lookalike-{u}"))
                 .role("button")
-                .label(format!("Go to {}", m.name))
+                .label(tr!("Go to {}", m.name))
                 .focusable(true)
                 .w_full()
                 .px(6.0)
@@ -498,9 +496,9 @@ fn lookalikes_block(s: &App, uids: &[u32], k: &Kit) -> El {
         .key("details-lookalikes")
         .w_full()
         .gap(2.0)
-        .child(heading("Look alike".into(), k))
+        .child(heading(tr("Look alike").into(), k))
         .child(
-            text("Other mods with this name: a fork or a re-upload, perhaps. Usually only one belongs in the load order.")
+            text(tr("Other mods with this name: a fork or a re-upload, perhaps. Usually only one belongs in the load order."))
                 .font(k.ty.small)
                 .color(k.c.text_muted)
                 .wrap()
