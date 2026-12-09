@@ -724,3 +724,467 @@ pub fn poll(s: &mut App) -> bool {
     }
     any
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Row;
+
+    fn titles(entries: &[Entry]) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in entries {
+            match e {
+                Entry::Item(i) => out.push(i.title.clone()),
+                Entry::Heading(h) => out.push(format!("# {h}")),
+                Entry::Separator => out.push("-".into()),
+                Entry::Sub(t, inside) => {
+                    out.push(format!("> {t}"));
+                    out.extend(titles(inside));
+                }
+            }
+        }
+        out
+    }
+
+    fn find<'a>(entries: &'a [Entry], title: &str) -> &'a Item {
+        entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::Item(i) if i.title == title => Some(i),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {title:?} in {:?}", titles(entries)))
+    }
+
+    /// The made-up list's mods that are Workshop ones, active, in order.
+    fn active_workshop(a: &App, n: usize) -> Vec<u32> {
+        a.mods
+            .list(Side::Active)
+            .iter()
+            .copied()
+            .filter(|&u| crate::unsubscribe::workshop_id(a, u).is_some())
+            .take(n)
+            .collect()
+    }
+
+    fn choose(a: &mut App, uids: &[u32]) {
+        a.apply(&Action::SelectMods {
+            mods: crate::selection::names(uids),
+            how: crate::selection::How::Only,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_workshop_mod_s_menu_has_its_groups_and_counts_nothing_for_one_mod() {
+        let a = App::demo();
+        let uid = active_workshop(&a, 1)[0];
+        let entries = mod_entries(&a, uid);
+        let shown = titles(&entries);
+        assert_eq!(shown[0], "Deactivate this one");
+        assert!(shown.contains(&"Copy name".to_string()));
+        let at = shown.iter().position(|t| t == "# Steam Workshop").unwrap();
+        assert!(shown[at + 1..].contains(&"Unsubscribe…".to_string()));
+        assert!(find(&entries, "Unsubscribe…").danger);
+        // A made-up mod has no Workshop page, so those lines are not offered (and don't work).
+        assert!(!find(&entries, "Page in Steam").enabled);
+        assert!(!find(&entries, "Copy link").enabled);
+        assert!(shown.contains(&"# Group under a tag".to_string()));
+        assert!(shown.contains(&"A new tag…".to_string()));
+        assert!(shown.contains(&"> Mod colour".to_string()));
+    }
+
+    #[test]
+    fn several_chosen_mods_say_how_many_each_entry_acts_on() {
+        let mut a = App::demo();
+        let some = active_workshop(&a, 4);
+        choose(&mut a, &some);
+        let entries = mod_entries(&a, some[0]);
+        let moving = find(&entries, "Deactivate 4 mods");
+        assert_eq!(
+            moving.action,
+            Action::DeactivateMods {
+                mods: crate::selection::names(&some)
+            }
+        );
+        let shown = titles(&entries);
+        assert!(
+            shown.contains(&"Unsubscribe from 4 mods…".to_string()),
+            "{shown:?}"
+        );
+        let inactive: Vec<u32> = a
+            .mods
+            .list(Side::Inactive)
+            .iter()
+            .copied()
+            .take(3)
+            .collect();
+        choose(&mut a, &inactive);
+        let entries = mod_entries(&a, inactive[1]);
+        assert_eq!(titles(&entries)[0], "Activate 3 mods");
+    }
+
+    #[test]
+    fn the_version_warning_can_be_set_aside_for_one_or_for_each_chosen_mod_that_has_it() {
+        let mut a = App::demo();
+        let warned: Vec<u32> = a
+            .mods
+            .list(Side::Active)
+            .iter()
+            .copied()
+            .filter(|&u| a.mods.get(u).is_some_and(|m| a.mods.is_advisory(m)))
+            .take(3)
+            .collect();
+        let before = a.issues().1.len();
+        let entries = mod_entries(&a, warned[0]);
+        let item = find(&entries, "Ignore the game version mismatch");
+        a.apply(&item.action.clone()).unwrap();
+        assert_eq!(a.issues().1.len(), before - 1, "its advisory is gone");
+        assert!(a.version_ok(warned[0]));
+        let entries = mod_entries(&a, warned[0]);
+        let back = find(&entries, "Warn about its game version again");
+        assert!(
+            !titles(&entries)
+                .iter()
+                .any(|t| t == "Ignore the game version mismatch")
+        );
+        a.apply(&back.action.clone()).unwrap();
+        assert_eq!(a.issues().1.len(), before);
+        choose(&mut a, &warned);
+        let entries = mod_entries(&a, warned[0]);
+        let all = find(&entries, "Ignore the game version mismatch of 3 mods");
+        a.apply(&all.action.clone()).unwrap();
+        assert_eq!(a.issues().1.len(), before - 3);
+        let entries = mod_entries(&a, warned[0]);
+        assert!(
+            titles(&entries).contains(&"Warn about the game version of 3 mods again".to_string())
+        );
+    }
+
+    #[test]
+    fn a_git_mod_offers_its_repository_and_only_a_real_checkout_an_update() {
+        let a = App::demo();
+        let git = a
+            .mods
+            .list(Side::Active)
+            .iter()
+            .copied()
+            .find(|&u| a.mods.get(u).is_some_and(|m| m.git))
+            .unwrap();
+        let entries = mod_entries(&a, git);
+        assert!(titles(&entries).contains(&"# Git".to_string()));
+        assert!(find(&entries, "Repository").enabled);
+        assert!(
+            !find(&entries, "Update").enabled,
+            "made up: no folder to pull"
+        );
+        let mut a = a;
+        let name = format!("#{git}");
+        let why = a
+            .apply(&Action::ModGitPage { name: name.clone() })
+            .unwrap_err();
+        assert!(why.contains("made up"), "{why}");
+        assert!(a.apply(&Action::ModGitUpdate { name }).is_err());
+        assert!(a.opening.is_empty());
+        assert!(a.downloads.entries.is_empty());
+    }
+
+    #[test]
+    fn copy_puts_the_name_on_the_clipboard_and_refuses_what_a_made_up_mod_lacks() {
+        let mut a = App::demo();
+        let uid = active_workshop(&a, 1)[0];
+        let name = format!("#{uid}");
+        a.apply(&Action::ModCopy {
+            name: name.clone(),
+            what: Copied::Name,
+        })
+        .unwrap();
+        assert_eq!(a.clipboard, Some(a.mods.get(uid).unwrap().name.clone()));
+        a.clipboard = None;
+        assert!(
+            a.apply(&Action::ModCopy {
+                name: name.clone(),
+                what: Copied::PackageId
+            })
+            .is_err(),
+            "made-up mods have no package ID"
+        );
+        assert!(
+            a.apply(&Action::ModCopy {
+                name: name.clone(),
+                what: Copied::Link
+            })
+            .is_err()
+        );
+        assert!(
+            a.apply(&Action::ModOpenPage { name: name.clone() })
+                .is_err()
+        );
+        assert!(
+            a.apply(&Action::ModWorkshopPage { name, steam: true })
+                .is_err()
+        );
+        assert!(a.clipboard.is_none() && a.opening.is_empty());
+    }
+
+    #[test]
+    fn a_tag_heading_folds_its_mods_and_the_tag_comes_off_them_all() {
+        let mut a = App::demo();
+        // Mods 5 and 11 carry made-up notes with tags of their own; these don't.
+        let first = a.mods.list(Side::Active)[6];
+        let second = a.mods.list(Side::Active)[7];
+        for (uid, tag) in [(first, "Late game"), (second, "Late game")] {
+            a.apply(&Action::ModGroup {
+                mods: vec![format!("#{uid}")],
+                tag: tag.into(),
+            })
+            .unwrap();
+        }
+        let head = a
+            .mods
+            .rows(Side::Active)
+            .iter()
+            .find_map(|r| match r {
+                Row::Sub { first, count, .. } if a.mods.get(*first).unwrap().sub == "Late game" => {
+                    Some((*first, *count))
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(head, (first, 2));
+        let menu = tag_entries(&a, Side::Active, first);
+        assert_eq!(
+            titles(&menu),
+            ["Hide its mods", "Take this tag off these mods"]
+        );
+        a.apply(&find(&menu, "Hide its mods").action.clone())
+            .unwrap();
+        assert!(!a.mods.rows(Side::Active).contains(&Row::Mod(first)));
+        assert!(!a.mods.rows(Side::Active).contains(&Row::Mod(second)));
+        assert_eq!(
+            titles(&tag_entries(&a, Side::Active, first))[0],
+            "Show its mods"
+        );
+        a.apply(&Action::TagFold {
+            side: Side::Active,
+            name: format!("#{first}"),
+        })
+        .unwrap();
+        assert!(a.mods.rows(Side::Active).contains(&Row::Mod(second)));
+        a.apply(&Action::TagTakeOff {
+            side: Side::Active,
+            name: format!("#{first}"),
+        })
+        .unwrap();
+        assert!(a.mods.get(first).unwrap().sub.is_empty());
+        assert!(a.mods.get(second).unwrap().sub.is_empty());
+        assert!(
+            a.apply(&Action::TagMenu {
+                side: Side::Active,
+                name: format!("#{first}")
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn grouping_under_an_existing_tag_and_removing_it_touch_only_the_chosen_mods() {
+        let mut a = App::demo();
+        let list = a.mods.list(Side::Active).to_vec();
+        let (one, two, three) = (list[6], list[7], list[8]);
+        a.apply(&Action::ModGroup {
+            mods: vec![format!("#{one}")],
+            tag: "Stone".into(),
+        })
+        .unwrap();
+        // The menu of another mod in that category offers the tag.
+        let entries = mod_entries(&a, two);
+        let group = find(&entries, "Group under Stone");
+        a.apply(&group.action.clone()).unwrap();
+        assert_eq!(a.mods.get(two).unwrap().sub, "Stone");
+        choose(&mut a, &[one, two, three]);
+        let entries = mod_entries(&a, one);
+        let Action::ModUntag { mods, tag } = &find(&entries, "Remove the tag Stone").action else {
+            panic!("not an untag action");
+        };
+        assert_eq!((mods.len(), tag.as_str()), (2, "Stone"));
+        a.apply(&find(&entries, "Remove the tag Stone").action.clone())
+            .unwrap();
+        assert!(a.mods.get(one).unwrap().sub.is_empty());
+        assert!(a.mods.get(two).unwrap().sub.is_empty());
+    }
+
+    #[test]
+    fn the_menu_action_keeps_a_selection_and_the_page_and_columns_have_actions() {
+        let mut a = App::demo();
+        let some = active_workshop(&a, 3);
+        choose(&mut a, &some);
+        a.apply(&Action::ModMenu {
+            name: format!("#{}", some[1]),
+        })
+        .unwrap();
+        assert_eq!(a.mod_menu.wanted, Some(Wanted::Mod(some[1])));
+        assert_eq!(crate::selection::chosen(&a).len(), 3, "still chosen");
+        a.apply(&Action::ShortcutsOpen).unwrap();
+        assert!(a.mod_menu.keys_open);
+        a.apply(&Action::ShortcutsClose).unwrap();
+        assert!(!a.mod_menu.keys_open);
+        use crate::prefs::ModColumn::*;
+        a.apply(&Action::ModColumnMove {
+            column: Author,
+            by: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            a.settings.prefs.shown_columns(),
+            [Version, Author, Dependencies]
+        );
+        a.apply(&Action::ModColumnMove {
+            column: Dependencies,
+            by: -5,
+        })
+        .unwrap();
+        assert_eq!(
+            a.settings.prefs.shown_columns(),
+            [Dependencies, Version, Author]
+        );
+        assert!(
+            a.apply(&Action::ModColumnMove {
+                column: Dependencies,
+                by: -1
+            })
+            .is_ok(),
+            "at the end already is said, not refused"
+        );
+    }
+
+    #[test]
+    fn invert_selects_what_was_not_selected_and_drops_what_was() {
+        let mut a = App::demo();
+        let shown = crate::selection::shown(&a, Side::Active);
+        choose(&mut a, &shown[..2]);
+        a.apply(&Action::SelectInvert { side: Side::Active })
+            .unwrap();
+        let now = crate::selection::chosen(&a);
+        assert_eq!(now.len(), shown.len() - 2);
+        assert!(!now.contains(&shown[0]) && !now.contains(&shown[1]));
+        a.apply(&Action::SelectInvert { side: Side::Active })
+            .unwrap();
+        let again = crate::selection::chosen(&a);
+        assert_eq!(again.len(), 2);
+    }
+
+    #[test]
+    fn an_installed_workshop_mod_opens_its_pages_and_copies_its_link() {
+        use rimstack_core::mods::library::Library;
+        use rimstack_core::rimworld::paths::{ModRoot, Source};
+        let root = std::env::temp_dir().join(format!("rimhub-menu-{}", std::process::id()));
+        let dir = root.join("2009463077");
+        std::fs::create_dir_all(dir.join("About")).unwrap();
+        std::fs::write(
+            dir.join("About").join("About.xml"),
+            "<ModMetaData><packageId>test.menu</packageId><name>Menu Mod</name>\
+             <url>https://example.com/menu</url></ModMetaData>",
+        )
+        .unwrap();
+        let roots = [ModRoot {
+            path: root.clone(),
+            source: Source::Workshop,
+        }];
+        let mut library = Library::default();
+        library.installed = rimstack_core::mods::library::scan(&roots);
+        let mut m = rimstack_core::mods::demo::generate(1).remove(0);
+        m.name = "Menu Mod".into();
+        m.id = "test.menu".into();
+        m.workshop = true;
+        m.installed = library.ids().next().map(|(id, _)| id);
+        let mut a = App::with(crate::model::Mods::new(vec![m], Vec::new()), "test");
+        a.game = Some(crate::game::Game::at(dir.join("ModsConfig.xml"), library));
+        let entries = mod_entries(&a, 0);
+        let shown = titles(&entries);
+        for want in [
+            "Open folder",
+            "Mod's own page",
+            "Copy package id",
+            "Page in Steam",
+            "Page in the browser",
+            "Copy link",
+        ] {
+            assert!(shown.contains(&want.to_string()), "{want}: {shown:?}");
+        }
+        assert!(find(&entries, "Page in Steam").enabled);
+        a.apply(&Action::ModOpenPage { name: "#0".into() }).unwrap();
+        a.apply(&Action::ModWorkshopPage {
+            name: "#0".into(),
+            steam: false,
+        })
+        .unwrap();
+        a.apply(&Action::ModWorkshopPage {
+            name: "#0".into(),
+            steam: true,
+        })
+        .unwrap();
+        assert_eq!(
+            a.opening,
+            [
+                Opening::Page("https://example.com/menu".into()),
+                Opening::Page(crate::info::workshop_page("2009463077")),
+                Opening::Page("steam://url/CommunityFilePage/2009463077".into()),
+            ]
+        );
+        a.apply(&Action::ModCopy {
+            name: "#0".into(),
+            what: Copied::Link,
+        })
+        .unwrap();
+        assert_eq!(
+            a.clipboard.as_deref(),
+            Some(crate::info::workshop_page("2009463077").as_str())
+        );
+        a.apply(&Action::ModCopy {
+            name: "#0".into(),
+            what: Copied::PackageId,
+        })
+        .unwrap();
+        assert_eq!(a.clipboard.as_deref(), Some("test.menu"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_page_that_isnt_a_web_link_is_never_opened() {
+        assert!(web_link("https://example.com/a") && web_link(" HTTP://example.com"));
+        assert!(!web_link("file:///c:/windows/system32/calc.exe"));
+        assert!(!web_link("steam://run/1"));
+        assert!(!web_link("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn describe_lists_each_new_action_in_a_form_that_runs() {
+        let described = crate::agent::describe(&App::demo());
+        let listed = described["actions"].as_array().unwrap();
+        for name in [
+            "mod_untag",
+            "mod_version_ignore",
+            "mod_menu",
+            "tag_menu",
+            "tag_fold",
+            "tag_take_off",
+            "mod_open_page",
+            "mod_workshop_page",
+            "mod_copy",
+            "mod_git_page",
+            "mod_git_update",
+            "select_invert",
+            "shortcuts_open",
+            "shortcuts_close",
+            "mod_column_move",
+        ] {
+            let example = listed
+                .iter()
+                .find(|a| a["do"] == name)
+                .unwrap_or_else(|| panic!("{name} is described"));
+            serde_json::from_value::<Action>(example.clone())
+                .unwrap_or_else(|e| panic!("{name} doesn't read back: {e}"));
+        }
+    }
+}

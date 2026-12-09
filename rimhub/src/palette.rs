@@ -360,6 +360,12 @@ pub fn commands(s: &App) -> Vec<Entry> {
     if s.screen != crate::layout::Screen::Settings {
         out.push(entry("Go to", say!("Settings"), &[], Action::SettingsOpen));
     }
+    out.push(entry(
+        "Go to",
+        say!("Keyboard shortcuts"),
+        &["F1"],
+        Action::ShortcutsOpen,
+    ));
     // The first run's steps again, to choose the game's folders or look again.
     out.push(entry(
         "Go to",
