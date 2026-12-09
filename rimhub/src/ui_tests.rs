@@ -369,7 +369,7 @@ fn find_the_broken_mod_in_the_logs_header_starts_a_hunt() {
 #[test]
 fn clicking_an_error_group_jumps_the_log_to_its_first_line() {
     let mut rt = logs_runtime(20_000);
-    let last = rt.state.logs.loaded.as_ref().unwrap().groups.len() - 1;
+    let last = *rt.state.logs.listed().last().unwrap();
     let line = rt.state.logs.loaded.as_ref().unwrap().groups[last].line;
     assert!(!visible_lines(&rt).contains(&line), "starts elsewhere");
     rt.update(|s, _| {

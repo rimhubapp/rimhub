@@ -8,16 +8,20 @@
 
 use crate::language::tr;
 use crate::{tr, tr_n};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
+use rimstack_core::kept::launches::{self, SinceClean};
 use rimstack_core::mods::library::Installed;
 use rimstack_core::rimworld::logs::{self, Level};
 use rune::{TextEdit, Waker};
 
+use crate::app::{Action, App};
 use crate::launches::{History, Pick, Store};
 
 /// Lines longer than this are cut where they're listed; the detail strip shows them whole.
@@ -40,6 +44,8 @@ pub enum Source {
     Sample {
         lines: usize,
         mods: Vec<String>,
+        /// The load order now, which the made-up launches differ from.
+        active: Vec<String>,
     },
 }
 
@@ -308,6 +314,12 @@ pub fn title_and_detail(head: &str) -> (&str, &str) {
 pub struct Loaded {
     /// What the log is: its path, or "Sample log".
     pub name: String,
+    /// The file it was read from; `None` for a made-up log.
+    pub file: Option<PathBuf>,
+    /// For each group, where its run of look-alikes starts (itself when it's in none).
+    run_of: Vec<usize>,
+    /// For a run's first group, how many later ones are like it.
+    more_like: Vec<usize>,
     /// The game's version and build as the log says it: "1.7.5028 rev893".
     pub version: Option<String>,
     /// When the file was written, in seconds since 1970.
@@ -335,6 +347,7 @@ impl Loaded {
         let started = Instant::now();
         // A game log reads the launches too, and notes its errors once they're counted.
         let mut game = None;
+        let mut file = None;
         let (name, text, written, mut history) = match source {
             Source::Game {
                 settings,
@@ -353,6 +366,7 @@ impl Loaded {
                 let text = logs::read(&path).map_err(|e| e.to_string())?;
                 let written = file_written(&path);
                 let name = path.display().to_string();
+                file = Some(path.clone());
                 game = Some((found, path, store, active, previous));
                 (name, text, written, None)
             }
@@ -362,10 +376,15 @@ impl Loaded {
                 }
                 let text = logs::read(&path).map_err(|e| e.to_string())?;
                 let written = file_written(&path);
+                file = Some(path.clone());
                 (path.display().to_string(), text, written, None)
             }
-            Source::Sample { lines, mods } => {
-                let history = History::sample(mods.len());
+            Source::Sample {
+                lines,
+                mods,
+                active,
+            } => {
+                let history = History::sample(&active);
                 let written = history.last.map_or(0, |l| l.written);
                 let text = sample(lines, &mods);
                 (tr("Sample log").into(), text, written, Some(history))
@@ -388,6 +407,23 @@ impl Loaded {
             }
             history = Some(History::read(&found, store.as_ref(), &active));
         }
+        // Core folds runs of look-alikes; it needs only each group's first line.
+        let heads: Vec<logs::ErrorGroup> = groups
+            .iter()
+            .map(|g| logs::ErrorGroup {
+                head: g.head.clone(),
+                trace: Vec::new(),
+                count: g.count,
+                line: g.line + 1,
+            })
+            .collect();
+        let run_of = logs::runs(&heads);
+        let mut more_like = vec![0; groups.len()];
+        for (at, &start) in run_of.iter().enumerate() {
+            if at != start {
+                more_like[start] += 1;
+            }
+        }
         let errors = levels.iter().filter(|l| **l == Some(Level::Error)).count();
         let warnings = levels
             .iter()
@@ -395,6 +431,9 @@ impl Loaded {
             .count();
         Ok(Loaded {
             name,
+            file,
+            run_of,
+            more_like,
             version: logs::game_version(&text),
             written,
             history,
@@ -481,6 +520,9 @@ pub fn cut(text: &str, most: usize) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// The since-clean card's contents, and the load order and launches it was worked out for.
+type SinceCache = ((u64, u64), Rc<SinceClean>);
+
 /// The panel's state.
 #[derive(Default)]
 pub struct Logs {
@@ -515,6 +557,19 @@ pub struct Logs {
     pub store: Option<Store>,
     /// Whether the selected problem's stack trace wraps its long lines.
     pub wrap_trace: bool,
+    /// Whether long lines in the log wrap.
+    pub wrap_lines: bool,
+    /// Narrows the error groups to those whose line or mods hold this.
+    pub group_filter: TextEdit,
+    /// The runs of look-alike errors opened out, by their first group.
+    open_runs: BTreeSet<usize>,
+    /// The mod highlighted in the Mods view, by its place in the culprits.
+    pub culprit: Option<usize>,
+    /// Whether the since-the-last-clean-launch card lists the mods.
+    pub since_open: bool,
+    since: RefCell<Option<SinceCache>>,
+    /// Bumped when the launches are read again.
+    history_revision: u64,
     /// How long the last made-up log was, so picking it again makes the same one.
     pub sample_lines: usize,
 }
@@ -540,10 +595,23 @@ impl Logs {
             self.listed.clear();
             return;
         };
+        let wanted = self.group_filter.text.trim().to_lowercase();
+        // Look-alikes fold only in the whole list: a filter or one mod's errors shows each.
+        let whole = wanted.is_empty() && self.only.is_none();
+        let holds = |said: &str| said.to_lowercase().contains(&wanted);
         self.listed = (0..loaded.groups.len())
-            .filter(|&at| match &self.only {
-                None => true,
-                Some(only) => loaded.groups[at].mods.first() == only.as_ref(),
+            .filter(|&at| {
+                let group = &loaded.groups[at];
+                let start = loaded.run_of[at];
+                if whole {
+                    return start == at || self.open_runs.contains(&start);
+                }
+                self.only
+                    .as_ref()
+                    .is_none_or(|only| group.mods.first() == only.as_ref())
+                    && (wanted.is_empty()
+                        || holds(&group.head)
+                        || group.mods.iter().any(|m| holds(m)))
             })
             .collect();
         self.groups_revision += 1;
@@ -575,6 +643,99 @@ impl Logs {
             what,
             tr_n!(culprit.times, "{} time", "{} times")
         ))
+    }
+
+    /// How many later errors fold under group `at`, and whether they're shown; `None` when
+    /// it heads no run or the list is narrowed.
+    pub fn run(&self, at: usize) -> Option<(usize, bool)> {
+        let more = *self.loaded.as_ref()?.more_like.get(at)?;
+        let whole = self.group_filter.text.trim().is_empty() && self.only.is_none();
+        (whole && more > 0).then(|| (more, self.open_runs.contains(&at)))
+    }
+
+    /// Opens out or folds the look-alikes under group `at`.
+    pub fn toggle_run(&mut self, at: usize) -> Result<String, String> {
+        let (more, open) = self
+            .run(at)
+            .ok_or_else(|| tr("No look-alike errors fold under that one"))?;
+        if open {
+            self.open_runs.remove(&at);
+            // A folded-away selection moves to the line it folded under.
+            if let (Some(group), Some(loaded)) = (self.group, &self.loaded)
+                && loaded.run_of.get(group) == Some(&at)
+            {
+                self.group = Some(at);
+            }
+        } else {
+            self.open_runs.insert(at);
+        }
+        self.list_groups();
+        Ok(if open {
+            tr_n!(
+                more,
+                "Folded {} look-alike error",
+                "Folded {} look-alike errors"
+            )
+        } else {
+            tr_n!(more, "Showing {} more like it", "Showing {} more like it")
+        })
+    }
+
+    /// Narrows the error groups to those whose first line or mods hold `text`.
+    pub fn filter_groups(&mut self, text: &str) -> Result<String, String> {
+        self.loaded.as_ref().ok_or_else(|| tr("No log is open"))?;
+        if self.group_filter.text != text {
+            self.group_filter = TextEdit::new(text);
+        }
+        self.view = View::Errors;
+        self.list_groups();
+        Ok(tr_n!(
+            self.listed.len(),
+            "{} error group shown",
+            "{} error groups shown"
+        ))
+    }
+
+    /// Highlights the `at`th mod of the Mods view.
+    pub fn select_culprit(&mut self, at: usize) -> Result<String, String> {
+        let culprit = self.culprits().get(at).ok_or_else(|| {
+            tr!(
+                "The errors point at {} mods; {} isn't one",
+                self.culprits().len(),
+                at
+            )
+        })?;
+        let name = culprit
+            .name
+            .clone()
+            .unwrap_or_else(|| tr("No mod recognised").into());
+        self.culprit = Some(at);
+        self.view = View::Mods;
+        Ok(name)
+    }
+
+    /// What differs between the last launch with no errors and `active`, kept until either
+    /// changes: `revision` is the load order's.
+    fn since_clean(
+        &self,
+        revision: u64,
+        active: impl FnOnce() -> Vec<String>,
+        name_of: &dyn Fn(&str) -> String,
+    ) -> Option<Rc<SinceClean>> {
+        let clean = self.history.clean.as_ref()?;
+        let key = (revision, self.history_revision);
+        if let Some((kept, since)) = self.since.borrow().as_ref()
+            && *kept == key
+        {
+            return Some(since.clone());
+        }
+        let since = Rc::new(launches::since_clean(
+            std::slice::from_ref(clean),
+            &active(),
+            name_of,
+        )?);
+        *self.since.borrow_mut() = Some((key, since.clone()));
+        Some(since)
     }
 
     /// Lists every error group again.
@@ -671,6 +832,18 @@ impl Logs {
         }
     }
 
+    pub fn set_wrap_lines(&mut self, on: bool) -> String {
+        self.wrap_lines = on;
+        // Heights measured the other way are wrong: new rows.
+        self.revision += 1;
+        self.reveal = self.line;
+        if on {
+            tr("Long lines in the log wrap").into()
+        } else {
+            tr("Long lines in the log stay on one line").into()
+        }
+    }
+
     pub fn set_wrap_trace(&mut self, on: bool) -> String {
         self.wrap_trace = on;
         if on {
@@ -696,6 +869,7 @@ impl Logs {
         );
         if let Some(history) = loaded.history.take() {
             self.history = self.history.renewed(history);
+            self.history_revision += 1;
         }
         self.picked = self.reading_pick.take();
         if let Some(pick) = self.picked {
@@ -704,6 +878,8 @@ impl Logs {
         self.loaded = Some(Arc::new(loaded));
         self.line = None;
         self.group = None;
+        self.culprit = None;
+        self.open_runs.clear();
         self.shown = None;
         self.revision += 1;
         // A mod narrowed to in the last log may have no errors in this one.
@@ -836,9 +1012,13 @@ impl Logs {
                 at
             )
         })?;
-        // A group outside the mod the list is narrowed to brings every group back.
+        // A group that isn't listed is brought back: out of its run, or by dropping what
+        // narrows the list.
         if !self.listed.contains(&at) {
-            self.every_mod();
+            self.only = None;
+            self.group_filter = TextEdit::new("");
+            self.open_runs.insert(loaded.run_of[at]);
+            self.list_groups();
         }
         self.group = Some(at);
         self.show_line(group.line);
@@ -876,6 +1056,173 @@ impl Logs {
     }
 }
 
+/// The load order as launches are compared with it. Made-up mods have no package ID, so
+/// they go by the one lists give them.
+pub fn ids_now(app: &App) -> Vec<String> {
+    app.mods
+        .list(crate::model::Side::Active)
+        .iter()
+        .filter_map(|&u| app.mods.get(u))
+        .map(crate::lists::id_of)
+        .collect()
+}
+
+/// What changed since the last launch with no errors, by the mods' names.
+pub fn since(app: &App) -> Option<Rc<SinceClean>> {
+    app.logs
+        .since_clean(app.mods.revision(), || ids_now(app), &|id| {
+            crate::saves::installed_order(app, std::slice::from_ref(&id.to_string()))
+                .0
+                .first()
+                .and_then(|&uid| app.mods.get(uid))
+                .map_or_else(|| app.mods.missing_name(id), |m| m.name.clone())
+        })
+}
+
+/// The Logs actions beyond reading, filtering and selecting.
+pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
+    match action {
+        Action::LogsUseList { launch } => use_list(app, *launch),
+        Action::LogsReread => reread(app),
+        Action::LogsOpenFile => {
+            let path = file(app)?;
+            let said = tr!("Opened {}", path.display());
+            app.opening.push(crate::info::Opening::Folder(path));
+            Ok(said)
+        }
+        Action::LogsCopyPath => {
+            let path = file(app)?;
+            app.clipboard = Some(path.display().to_string());
+            Ok(tr("Copied the log's path").into())
+        }
+        Action::LogsCopyLine { line } => {
+            let at = line_of(app, *line)?;
+            app.clipboard = app.logs.loaded.as_ref().map(|l| l.line(at).to_string());
+            Ok(tr!("Copied line {}", at + 1))
+        }
+        Action::LogsLineMenu { line } => {
+            let at = line_of(app, *line)?;
+            app.logs.select_line(at + 1)?;
+            app.mod_menu.wanted = Some(crate::mod_menu::Wanted::LogLine(at));
+            Ok(tr!("Opened the menu of line {}", at + 1))
+        }
+        Action::LogsWrapLines { on } => Ok(app.logs.set_wrap_lines(*on)),
+        Action::LogsFilterErrors { text } => app.logs.filter_groups(text),
+        Action::LogsToggleRun { at } => app.logs.toggle_run(*at),
+        Action::LogsSelectMod { at } => app.logs.select_culprit(*at),
+        Action::LogsSinceList { on } => {
+            app.logs.since_open = *on;
+            Ok(if *on {
+                tr("Listing what changed since the last clean launch").into()
+            } else {
+                tr("Showing only the counts since the last clean launch").into()
+            })
+        }
+        _ => Err(tr("Not a Logs action").into()),
+    }
+}
+
+/// `line` (1-based) or the selected one, as a 0-based place in the log.
+fn line_of(app: &App, line: Option<usize>) -> Result<usize, String> {
+    let lines = app
+        .logs
+        .loaded
+        .as_ref()
+        .ok_or_else(|| tr("No log is open"))?
+        .lines();
+    match line {
+        Some(line) if (1..=lines).contains(&line) => Ok(line - 1),
+        Some(_) => Err(tr!("The log has lines 1 to {}", lines)),
+        None => app
+            .logs
+            .line
+            .ok_or_else(|| tr("Select a line first").into()),
+    }
+}
+
+/// The file of the log shown.
+fn file(app: &App) -> Result<PathBuf, String> {
+    let loaded = app
+        .logs
+        .loaded
+        .as_ref()
+        .ok_or_else(|| tr("No log is open"))?;
+    if app.logs.record_shown().is_some() {
+        return Err(tr("No log was kept for this launch").into());
+    }
+    loaded
+        .file
+        .clone()
+        .ok_or_else(|| tr("The sample log is made up: it has no file").into())
+}
+
+/// Reads what's shown again: the same launch, or the same file.
+fn reread(app: &mut App) -> Result<String, String> {
+    if app.logs.loaded.is_none() {
+        return Err(tr("No log is open").into());
+    }
+    match (app.logs.picked, file(app)) {
+        (Some(pick), _) => app.pick_log(pick),
+        (None, Ok(path)) => app.open_log(Source::File(path), None),
+        (None, Err(why)) => Err(why),
+    }
+}
+
+/// Makes the load order of a recorded launch (`None`: the last clean one) the list on the
+/// Mods screen, as an edit that undo takes back and only Save writes.
+fn use_list(app: &mut App, launch: Option<usize>) -> Result<String, String> {
+    let history = &app.logs.history;
+    let (time, ids) = match launch {
+        Some(at) => history
+            .recorded
+            .get(at)
+            .map(|r| (r.time, r.ids.clone()))
+            .ok_or_else(|| {
+                tr!(
+                    "There are {} recorded launches; {} isn't one",
+                    history.recorded.len(),
+                    at
+                )
+            })?,
+        None => history
+            .clean
+            .as_ref()
+            .map(|c| (c.time, c.ids.clone()))
+            .ok_or_else(|| tr("No launch without errors has been recorded"))?,
+    };
+    let when = crate::launches::moment(time);
+    let (order, left_out) = crate::saves::installed_order(app, &ids);
+    if order.is_empty() {
+        return Err(tr!("None of that launch's mods is installed ({})", when));
+    }
+    if !app.mods.replace_active(order.clone()) {
+        return Ok(tr!("The load order already matches the launch of {}", when));
+    }
+    app.sort = None;
+    app.dep_prompt = None;
+    // The load order, its Save and its undo are on the Mods screen, as in RimStack.
+    app.show(crate::layout::Screen::Mods);
+    app.selected = order.first().copied();
+    let mut said = tr!(
+        "Load order set to the launch of {} (undo takes it back; Save writes it)",
+        when
+    );
+    if !left_out.is_empty() {
+        let names: Vec<String> = left_out
+            .iter()
+            .take(3)
+            .map(|id| app.mods.missing_name(id))
+            .collect();
+        said += &tr_n!(
+            left_out.len(),
+            ". {} mod of it is not installed: {}",
+            ". {} mods of it are not installed: {}",
+            names.join(", ")
+        );
+    }
+    Ok(said)
+}
+
 const MESSAGES: [&str; 8] = [
     "Loaded {n} defs from Mods",
     "Initializing new game with mods",
@@ -907,7 +1254,20 @@ pub fn sample(lines: usize, mods: &[String]) -> String {
         "2026-12-07 00:00:00.000 INFO  [Verse] RimWorld 1.7.4321 rev123"
     );
     let mut written = 1;
+    // A run of errors alike but for their last word, which the list folds: once, halfway.
+    let mut run = lines >= 100;
     while written < lines {
+        if run && written >= lines / 2 {
+            run = false;
+            for part in ["north", "south", "east", "west", "up"] {
+                let _ = writeln!(
+                    out,
+                    "2026-12-07 00:00:00.000 ERROR Could not load the made-up animal graphic Things/Pawn/Muffalo_{part}"
+                );
+                written += 1;
+            }
+            continue;
+        }
         let r = next();
         let (h, m, s, ms) = (
             written / 36000 % 24,
@@ -1010,6 +1370,7 @@ mod tests {
             Source::Sample {
                 lines,
                 mods: names(),
+                active: Vec::new(),
             },
             names().into_iter().map(Owner::made_up).collect(),
         )
@@ -1062,6 +1423,7 @@ mod tests {
             Source::Sample {
                 lines: 3_000,
                 mods: names(),
+                active: Vec::new(),
             },
             names().into_iter().map(Owner::made_up).collect(),
             None,

@@ -346,6 +346,20 @@ impl Saves {
     }
 }
 
+/// The installed mods `ids` name, in order, and the ids that aren't installed.
+pub(crate) fn installed_order(app: &App, ids: &[String]) -> (Vec<u32>, Vec<String>) {
+    let found = by_id(app);
+    let (mut order, mut left_out) = (Vec::new(), Vec::new());
+    for id in ids {
+        match uid_of(&found, id) {
+            Some(uid) if !order.contains(&uid) => order.push(uid),
+            Some(_) => {}
+            None => left_out.push(id.clone()),
+        }
+    }
+    (order, left_out)
+}
+
 /// Every mod by the ID a save names it by: its package ID folded, the load order first.
 fn by_id(app: &App) -> HashMap<String, u32> {
     let mut found = HashMap::new();

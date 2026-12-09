@@ -522,6 +522,14 @@ pub fn describe(app: &App) -> Value {
             {"do": "logs_pick", "log": "last"}, {"do": "logs_pick", "log": "previous"},
             {"do": "logs_pick", "log": {"recorded": 0}},
             {"do": "logs_wrap_trace", "on": true},
+            {"do": "logs_wrap_lines", "on": true},
+            {"do": "logs_filter_errors", "text": "texture"},
+            {"do": "logs_toggle_run", "at": 0},
+            {"do": "logs_select_mod", "at": 0},
+            {"do": "logs_since_list", "on": true},
+            {"do": "logs_use_list"}, {"do": "logs_use_list", "launch": 0},
+            {"do": "logs_reread"}, {"do": "logs_open_file"}, {"do": "logs_copy_path"},
+            {"do": "logs_copy_line", "line": 1}, {"do": "logs_line_menu", "line": 1},
     ]);
     if let (Some(all), serde_json::Value::Array(logs)) = (actions.as_array_mut(), logs) {
         all.extend(logs);
@@ -579,7 +587,8 @@ pub fn describe(app: &App) -> Value {
             "launches": app.logs.history.picks().into_iter().map(|p| json!({
                 "pick": p, "time": app.logs.history.time(p), "errors": app.logs.history.errors(p),
             })).collect::<Vec<_>>(),
-            "wrap_trace": app.logs.wrap_trace, "warnings": l.warnings, "filter": app.logs.filter.text, "selected_line": app.logs.line.map(|n| n + 1),
+            "wrap_trace": app.logs.wrap_trace, "wrap_lines": app.logs.wrap_lines, "group_filter": app.logs.group_filter.text,
+            "since_clean": crate::logs::since(app).as_deref(), "warnings": l.warnings, "filter": app.logs.filter.text, "selected_line": app.logs.line.map(|n| n + 1),
             "groups": l.groups.iter().take(20).map(|g| json!({"count": g.count, "line": g.line + 1, "head": g.head, "mods": g.mods})).collect::<Vec<_>>(),
             "view": app.logs.view, "only": app.logs.only, "listed": app.logs.listed().len(),
             "by_mod": l.culprits.iter().take(20).map(|c| json!({"mod": c.name, "kinds": c.kinds, "times": c.times})).collect::<Vec<_>>(),
@@ -633,7 +642,9 @@ pub fn describe(app: &App) -> Value {
                      "logs-launches", "logs-launch-last", "logs-launch-previous", "logs-launch-<n>", "logs-title",
                      "logs-summary", "logs-record", "logs-record-back", "logs-problem", "logs-problem-title",
                      "logs-problem-count", "logs-problem-show", "logs-problem-mods", "logs-go-mod-<n>",
-                     "logs-problem-logged", "logs-problem-trace", "logs-wrap-trace", "logs-copy-trace"],
+                     "logs-problem-logged", "logs-problem-trace", "logs-wrap-trace", "logs-copy-trace",
+                     "logs-since", "logs-since-expand", "logs-since-list", "logs-since-use", "logs-record-use", "logs-reread",
+                     "logs-open-file", "logs-copy-path", "logs-wrap-lines", "logs-group-filter", "logs-more-<at>", "mod-context-item-copy-line"],
             "first_run": ["first-run", "first-step-<n>", "first-title", "first-content", "first-back", "first-skip", "first-next",
                           "first-start", "first-found-<folder>", "first-folder-<folder>", "first-folder-<folder>-auto",
                           "first-db-<database>", "first-sort-community", "first-themes", "first-text-size", "first-ui-scale", "first-nav"],

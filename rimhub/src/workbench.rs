@@ -537,7 +537,15 @@ mod tests {
             .is_err()
         );
         a.apply(&Action::LogsEveryMod).unwrap();
-        assert_eq!(a.logs.listed().len(), loaded.groups.len());
+        // Every group again, with look-alikes folded back under the first of their run.
+        let folded: usize = a
+            .logs
+            .listed()
+            .iter()
+            .filter_map(|&at| a.logs.run(at))
+            .map(|(more, _)| more)
+            .sum();
+        assert_eq!(a.logs.listed().len() + folded, loaded.groups.len());
 
         // The copied report names the mod, and the way to the mod lands on it.
         let at = loaded

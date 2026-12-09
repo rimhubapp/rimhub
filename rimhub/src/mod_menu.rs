@@ -37,6 +37,8 @@ pub enum Copied {
 pub enum Wanted {
     Mod(u32),
     Tag(Side, u32),
+    /// A line of the log (0-based).
+    LogLine(usize),
 }
 
 #[derive(Default)]
@@ -97,6 +99,17 @@ fn only_if(entry: Entry, enabled: bool) -> Entry {
         Entry::Item(i) => Entry::Item(Item { enabled, ..i }),
         other => other,
     }
+}
+
+/// A log line's menu.
+pub fn line_entries(line: usize) -> Vec<Entry> {
+    vec![item(
+        "copy-line",
+        tr("Copy line"),
+        Action::LogsCopyLine {
+            line: Some(line + 1),
+        },
+    )]
 }
 
 /// Groups joined by separators; empty groups are dropped.
