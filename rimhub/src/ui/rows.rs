@@ -183,6 +183,9 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        // A dragged mod held near the list's top or bottom edge scrolls it, as RimStack's does:
+        // a 40-point band, quickening to the edge.
+        .scroll_drag_auto_scroll(rune::DragAutoScroll::new(40.0, 900.0))
         .child(rows)
         .scroll_bar(k);
     let viewport_row = row()

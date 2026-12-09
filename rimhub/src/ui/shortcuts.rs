@@ -93,7 +93,9 @@ fn caps(keys: &[&str], k: &Kit) -> El {
         })
         .collect();
     let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
-    Keybind::new(&shown).variant(KeybindVariant::Ghost).build(k)
+    Keybind::new(&shown)
+        .variant(KeybindVariant::Neutral)
+        .build(k)
 }
 
 fn entry(g: usize, n: usize, l: &Line, k: &Kit) -> El {
@@ -151,13 +153,14 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         },
     );
     Dialog::new("keys-dialog", tr("Keyboard shortcuts"))
-        .width(620.0)
+        .width(640.0)
+        .fit()
         .open(true)
         .on_close(|s: &mut App| act(s, Action::ShortcutsClose))
         .child(
             col()
                 .w_full()
-                .max_h(520.0)
+                .max_h(560.0)
                 .scroll(ScrollSpec::default())
                 .child(sections),
         )

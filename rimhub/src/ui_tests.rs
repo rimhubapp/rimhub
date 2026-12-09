@@ -853,3 +853,227 @@ fn filter_terms_become_pills_and_the_new_tab_filters_the_new_mods() {
     assert!(!crate::inactive::showing_new(&rt.state));
     assert_eq!(rt.state.mods.filter(), "");
 }
+
+/// A window like the real one, with pop-up menus drawn in it.
+fn popup_runtime() -> Runtime<App> {
+    let mut rt = rune::App::new(rune::AppSpec::new("test", SIZE, app, ui::view))
+        .on_popup_menu(|s, request, _| s.row_popup = Some(request))
+        .in_window_popup_menus(true)
+        .headless_runtime(SIZE, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn visible_mods(rt: &Runtime<App>, side: &str) -> Vec<u32> {
+    let list = rect(rt, &format!("list-{side}"));
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.rect[1] >= list[1] && e.rect[1] < list[1] + list[3])
+        .filter_map(|e| e.key.as_deref()?.strip_prefix("mod-")?.parse().ok())
+        .collect()
+}
+
+#[test]
+fn a_mod_dragged_to_the_load_orders_edge_scrolls_it() {
+    let mut rt = runtime(app());
+    let uid = rt.state.mods.list(Side::Inactive)[2];
+    let row = rect(&rt, &format!("mod-{uid}"));
+    let list = rect(&rt, "list-active");
+    let before = visible_mods(&rt, "active");
+    let deepest_before = before
+        .iter()
+        .filter_map(|u| rt.state.mods.place(*u))
+        .map(|(_, at)| at)
+        .max();
+    let from = (row[0] + 40.0, row[1] + row[3] / 2.0);
+    rt.pointer_down(from.0, from.1);
+    rt.pointer_move(from.0 + 30.0, from.1 + 4.0);
+    rt.frame(2.0 / 60.0);
+    assert!(rt.is_app_dragging());
+    // Held 10 points above the bottom edge, inside the band.
+    let (x, y) = (list[0] + list[2] / 2.0, list[1] + list[3] - 10.0);
+    for n in 0..90 {
+        rt.pointer_move(x + (n % 2) as f32, y);
+        rt.frame(f64::from(n + 3) / 60.0);
+    }
+    let after = visible_mods(&rt, "active");
+    let deepest_after = after
+        .iter()
+        .filter_map(|u| rt.state.mods.place(*u))
+        .map(|(_, at)| at)
+        .max();
+    assert!(
+        deepest_after > deepest_before,
+        "the load order scrolled down while the drag was held at its edge"
+    );
+    rt.pointer_up(from.0, from.1);
+    rt.frame(100.0 / 60.0);
+}
+
+#[test]
+fn a_mod_held_in_the_middle_of_the_list_does_not_scroll_it() {
+    let mut rt = runtime(app());
+    let uid = rt.state.mods.list(Side::Inactive)[2];
+    let row = rect(&rt, &format!("mod-{uid}"));
+    let list = rect(&rt, "list-active");
+    let before = visible_mods(&rt, "active");
+    let from = (row[0] + 40.0, row[1] + row[3] / 2.0);
+    rt.pointer_down(from.0, from.1);
+    rt.pointer_move(from.0 + 30.0, from.1 + 4.0);
+    rt.frame(2.0 / 60.0);
+    let (x, y) = (list[0] + list[2] / 2.0, list[1] + list[3] / 2.0);
+    for n in 0..60 {
+        rt.pointer_move(x + (n % 2) as f32, y);
+        rt.frame(f64::from(n + 3) / 60.0);
+    }
+    assert_eq!(visible_mods(&rt, "active"), before);
+    rt.pointer_up(from.0, from.1);
+    rt.frame(100.0 / 60.0);
+}
+
+/// Frame times that only go forward, whatever a test did before.
+fn later() -> f64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CLOCK: AtomicU64 = AtomicU64::new(1000);
+    CLOCK.fetch_add(1, Ordering::Relaxed) as f64 / 60.0
+}
+
+fn press(rt: &mut Runtime<App>, key: rune::Key, mods: rune::Mods) {
+    rt.on_key = Some(ui::on_key);
+    rt.key(rune::KeyEvent { key, mods });
+    rt.frame(later());
+}
+
+#[test]
+fn f1_and_question_mark_open_the_keyboard_page_and_escape_closes_it() {
+    let mut rt = runtime(app());
+    press(&mut rt, rune::Key::Function(1), rune::Mods::default());
+    assert!(rt.state.mod_menu.keys_open);
+    assert!(rt.find("keys-close").is_some());
+    press(&mut rt, rune::Key::Escape, rune::Mods::default());
+    assert!(!rt.state.mod_menu.keys_open);
+    press(&mut rt, rune::Key::Text("?".into()), rune::Mods::default());
+    assert!(rt.state.mod_menu.keys_open);
+    rt.click("keys-close");
+    rt.frame(1.0);
+    assert!(!rt.state.mod_menu.keys_open);
+}
+
+#[test]
+fn ctrl_i_inverts_the_selection_of_the_list_it_is_in() {
+    let mut rt = runtime(app());
+    let shown = crate::selection::shown(&rt.state, Side::Active);
+    let first = shown[0];
+    rt.update(|s, _| s.selected = Some(first));
+    let cmd = rune::Mods {
+        ctrl: true,
+        ..Default::default()
+    };
+    press(&mut rt, rune::Key::Command('i'), cmd);
+    let chosen = crate::selection::chosen(&rt.state);
+    assert_eq!(chosen.len(), shown.len() - 1);
+    assert!(!chosen.contains(&first) || chosen[0] != first || chosen.len() > 1);
+}
+
+#[test]
+fn t_and_n_open_the_note_editor_and_the_menu_key_opens_the_mods_menu() {
+    let mut rt = popup_runtime();
+    let uid = rt.state.mods.list(Side::Active)[3];
+    rt.update(|s, _| s.selected = Some(uid));
+    rt.frame(later());
+    press(&mut rt, rune::Key::Text("t".into()), rune::Mods::default());
+    assert_eq!(rt.state.notes.editing, Some(uid));
+    rt.update(|s, _| s.notes.editing = None);
+    press(&mut rt, rune::Key::Text("n".into()), rune::Mods::default());
+    assert_eq!(rt.state.notes.editing, Some(uid));
+    rt.update(|s, _| s.notes.editing = None);
+    rt.frame(later());
+    press(&mut rt, rune::Key::ContextMenu, rune::Mods::default());
+    assert!(rt.state.row_popup.is_some(), "the Menu key opened the menu");
+    rt.click("mod-context-item-copy-name");
+    rt.frame(later());
+    assert!(rt.state.row_popup.is_none());
+    assert!(
+        rt.state.notice.contains("Copied the name"),
+        "{}",
+        rt.state.notice
+    );
+    // Shift+F10 does the same.
+    press(
+        &mut rt,
+        rune::Key::Function(10),
+        rune::Mods {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    assert!(rt.state.row_popup.is_some());
+}
+
+#[test]
+fn a_tag_heading_folds_on_a_click_and_its_menu_takes_the_tag_off() {
+    let mut rt = popup_runtime();
+    let under = rt.state.mods.list(Side::Active)[4];
+    rt.update(|s, _| {
+        s.apply(&crate::app::Action::ModGroup {
+            mods: vec![format!("#{under}")],
+            tag: "Late game".into(),
+        })
+        .unwrap();
+    });
+    rt.frame(later());
+    let (side, first, tag) = rt
+        .state
+        .mods
+        .rows(Side::Active)
+        .iter()
+        .find_map(|r| match r {
+            crate::model::Row::Sub { first, .. } => {
+                Some((Side::Active, *first, rt.state.mods.get(*first)?.sub.clone()))
+            }
+            _ => None,
+        })
+        .expect("grouping a mod puts it under a tag heading");
+    let key = format!("{}-tag-{first}", side.key());
+    assert!(rt.find(&key).is_some(), "the heading is drawn");
+    rt.click(&key);
+    rt.frame(later());
+    assert!(
+        !rt.state
+            .mods
+            .rows(side)
+            .contains(&crate::model::Row::Mod(first)),
+        "pressing the heading folds its mods"
+    );
+    let (x, y) = rt.find(&key).unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(later());
+    assert!(rt.state.row_popup.is_some());
+    rt.click("mod-context-item-tag-off");
+    rt.frame(later());
+    assert!(
+        rt.state.mods.get(first).unwrap().sub.is_empty(),
+        "{tag} is off"
+    );
+    assert!(rt.find(&key).is_none());
+}
+
+#[test]
+fn ctrl_arrows_on_a_column_heading_move_the_column() {
+    let mut rt = runtime(app());
+    rt.click("active-column-author");
+    rt.frame(later());
+    let cmd = rune::Mods {
+        ctrl: true,
+        ..Default::default()
+    };
+    press(&mut rt, rune::Key::Right, cmd);
+    let order = rt.state.settings.prefs.shown_columns();
+    assert_eq!(order[0], crate::prefs::ModColumn::Version, "{order:?}");
+    let author = rect(&rt, "active-column-author");
+    let version = rect(&rt, "active-column-version");
+    assert!(version[0] < author[0], "the heading moved");
+}
