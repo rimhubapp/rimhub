@@ -207,6 +207,61 @@ pub const SCENES: &[Scene] = &[
         );
         s.play.open = true;
     }),
+    // Only one thing in the way: two loaders under content, with the list already saved.
+    ("before-play-errors", |s| {
+        stand_in_game(s);
+        let active = s.mods.list(model::Side::Active).to_vec();
+        let last = format!("#{}", active[active.len() - 1]);
+        act_all(
+            s,
+            &[
+                Action::MoveBefore {
+                    name: format!("#{}", active[0]),
+                    before: last.clone(),
+                },
+                Action::MoveBefore {
+                    name: format!("#{}", active[1]),
+                    before: last,
+                },
+            ],
+        );
+        let now = s.mods.list(model::Side::Active).to_vec();
+        s.mods.mark_saved(now);
+        s.play.open = true;
+    }),
+    // Only unsaved changes: nothing wrong, the game would just start with the saved list.
+    ("before-play-unsaved", |s| {
+        stand_in_game(s);
+        let first = s.mods.list(model::Side::Active)[3];
+        act_all(
+            s,
+            &[Action::Deactivate {
+                name: format!("#{first}"),
+            }],
+        );
+        s.play.open = true;
+    }),
+    // The popup in German, the widest of the Latin languages.
+    ("before-play-german", |s| {
+        play_in_the_way(s);
+        act_all(
+            s,
+            &[Action::LanguageSet {
+                locale: "de".into(),
+            }],
+        );
+        s.play.open = true;
+    }),
+    ("before-play-russian", |s| {
+        play_in_the_way(s);
+        act_all(
+            s,
+            &[Action::LanguageSet {
+                locale: "ru".into(),
+            }],
+        );
+        s.play.open = true;
+    }),
     // The game emptied its list of mods: the strip offers the last launch's, or the file's.
     ("game-reset", |s| {
         stand_in_game(s);

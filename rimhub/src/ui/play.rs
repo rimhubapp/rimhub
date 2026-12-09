@@ -4,18 +4,66 @@
 
 use crate::language::tr;
 use crate::tr_n;
-use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, TextInput};
+use rune::{El, Icon, Tx, col, el, icon, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, StateColors, TextInput,
+};
 
 use super::{act, lucide, settings};
 use crate::app::{Action, App};
+use crate::before_play::Way;
 
-/// One way out of the popup, as wide as the popup.
-fn way(label: String, variant: ButtonVariant, action: Action) -> Button {
-    Button::new(label)
-        .variant(variant)
+/// A quiet button: the fix at the end of an issue's row.
+fn quiet(
+    key: &'static str,
+    label: String,
+    action: Action,
+    icon: Option<&'static Icon>,
+    k: &Kit,
+) -> El {
+    let b = Button::new(label)
+        .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
-        .on_press(move |s: &mut App| act(s, action.clone()))
+        .on_press(move |s: &mut App| act(s, action.clone()));
+    let b = match icon {
+        Some(i) => b.icon(i),
+        None => b,
+    };
+    b.build(k).key(key)
+}
+
+/// One issue: its severity icon, a short line, and its fix at the right. A fix that doesn't fit
+/// beside the line drops under it.
+fn issue(
+    key: &str,
+    first: bool,
+    tone: StateColors,
+    mark: &'static Icon,
+    said: String,
+    fixes: Vec<El>,
+    k: &Kit,
+) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .gap(10.0)
+        .py(10.0)
+        .center_y()
+        .flex_wrap()
+        .border_sides(
+            [if first { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
+            k.c.border_muted,
+        )
+        .child(icon(mark, 16.0).color(tone.icon))
+        .child(
+            text(said)
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+        .children((!fixes.is_empty()).then(|| row().gap(4.0).center_y().children(fixes)))
 }
 
 pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -23,113 +71,90 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         return;
     }
     let way_in = s.in_the_way();
-    let lines = way_in.lines().into_iter().enumerate().map(|(at, said)| {
-        row()
-            .key(format!("before-play-way-{at}"))
-            .w_full()
-            .gap(8.0)
-            .child(
-                // The dot is level with the first line of text.
-                col()
-                    .h(18.0)
-                    .center_y()
-                    .child(el().size(7.0, 7.0).radius(3.5).fill(k.c.warning.fg)),
-            )
-            .child(
-                text(said)
-                    .font(k.ty.ui)
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .wrap(),
-            )
+    let rows = way_in.rows().into_iter().enumerate().map(|(at, (way, said))| {
+        let first = at == 0;
+        match way {
+            Way::Errors => {
+                let mut fixes = vec![quiet(
+                    "before-play-problems",
+                    tr("Show").into(),
+                    Action::PlayProblems,
+                    None,
+                    k,
+                )];
+                if s.hunt.is_none() {
+                    fixes.push(quiet(
+                        "before-play-hunt",
+                        tr("Find the broken mod").into(),
+                        Action::HuntStart,
+                        Some(&lucide::SEARCH),
+                        k,
+                    ));
+                }
+                issue("before-play-errors", first, k.c.danger, &lucide::CIRCLE_ALERT, said, fixes, k)
+            }
+            Way::Sort => {
+                let sort = quiet(
+                    "before-play-sort",
+                    tr("Sort").into(),
+                    Action::PlaySort,
+                    None,
+                    k,
+                )
+                .help(tr(
+                    "Shows the order the rules ask for, to keep or discard. Nothing is written before Save.",
+                ));
+                issue("before-play-sorting", first, k.c.info, &lucide::INFO, said, vec![sort], k)
+            }
+            Way::Unsaved => issue("before-play-unsaved", first, k.c.warning, &lucide::ALERT, said, Vec::new(), k),
+        }
     });
-    let button = |key: &'static str, b: Button| b.build(k).key(key).w_full();
+    let anyway = Button::new(if way_in.unsaved {
+        tr("Play with the saved list")
+    } else {
+        tr("Play anyway")
+    })
+    .variant(if way_in.unsaved {
+        ButtonVariant::Neutral
+    } else {
+        ButtonVariant::Submit
+    })
+    .control_size(ControlSize::Small)
+    .on_press(|s: &mut App| act(s, Action::PlayForce))
+    .build(k)
+    .key("before-play-anyway");
     let save = way_in.unsaved.then(|| {
-        button(
-            "before-play-save",
-            way(
-                tr("Save and play").into(),
-                ButtonVariant::Submit,
-                Action::PlaySave,
-            ),
-        )
+        Button::new(tr("Save and play"))
+            .variant(ButtonVariant::Submit)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut App| act(s, Action::PlaySave))
+            .build(k)
+            .key("before-play-save")
     });
-    // Sort is offered when one is on show, and when a problem may be an order's: Sort shows
-    // what it would change before anything does.
-    let sort = (way_in.sort.is_some() || way_in.errors > 0).then(|| {
-        button(
-            "before-play-sort",
-            way(
-                tr("Sort first").into(),
-                ButtonVariant::Neutral,
-                Action::PlaySort,
-            )
-            .icon(&lucide::SORT),
-        )
-        .help(tr(
-            "Shows the order the rules ask for, to keep or discard. Nothing is written before Save.",
-        ))
-    });
-    let problems = (way_in.errors > 0).then(|| {
-        button(
-            "before-play-problems",
-            way(
-                tr("Show the problems").into(),
-                ButtonVariant::Neutral,
-                Action::PlayProblems,
-            ),
-        )
-    });
-    let hunt = s.hunt.is_none().then(|| {
-        button(
-            "before-play-hunt",
-            way(
-                tr("Find the broken mod").into(),
-                ButtonVariant::Neutral,
-                Action::HuntStart,
-            )
-            .icon(&lucide::SEARCH),
-        )
-    });
-    let anyway = button(
-        "before-play-anyway",
-        way(
-            if way_in.unsaved {
-                tr("Play with the saved list").into()
-            } else {
-                tr("Play anyway").into()
-            },
-            ButtonVariant::Neutral,
-            Action::PlayForce,
-        ),
-    );
     let body = col()
         .key("before-play")
         .w_full()
-        .gap(8.0)
         .px(18.0)
-        .pt(14.0)
-        .pb(16.0)
-        .children(lines)
-        .child(
-            col()
-                .key("before-play-ways")
-                .w_full()
-                .gap(6.0)
-                .mt(4.0)
-                .children(save)
-                .children(sort)
-                .children(problems)
-                .children(hunt)
-                .child(anyway),
-        );
+        .pt(4.0)
+        .pb(6.0)
+        .children(rows);
+    let footer = row()
+        .key("before-play-ways")
+        .w_full()
+        .gap(8.0)
+        .px(2.0)
+        .py(12.0)
+        .justify_end()
+        .center_y()
+        .child(anyway)
+        .children(save);
     Dialog::new("before-play-dialog", tr("Before you play"))
-        .width(380.0)
+        .width(440.0)
         .fit()
         .open(true)
         .on_close(|s: &mut App| act(s, Action::PlayClose))
         .child(body)
+        .footer(footer)
         .build(k, layer);
 }
 

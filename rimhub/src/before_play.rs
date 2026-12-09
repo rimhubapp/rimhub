@@ -4,8 +4,8 @@
 //!
 //! **The popup.** Play with nothing in the way starts the game. Otherwise it opens a list of what
 //! is in the way (mods whose problems will cause errors, a sort that would move mods, unsaved
-//! changes) with a button for each way out: Save and play, Sort first, Show the problems, Find the
-//! broken mod, and playing as it is. Nothing is saved, sorted or started without the player
+//! changes), each a row with its one quiet fix (Show or Find the broken mod, Sort, Save and
+//! play), and a footer to play: as it is, or after saving. Nothing is saved, sorted or started without the player
 //! choosing it. Playing from the popup starts the game with the list *saved in the file*, which is
 //! what the game reads.
 //!
@@ -67,30 +67,41 @@ impl InTheWay {
         usize::from(self.errors > 0) + usize::from(self.sort.is_some()) + usize::from(self.unsaved)
     }
 
-    /// One sentence for each thing in the way.
-    pub fn lines(&self) -> Vec<String> {
+    /// One short row for each thing in the way, in the order the popup shows them.
+    pub fn rows(&self) -> Vec<(Way, String)> {
         let mut said = Vec::new();
         if self.errors > 0 {
-            said.push(tr_n!(
-                self.errors,
-                "{} mod has a problem that will cause errors in the game",
-                "{} mods have problems that will cause errors in the game"
+            said.push((
+                Way::Errors,
+                tr_n!(self.errors, "{} mod has errors", "{} mods have errors"),
             ));
         }
         if let Some(n) = self.sort {
-            said.push(tr_n!(
-                n,
-                "Sorting would move {} mod",
-                "Sorting would move {} mods"
+            said.push((
+                Way::Sort,
+                tr_n!(n, "Sorting would move {} mod", "Sorting would move {} mods"),
             ));
+        } else if self.errors > 0 {
+            // No sort is on show, yet an order may be behind the errors: Sort shows what it
+            // would change before anything does.
+            said.push((Way::Sort, tr("Sorting may fix some of them").into()));
         }
         if self.unsaved {
-            said.push(
-                tr("The list has unsaved changes; the game would start with the saved one").into(),
-            );
+            said.push((
+                Way::Unsaved,
+                tr("Unsaved changes: the game starts with the saved list").into(),
+            ));
         }
         said
     }
+}
+
+/// What a row of the popup is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Errors,
+    Sort,
+    Unsaved,
 }
 
 impl App {
@@ -307,8 +318,11 @@ mod tests {
         assert!(way.unsaved);
         assert_eq!(way.count(), 1);
         assert_eq!(
-            way.lines(),
-            ["The list has unsaved changes; the game would start with the saved one"]
+            way.rows(),
+            [(
+                Way::Unsaved,
+                "Unsaved changes: the game starts with the saved list".to_owned()
+            )]
         );
         app.apply(&Action::Play).unwrap();
         assert!(app.play.open);
