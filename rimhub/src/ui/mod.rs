@@ -83,9 +83,14 @@ pub fn act(s: &mut App, action: Action) {
 /// headless runs and tests; true when there were any.
 pub fn open_pending(s: &mut App, tx: &mut Tx) -> bool {
     let queued = std::mem::take(&mut s.opening);
+    // Headless runs have no waker: a Steam link is left unopened there, as Rune leaves pages.
+    let window = s.waker.is_some();
     for open in &queued {
         let refused = match open {
             crate::info::Opening::Folder(path) => tx.open_path(path).err().map(|e| e.to_string()),
+            crate::info::Opening::Page(url) if url.starts_with("steam://") => window
+                .then(|| crate::play::open_steam_link(url).err())
+                .flatten(),
             crate::info::Opening::Page(url) => tx.open_url(url).err().map(|e| e.to_string()),
         };
         if let Some(why) = refused {

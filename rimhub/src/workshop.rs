@@ -13,10 +13,12 @@
 //! - **Made-up items** (`Fixture`, or `Steam::fixture` with a made-up key) for made-up mods, so
 //!   the screen can be seen, snapped and tested without a network.
 //!
-//! The network is used only when the player asks: a search (and the pictures of its results), an
-//! item opened, the database downloaded, a key checked. Every one of those runs on a thread that
-//! wakes the window, landed by `App::poll`; headless runs do them in place (made-up only: an
-//! installed game headless gets no source at all, so a test or `--snap` never reaches Steam).
+//! The network is used when the player asks (a search and the pictures of its results, an item
+//! opened, the database downloaded, a key checked) and, in a window, for two quiet jobs: the
+//! downloaded database refreshed when its sweep is due, and watched items checked for updates.
+//! Every one of those runs on a thread that wakes the window, landed by `App::poll`; headless
+//! runs do them in place (made-up only: an installed game headless gets no source at all, and the
+//! quiet jobs need a window, so a test or `--snap` never reaches Steam).
 
 mod facets;
 mod key;
@@ -28,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use rimstack_core::kept::download_list::{DownloadList, Row as ListRow, Why};
 use rimstack_core::rimworld::workshopindex::{self, Index};
@@ -38,6 +41,7 @@ use rimstack_core::sources::browse::{
     check_key,
 };
 use rimstack_core::sources::previews;
+use rimstack_core::sources::sweep;
 use rune::{Pixels, TextEdit};
 use serde::{Deserialize, Serialize};
 
@@ -209,6 +213,11 @@ enum Msg {
         shots: Vec<(String, Picture)>,
     },
     Database(Option<Database>),
+    Swept(Result<bool, String>),
+    Watched {
+        before: std::collections::BTreeMap<String, u64>,
+        answer: Result<Vec<rimstack_core::rimworld::workshop::Details>, String>,
+    },
     Downloaded(Result<(), String>),
     Keyed(Result<Option<Arc<dyn Browse>>, String>),
     KeyKept(Result<Arc<dyn Browse>, String>),
@@ -260,6 +269,9 @@ pub struct Workshop {
     /// Narrow windows: the filters shown in place of the results.
     pub filters_open: bool,
     pub database: Option<Database>,
+    sweep_started: bool,
+    watch_check_at: Option<Instant>,
+    pub watch_notice: Option<String>,
     pub reading: Reading,
     pub downloading: bool,
     pub database_problem: Option<String>,
@@ -323,6 +335,9 @@ impl Workshop {
             asked_pictures: HashSet::new(),
             filters_open: false,
             database: None,
+            sweep_started: false,
+            watch_check_at: None,
+            watch_notice: None,
             reading: Reading::Unread,
             downloading: false,
             database_problem: None,
@@ -514,7 +529,7 @@ fn now() -> u64 {
 }
 
 /// What showing the screen starts: the database and the key read (a window), or the made-up
-/// items listed. Nothing here reaches the network.
+/// items listed. Nothing here reaches the network but the due sweep, on its own thread.
 pub fn wanted(s: &mut App) {
     match s.workshop.mode.clone() {
         Mode::Off(_) => {}
@@ -527,6 +542,7 @@ pub fn wanted(s: &mut App) {
             if s.workshop.reading == Reading::Unread {
                 read_database(s, own, rimstack);
             }
+            sweep_if_due(s);
             if s.settings.prefs.steam_key_kept
                 && s.workshop.keyed.is_none()
                 && !s.workshop.key.checking
@@ -541,6 +557,75 @@ pub fn wanted(s: &mut App) {
             }
         }
     }
+}
+
+/// Refreshes RimHub's own downloaded database when its sweep is due (RimStack's
+/// `sweep_if_due`): once per run, on a thread, and only in a window. RimStack's copy is never
+/// swept from here, since RimHub doesn't write it.
+fn sweep_if_due(s: &mut App) {
+    let w = &mut s.workshop;
+    let Some(database) = w
+        .database
+        .as_ref()
+        .filter(|db| !db.from_rimstack && db.items > 0)
+    else {
+        return;
+    };
+    let Some(own) = w.own().map(Path::to_path_buf) else {
+        return;
+    };
+    if w.sweep_started || s.waker.is_none() {
+        return;
+    }
+    w.sweep_started = true;
+    let index = database.index.clone();
+    run_job(s, move |tx| {
+        let file = workshopsweep::file_in(&own);
+        let at = now();
+        let result = if workshopsweep::Sweep::due_in(&file, at) {
+            sweep::run(
+                index.ids(),
+                &file,
+                &sweep::Web::default(),
+                &sweep::Pace::GENTLE,
+                at,
+            )
+            .map(|_| true)
+            .map_err(|e| e.to_string())
+        } else {
+            Ok(false)
+        };
+        let _ = tx.send(Msg::Swept(result));
+    });
+}
+
+/// Checks watched items for updates while the window is open: now, then every 15 minutes
+/// (RimStack checks on its update interval). Lands as `Msg::Watched`.
+pub fn window_effects(s: &mut App, tx: &mut rune::Tx) -> bool {
+    if !matches!(s.workshop.mode, Mode::Window { .. }) || s.waker.is_none() {
+        return false;
+    }
+    let watched = &s.settings.prefs.workshop_watched;
+    if watched.is_empty() {
+        s.workshop.watch_check_at = None;
+        return false;
+    }
+    let now = Instant::now();
+    if let Some(at) = s.workshop.watch_check_at.filter(|&at| at > now) {
+        tx.wake_after(at - now);
+        return false;
+    }
+    let interval = Duration::from_secs(15 * 60);
+    s.workshop.watch_check_at = Some(now + interval);
+    tx.wake_after(interval);
+    let before = watched.clone();
+    run_job(s, move |tx| {
+        let ids: Vec<_> = before.keys().cloned().collect();
+        let answer =
+            rimstack_core::rimworld::workshop::fetch_details(&ids).map_err(|e| e.to_string());
+        let _ = tx.send(Msg::Watched { before, answer });
+    });
+    false
 }
 
 /// The expansions installed, by package ID: what "only expansions I own" is told.
@@ -1273,11 +1358,54 @@ fn land(s: &mut App, msg: Msg) {
             let had = w.database.is_some();
             w.database = found.or(w.database.take());
             // The key's source carries the database for what Steam can't answer: build it again.
-            if w.keyed.is_some() && !had {
+            if w.keyed.is_some() && (!had || w.sweep_started) {
                 w.keyed = None;
                 read_key(s);
             }
             after_source_change(s);
+            if s.screen == Screen::Workshop {
+                sweep_if_due(s);
+            }
+        }
+        Msg::Swept(Ok(true)) => {
+            if let Mode::Window { own, rimstack } = s.workshop.mode.clone() {
+                read_database(s, own, rimstack);
+            }
+        }
+        Msg::Swept(Ok(false)) => {}
+        Msg::Swept(Err(why)) => {
+            s.notice = format!("Workshop refresh failed: {why}");
+        }
+        Msg::Watched { before, answer } => {
+            let Ok(found) = answer else { return };
+            let watched = &mut s.settings.prefs.workshop_watched;
+            let mut updated = Vec::new();
+            let mut changed = false;
+            for item in found {
+                if let Some(seen) = watched.get_mut(&item.id)
+                    && before.get(&item.id) == Some(seen)
+                    && item.updated > *seen
+                {
+                    if *seen > 0 {
+                        updated.push(item.title);
+                    }
+                    *seen = item.updated;
+                    changed = true;
+                }
+            }
+            if changed {
+                s.settings.changed();
+            }
+            if let [name] = updated.as_slice() {
+                s.notice = format!("{name} was updated on the Workshop");
+                s.workshop.watch_notice = Some(s.notice.clone());
+            } else if !updated.is_empty() {
+                s.notice = format!(
+                    "{} watched mods were updated on the Workshop",
+                    updated.len()
+                );
+                s.workshop.watch_notice = Some(s.notice.clone());
+            }
         }
         Msg::Downloaded(got) => {
             let w = &mut s.workshop;
@@ -1516,13 +1644,37 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             let id = chosen(s, id)?;
             add(s, id, *with_requirements)
         }
+        Action::WorkshopWatch { id } => {
+            let id = chosen(s, id)?;
+            if !rimstack_core::rimworld::workshop::is_id(&id) {
+                return Err("Choose a Workshop mod to watch".into());
+            }
+            let watched = &mut s.settings.prefs.workshop_watched;
+            let notice = if watched.remove(&id).is_some() {
+                "Stopped watching this mod"
+            } else {
+                let updated = s
+                    .workshop
+                    .shown
+                    .as_ref()
+                    .filter(|item| item.id == id)
+                    .map_or(0, |item| item.updated);
+                watched.insert(id, updated);
+                "Watching this mod for updates"
+            };
+            s.settings.changed();
+            Ok(notice.into())
+        }
         Action::WorkshopOpenPage { id, change_notes } => {
             let id = chosen(s, id)?;
+            if !rimstack_core::rimworld::workshop::is_id(&id) {
+                return Err("Choose a valid Workshop item".into());
+            }
             let url = match change_notes {
                 true => {
                     format!("https://steamcommunity.com/sharedfiles/filedetails/changelog/{id}")
                 }
-                false => crate::info::workshop_page(&id),
+                false => s.workshop_url(&id),
             };
             s.opening.push(crate::info::Opening::Page(url));
             Ok(match change_notes {
@@ -1566,6 +1718,7 @@ pub fn describe(s: &App) -> serde_json::Value {
         "more": w.more,
         "problem": w.problem,
         "notice": w.notice,
+        "watched": s.settings.prefs.workshop_watched,
         "related": w.related.as_ref().map(|(which, id, name)| serde_json::json!({"which": which, "id": id, "name": name})),
         "rows": w.rows.iter().take(30).map(|r| serde_json::json!({
             "id": r.id, "title": r.title, "author": r.author, "standing": standing(s, &r.id),

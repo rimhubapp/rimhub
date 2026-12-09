@@ -50,6 +50,14 @@ pub fn workshop_page(item: &str) -> String {
 }
 
 impl App {
+    pub fn workshop_url(&self, item: &str) -> String {
+        if self.settings.prefs.workshop_in_steam {
+            format!("steam://url/CommunityFilePage/{item}")
+        } else {
+            workshop_page(item)
+        }
+    }
+
     /// The preview a row shows, read from the library: no disk access.
     pub fn preview_of(&self, uid: u32) -> Option<PathBuf> {
         let at = self.mods.get(uid)?.installed?;
@@ -190,7 +198,7 @@ impl App {
             (_, "Made-up") => return Err(format!("{name} is made up: it has no Workshop page")),
             _ => return Err(format!("{name} isn't from the Steam Workshop")),
         };
-        self.opening.push(Opening::Page(workshop_page(&item)));
+        self.opening.push(Opening::Page(self.workshop_url(&item)));
         Ok(format!("Opened {name}'s Workshop page"))
     }
 }

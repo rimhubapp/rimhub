@@ -528,6 +528,20 @@ fn sorting(s: &App, k: &Kit) -> Vec<El> {
                     k,
                 ),
                 community,
+                row().w_full().px(12.0).py(6.0).child(
+                    Checkbox::new(s.settings.prefs.patch_hints)
+                        .label("Use patch hints to suggest load order")
+                        .on_toggle(|s: &mut App| {
+                            act(
+                                s,
+                                Action::PatchHints {
+                                    on: !s.settings.prefs.patch_hints,
+                                },
+                            )
+                        })
+                        .build(k)
+                        .key("first-sort-patch-hints"),
+                ),
             ],
             k,
         ),
@@ -624,6 +638,14 @@ fn appearance(s: &App, k: &Kit) -> Vec<El> {
                 pick("Text size", sizes),
                 pick("Interface size", ui),
                 pick("Screens", nav),
+                pick(
+                    "Mod rows",
+                    super::settings::mod_rows(s, "first-mod-rows", k),
+                ),
+                pick(
+                    "Workshop pages",
+                    super::settings::workshop_destination(s, "first-workshop-destination", k),
+                ),
             ],
             k,
         ),

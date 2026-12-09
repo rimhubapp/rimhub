@@ -1199,6 +1199,9 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
             if s.screen == layout::Screen::Textures {
                 textures::wanted(s);
             }
+            if s.screen == layout::Screen::Workshop {
+                workshop::wanted(s);
+            }
         }),
         poll: Some(|s: &mut App, _, tx| {
             ui::open_pending(s, tx)
@@ -1210,6 +1213,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
                 | ui::reveal_pending(s, tx)
                 | play::poll(s)
                 | first_run::poll(s)
+                | workshop::window_effects(s, tx)
                 | update_actions::window_effects(s, tx)
         }),
         ..AppSpec::new(brand::NAME, size, agent::startup, ui::view)

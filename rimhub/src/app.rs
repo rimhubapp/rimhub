@@ -138,6 +138,18 @@ pub enum Action {
     Navigation {
         nav: crate::prefs::Nav,
     },
+    /// Whether Sort follows the hints in mods' patch files (RimStack's patch hints).
+    PatchHints {
+        on: bool,
+    },
+    /// How tall the mod lists' rows are.
+    ModRows {
+        density: crate::prefs::ModRows,
+    },
+    /// Where Workshop pages open: the Steam client, or the browser.
+    WorkshopDestination {
+        steam: bool,
+    },
     /// What the right-hand inspector shows: the selected mod, or every issue in the load order.
     /// A sort on show takes it over until it's kept or cancelled.
     Inspect {
@@ -599,6 +611,12 @@ pub enum Action {
         id: Option<String>,
         #[serde(default)]
         with_requirements: bool,
+    },
+    /// Watches an item for updates, or stops (RimStack's `watchedMods`): the item opened when
+    /// `id` is left out. Updates are checked while the window is open.
+    WorkshopWatch {
+        #[serde(default)]
+        id: Option<String>,
     },
     /// Opens an item's Workshop page, or its change notes (a window only).
     WorkshopOpenPage {
@@ -1496,6 +1514,9 @@ impl App {
             | Action::Play
             | Action::PlayForce
             | Action::Navigation { .. }
+            | Action::PatchHints { .. }
+            | Action::ModRows { .. }
+            | Action::WorkshopDestination { .. }
             | Action::Inspect { .. }
             | Action::DetailsTab { .. }
             | Action::IssueStep { .. }
@@ -1655,6 +1676,7 @@ impl App {
             | Action::WorkshopRelated { .. }
             | Action::WorkshopBack
             | Action::WorkshopAdd { .. }
+            | Action::WorkshopWatch { .. }
             | Action::WorkshopOpenPage { .. }
             | Action::WorkshopFilters { .. }
             | Action::WorkshopDatabaseDownload
@@ -1753,6 +1775,7 @@ impl App {
         let extra = sorting::Extra {
             yours: &self.yours.rules,
             community: self.community.for_sort(&self.settings.prefs.databases_off),
+            hints: self.settings.prefs.patch_hints,
         };
         let preview = sorting::preview(&self.mods, library, extra, rules);
         let n = preview.moves.len();

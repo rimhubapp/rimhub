@@ -61,6 +61,7 @@ pub struct Shown {
     pub versions: Vec<String>,
     /// False when Steam couldn't be asked: only what the database holds is filled.
     pub loaded: bool,
+    pub updated: u64,
     pub problem: Option<String>,
     /// As Steam has it: BBCode, read by `markup::blocks` in the view.
     #[serde(skip)]
@@ -149,6 +150,7 @@ impl Shown {
             author: row.author,
             versions: row.versions,
             loaded: details.is_some(),
+            updated: details.map_or(0, |d| d.updated),
             problem,
             description: details.map_or_else(String::new, |d| d.description.clone()),
             stats,

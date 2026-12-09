@@ -38,6 +38,9 @@ pub struct Prefs {
     /// A Steam Web API key is kept in the credential store (RimStack's `steamKeyKept`): the store
     /// is asked only when this says there's something to find. Never the key itself.
     pub steam_key_kept: bool,
+    /// Workshop items watched for updates, by id, with the update time last seen (0 until the
+    /// first check sets a baseline). RimStack's `watchedMods`.
+    pub workshop_watched: std::collections::BTreeMap<String, u64>,
     /// RimStack's kept key was looked for (and, if found, copied as RimHub's): it isn't again,
     /// so a key forgotten in RimHub stays forgotten.
     pub rimstack_key_checked: bool,
@@ -46,6 +49,43 @@ pub struct Prefs {
     /// The Inactive list's order as RimStack keeps it (`columns::kept`): "" by category,
     /// "name", "updated down".
     pub inactive_order: String,
+    /// Sort follows the load-order hints in mods' patch files.
+    pub patch_hints: bool,
+    /// How tall the mod lists' rows are.
+    pub mod_rows: ModRows,
+    /// Workshop pages open in the Steam client rather than the browser.
+    pub workshop_in_steam: bool,
+}
+
+/// How tall the mod lists' rows are: compact fits the most mods, larger rows are easier to hit.
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModRows {
+    #[default]
+    Compact,
+    Comfortable,
+    Large,
+}
+
+impl ModRows {
+    pub const ALL: [Self; 3] = [Self::Compact, Self::Comfortable, Self::Large];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Comfortable => "Comfortable",
+            Self::Large => "Large",
+        }
+    }
+
+    pub fn extra_height(self) -> f32 {
+        match self {
+            Self::Compact => 0.0,
+            Self::Comfortable => 8.0,
+            Self::Large => 16.0,
+        }
+    }
 }
 
 /// How the screens are navigated.
@@ -86,9 +126,13 @@ impl Default for Prefs {
             setup_done: false,
             folders: Default::default(),
             steam_key_kept: false,
+            workshop_watched: Default::default(),
             rimstack_key_checked: false,
             show_mature: false,
             inactive_order: String::new(),
+            patch_hints: true,
+            mod_rows: ModRows::Compact,
+            workshop_in_steam: false,
         }
     }
 }
@@ -315,9 +359,13 @@ mod tests {
                 ..Default::default()
             },
             steam_key_kept: true,
+            workshop_watched: [("3100000002".into(), 123)].into(),
             rimstack_key_checked: true,
             inactive_order: String::new(),
             show_mature: true,
+            patch_hints: false,
+            mod_rows: ModRows::Large,
+            workshop_in_steam: true,
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));

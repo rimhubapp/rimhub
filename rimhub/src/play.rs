@@ -196,12 +196,35 @@ impl Launcher for SystemLauncher {
 }
 
 fn start_steam() -> Result<(), String> {
-    use std::process::{Command, Stdio};
-
     let uri = format!(
         "steam://rungameid/{}",
         rimstack_core::rimworld::paths::APP_ID
     );
+    let status = steam_command(&uri)
+        .status()
+        .map_err(|why| format!("Could not open the Steam link. {why}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("Could not open the Steam link ({status})."))
+    }
+}
+
+/// Hands a `steam://` link to Steam without waiting for it: Rune's `open_url` only opens web
+/// links, so pages the player chose to see in Steam go through the system's opener here.
+pub fn open_steam_link(uri: &str) -> Result<(), String> {
+    if !uri.starts_with("steam://") {
+        return Err("That isn't a Steam link".into());
+    }
+    steam_command(uri)
+        .spawn()
+        .map(drop)
+        .map_err(|why| format!("Could not open the Steam link. {why}"))
+}
+
+fn steam_command(uri: &str) -> std::process::Command {
+    use std::process::{Command, Stdio};
+
     #[cfg(target_os = "windows")]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -219,18 +242,12 @@ fn start_steam() -> Result<(), String> {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let mut command = Command::new("xdg-open");
 
-    let status = command
+    command
         .arg(uri)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|why| format!("Could not open the Steam link. {why}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("Could not open the Steam link ({status})."))
-    }
+        .stderr(Stdio::null());
+    command
 }
 
 #[cfg(test)]

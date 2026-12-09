@@ -9,7 +9,7 @@ use rune_kit::{
 
 use super::{act, icons, lucide};
 use crate::app::{Action, App};
-use crate::prefs::{Nav, UI_SCALES};
+use crate::prefs::{ModRows, Nav, UI_SCALES};
 use crate::theme::Theme;
 
 const LINKS: [(&str, &str, &str); 3] = [
@@ -199,9 +199,37 @@ pub fn body(s: &App, k: &Kit) -> El {
                         .into(),
                     k,
                 ))
+                .child(section_label("Mod rows", k))
+                .child(mod_rows(s, "settings-mod-rows", k))
                 .child(row().child(customize)),
         )
-        .child(section("Load order", &lucide::LIST, k).child(advisories))
+        .child(
+            section("Load order", &lucide::LIST, k)
+                .child(advisories)
+                .child(setting_row(
+                    "Patch hints".into(),
+                    "Use the mods' patch files to suggest load order",
+                    Switch::new(prefs.patch_hints)
+                        .label("Patch hints")
+                        .hide_label()
+                        .on_toggle(|s: &mut App| {
+                            act(
+                                s,
+                                Action::PatchHints {
+                                    on: !s.settings.prefs.patch_hints,
+                                },
+                            )
+                        })
+                        .build(k)
+                        .key("settings-patch-hints"),
+                    k,
+                )),
+        )
+        .child(
+            section("Workshop", &lucide::EXTERNAL, k)
+                .child(section_label("Open Workshop pages in", k))
+                .child(workshop_destination(s, "settings-workshop-destination", k)),
+        )
         .child(super::community::settings(s, k))
         .child(section("Motion", &lucide::LAYERS, k).child(motion))
         .child(rule(k))
@@ -215,6 +243,39 @@ pub fn body(s: &App, k: &Kit) -> El {
         .scroll(rune::ScrollSpec::default())
         .child(column)
         .scroll_bar_styled(ScrollBarStyle::from_kit(k).always_visible())
+}
+
+pub(super) fn mod_rows(s: &App, key: &str, k: &Kit) -> El {
+    SegmentedControl::new(
+        &ModRows::ALL.map(|density| density.label().to_owned()),
+        ModRows::ALL
+            .iter()
+            .position(|&density| density == s.settings.prefs.mod_rows),
+    )
+    .label("Mod rows")
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| {
+        act(
+            s,
+            Action::ModRows {
+                density: ModRows::ALL[i],
+            },
+        )
+    })
+    .build(k)
+    .key(key.to_owned())
+}
+
+pub(super) fn workshop_destination(s: &App, key: &str, k: &Kit) -> El {
+    SegmentedControl::new(
+        &["Browser".to_owned(), "Steam".to_owned()],
+        Some(usize::from(s.settings.prefs.workshop_in_steam)),
+    )
+    .label("Open Workshop pages in")
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::WorkshopDestination { steam: i == 1 }))
+    .build(k)
+    .key(key.to_owned())
 }
 
 /// A small window onto the theme: its background, text, accent and brand, and its name.

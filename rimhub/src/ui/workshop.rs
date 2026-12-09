@@ -578,6 +578,13 @@ fn results(s: &App, c: &Cut, k: &Kit) -> El {
                 .wrap()
         }))
         .children((w.searched && w.problem.is_none()).then(|| results_bar(s, k)))
+        .children(w.watch_notice.as_ref().map(|notice| {
+            text(notice.clone())
+                .key("workshop-watch-notice")
+                .font(k.ty.small)
+                .color(k.c.text_strong)
+                .wrap()
+        }))
         .children(chips(s, k))
         .child(area)
 }
@@ -1248,6 +1255,21 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
         ));
     }
     actions = actions
+        .child(small_button(
+            if s.settings.prefs.workshop_watched.contains_key(&id) {
+                "Stop watching"
+            } else {
+                "Watch updates"
+            },
+            "workshop-watch",
+            None,
+            ButtonVariant::GhostMuted,
+            Action::WorkshopWatch {
+                id: Some(id.clone()),
+            },
+            "Toggle update notifications for this mod",
+            k,
+        ))
         .child(small_button(
             "Workshop page",
             "workshop-page",

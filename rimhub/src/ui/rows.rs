@@ -44,11 +44,12 @@ const NAME_MIN_W: f32 = 72.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModDrag(pub u32);
 
-pub fn row_height(side: Side, r: Option<&Row>) -> f32 {
+fn row_height(s: &App, side: Side, r: Option<&Row>) -> f32 {
+    let extra = s.settings.prefs.mod_rows.extra_height();
     match (r, side) {
         (Some(Row::Header { .. }), _) => HEADING,
-        (_, Side::Active) => ACTIVE_ROW,
-        (_, Side::Inactive) => INACTIVE_ROW,
+        (_, Side::Active) => ACTIVE_ROW + extra,
+        (_, Side::Inactive) => INACTIVE_ROW + extra,
     }
 }
 
@@ -127,10 +128,11 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
             s.selected,
             s.sort.is_some(),
             s.settings.prefs.ignored_version.is_some(),
+            s.settings.prefs.mod_rows,
         ))
         .virtual_rows(
             n,
-            row_height(side, None),
+            row_height(s, side, None),
             move |s: &App, i| Cow::Owned(row_key(s, side, i)),
             move |s: &App, i| {
                 let ctx = ListCtx {
@@ -144,8 +146,8 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
                 list_row(s, side, i, &ctx)
             },
         )
-        .virtual_row_heights(move |s: &App, i| row_height(side, s.mods.rows(side).get(i)))
-        .virtual_row_heights_version(s.mods.revision());
+        .virtual_row_heights(move |s: &App, i| row_height(s, side, s.mods.rows(side).get(i)))
+        .virtual_row_heights_version((s.mods.revision(), s.settings.prefs.mod_rows));
     let viewport = col()
         .key(format!("list-{}", side.key()))
         .role("listbox")
@@ -349,9 +351,9 @@ fn list_row(s: &App, side: Side, i: usize, ctx: &ListCtx<'_>) -> El {
         Some(Row::Mod(uid)) => match s.mods.get(uid) {
             Some(m) if side == Side::Active => active_row(s, uid, m, ctx),
             Some(m) => inactive_row(s, uid, m, ctx),
-            None => el().h(row_height(side, None)),
+            None => el().h(row_height(s, side, None)),
         },
-        None => el().h(row_height(side, None)),
+        None => el().h(row_height(s, side, None)),
     }
 }
 
@@ -643,7 +645,7 @@ fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         uid,
         m,
         FrameStyle {
-            h: INACTIVE_ROW,
+            h: row_height(s, Side::Inactive, None),
             rail_w,
             rail_color: rail,
             rel,
@@ -902,7 +904,7 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         uid,
         m,
         FrameStyle {
-            h: ACTIVE_ROW,
+            h: row_height(s, Side::Active, None),
             rail_w,
             rail_color: rail,
             rel,

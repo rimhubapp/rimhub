@@ -61,6 +61,7 @@ impl Preview {
 pub struct Extra<'a> {
     pub yours: &'a UserRules,
     pub community: Option<&'a Community>,
+    pub hints: bool,
 }
 
 /// File-derived rules refer to positions in this exact active order.
@@ -183,7 +184,7 @@ pub fn preview(mods: &Mods, library: &Library, extra: Extra, from_files: &[Infer
         yours: extra.yours,
         community: extra.community,
         from_files,
-        hints: true,
+        hints: extra.hints,
     };
     let (after, sorted) = ordering::sorted_by_category(library, before, sources);
     let names: Vec<&str> = after.iter().map(|m| m.name.as_str()).collect();
@@ -359,6 +360,7 @@ mod tests {
             Extra {
                 yours: &none,
                 community: None,
+                hints: true,
             },
             &[],
         );
@@ -368,6 +370,7 @@ mod tests {
             Extra {
                 yours: &yours,
                 community: None,
+                hints: true,
             },
             &[],
         );

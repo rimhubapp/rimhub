@@ -21,6 +21,47 @@ const EXTRAS: &str = "3100000002";
 const BETTER: &str = "3100000001";
 
 #[test]
+fn watched_updates_advance_once_and_ignore_removed_watches() {
+    let mut s = app();
+    let toggle = |id: &str| Action::WorkshopWatch {
+        id: Some(id.into()),
+    };
+    s.apply(&toggle(EXTRAS)).unwrap();
+    s.apply(&toggle(BETTER)).unwrap();
+    let before = s.settings.prefs.workshop_watched.clone();
+    let steam = |id: &str, updated| rimstack_core::rimworld::workshop::Details {
+        id: id.into(),
+        updated,
+        title: "Storage Extras".into(),
+        ..Default::default()
+    };
+    s.apply(&toggle(BETTER)).unwrap();
+    land(
+        &mut s,
+        Msg::Watched {
+            before,
+            answer: Ok(vec![steam(EXTRAS, 10), steam(BETTER, 10)]),
+        },
+    );
+    assert_eq!(
+        s.settings.prefs.workshop_watched,
+        [(EXTRAS.into(), 10)].into()
+    );
+    let before = s.settings.prefs.workshop_watched.clone();
+    for notice in ["Storage Extras was updated on the Workshop", "Unchanged"] {
+        s.notice = "Unchanged".into();
+        land(
+            &mut s,
+            Msg::Watched {
+                before: before.clone(),
+                answer: Ok(vec![steam(EXTRAS, 11)]),
+            },
+        );
+        assert_eq!(s.notice, notice);
+    }
+}
+
+#[test]
 fn showing_the_screen_lists_the_made_up_items_newest_first() {
     let s = app();
     assert_eq!(s.workshop.origin(), Origin::MadeUp);

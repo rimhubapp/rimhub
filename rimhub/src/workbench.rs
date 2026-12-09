@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Action, App};
-use crate::layout::Screen;
+use crate::layout::{Panel, Screen};
 use crate::model::{self, Side};
 
 /// What the right-hand inspector shows when no sort is on show.
@@ -145,6 +145,37 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             crate::play::launch(s)?
         }
         Action::Navigation { nav } => s.settings.set_nav(*nav),
+        Action::PatchHints { on } => {
+            // A sort on show was worked out with the old setting: drop it rather than keep a
+            // preview that no longer matches what Sort would do.
+            if s.settings.prefs.patch_hints != *on
+                && s.sort.take().is_some()
+                && s.layout.contains(&Panel::Sort)
+            {
+                s.layout.remove(&Panel::Sort);
+            }
+            s.settings.prefs.patch_hints = *on;
+            s.settings.changed();
+            if *on {
+                "Sort uses patch hints"
+            } else {
+                "Sort skips patch hints"
+            }
+            .into()
+        }
+        Action::ModRows { density } => {
+            s.settings.prefs.mod_rows = *density;
+            s.settings.changed();
+            format!("{} mod rows", density.label())
+        }
+        Action::WorkshopDestination { steam } => {
+            s.settings.prefs.workshop_in_steam = *steam;
+            s.settings.changed();
+            format!(
+                "Open Workshop pages in {}",
+                if *steam { "Steam" } else { "the browser" }
+            )
+        }
         Action::Inspect { view } => {
             if *view == Inspector::Hunt && s.hunt.is_none() {
                 return Err(
@@ -357,6 +388,42 @@ mod tests {
         assert_eq!(a.layout, width, "the load order keeps its width");
         a.apply(&Action::SortApply).unwrap();
         assert_eq!(a.view(), View::Details);
+    }
+
+    #[test]
+    fn changing_patch_hints_drops_the_sort_on_show_and_is_kept() {
+        let mut a = app();
+        assert!(
+            a.settings.prefs.patch_hints,
+            "on by default, as in RimStack"
+        );
+        a.apply(&Action::Sort).unwrap();
+        a.apply(&Action::PatchHints { on: true }).unwrap();
+        assert!(a.sort.is_some(), "the same setting keeps the preview");
+        a.apply(&Action::PatchHints { on: false }).unwrap();
+        assert!(
+            a.sort.is_none(),
+            "a preview worked out with hints is dropped"
+        );
+        assert!(!a.layout.contains(&Panel::Sort));
+        assert!(!a.settings.prefs.patch_hints);
+    }
+
+    #[test]
+    fn mod_rows_and_workshop_destination_are_kept_and_used() {
+        let mut a = app();
+        a.apply(&Action::ModRows {
+            density: crate::prefs::ModRows::Large,
+        })
+        .unwrap();
+        assert_eq!(a.settings.prefs.mod_rows, crate::prefs::ModRows::Large);
+        assert!(a.workshop_url("3100000002").starts_with("https://"));
+        a.apply(&Action::WorkshopDestination { steam: true })
+            .unwrap();
+        assert_eq!(
+            a.workshop_url("3100000002"),
+            "steam://url/CommunityFilePage/3100000002"
+        );
     }
 
     #[test]
