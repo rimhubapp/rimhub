@@ -356,6 +356,15 @@ fn heading(said: &str, k: &Kit) -> El {
         .color(k.c.text_muted)
 }
 
+/// When a row's change was made, with the full date and time on hover.
+fn when_said(key: String, at: u64, k: &Kit) -> El {
+    text(crate::launches::relative(at, crate::launches::now()))
+        .key(key)
+        .font(k.ty.small)
+        .color(k.c.text_faint)
+        .help(crate::launches::moment(at))
+}
+
 /// A quiet row: what, then when, then its one button.
 fn history_row(key: String, label: String, k: &Kit) -> El {
     row()
@@ -407,7 +416,7 @@ fn earlier(s: &App, k: &Kit) -> Option<El> {
         )
         .child(text(mods).font(k.ty.small).color(k.c.text_faint))
         .child(el().grow(1.0))
-        .child(text(when).font(k.ty.small).color(k.c.text_faint))
+        .child(when_said(format!("earlier-when-{id}"), e.at, k))
         .child(restore)
     });
     Some(
@@ -471,7 +480,7 @@ fn journal(s: &App, k: &Kit) -> Option<El> {
                     .min_w(0.0),
             )
             .child(el().grow(1.0))
-            .child(text(when).font(k.ty.small).color(k.c.text_faint))
+            .child(when_said(format!("journal-when-{id}"), e.at, k))
             .children(taken)
             .children(take_back)
     });
