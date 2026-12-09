@@ -521,6 +521,11 @@ pub enum Action {
     CopyUse {
         name: String,
     },
+    CopyRemoveAsk {
+        name: String,
+    },
+    CopyRemoveConfirm,
+    CopyRemoveCancel,
     /// Puts `name` right after the mods your rules say it loads after, which it's above now:
     /// the one-mod fix for a broken rule of yours (Sort fixes them all).
     UserRuleFix {
@@ -800,6 +805,7 @@ pub struct App {
     pub hidden: crate::hidden::SetAside,
     /// Mods installed more than once, worked out when the mods change.
     pub copies: crate::copies::Copies,
+    pub copy_removal: crate::copy_removal::Removal,
     /// The Workshop browser: searches, the opened item, the database and the key's state.
     pub workshop: crate::workshop::Workshop,
     /// The picture viewer, over the window while it's open.
@@ -854,6 +860,7 @@ impl App {
             notes: Default::default(),
             hidden: Default::default(),
             copies: Default::default(),
+            copy_removal: Default::default(),
             workshop: Default::default(),
             gallery: Default::default(),
             inactive: Default::default(),
@@ -1642,6 +1649,9 @@ impl App {
             Action::HideFile { .. } | Action::UnhideFile { .. } | Action::UnhideAll { .. } => {
                 return crate::hidden::run(self, action);
             }
+            Action::CopyRemoveAsk { .. } | Action::CopyRemoveConfirm | Action::CopyRemoveCancel => {
+                return crate::copy_removal::run(self, action);
+            }
             Action::CopyUse { .. } => return crate::copies::run(self, action),
             Action::WorkshopQuery { .. }
             | Action::WorkshopSearch { .. }
@@ -1691,6 +1701,9 @@ impl App {
     }
 
     fn save(&mut self) -> Result<String, String> {
+        if self.copy_removal.busy() {
+            return Err("Wait for the local copy to finish moving to the Recycle Bin.".into());
+        }
         let game = self
             .game
             .as_ref()
@@ -1817,6 +1830,7 @@ impl App {
         let changed = changed | crate::community::poll(self);
         let changed = changed | crate::hunt::poll(self);
         let changed = changed | crate::hidden::poll(self);
+        let changed = changed | crate::copy_removal::poll(self);
         let changed = changed
             | match self.notes.poll() {
                 Some(said) => {

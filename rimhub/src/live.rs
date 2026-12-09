@@ -27,6 +27,9 @@ struct Worker {
 struct Update {
     at: Instant,
     mods: Option<Library>,
+    /// The mods' stamp when `mods` was read, so a library already taken (after RimHub itself
+    /// moved a copy to the Recycle Bin) isn't taken again.
+    stamp: u64,
     saves: bool,
     config: Option<Vec<String>>,
 }
@@ -135,6 +138,7 @@ fn start(game: &Game, waker: rune::Waker) -> Worker {
                     .send(Update {
                         at,
                         mods: library,
+                        stamp: mods,
                         saves: noticed.saves,
                         config: config.clone(),
                     })
@@ -188,22 +192,10 @@ pub fn poll(app: &mut App) -> bool {
                 .filter(|ids| !modsconfig::same_order(ids, &game.saved_ids));
         }
         app.live.saves_pending |= update.saves;
-        if let Some(fresh) = update.mods {
-            let old = std::mem::replace(&mut app.game.as_mut().unwrap().library, fresh);
-            refresh(app, Some(&old), false);
-            app.images = Default::default();
-            app.images.run_in_background();
-            app.downloads.installed = app
-                .game
-                .as_ref()
-                .unwrap()
-                .library
-                .ids()
-                .map(|(_, m)| m.folder.clone())
-                .collect();
-            app.downloads.set_paste(&app.downloads.paste.text.clone());
-            crate::downloads::relink(app);
-            app.source = "Installed mods".into();
+        if let Some(fresh) = update.mods
+            && game.mod_stamp != update.stamp
+        {
+            take_library(app, fresh, update.stamp);
             app.notice = "Installed mods refreshed".into();
         }
         changed = true;
@@ -216,6 +208,27 @@ pub fn poll(app: &mut App) -> bool {
         }
     }
     changed
+}
+
+/// Puts a freshly read library in place of the old one, keeping the load order and selection.
+pub fn take_library(app: &mut App, fresh: Library, stamp: u64) {
+    let game = app.game.as_mut().unwrap();
+    game.mod_stamp = stamp;
+    let old = std::mem::replace(&mut game.library, fresh);
+    refresh(app, Some(&old), false);
+    app.images = Default::default();
+    app.images.run_in_background();
+    app.downloads.installed = app
+        .game
+        .as_ref()
+        .unwrap()
+        .library
+        .ids()
+        .map(|(_, m)| m.folder.clone())
+        .collect();
+    app.downloads.set_paste(&app.downloads.paste.text.clone());
+    crate::downloads::relink(app);
+    app.source = "Installed mods".into();
 }
 
 fn refresh(app: &mut App, old: Option<&Library>, use_disk: bool) {

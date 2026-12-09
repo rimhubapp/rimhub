@@ -20,6 +20,7 @@ mod app;
 mod brand;
 mod community;
 mod copies;
+mod copy_removal;
 mod deps;
 mod downloads;
 mod filter;
@@ -875,6 +876,23 @@ pub const SCENES: &[Scene] = &[
                 },
             ],
         )
+    }),
+    ("copies-remove", |s| {
+        let local = s.mods.list(model::Side::Active)[7];
+        if let Some(workshop) = copies::made_up(s) {
+            act_all(
+                s,
+                &[
+                    Action::CopyUse {
+                        name: format!("#{workshop}"),
+                    },
+                    Action::DetailsTab {
+                        tab: workbench::DetailsTab::Files,
+                    },
+                ],
+            );
+            copy_removal::preview(s, local);
+        }
     }),
     // Both copies in the load order: an issue, resolved from the Files tab.
     ("copies-issue", |s| {
