@@ -99,6 +99,9 @@ pub fn rule_key(m: &Mod) -> String {
 pub struct Mods {
     all: Vec<Mod>,
     removed: HashSet<u32>,
+    /// Mods being unsubscribed: kept out of both lists' rows (and out of the load order) from
+    /// the moment the player confirms until Steam's answer, so they vanish at once. A failure
+    /// brings them back; success takes them away for good.
     /// `[inactive, active]`; the active list is the load order.
     lists: [Vec<u32>; 2],
     collapsed: [HashSet<Category>; 2],
@@ -130,6 +133,10 @@ pub struct Mods {
     /// Sets of mods the app worked out for a filter word or a mark (`is:new`, `has:note`,
     /// `in:list:<name>`, the reference list), by that word. See `crate::filter`.
     marked: HashMap<String, HashSet<u32>>,
+    /// Mods on their way out of the library, by why (`recycle`, `unsubscribe`): hidden from
+    /// both lists, the filter's counts and `App::find` from the moment the player confirms
+    /// until a rescan no longer finds their folder, or the move fails and they come back.
+    pending: HashMap<&'static str, HashSet<u32>>,
 }
 
 impl Mods {
@@ -164,6 +171,7 @@ impl Mods {
             workshop_names: Default::default(),
             inactive_by: None,
             marked: HashMap::new(),
+            pending: HashMap::new(),
         };
         mods.refresh();
         mods
@@ -306,6 +314,38 @@ impl Mods {
             let at = self.lists[side.index()].iter().position(|&u| u == uid)?;
             Some((side, at))
         })
+    }
+
+    /// Hides `uids` as on their way out for `why`, replacing what `why` hid before. They leave
+    /// the load order in every undo step too, so undo can't bring a mod back whose folder is
+    /// going.
+    pub fn set_pending(&mut self, why: &'static str, uids: HashSet<u32>) {
+        for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            let [inactive, active] = &mut snapshot.lists;
+            let leaving: Vec<u32> = active
+                .iter()
+                .copied()
+                .filter(|u| uids.contains(u))
+                .collect();
+            active.retain(|u| !uids.contains(u));
+            inactive.extend(leaving);
+        }
+        if uids.is_empty() {
+            self.pending.remove(why);
+        } else {
+            self.pending.insert(why, uids);
+        }
+        self.refresh();
+    }
+
+    /// The mods `why` hides.
+    pub fn pending(&self, why: &str) -> HashSet<u32> {
+        self.pending.get(why).cloned().unwrap_or_default()
+    }
+
+    /// Whether `uid` is hidden as on its way out, for any reason.
+    pub fn is_pending(&self, uid: u32) -> bool {
+        self.pending.values().any(|set| set.contains(&uid))
     }
 
     pub fn set_filter(&mut self, text: &str) {
@@ -512,6 +552,39 @@ impl Mods {
         true
     }
 
+    /// Puts `uids` side by side in the load order just before `before` (at the end without it),
+    /// in their load order first and then as given, as one undo step: a dragged selection.
+    pub fn move_many_before(&mut self, uids: &[u32], before: Option<u32>) -> bool {
+        let mut seen = HashSet::new();
+        let mut moving: Vec<u32> = uids
+            .iter()
+            .copied()
+            .filter(|&u| self.get(u).is_some() && Some(u) != before && seen.insert(u))
+            .collect();
+        let at = |u: u32| match self.place(u) {
+            Some((Side::Active, at)) => at,
+            _ => usize::MAX,
+        };
+        moving.sort_by_key(|&u| at(u));
+        if moving.is_empty() || before.is_some_and(|b| !self.lists[1].contains(&b)) {
+            return false;
+        }
+        let mut after = self.lists[1].clone();
+        after.retain(|u| !seen.contains(u));
+        let place = before
+            .and_then(|b| after.iter().position(|&u| u == b))
+            .unwrap_or(after.len());
+        after.splice(place..place, moving.iter().copied());
+        if after == self.lists[1] {
+            return false;
+        }
+        self.remember();
+        self.lists[0].retain(|u| !seen.contains(u));
+        self.lists[1] = after;
+        self.refresh();
+        true
+    }
+
     /// Moves an active mod one place up (`-1`) or down (`1`) in the load order.
     pub fn nudge(&mut self, uid: u32, by: isize) -> bool {
         let Some((Side::Active, at)) = self.place(uid) else {
@@ -679,6 +752,61 @@ impl Mods {
         uid
     }
 
+    /// Hides mods from both lists' rows until `unhide` or `forget`; any in the load order leave
+    /// it (the caller makes that its own undo step first, with `deactivate_many`).
+    pub fn hide(&mut self, uids: &[u32]) {
+        let before = self.pending("unsubscribe");
+        let known: Vec<u32> = uids
+            .iter()
+            .copied()
+            .filter(|&u| self.get(u).is_some())
+            .collect();
+        let mut hidden = before.clone();
+        hidden.extend(known);
+        if hidden != before {
+            self.pending.insert("unsubscribe", hidden);
+            self.refresh();
+        }
+    }
+
+    /// Shows hidden mods again, among the inactive ones.
+    pub fn unhide(&mut self, uids: &[u32]) {
+        let before = self.pending("unsubscribe");
+        let mut hidden = before.clone();
+        hidden.retain(|uid| !uids.contains(uid));
+        if hidden != before {
+            self.pending.insert("unsubscribe", hidden);
+            self.refresh();
+        }
+    }
+
+    pub fn is_hidden(&self, uid: u32) -> bool {
+        self.is_pending(uid)
+    }
+
+    /// Takes mods out of the lists for good, and out of every undo step: what a library read
+    /// again does for a folder that's gone, for mods that have no folder (made-up ones).
+    pub fn forget(&mut self, uids: &[u32]) {
+        let gone: HashSet<u32> = uids.iter().copied().collect();
+        if gone.is_empty() {
+            return;
+        }
+        for list in self
+            .lists
+            .iter_mut()
+            .chain(self.undo.iter_mut().flat_map(|s| s.lists.iter_mut()))
+            .chain(self.redo.iter_mut().flat_map(|s| s.lists.iter_mut()))
+        {
+            list.retain(|u| !gone.contains(u));
+        }
+        self.saved.retain(|u| !gone.contains(u));
+        for set in self.pending.values_mut() {
+            set.retain(|u| !gone.contains(u));
+        }
+        self.removed.extend(gone);
+        self.refresh();
+    }
+
     /// Puts your notes' tags on mods (`uid`, tags), so rows and the filter know them.
     pub fn set_tags(&mut self, tags: &[(u32, Vec<String>)]) {
         let mut changed = false;
@@ -799,6 +927,11 @@ impl Mods {
         self.lists = [inactive, active];
         self.saved = baseline;
         self.removed.extend(previous.into_values().flatten());
+        // A folder found again stays hidden; one gone has finished leaving.
+        for set in self.pending.values_mut() {
+            set.retain(|uid| present.contains(uid));
+        }
+        self.pending.retain(|_, set| !set.is_empty());
         for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
             snapshot
                 .lists
@@ -954,11 +1087,20 @@ impl Mods {
     /// mods and anything the filter leaves out.
     fn refresh(&mut self) {
         self.revision += 1;
+        // A hidden mod never sits in the load order, whatever undo or a library read put back.
+        if self.lists[1].iter().any(|u| self.is_pending(*u)) {
+            let (out, kept): (Vec<u32>, Vec<u32>) =
+                self.lists[1].iter().partition(|u| self.is_pending(**u));
+            self.lists[1] = kept;
+            self.lists[0].extend(out);
+        }
         crate::inactive::arrange(&self.all, &mut self.lists[0], self.inactive_by);
         let filter = crate::filter::Filter::parse(&self.filter);
         let worked = crate::filter::Worked::of(&filter, self);
         let admits = |side: Side, u: u32| {
-            filter.is_empty() || filter.admits(u, &self.all[u as usize], side, self, &worked)
+            !self.is_pending(u)
+                && (filter.is_empty()
+                    || filter.admits(u, &self.all[u as usize], side, self, &worked))
         };
         let mut built: [(Vec<Row>, usize); 2] = Default::default();
         for side in Side::ALL {

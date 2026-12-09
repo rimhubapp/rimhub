@@ -406,5 +406,15 @@
  "{}, not installed": "{}, не установлены",
  "{}: found automatically": "{}: найдено автоматически",
  "{}: {} match": "{}: {} совпадение",
- "{}: {} matches": "{}: {} совпадения|{}: {} совпадений"
+ "{}: {} matches": "{}: {} совпадения|{}: {} совпадений",
+ "Unsubscribe": "Отписаться",
+ "Unsubscribe…": "Отписаться…",
+ "Ask before unsubscribing": "Спрашивать перед отменой подписки",
+ "Don't show this again": "Больше не показывать",
+ "Ask before moving mods to the Recycle Bin": "Спрашивать перед перемещением модов в корзину",
+ "Move to the Recycle Bin…": "Переместить в корзину…",
+ "Clear selection": "Снять выделение",
+ "{} selected": "Выбрано: {}",
+ "Unsubscribe from {}": "Отписаться от {}",
+ "Unsubscribe from {} mods": "Отписаться от модов ({})"
 }

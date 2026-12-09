@@ -27,6 +27,51 @@ pub enum Action {
     Select {
         name: String,
     },
+    /// Selects several mods in one list: `only` these (the first leads), `add` them, `toggle`
+    /// each (Ctrl+click), or the `range` of shown rows from the leading mod to the first named
+    /// (Shift+click).
+    SelectMods {
+        mods: Vec<String>,
+        #[serde(default)]
+        how: crate::selection::How,
+    },
+    /// Selects every mod `side` shows (Ctrl+A).
+    SelectAll {
+        side: Side,
+    },
+    /// Back to the one leading mod (Escape).
+    SelectClear,
+    /// Adds every named inactive mod to the load order, as one undo step.
+    ActivateMods {
+        mods: Vec<String>,
+    },
+    /// Takes every named active mod out of the load order, as one undo step.
+    DeactivateMods {
+        mods: Vec<String>,
+    },
+    /// Puts the named mods side by side just before `before`, as one undo step (a dragged
+    /// selection).
+    MoveModsBefore {
+        mods: Vec<String>,
+        before: String,
+    },
+    /// Asks to move the named inactive local mods' folders to the Recycle Bin (Workshop mods,
+    /// the game's own and active ones stay); without the question when the player turned it off.
+    RecycleAsk {
+        mods: Vec<String>,
+    },
+    /// Hides the mods asked about at once and moves their folders, one after another, off the
+    /// window's thread. `dont_ask_again` turns the question off (Settings turns it back on).
+    RecycleConfirm {
+        #[serde(default)]
+        dont_ask_again: bool,
+    },
+    RecycleCancel,
+    /// Whether RimHub asks before `what` (a question with "Don't show this again").
+    AskFirst {
+        what: crate::prefs::Asked,
+        on: bool,
+    },
     Activate {
         name: String,
     },
@@ -211,6 +256,11 @@ pub enum Action {
     ListExport {
         #[serde(default)]
         name: Option<String>,
+    },
+    /// Adds the named mods to the end of the list `name` (those it has already stay put).
+    ListAdd {
+        name: String,
+        mods: Vec<String>,
     },
     /// Keeps the package IDs found in pasted text as a list.
     ListImport {
@@ -545,6 +595,28 @@ pub enum Action {
     },
     CopyRemoveConfirm,
     CopyRemoveCancel,
+    /// Unsubscribes from Steam Workshop mods, named as shown, by package ID or `#uid`: the
+    /// Workshop ones among them, after the confirmation (unless the player said not to ask).
+    /// They leave both lists at once (the active ones as one undo step) and Downloads queues
+    /// the unsubscription; the others are left out with a sentence each.
+    Unsubscribe {
+        mods: Vec<String>,
+    },
+    /// What the confirmation's Unsubscribe runs.
+    UnsubscribeConfirm,
+    UnsubscribeCancel,
+    /// Ticks or clears the open confirmation's "Don't show this again".
+    ConfirmDontAsk {
+        on: bool,
+    },
+    /// Answers the open confirmation.
+    ConfirmYes,
+    ConfirmNo,
+    /// Whether `what` asks before it acts (Settings' "Ask before …"): `unsubscribe`.
+    AskBefore {
+        what: String,
+        on: bool,
+    },
     /// Puts `name` right after the mods your rules say it loads after, which it's above now:
     /// the one-mod fix for a broken rule of yours (Sort fixes them all).
     UserRuleFix {
@@ -773,7 +845,11 @@ pub enum Action {
 
 pub struct App {
     pub mods: Mods,
+    /// The mod Details, the dependency lens and the arrows follow: the leading one selected.
     pub selected: Option<u32>,
+    /// Every mod selected with `selected`, in one list, when there are several (see
+    /// `crate::selection`); a selection without `selected` in it counts as just `selected`.
+    pub selection: Vec<u32>,
     pub filter: TextEdit,
     /// The layout of the tab showing; the other tabs' wait in `stashed`.
     pub layout: DockLayout<Panel>,
@@ -849,6 +925,10 @@ pub struct App {
     /// Mods installed more than once, worked out when the mods change.
     pub copies: crate::copies::Copies,
     pub copy_removal: crate::copy_removal::Removal,
+    /// A confirmation over the window, waiting for the player's answer.
+    pub confirm: Option<crate::confirm::Ask>,
+    /// The Workshop mods the unsubscribe confirmation asks about.
+    pub unsubscribe: crate::unsubscribe::Unsubscribe,
     /// The Workshop browser: searches, the opened item, the database and the key's state.
     pub workshop: crate::workshop::Workshop,
     /// The picture viewer, over the window while it's open.
@@ -904,12 +984,15 @@ impl App {
             hidden: Default::default(),
             copies: Default::default(),
             copy_removal: Default::default(),
+            confirm: None,
+            unsubscribe: Default::default(),
             workshop: Default::default(),
             gallery: Default::default(),
             inactive: Default::default(),
             reference: Default::default(),
             mods,
             selected,
+            selection: Vec::new(),
             filter: TextEdit::new(""),
             layout: Preset::Workbench.layout(),
             screen: Screen::Mods,
@@ -1001,12 +1084,17 @@ impl App {
             .strip_prefix('#')
             .and_then(|n| n.parse::<u32>().ok())
         {
-            return self.mods.get(uid).map(|_| uid);
+            return self
+                .mods
+                .get(uid)
+                .filter(|_| !self.mods.is_pending(uid))
+                .map(|_| uid);
         }
         let name = name.trim().to_lowercase();
         Side::ALL
             .into_iter()
             .flat_map(|side| self.mods.list(side).iter().copied())
+            .filter(|&uid| !self.mods.is_pending(uid))
             .find(|&uid| {
                 self.mods.get(uid).is_some_and(|m| {
                     m.name.to_lowercase() == name || (!m.id.is_empty() && m.id == name)
@@ -1045,11 +1133,13 @@ impl App {
         let said = self.run(action);
         // The filter's words and marks that need the rest of the app follow every change.
         crate::inactive::sync(self);
+        crate::selection::tidy(self);
         self.notice = said?;
         Ok(())
     }
 
-    fn run(&mut self, action: &Action) -> Result<String, String> {
+    /// Runs one action. A confirmation (`crate::confirm`) runs the action it was asked for here.
+    pub(crate) fn run(&mut self, action: &Action) -> Result<String, String> {
         if self.updates.closing() {
             return Err(tr("The update installer is starting").into());
         }
@@ -1068,6 +1158,9 @@ impl App {
                 | Action::FixModIssues { .. }
                 | Action::UserRuleFix { .. }
                 | Action::Nudge { .. }
+                | Action::ActivateMods { .. }
+                | Action::DeactivateMods { .. }
+                | Action::MoveModsBefore { .. }
                 | Action::Undo
                 | Action::Redo
                 | Action::SwipeAdd
@@ -1084,6 +1177,12 @@ impl App {
                 self.palette.reveal = self.mods.reveal(uid);
                 tr!("Selected {}", name)
             }
+            Action::SelectMods { .. }
+            | Action::SelectAll { .. }
+            | Action::SelectClear
+            | Action::ActivateMods { .. }
+            | Action::DeactivateMods { .. }
+            | Action::MoveModsBefore { .. } => return crate::selection::run(self, action),
             Action::Activate { name } | Action::Deactivate { name } | Action::Toggle { name } => {
                 let uid = self.named(name)?;
                 let want = match action {
@@ -1591,6 +1690,7 @@ impl App {
             | Action::ListDelete { .. }
             | Action::ListRename { .. }
             | Action::ListExport { .. }
+            | Action::ListAdd { .. }
             | Action::ListImport { .. } => return crate::lists::run(self, action),
             Action::ListCompare { .. }
             | Action::ListCompareClose
@@ -1734,10 +1834,23 @@ impl App {
             Action::HideFile { .. } | Action::UnhideFile { .. } | Action::UnhideAll { .. } => {
                 return crate::hidden::run(self, action);
             }
-            Action::CopyRemoveAsk { .. } | Action::CopyRemoveConfirm | Action::CopyRemoveCancel => {
+            Action::CopyRemoveAsk { .. }
+            | Action::CopyRemoveConfirm
+            | Action::CopyRemoveCancel
+            | Action::RecycleAsk { .. }
+            | Action::RecycleConfirm { .. }
+            | Action::RecycleCancel
+            | Action::AskFirst { .. } => {
                 return crate::copy_removal::run(self, action);
             }
             Action::CopyUse { .. } => return crate::copies::run(self, action),
+            Action::Unsubscribe { .. } | Action::UnsubscribeConfirm | Action::UnsubscribeCancel => {
+                return crate::unsubscribe::run(self, action);
+            }
+            Action::ConfirmDontAsk { .. }
+            | Action::ConfirmYes
+            | Action::ConfirmNo
+            | Action::AskBefore { .. } => return crate::confirm::run(self, action),
             Action::WorkshopQuery { .. }
             | Action::WorkshopSearch { .. }
             | Action::WorkshopSort { .. }

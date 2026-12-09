@@ -71,6 +71,8 @@ pub fn secondary(k: &Kit, selected: bool) -> Color {
 
 /// Precomputed dependency/issue context shared across virtual list rows.
 struct ListCtx<'a> {
+    /// Every mod selected, the leading one with the rest.
+    chosen: &'a HashSet<u32>,
     errors: &'a HashSet<u32>,
     order_errors: &'a HashSet<u32>,
     rels: &'a HashMap<u32, Relation>,
@@ -80,6 +82,7 @@ struct ListCtx<'a> {
 }
 
 struct FrameStyle<'a> {
+    selected: bool,
     h: f32,
     rail_w: f32,
     rail_color: Color,
@@ -121,6 +124,14 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         let deps_snap: Rc<DepGraph> = Rc::new(g.clone());
         (suppress_wash, rels, deps_snap, minimap_ticks)
     };
+    let chosen = Rc::new(crate::selection::chosen_set(s));
+    // Rows rebuild when the selection changes, not only the leading mod.
+    let chosen_mark = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        crate::selection::chosen(s).hash(&mut h);
+        h.finish()
+    };
     let rows = col()
         .key(format!("list-{}-rows", side.key()))
         .w_full()
@@ -129,6 +140,7 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
             s.settings.prefs.language.as_deref(),
             s.mods.revision(),
             s.selected,
+            chosen_mark,
             s.sort.is_some(),
             s.settings.prefs.ignored_version.is_some(),
             s.settings.prefs.mod_rows,
@@ -139,6 +151,7 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
             move |s: &App, i| Cow::Owned(row_key(s, side, i)),
             move |s: &App, i| {
                 let ctx = ListCtx {
+                    chosen: &chosen,
                     errors: &errors,
                     order_errors: &order_errors,
                     rels: &rels,
@@ -199,13 +212,27 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
             (side == Side::Active)
                 .then(|| dep_prompt_bar(s, k))
                 .flatten(),
-        );
+        )
+        .children(super::selection::bar(s, side, k));
     // Dropping a mod from the other list onto this one moves it across.
     body.accepts_payload(move |s: &App, d: &rune::DragPayload| {
         d.downcast_ref::<ModDrag>()
             .is_some_and(|m| s.mods.place(m.0).is_some_and(|(at, _)| at != side))
     })
     .on_payload_drop_as(move |s: &mut App, d: &ModDrag, _, _: &mut Tx| {
+        let carried = carried_with(s, d.0);
+        if carried.len() > 1 {
+            let mods = crate::selection::names(&carried);
+            act(
+                s,
+                if side == Side::Active {
+                    Action::ActivateMods { mods }
+                } else {
+                    Action::DeactivateMods { mods }
+                },
+            );
+            return;
+        }
         if let Some(name) = s.mods.get(d.0).map(|m| m.name.clone()) {
             act(
                 s,
@@ -217,6 +244,16 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
             );
         }
     })
+}
+
+/// The mods a drag of `uid` carries: the whole selection when `uid` is one of several selected.
+fn carried_with(s: &App, uid: u32) -> Vec<u32> {
+    let chosen = crate::selection::chosen(s);
+    if chosen.len() > 1 && chosen.contains(&uid) {
+        chosen
+    } else {
+        vec![uid]
+    }
 }
 
 /// "N mods don't list RimWorld 1.x": an inset RimStack notice card with a 2px amber stripe,
@@ -478,8 +515,17 @@ fn relation_pip(rel: Relation, k: &Kit) -> (&'static rune::Icon, Color) {
 
 /// What every mod row shares: its key, selection, relation micro-pip gutter, press, double-press, drag, and left rail.
 fn mod_frame(s: &App, uid: u32, m: &Mod, frame: FrameStyle<'_>) -> El {
-    let selected = s.selected == Some(uid);
+    let selected = frame.selected;
     let name = m.name.clone();
+    // Dragging one of several selected mods carries them all.
+    let carried = match selected && crate::selection::is_many(s) {
+        true => crate::selection::chosen(s).len(),
+        false => 1,
+    };
+    let drag_label = match carried {
+        1 => m.name.clone(),
+        n => tr_n!(n, "{} mod", "{} mods"),
+    };
     let pip = match frame.rel {
         Some(r) => {
             let (glyph, tint) = relation_pip(r, frame.k);
@@ -512,15 +558,25 @@ fn mod_frame(s: &App, uid: u32, m: &Mod, frame: FrameStyle<'_>) -> El {
                 .fill(frame.rail_color),
         )
         .child(pip)
-        .on_press(move |s: &mut App| {
+        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
             // Picking the other mod of a rule of your own: the click makes the rule.
-            if !crate::yours::picked(s, uid) {
-                s.selected = Some(uid);
+            if crate::yours::picked(s, uid) {
+                return;
             }
+            let held = tx.mods();
+            let how = if held.shift {
+                crate::selection::How::Range
+            } else if held.cmd || held.ctrl {
+                crate::selection::How::Toggle
+            } else {
+                return crate::selection::select_only(s, uid);
+            };
+            let mods = vec![format!("#{uid}")];
+            act(s, Action::SelectMods { mods, how });
         })
         .on_double_press(move |s: &mut App| act(s, Action::Toggle { name: name.clone() }))
         .drag_payload(ModDrag(uid))
-        .drag_preview_label(m.name.clone())
+        .drag_preview_label(drag_label)
 }
 
 fn dep_help_active(s: &App, m: &Mod, place: usize, d: &ModDeps) -> String {
@@ -579,7 +635,7 @@ fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
     let d = ctx.deps.of(uid);
     let rel = ctx.rels.get(&uid).copied();
     let sf = surfaces();
-    let selected = s.selected == Some(uid);
+    let selected = ctx.chosen.contains(&uid);
     let cue = inactive_dep_cue(s, uid, d, selected, k);
     let mut inner = row()
         .grow(1.0)
@@ -656,6 +712,7 @@ fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         uid,
         m,
         FrameStyle {
+            selected,
             h: row_height(s, Side::Inactive, None),
             rail_w,
             rail_color: rail,
@@ -735,7 +792,7 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
     let rel = ctx.rels.get(&uid).copied();
     let d = ctx.deps.of(uid);
     let sf = surfaces();
-    let selected = s.selected == Some(uid);
+    let selected = ctx.chosen.contains(&uid);
     let outdated = is_outdated_shown(s, m);
     let place = s.mods.place(uid).map_or(0, |(_, at)| at + 1);
     let pending = s
@@ -915,6 +972,7 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         uid,
         m,
         FrameStyle {
+            selected,
             h: row_height(s, Side::Active, None),
             rail_w,
             rail_color: rail,
@@ -926,6 +984,20 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
     .child(inner);
     // Dropping a mod on a load-order row puts it just above that row.
     r = r.on_payload_drop_as(move |s: &mut App, d: &ModDrag, _, _: &mut Tx| {
+        let carried = carried_with(s, d.0);
+        if carried.len() > 1 {
+            if !carried.contains(&uid) {
+                let mods = crate::selection::names(&carried);
+                act(
+                    s,
+                    Action::MoveModsBefore {
+                        mods,
+                        before: format!("#{uid}"),
+                    },
+                );
+            }
+            return;
+        }
         let (Some(a), Some(b)) = (s.mods.get(d.0), s.mods.get(uid)) else {
             return;
         };

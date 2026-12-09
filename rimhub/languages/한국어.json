@@ -406,5 +406,15 @@
  "{}, not installed": "{}, 설치되지 않음",
  "{}: found automatically": "{}: 자동으로 찾았습니다",
  "{}: {} match": "{}: 일치 {}개",
- "{}: {} matches": "{}: 일치 {}개"
+ "{}: {} matches": "{}: 일치 {}개",
+ "Unsubscribe": "구독 취소",
+ "Unsubscribe…": "구독 취소…",
+ "Ask before unsubscribing": "구독 취소 전 확인",
+ "Don't show this again": "다시 표시하지 않기",
+ "Ask before moving mods to the Recycle Bin": "모드를 휴지통으로 이동하기 전에 확인",
+ "Move to the Recycle Bin…": "휴지통으로 이동…",
+ "Clear selection": "선택 해제",
+ "{} selected": "{}개 선택됨",
+ "Unsubscribe from {}": "{} 구독 취소",
+ "Unsubscribe from {} mods": "모드 {}개 구독 취소"
 }

@@ -229,12 +229,28 @@ pub fn body(s: &App, k: &Kit) -> El {
                         .build(k)
                         .key("settings-patch-hints"),
                     k,
+                ))
+                .child(setting_row(
+                    tr("Ask before moving mods to the Recycle Bin").into(),
+                    tr("Shows the selected mods and asks first; “Don't show this again” turns it off"),
+                    Switch::new(prefs.asks(crate::prefs::Asked::Recycle))
+                        .label(tr("Ask before moving mods to the Recycle Bin"))
+                        .hide_label()
+                        .on_toggle(|s: &mut App| {
+                            let what = crate::prefs::Asked::Recycle;
+                            let on = !s.settings.prefs.asks(what);
+                            act(s, Action::AskFirst { what, on })
+                        })
+                        .build(k)
+                        .key("settings-ask-recycle"),
+                    k,
                 )),
         )
         .child(
             section(tr("Workshop"), &lucide::EXTERNAL, k)
                 .child(section_label(tr("Open Workshop pages in"), k))
-                .child(workshop_destination(s, "settings-workshop-destination", k)),
+                .child(workshop_destination(s, "settings-workshop-destination", k))
+                .children(asks_first(s, k)),
         )
         .child(super::community::settings(s, k))
         .child(section(tr("Motion"), &lucide::LAYERS, k).child(motion))
@@ -466,4 +482,34 @@ fn about(s: &App, k: &Kit) -> El {
                 .is_none()
                 .then(|| super::update::settings(s, k)),
         )
+}
+
+/// A switch for each confirmation that can be told not to show again (`confirm::SETTINGS`), so
+/// the player can bring it back.
+fn asks_first(s: &App, k: &Kit) -> Vec<El> {
+    crate::confirm::SETTINGS
+        .iter()
+        .map(|&(key, label)| {
+            let on = !crate::confirm::skipped(s, key);
+            setting_row(
+                tr(label).into(),
+                tr("Show the confirmation first, with what it will do"),
+                Switch::new(on)
+                    .label(tr(label))
+                    .hide_label()
+                    .on_toggle(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::AskBefore {
+                                what: key.into(),
+                                on: !on,
+                            },
+                        )
+                    })
+                    .build(k)
+                    .key(format!("settings-ask-{key}")),
+                k,
+            )
+        })
+        .collect()
 }

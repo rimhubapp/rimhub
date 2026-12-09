@@ -4,6 +4,7 @@
 
 mod chrome;
 mod community;
+mod confirm;
 mod details;
 mod downloads;
 mod empty;
@@ -24,6 +25,7 @@ pub mod panels;
 mod reference;
 pub mod rows;
 pub mod saves;
+mod selection;
 mod settings;
 pub mod textures;
 pub mod update;
@@ -123,6 +125,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     menus::overlays(s, &k, &mut overlays);
     palette::overlay(s, &k, &mut overlays);
     gallery::overlay(s, &k, &mut overlays);
+    selection::recycle_question(s, &k, &mut overlays);
+    confirm::overlay(s, &k, &mut overlays);
     let work = col()
         .key("workspace")
         .grow(1.0)
@@ -269,6 +273,22 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.gallery.is_open() {
         return gallery::on_key(s, ev, tx);
     }
+    // A question is open: Escape answers no, and nothing beneath it moves.
+    if s.copy_removal.asking().is_some() {
+        if ev.key == Key::Escape {
+            act(s, Action::RecycleCancel);
+            return true;
+        }
+        return false;
+    }
+    // A confirmation waits for its answer: Escape cancels, Enter is left to its focused button.
+    if s.confirm.is_some() {
+        if ev.key == rune::Key::Escape {
+            act(s, Action::ConfirmNo);
+            return true;
+        }
+        return false;
+    }
     if ev.is_command('k') {
         let open = !s.palette.open;
         act(
@@ -293,6 +313,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.is_customizing() {
             act(s, Action::CustomizeCancel);
+            return true;
+        }
+        if s.screen == Screen::Mods && crate::selection::is_many(s) {
+            act(s, Action::SelectClear);
             return true;
         }
         if s.screen == Screen::Mods && s.sort.is_none() && s.inspector != Inspector::Details {
@@ -420,6 +444,27 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             1
         };
         go(s, Action::SelectRelated { by }, tx);
+        return true;
+    }
+    // Ctrl+A: every mod the selection's list shows.
+    if ev.is_command('a') && shown {
+        if let Some(side) = crate::selection::side(s) {
+            act(s, Action::SelectAll { side });
+        }
+        return true;
+    }
+    // Return with several selected moves them all across, as one undo step.
+    if ev.key == Key::Enter && shown && crate::selection::is_many(s) {
+        let mods = crate::selection::names(&crate::selection::chosen(s));
+        let to_active = crate::selection::side(s) == Some(Side::Inactive);
+        act(
+            s,
+            if to_active {
+                Action::ActivateMods { mods }
+            } else {
+                Action::DeactivateMods { mods }
+            },
+        );
         return true;
     }
     let swiping = s.layout.contains(&Panel::Swipe);

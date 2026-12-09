@@ -605,6 +605,26 @@ fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El 
                 .key("details-workshop"),
         );
     }
+    // Asks first (the shared confirmation), then hides the mod and queues it on Downloads.
+    if crate::unsubscribe::available(s, uid) {
+        actions = actions.child(
+            Button::new(tr("Unsubscribe"))
+                .icon(&lucide::MINUS)
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::Unsubscribe {
+                            mods: vec![format!("#{uid}")],
+                        },
+                    )
+                })
+                .build(k)
+                .key("details-unsubscribe")
+                .help(tr("Unsubscribe from it in Steam; its folder goes with it")),
+        );
+    }
     actions.child(super::marks::note_button(s, uid, k))
 }
 

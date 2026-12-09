@@ -555,6 +555,46 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             }
             said + ". Load it to use it"
         }
+        Action::ListAdd { name, mods } => {
+            let list = named(app, name)?.clone();
+            let mut ids = list.ids.clone();
+            let have: std::collections::HashSet<String> = ids
+                .iter()
+                .map(|id| rimstack_core::rimworld::id::fold(id))
+                .collect();
+            let (mut added, mut already) = (0, 0);
+            for mod_name in mods {
+                let uid = app
+                    .find(mod_name)
+                    .ok_or_else(|| format!("no mod is named {mod_name:?}"))?;
+                let id = app.mods.get(uid).map(id_of).unwrap_or_default();
+                if have.contains(&id) || ids.contains(&id) {
+                    already += 1;
+                } else {
+                    ids.push(id);
+                    added += 1;
+                }
+            }
+            if added == 0 {
+                return Ok(format!("{:?} has them already", list.name));
+            }
+            // Adding to a list doesn't make it the one the load order came from.
+            let chosen = app.lists.chosen.clone();
+            app.lists.keep(&list.name, ids, waker.as_ref())?;
+            app.lists.chosen = chosen;
+            let mut said = format!(
+                "Added {added} mod{} to {:?}",
+                crate::ui::plural(added),
+                list.name
+            );
+            if already > 0 {
+                said += &format!(
+                    " ({already} {} in it already)",
+                    if already == 1 { "was" } else { "were" }
+                );
+            }
+            said
+        }
         _ => return Err("Not a list action".into()),
     })
 }
@@ -578,6 +618,42 @@ mod tests {
         let mut a = App::with(Mods::new(all, inactive), "test");
         a.lists = Lists::at(Some(root.join("RimHub")), Some(root.join("RimStack")));
         (a, root)
+    }
+
+    #[test]
+    fn selected_mods_are_added_to_a_list_once() {
+        let (mut a, root) = app("add");
+        a.apply(&Action::ListSave {
+            name: "Medieval".into(),
+        })
+        .unwrap();
+        let before = a.lists.find("Medieval").unwrap().ids.len();
+        a.lists.chosen = None;
+        let mods = vec!["Mod 0".to_string(), "Mod 20".into(), "Mod 21".into()];
+        a.apply(&Action::ListAdd {
+            name: "medieval".into(),
+            mods: mods.clone(),
+        })
+        .unwrap();
+        assert!(a.notice.contains("Added 2 mods"), "{}", a.notice);
+        let ids = &a.lists.find("Medieval").unwrap().ids;
+        assert_eq!(ids.len(), before + 2);
+        assert_eq!(&ids[before..], ["test.mod20", "test.mod21"]);
+        assert_eq!(a.lists.chosen, None);
+        a.apply(&Action::ListAdd {
+            name: "Medieval".into(),
+            mods,
+        })
+        .unwrap();
+        assert_eq!(a.lists.find("Medieval").unwrap().ids.len(), before + 2);
+        assert!(
+            a.apply(&Action::ListAdd {
+                name: "Nowhere".into(),
+                mods: vec!["Mod 1".into()],
+            })
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn active(a: &App) -> Vec<String> {

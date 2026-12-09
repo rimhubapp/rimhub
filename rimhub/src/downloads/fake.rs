@@ -3,7 +3,8 @@
 //!
 //! - an id that is a multiple of 7 is a collection of five items;
 //! - an id ending in `404` is unknown to Steam;
-//! - an id ending in `13`, or a Git link with `broken` in it, fails to download.
+//! - an id ending in `13`, or a Git link with `broken` in it, fails to download, and Steam
+//!   refuses to unsubscribe from it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -11,7 +12,7 @@ use std::time::Duration;
 use rimstack_core::mods::demo;
 use rimstack_core::mods::list::Category;
 
-use super::{Downloader, Found, Job, Kind, Landed, Update};
+use super::{Downloader, Found, Job, Kind, Landed, Unsubscribed, Update};
 
 const NAMES: [&str; 12] = [
     "Quiet Orchards",
@@ -134,5 +135,22 @@ impl Downloader for Fake {
                 _ => "Downloaded into the game's Mods folder (made up)".into(),
             },
         })
+    }
+
+    /// Says it as Steam's own refusal reads, so a row picks out its part.
+    fn unsubscribe(&self, ids: &[String]) -> Unsubscribed {
+        std::thread::sleep(self.pace);
+        let (refused, accepted): (Vec<&String>, Vec<&String>) =
+            ids.iter().partition(|id| id.ends_with("13"));
+        Unsubscribed {
+            accepted: accepted.into_iter().cloned().collect(),
+            problem: (!refused.is_empty()).then(|| {
+                let each: Vec<String> = refused
+                    .iter()
+                    .map(|id| format!("{id}: Steam refused it, access denied (15)"))
+                    .collect();
+                format!("Steam did not do all it was asked: {}", each.join(", "))
+            }),
+        }
     }
 }

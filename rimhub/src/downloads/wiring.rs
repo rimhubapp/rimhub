@@ -4,7 +4,10 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use super::{Downloader, Downloads, Fake, Found, Job, Landed, Real, State, Update, default_file};
+use super::{
+    Downloader, Downloads, Fake, Found, Job, Kind, Landed, Real, State, Unsubscribed, Update,
+    default_file,
+};
 use crate::app::{Action, App};
 
 /// A downloader that only says why there isn't one, so a real game never gets made-up mods.
@@ -23,6 +26,10 @@ impl Downloader for Unavailable {
     ) -> Result<Landed, String> {
         Err(self.0.clone())
     }
+
+    fn unsubscribe(&self, _: &[String]) -> Unsubscribed {
+        Unsubscribed::refused(self.0.clone())
+    }
 }
 
 /// After a restart: finished rows find their mod again by package ID.
@@ -32,8 +39,15 @@ pub fn relink(s: &mut App) {
         .entries
         .iter()
         .enumerate()
-        .filter(|(_, e)| e.state == State::Done && !e.package_id.is_empty())
-        .map(|(i, e)| (i, s.find(&e.package_id)))
+        .filter_map(|(i, e)| match e.kind {
+            // By its Workshop folder, never a local copy with the same package ID: a row tried
+            // again hides its mod while it runs.
+            Kind::Unsubscribe => Some((i, crate::unsubscribe::installed_from(s, &e.source))),
+            _ if e.state == State::Done && !e.package_id.is_empty() => {
+                Some((i, s.find(&e.package_id)))
+            }
+            _ => None,
+        })
         .collect();
     for (i, uid) in found {
         s.downloads.entries[i].uid = uid;

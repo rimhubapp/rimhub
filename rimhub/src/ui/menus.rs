@@ -19,7 +19,8 @@ pub const WORKSHOP_SORT: &str = "workshop-sort";
 pub const INACTIVE_ORDER: &str = "inactive-order";
 pub const LIST_COMPARE: &str = "lists-compare-with";
 pub const LIST_REFERENCE: &str = "lists-reference";
-const ALL: [&str; 8] = [
+pub const SELECTION_LIST: &str = "selection-list";
+const ALL: [&str; 9] = [
     LIST,
     MORE,
     CATEGORIES,
@@ -28,6 +29,7 @@ const ALL: [&str; 8] = [
     INACTIVE_ORDER,
     LIST_COMPARE,
     LIST_REFERENCE,
+    SELECTION_LIST,
 ];
 
 /// Opens `key`'s menu (or closes it, pressed again): for a trigger's `on_press`.
@@ -35,7 +37,7 @@ pub fn toggle(s: &mut App, key: &'static str) {
     s.menu = if s.menu == Some(key) { None } else { Some(key) };
 }
 
-fn item(label: impl Into<String>, key: &str, action: Action) -> MenuItem {
+pub(super) fn item(label: impl Into<String>, key: &str, action: Action) -> MenuItem {
     MenuItem::new(label)
         .key(format!("menu-{key}"))
         .on_select(move |s: &mut App| {
@@ -61,6 +63,7 @@ fn menu(s: &App, key: &'static str) -> Menu {
         INACTIVE_ORDER => super::inactive::order_menu(s, m),
         LIST_COMPARE => super::reference::compare_menu(s, m),
         LIST_REFERENCE => super::reference::reference_menu(s, m),
+        SELECTION_LIST => super::selection::list_menu(s, m),
         _ => categories_menu(s, m),
     }
 }

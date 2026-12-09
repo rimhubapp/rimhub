@@ -192,15 +192,19 @@ fn pasted_line(i: usize, p: &Pasted, k: &Kit) -> El {
 }
 
 fn kind_tag(kind: Kind, k: &Kit) -> El {
-    text(kind.label())
+    let tag = text(kind.label())
         .font(k.ty.text_xsmall_medium)
         .color(match kind {
             Kind::Git => k.c.warning.fg,
             Kind::Collection => k.c.text_accent,
+            Kind::Unsubscribe => k.c.danger.fg,
             _ => k.c.text_muted,
-        })
-        .w(72.0)
-        .truncate()
+        });
+    if kind == Kind::Unsubscribe {
+        tag
+    } else {
+        tag.w(72.0).truncate()
+    }
 }
 
 fn start_row(s: &App, k: &Kit) -> El {
@@ -321,6 +325,7 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
     let id = e.id;
     let (tone, line) = match &e.state {
         State::Failed { why } => (k.c.danger.fg, why.clone()),
+        State::Done if e.kind == Kind::Unsubscribe => (k.c.success.fg, e.note.clone()),
         State::Done if e.kind != Kind::Collection => (
             k.c.success.fg,
             if e.note.is_empty() {
@@ -339,17 +344,18 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
             },
         ),
     };
-    let installed = (e.state == State::Done && e.kind != Kind::Collection)
-        .then(|| {
-            let uid = (!e.package_id.is_empty())
-                .then(|| s.find(&e.package_id))
-                .flatten()
-                .or_else(|| s.find(&e.title))?;
-            let side = s.mods.place(uid).map(|(side, _)| side)?;
-            let name = s.mods.get(uid)?.name.clone();
-            Some((side, name))
-        })
-        .flatten();
+    let installed = (e.state == State::Done
+        && !matches!(e.kind, Kind::Collection | Kind::Unsubscribe))
+    .then(|| {
+        let uid = (!e.package_id.is_empty())
+            .then(|| s.find(&e.package_id))
+            .flatten()
+            .or_else(|| s.find(&e.title))?;
+        let side = s.mods.place(uid).map(|(side, _)| side)?;
+        let name = s.mods.get(uid)?.name.clone();
+        Some((side, name))
+    })
+    .flatten();
     let activate_btn = installed.as_ref().and_then(|(side, name)| {
         (*side == Side::Inactive).then(|| {
             let name = name.clone();
@@ -398,7 +404,9 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
             .variant(match st {
                 State::Done => BadgeVariant::Success,
                 State::Failed { .. } => BadgeVariant::Danger,
-                State::Resolving | State::Installing => BadgeVariant::Accent,
+                State::Resolving | State::Installing | State::Unsubscribing | State::Tidying => {
+                    BadgeVariant::Accent
+                }
                 _ => BadgeVariant::Subtle,
             })
             .build(k),
@@ -414,18 +422,20 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
         ),
         _ => None,
     };
-    let (cancel_label, cancel_help) = if e.state.finished() {
-        ("Remove", "Take it off the list")
-    } else {
-        ("Cancel", "Stop this download")
+    let (cancel_label, cancel_help) = match (e.state.finished(), e.kind) {
+        (true, _) => ("Remove", "Take it off the list"),
+        (false, Kind::Unsubscribe) => ("Cancel", "Keep this subscription"),
+        (false, _) => ("Cancel", "Stop this download"),
     };
-    let cancel = Button::new(cancel_label)
+    let cancel = Button::new(tr(cancel_label))
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
+        // Steam can't be stopped once asked.
+        .disabled(e.kind == Kind::Unsubscribe && e.state.running())
         .on_press(move |s: &mut App| act(s, Action::DownloadsCancel { id }))
         .build(k)
         .key(format!("download-{id}-cancel"))
-        .help(cancel_help);
+        .help(tr(cancel_help));
     row()
         .key(format!("download-{id}"))
         .role("listitem")

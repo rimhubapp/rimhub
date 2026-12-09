@@ -60,6 +60,11 @@ pub static BAN: Icon = stroke(
     "rs-ban",
     r#"<g fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M4.1 4.1L11.9 11.9"/></g>"#,
 );
+/// Lucide's `trash-2` at RimHub's 16-unit size: moving folders to the Recycle Bin.
+pub static TRASH: Icon = stroke(
+    "rs-trash",
+    r#"<path d="M2.5 4H13.5M6 4V2.75H10V4M3.75 4L4.5 13.25H11.5L12.25 4M6.75 6.75V10.75M9.25 6.75V10.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+);
 pub static CORNER_DOWN_RIGHT: Icon = stroke(
     "rs-corner-down-right",
     r#"<path d="M4 3.5V9.5H12.5M9.5 6.5L12.5 9.5L9.5 12.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,

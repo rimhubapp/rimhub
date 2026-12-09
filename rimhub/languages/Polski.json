@@ -406,5 +406,15 @@
  "{}, not installed": "{}, niezainstalowane",
  "{}: found automatically": "{}: znaleziono automatycznie",
  "{}: {} match": "{}: {} dopasowanie",
- "{}: {} matches": "{}: {} dopasowania|{}: {} dopasowań"
+ "{}: {} matches": "{}: {} dopasowania|{}: {} dopasowań",
+ "Unsubscribe": "Anuluj subskrypcję",
+ "Unsubscribe…": "Anuluj subskrypcję…",
+ "Ask before unsubscribing": "Pytaj przed anulowaniem subskrypcji",
+ "Don't show this again": "Nie pokazuj ponownie",
+ "Ask before moving mods to the Recycle Bin": "Pytaj przed przeniesieniem modów do kosza",
+ "Move to the Recycle Bin…": "Przenieś do kosza…",
+ "Clear selection": "Wyczyść zaznaczenie",
+ "{} selected": "Zaznaczono: {}",
+ "Unsubscribe from {}": "Anuluj subskrypcję: {}",
+ "Unsubscribe from {} mods": "Anuluj subskrypcje modów ({})"
 }

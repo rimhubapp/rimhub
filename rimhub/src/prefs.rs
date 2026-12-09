@@ -60,6 +60,39 @@ pub struct Prefs {
     pub mod_rows: ModRows,
     /// Workshop pages open in the Steam client rather than the browser.
     pub workshop_in_steam: bool,
+    /// Confirmations the player said not to show again, by key (`confirm::SETTINGS`): their
+    /// action runs at once. Settings' "Ask before …" switches bring them back.
+    pub dont_ask: std::collections::BTreeSet<String>,
+    /// Questions the player ticked "Don't show this again" on; each is asked unless listed.
+    pub not_asked: Vec<Asked>,
+}
+
+/// A question RimHub asks before acting, which the player can turn off (and on in Settings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asked {
+    /// Before moving selected mods' folders to the Recycle Bin.
+    Recycle,
+}
+
+impl Prefs {
+    /// Whether RimHub asks before `what`.
+    pub fn asks(&self, what: Asked) -> bool {
+        !self.not_asked.contains(&what)
+    }
+
+    /// Asks before `what` again, or stops asking; true when that's a change.
+    pub fn set_asks(&mut self, what: Asked, on: bool) -> bool {
+        if self.asks(what) == on {
+            return false;
+        }
+        if on {
+            self.not_asked.retain(|a| *a != what);
+        } else {
+            self.not_asked.push(what);
+        }
+        true
+    }
 }
 
 /// How tall the mod lists' rows are: compact fits the most mods, larger rows are easier to hit.
@@ -139,6 +172,8 @@ impl Default for Prefs {
             patch_hints: true,
             mod_rows: ModRows::Compact,
             workshop_in_steam: false,
+            not_asked: Vec::new(),
+            dont_ask: Default::default(),
         }
     }
 }
@@ -376,6 +411,8 @@ mod tests {
             patch_hints: false,
             mod_rows: ModRows::Large,
             workshop_in_steam: true,
+            not_asked: vec![Asked::Recycle],
+            dont_ask: ["unsubscribe".to_string()].into(),
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));
@@ -385,6 +422,10 @@ mod tests {
         assert_eq!(old.text_scale, 1.0);
         assert_eq!(old.nav, Nav::Rail, "settings that never chose get the rail");
         assert!(old.check_updates);
+        assert!(
+            old.asks(Asked::Recycle),
+            "every question is asked until turned off"
+        );
         assert_eq!(
             old.language, None,
             "a file from before languages picks the system's"

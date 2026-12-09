@@ -249,6 +249,7 @@ fn refresh(app: &mut App, old: Option<&Library>, use_disk: bool) {
     crate::notes::attach(app);
     crate::inactive::refresh_new(app);
     crate::inactive::sync(app);
+    crate::selection::tidy(app);
 }
 
 pub fn resolve(app: &mut App, use_disk: bool) -> Result<String, String> {

@@ -19,6 +19,7 @@ mod agent;
 mod app;
 mod brand;
 mod community;
+mod confirm;
 mod copies;
 mod copy_removal;
 mod deps;
@@ -45,11 +46,13 @@ mod play;
 mod prefs;
 mod reference;
 mod saves;
+mod selection;
 mod setups;
 mod sorting;
 mod textures;
 mod theme;
 mod ui;
+mod unsubscribe;
 mod update;
 mod update_actions;
 mod workbench;
@@ -383,6 +386,28 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("downloads", downloads::scene),
+    // Made-up Workshop mods unsubscribed: done, held at each step, and one Steam refused.
+    ("unsubscribe-queue", unsubscribe::scene),
+    // The confirmation over the Mods screen, for an active Workshop mod and two inactive ones.
+    ("unsubscribe-confirm", |s| {
+        let workshop = |s: &App, side| -> Vec<u32> {
+            s.mods
+                .list(side)
+                .iter()
+                .copied()
+                .filter(|&u| unsubscribe::workshop_id(s, u).is_some())
+                .collect()
+        };
+        let active = workshop(s, model::Side::Active);
+        let inactive = workshop(s, model::Side::Inactive);
+        let mods = active
+            .iter()
+            .take(1)
+            .chain(inactive.iter().take(2))
+            .map(|u| format!("#{u}"))
+            .collect();
+        act_all(s, &[Action::Unsubscribe { mods }]);
+    }),
     ("logs", |s| {
         act_all(
             s,
@@ -947,6 +972,18 @@ pub const SCENES: &[Scene] = &[
             copy_removal::preview(s, local);
         }
     }),
+    // Several inactive mods selected (a Shift+click run and a Ctrl+click), the bar under them.
+    ("multi-select", |s| multi_select(s, model::Side::Inactive)),
+    // Several load-order mods selected, the bar offering Deactivate.
+    ("multi-select-active", |s| {
+        multi_select(s, model::Side::Active)
+    }),
+    // The Recycle Bin's question for the selection, two of the selected mods staying.
+    ("multi-select-recycle", |s| {
+        multi_select(s, model::Side::Inactive);
+        let chosen = selection::chosen(s);
+        copy_removal::preview_selection(s, &chosen, 2);
+    }),
     // Both copies in the load order: an issue, resolved from the Files tab.
     ("copies-issue", |s| {
         let copy = copies::made_up(s);
@@ -1192,6 +1229,33 @@ fn gallery_workshop(s: &mut App, light: bool) {
             },
         ],
     )
+}
+
+/// Selects a run of `side`'s shown mods and one more further down, as Shift+ and Ctrl+click do,
+/// with a list kept so "Add to list" shows.
+fn multi_select(s: &mut App, side: model::Side) {
+    let shown = selection::shown(s, side);
+    let name = |u: u32| format!("#{u}");
+    act_all(
+        s,
+        &[
+            Action::ListSave {
+                name: "Medieval run".into(),
+            },
+            Action::SelectMods {
+                mods: vec![name(shown[3])],
+                how: selection::How::Only,
+            },
+            Action::SelectMods {
+                mods: vec![name(shown[7])],
+                how: selection::How::Range,
+            },
+            Action::SelectMods {
+                mods: vec![name(shown[11])],
+                how: selection::How::Toggle,
+            },
+        ],
+    );
 }
 
 /// Shows the hunt's save as copied, the way an installed game's hunt says it.

@@ -226,7 +226,23 @@ pub fn describe(app: &App) -> Value {
     let prompt = app.dep_prompt.as_ref().map(|p| p.describe(&app.mods));
     let palette =
         json!({ "open": app.palette.open, "query": app.palette.query.text, "matches": matches });
-    let actions = json!([
+    // Several mods at once, and the Recycle Bin: kept apart so the macro stays under its limit.
+    let selecting = json!([
+            {"do": "select_mods", "mods": [inactive, "#2"], "how": "only"},
+            {"do": "select_mods", "mods": ["#3"], "how": "toggle"},
+            {"do": "select_mods", "mods": ["#9"], "how": "range"},
+            {"do": "select_mods", "mods": ["#4"], "how": "add"},
+            {"do": "select_all", "side": "inactive"},
+            {"do": "select_clear"},
+            {"do": "activate_mods", "mods": [inactive, "#2"]},
+            {"do": "deactivate_mods", "mods": [active, "#19"]},
+            {"do": "move_mods_before", "mods": ["#2", "#3"], "before": active},
+            {"do": "list_add", "name": "Medieval run", "mods": [inactive, "#2"]},
+            {"do": "recycle_ask", "mods": [inactive, "#2"]},
+            {"do": "recycle_confirm", "dont_ask_again": false}, {"do": "recycle_cancel"},
+            {"do": "ask_first", "what": "recycle", "on": true},
+    ]);
+    let mut actions = json!([
             {"do": "use_outside_order"},
             {"do": "keep_my_order"},
             {"do": "select", "name": active},
@@ -425,6 +441,20 @@ pub fn describe(app: &App) -> Value {
             {"do": "gallery_workshop"},
             {"do": "gallery_close"},
     ]);
+    if let (Some(all), Value::Array(more)) = (actions.as_array_mut(), selecting) {
+        all.extend(more);
+    }
+    // In a list of their own: one `json!` this long reaches the macro's recursion limit.
+    let more = json!([
+            {"do": "unsubscribe", "mods": [inactive, active]},
+            {"do": "unsubscribe_confirm"}, {"do": "unsubscribe_cancel"},
+            {"do": "confirm_dont_ask", "on": true},
+            {"do": "confirm_yes"}, {"do": "confirm_no"},
+            {"do": "ask_before", "what": "unsubscribe", "on": true},
+    ]);
+    if let (Some(all), serde_json::Value::Array(more)) = (actions.as_array_mut(), more) {
+        all.extend(more);
+    }
     json!({
         "app": crate::brand::NAME,
         "source": app.source,
@@ -445,6 +475,8 @@ pub fn describe(app: &App) -> Value {
         "languages": crate::language::LANGUAGES.iter().map(|l| json!({"locale": l.locale, "name": l.name})).collect::<Vec<_>>(),
         "themes": app.settings.choices().iter().map(|t| json!({"theme": t.name, "label": t.label})).collect::<Vec<_>>(),
         "selected": selected,
+        "selection": crate::selection::describe(app),
+        "recycle": crate::copy_removal::describe(app),
         "panels": panels,
         "screen": app.screen,
         "screens": layout::Screen::ALL,
@@ -545,6 +577,10 @@ pub fn describe(app: &App) -> Value {
                         "gallery-stage", "gallery-picture", "gallery-loading", "gallery-failed", "gallery-retry",
                         "gallery-thumbs", "gallery-thumb-<n>", "gallery-workshop", "workshop-hero (opens it)",
                         "workshop-shot-<n> (opens it)", "details-hero (opens it)"],
+            "selection": ["selection-inactive", "selection-active", "selection-count", "selection-hidden", "selection-activate",
+                          "selection-deactivate", "selection-add-list", "menu-selection-list-<n>", "selection-recycle",
+                          "selection-clear", "recycle-progress", "confirm-recycle", "confirm-recycle-items",
+                          "confirm-recycle-dont-ask", "confirm-recycle-ok", "confirm-recycle-cancel", "settings-ask-recycle"],
             "your_rules": ["details-yours", "details-yours-after", "details-yours-before", "details-yours-cancel", "details-yours-<n>", "details-yours-<n>-remove", "details-yours-<n>-fix", "issues-item-<n>-fix (your_order: move)"],
         },
         "shortcuts": {
@@ -559,7 +595,9 @@ pub fn describe(app: &App) -> Value {
             "Ctrl/Cmd+7": "the Workshop browser (Return in its box searches; Escape closes the details, then a related list)",
             "Up/Down, Left/Right, Return, Ctrl+C (Find in files)": "step through matches, fold or unfold the file, open it, copy the line",
             "F8 / Shift+F8": "next or previous issue in the load order",
-            "Up/Down": "move the selection (Mods screen)", "Return": "add or remove the selected mod (Mods screen)",
+            "Up/Down": "move the selection (Mods screen)", "Return": "add or remove the selected mod, or every selected mod (Mods screen)",
+            "Ctrl/Cmd+click, Shift+click (a mod row)": "add a mod to the selection or drop it; select the shown rows from the first one selected",
+            "Ctrl/Cmd+A (Mods screen)": "select every mod the selection's list shows", "Escape (several selected)": "back to one mod",
             "Alt+Up/Down": "move the selected mod earlier or later",
             "Left/Right": "Mod Swipe skip/add (while it is open)",
             "Left/Right, Home/End, Escape (pictures open)": "the picture before or after, the first or last, close; the wheel or a swipe steps too",

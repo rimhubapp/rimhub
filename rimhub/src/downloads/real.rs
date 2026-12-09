@@ -7,6 +7,9 @@
 //!   copy of this program, as RimStack does, so Steam doesn't think the game is running), and
 //!   the row waits for Steam to put the mod in its Workshop folder.
 //! - Git links go through `git::clone` into the game's Mods folder.
+//! - Unsubscribing asks Steam through the same short-lived copy (`unsubscribe:<id,id,…>`), which
+//!   prints `unsubscribed:<id>` for each item Steam confirmed, as RimStack's does; the rest of
+//!   what Steam said comes back on its error stream.
 //!
 //! A finished mod is read with the library's own scan, so it shows as the lists show any mod.
 
@@ -19,7 +22,7 @@ use rimstack_core::rimworld::paths::{self, ModRoot, Paths, Source};
 use rimstack_core::rimworld::{steamworks, workshop};
 use rimstack_core::sources::{git, redownload};
 
-use super::{Downloader, Found, Job, Kind, Landed, Update};
+use super::{Downloader, Found, Job, Kind, Landed, Unsubscribed, Update};
 
 /// How long a subscribed item may take to arrive before the row gives up waiting.
 const STEAM_WAIT: Duration = Duration::from_secs(20 * 60);
@@ -83,6 +86,21 @@ impl Real {
         redownload::put_in_local(fresh, &job.source, &local).map_err(|e| e.to_string())
     }
 
+    /// The short-lived copy of this program that asks Steam `request` (`subscribe:<id>`).
+    fn steamworks(&self, request: &str) -> std::process::Command {
+        // `current_exe` is checked by the caller; a missing one leaves the command to fail.
+        let program = std::env::current_exe().unwrap_or_default();
+        let mut ask = rimstack_core::base::program::command(program);
+        ask.arg(format!("--steamworks={request}"))
+            .envs(steamworks::environment());
+        // The short-lived copy doesn't read the player's settings: it's told the game folder
+        // they chose, so it finds the same Steam library.
+        if let Some(game) = &self.paths.game {
+            ask.env("RIMSTACK_GAME", game);
+        }
+        ask
+    }
+
     fn by_steam(
         &self,
         job: &Job,
@@ -92,15 +110,8 @@ impl Real {
         let workshop = self.paths.workshop.clone().ok_or(
             "Install SteamCMD, or Steam with RimWorld, to download Workshop mods: neither was found",
         )?;
-        let program = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut ask = rimstack_core::base::program::command(program);
-        ask.arg(format!("--steamworks=subscribe:{}", job.source))
-            .envs(steamworks::environment());
-        // The short-lived copy doesn't read the player's settings: it's told the game folder
-        // they chose, so it finds the same Steam library.
-        if let Some(game) = &self.paths.game {
-            ask.env("RIMSTACK_GAME", game);
-        }
+        std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut ask = self.steamworks(&format!("subscribe:{}", job.source));
         let ran =
             rimstack_core::base::program::run(&mut ask, rimstack_core::base::program::NETWORK)
                 .map_err(|e| format!("Steam was not asked: {e}"))?;
@@ -200,6 +211,36 @@ impl Downloader for Real {
             note: note.into(),
         })
     }
+
+    fn unsubscribe(&self, ids: &[String]) -> Unsubscribed {
+        if let Err(e) = std::env::current_exe() {
+            return Unsubscribed::refused(format!("Steam was not asked: {e}"));
+        }
+        let mut ask = self.steamworks(&format!("unsubscribe:{}", ids.join(",")));
+        match rimstack_core::base::program::run(&mut ask, rimstack_core::base::program::NETWORK) {
+            Ok(ran) => read_child(&ran.stdout, &ran.stderr, ran.status.success()),
+            Err(e) => Unsubscribed::refused(format!("Steam was not asked: {e}")),
+        }
+    }
+}
+
+/// What the short-lived copy said: an `unsubscribed:<id>` line for each item Steam confirmed,
+/// and, when it failed, why on its error stream ("Steam is not running, or does not own the
+/// game", or each item Steam didn't do).
+pub fn read_child(stdout: &[u8], stderr: &[u8], succeeded: bool) -> Unsubscribed {
+    let accepted = String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("unsubscribed:"))
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .map(String::from)
+        .collect();
+    let said = String::from_utf8_lossy(stderr).trim().to_string();
+    let problem = (!succeeded).then(|| match said.is_empty() {
+        true => "Steam didn't unsubscribe, and didn't say why".to_string(),
+        false => said,
+    });
+    Unsubscribed { accepted, problem }
 }
 
 /// The mod in `folder`, as the library shows it: its own scan of the folder's parent, kept to
@@ -255,8 +296,10 @@ fn folder_size(dir: &Path) -> u64 {
     total
 }
 
-/// `rimhub --steamworks=subscribe:<id>`: the short-lived copy that asks Steam, started by
-/// `by_steam` with Steam's environment already set. `None` when this run isn't one.
+/// `rimhub --steamworks=subscribe:<id>` (or `unsubscribe:<id,id,…>`): the short-lived copy that
+/// asks Steam, started by `by_steam` and `unsubscribe` with Steam's environment already set.
+/// Each item Steam confirms unsubscribing from is printed as `unsubscribed:<id>`, so the app
+/// tidies only those. `None` when this run isn't one.
 pub fn steamworks_request() -> Option<i32> {
     let request =
         std::env::args().find_map(|a| a.strip_prefix("--steamworks=").map(String::from))?;
@@ -269,7 +312,12 @@ pub fn steamworks_request() -> Option<i32> {
             .as_deref()
             .and_then(steamworks::library)
             .ok_or("the game's Steam library was not found")?;
-        steamworks::act(&library, action, &ids, |_| {}).map_err(|e| e.to_string())?;
+        steamworks::act(&library, action, &ids, |id| {
+            if action == steamworks::Action::Unsubscribe {
+                println!("unsubscribed:{id}");
+            }
+        })
+        .map_err(|e| e.to_string())?;
         Ok::<(), String>(())
     })();
     Some(match done {

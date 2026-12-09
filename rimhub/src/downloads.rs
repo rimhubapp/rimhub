@@ -7,11 +7,16 @@
 //! what made-up mode, tests and scenes use. Every job runs on a thread of its own and wakes the
 //! window, and `App::poll` lands what it sends, as a save does. Headless (no waker) the fake
 //! runs in place, so tests stay synchronous.
+//!
+//! Unsubscribing from Workshop mods queues here too (`unsubscribing`): one row per mod, all the
+//! waiting ones asked of Steam in one go through the same [`Downloader`], then the folders Steam
+//! leaves behind tidied away.
 
 mod fake;
 mod parse;
 mod real;
 mod store;
+mod unsubscribing;
 mod wiring;
 
 use std::collections::{HashMap, HashSet};
@@ -28,8 +33,14 @@ use crate::app::{Action, App};
 
 pub use fake::Fake;
 pub use parse::{Pasted, Standing, parse};
+#[cfg(test)]
+pub use real::read_child;
 pub use real::{Real, steamworks_request};
 pub use store::{default_file, own_folder};
+pub use unsubscribing::{
+    Unsubscribed, hold as hold_unsubscribing, is_queued as is_unsubscribing,
+    queue as queue_unsubscribe,
+};
 pub use wiring::{attach, describe, relink, scene};
 
 /// What a line of the paste or the queue is.
@@ -41,6 +52,8 @@ pub enum Kind {
     Item,
     Collection,
     Git,
+    /// A Workshop mod to unsubscribe from: Steam is asked, and the folder it leaves is tidied.
+    Unsubscribe,
 }
 
 impl Kind {
@@ -50,6 +63,7 @@ impl Kind {
             Kind::Item => "Item",
             Kind::Collection => "Collection",
             Kind::Git => "Git",
+            Kind::Unsubscribe => "Unsubscribe",
         }
     }
 }
@@ -65,6 +79,10 @@ pub enum State {
         progress: Option<f32>,
     },
     Installing,
+    /// Steam is being asked to unsubscribe.
+    Unsubscribing,
+    /// Steam unsubscribed; its folder is being waited for, then tidied away.
+    Tidying,
     Done,
     Failed {
         why: String,
@@ -80,7 +98,11 @@ impl State {
     pub fn running(&self) -> bool {
         matches!(
             self,
-            State::Resolving | State::Downloading { .. } | State::Installing
+            State::Resolving
+                | State::Downloading { .. }
+                | State::Installing
+                | State::Unsubscribing
+                | State::Tidying
         )
     }
 
@@ -90,6 +112,8 @@ impl State {
             State::Resolving => "Resolving",
             State::Downloading { .. } => "Downloading",
             State::Installing => "Installing",
+            State::Unsubscribing => "Asking Steam",
+            State::Tidying => "Tidying",
             State::Done => "Done",
             State::Failed { .. } => "Failed",
             State::Cancelled => "Cancelled",
@@ -167,6 +191,9 @@ pub trait Downloader: Send + Sync {
         said: &(dyn Fn(Update) + Sync),
         cancel: &AtomicBool,
     ) -> Result<Landed, String>;
+    /// Blocks: asks Steam to unsubscribe from Workshop ids, all at once. Says which it confirmed,
+    /// and what went wrong with the rest.
+    fn unsubscribe(&self, ids: &[String]) -> Unsubscribed;
 }
 
 enum Msg {
@@ -179,6 +206,13 @@ enum Msg {
     Update(u32, Update),
     /// Boxed: a mod is large, and the other messages are small.
     Fetched(u32, Box<Result<Landed, String>>),
+    /// Steam's answer for the unsubscribe rows asked.
+    Unsubscribed {
+        entries: Vec<u32>,
+        answer: Unsubscribed,
+    },
+    /// The folders Steam left, tidied, and the library read again (an installed game only).
+    Tidied(Box<unsubscribing::Tidied>),
 }
 
 /// The paste box, what it understood, and the queue.
@@ -203,6 +237,12 @@ pub struct Downloads {
     busy: Option<(Option<u32>, Arc<AtomicBool>)>,
     /// False until Start: a queue read back after a restart waits to be resumed.
     pub started: bool,
+    /// Unsubscribe rows were just confirmed: they run without Start.
+    armed: bool,
+    /// How long Steam is given to remove an unsubscribed mod's folder before it's tidied.
+    pub grace: std::time::Duration,
+    /// What moves a folder Steam left to the Recycle Bin; a stand-in in tests.
+    pub bin: crate::unsubscribe::Bin,
     next: u32,
     pub revision: u64,
     backend: Arc<dyn Downloader>,
@@ -229,6 +269,9 @@ impl Downloads {
             looking_up: false,
             busy: None,
             started: false,
+            armed: false,
+            grace: unsubscribing::GRACE,
+            bin: |path| trash::delete(path),
             next: 1,
             revision: 0,
             backend,
@@ -559,6 +602,9 @@ fn cancel(s: &mut App, id: u32) -> Result<String, String> {
         d.changed(true);
         return Ok(format!("Removed {title} from the list"));
     }
+    if e.kind == Kind::Unsubscribe && e.state.running() {
+        return Err("Steam is already being asked; it finishes on its own".into());
+    }
     if running {
         if e.kind == Kind::Git {
             return Err("Git can't stop a clone halfway; it finishes on its own".into());
@@ -571,7 +617,11 @@ fn cancel(s: &mut App, id: u32) -> Result<String, String> {
         return Ok(format!("Stopping {title}"));
     }
     e.state = State::Cancelled;
+    let shown_again = (e.kind == Kind::Unsubscribe).then_some(e.uid).flatten();
     d.changed(true);
+    if let Some(uid) = shown_again {
+        s.mods.unhide(&[uid]);
+    }
     Ok(format!("Cancelled {title}"))
 }
 
@@ -626,7 +676,15 @@ fn pump(s: &mut App) {
 /// True when a job started.
 fn start_next(s: &mut App) -> bool {
     let d = &mut s.downloads;
-    if d.busy.is_some() || !d.started {
+    if d.busy.is_some() {
+        return false;
+    }
+    if (d.started || d.armed) && unsubscribing::start(s) {
+        return true;
+    }
+    let d = &mut s.downloads;
+    d.armed = false;
+    if !d.started {
         return false;
     }
     // Every unresolved Workshop id goes to Steam in one question.
@@ -649,7 +707,11 @@ fn start_next(s: &mut App) -> bool {
         spawn_look_up(s, asked, unresolved);
         return true;
     }
-    let Some(e) = d.entries.iter_mut().find(|e| e.state == State::Queued) else {
+    let Some(e) = d
+        .entries
+        .iter_mut()
+        .find(|e| e.state == State::Queued && e.kind != Kind::Unsubscribe)
+    else {
         d.started = false;
         return false;
     };
@@ -698,6 +760,8 @@ pub fn poll(s: &mut App) -> bool {
 
 fn land(s: &mut App, msg: Msg) {
     match msg {
+        Msg::Unsubscribed { entries, answer } => unsubscribing::answered(s, &entries, answer),
+        Msg::Tidied(tidied) => unsubscribing::tidied(s, *tidied),
         Msg::LookedUp {
             asked,
             entries,

@@ -406,5 +406,15 @@
  "{}, not installed": "{}, não instalados",
  "{}: found automatically": "{}: encontrado automaticamente",
  "{}: {} match": "{}: {} correspondência",
- "{}: {} matches": "{}: {} correspondências"
+ "{}: {} matches": "{}: {} correspondências",
+ "Unsubscribe": "Cancelar inscrição",
+ "Unsubscribe…": "Cancelar inscrição…",
+ "Ask before unsubscribing": "Perguntar antes de cancelar a inscrição",
+ "Don't show this again": "Não mostrar novamente",
+ "Ask before moving mods to the Recycle Bin": "Perguntar antes de mover mods para a lixeira",
+ "Move to the Recycle Bin…": "Mover para a lixeira…",
+ "Clear selection": "Limpar seleção",
+ "{} selected": "{} selecionados",
+ "Unsubscribe from {}": "Cancelar a inscrição em {}",
+ "Unsubscribe from {} mods": "Cancelar a inscrição em {} mods"
 }
