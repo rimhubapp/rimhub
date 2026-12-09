@@ -401,6 +401,79 @@ fn an_installed_pair_is_kept_by_renaming_the_later_file_and_put_back_by_renaming
 }
 
 #[test]
+fn a_texture_kept_is_journaled_and_taken_back_only_while_the_files_are_as_left() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = installed(tmp.path(), "1.6.4633 rev1260");
+    on(&mut a, Action::TexturesRead);
+    let later = tmp.path().join("Mods/b/Textures/Things/rock.png");
+    let keep = |a: &mut App, from| {
+        on(a, Action::TexturesKeep { from, all: false });
+        a.history.kept.journal.last().unwrap().clone()
+    };
+    let set_aside = keep(&mut a, Keep::Earlier);
+    assert_eq!(set_aside.kind, JOURNAL);
+    assert!(!later.exists());
+    on(&mut a, Action::HistoryTakeBack { id: set_aside.id });
+    assert!(later.is_file(), "put back under its own name");
+    assert!(a.history.entry(set_aside.id).unwrap().taken_back);
+    assert!(!a.textures.chosen().unwrap().chosen());
+    assert!(
+        !tmp.path().join("data/RimStack").exists(),
+        "RimStack's folder is never written"
+    );
+
+    // A texture put back by keeping the later one is set aside again by taking that back.
+    let again = keep(&mut a, Keep::Earlier);
+    assert_ne!(again.id, set_aside.id);
+    let put_back = keep(&mut a, Keep::Later);
+    assert!(later.is_file());
+    on(&mut a, Action::HistoryTakeBack { id: put_back.id });
+    assert!(!later.exists(), "set aside again");
+
+    // The set-aside file is changed outside RimHub: refused, and nothing moves.
+    let aside = PathBuf::from({
+        let mut name = later.clone().into_os_string();
+        name.push(hidden::SUFFIX);
+        name
+    });
+    std::fs::write(&aside, b"edited by someone else").unwrap();
+    a.apply(&Action::HistoryTakeBack { id: again.id }).unwrap();
+    assert!(a.notice.contains("isn't as RimHub left it"), "{}", a.notice);
+    assert!(!later.exists() && aside.is_file());
+    assert!(!a.history.entry(again.id).unwrap().taken_back);
+}
+
+#[test]
+fn a_made_up_texture_kept_is_taken_back_in_memory() {
+    let mut a = made_up();
+    on(
+        &mut a,
+        Action::Screen {
+            screen: Screen::Textures,
+        },
+    );
+    on(
+        &mut a,
+        Action::TexturesKeep {
+            from: Keep::Earlier,
+            all: true,
+        },
+    );
+    let entry = a.history.kept.journal.last().unwrap().clone();
+    assert!(entry.what.starts_with("Set aside"), "{}", entry.what);
+    assert_eq!(
+        a.textures.chosen_pair().unwrap().kept_earlier(),
+        a.textures.chosen_pair().unwrap().textures.len()
+    );
+    on(&mut a, Action::HistoryTakeBack { id: entry.id });
+    assert_eq!(a.textures.chosen_pair().unwrap().kept_earlier(), 0);
+    let err = a
+        .apply(&Action::HistoryTakeBack { id: entry.id })
+        .unwrap_err();
+    assert!(err.contains("already"), "{err}");
+}
+
+#[test]
 fn up_to_1_6_an_installed_mod_converts_writes_the_manifest_first_and_removes_only_its_own() {
     let tmp = tempfile::tempdir().unwrap();
     let mut a = installed(tmp.path(), "1.6.4633 rev1260");

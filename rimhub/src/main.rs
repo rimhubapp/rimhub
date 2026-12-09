@@ -31,6 +31,7 @@ mod first_run;
 mod gallery;
 mod game;
 mod hidden;
+mod history;
 mod hunt;
 mod images;
 mod inactive;
@@ -1742,6 +1743,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
         on_key: Some(ui::on_key),
         setup: Some(|s: &mut App, waker| {
             s.lists.read(Some(&waker));
+            s.history.read(Some(&waker));
             let game = s.mods.current_game();
             s.community.read(&game, Some(&waker));
             s.settings.watch(waker.clone());

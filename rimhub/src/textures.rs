@@ -382,6 +382,7 @@ pub enum Work {
     Deleting,
     SettingAside,
     Keeping,
+    TakingBack,
 }
 
 impl Work {
@@ -395,6 +396,7 @@ impl Work {
             Work::Deleting => crate::language::tr("Deleting spare DDS files"),
             Work::SettingAside => crate::language::tr("Setting DDS files aside"),
             Work::Keeping => crate::language::tr("Keeping textures"),
+            Work::TakingBack => crate::language::tr("Taking back a texture change"),
         }
     }
 }
@@ -489,6 +491,10 @@ struct Worked {
     hidden: Vec<(PathBuf, bool)>,
     /// RimHub's set-aside record as written, so the Files tab's copy (`App::hidden`) follows.
     record: Option<Hidden>,
+    /// For the journal: what was done, and what takes it back.
+    journal: Option<Box<(String, serde_json::Value)>>,
+    /// The journal entry this job took back.
+    took_back: Option<u64>,
 }
 
 struct Running {
@@ -948,6 +954,12 @@ fn landed_work(app: &mut App, worked: Worked) -> String {
     if let Some(record) = worked.record.clone() {
         app.hidden.ours = record;
     }
+    if let Some((what, undo)) = worked.journal.clone().map(|j| *j) {
+        app.history.note(JOURNAL, "image", what, undo);
+    }
+    if let Some(id) = worked.took_back {
+        app.history.took_back(id);
+    }
     let t = &mut app.textures;
     t.running = None;
     t.progress = None;
@@ -1389,16 +1401,33 @@ fn keep(app: &mut App, from: Keep, all: bool) -> Result<String, String> {
     else {
         // Made-up textures: set aside in memory.
         let t = &mut app.textures;
+        let mut changed = Vec::new();
         if let Some(p) = t.pair
             && let Some(scan) = &mut t.scan
         {
             for shared in &mut scan.pairs[p].textures {
                 if chosen.iter().any(|c| c.name == shared.name) {
+                    let was = (shared.earlier_hidden, shared.later_hidden);
                     shared.earlier_hidden = false;
                     shared.later_hidden = earlier_wins;
+                    let now = (shared.earlier_hidden, shared.later_hidden);
+                    if was != now {
+                        changed.push(MadeUpChange {
+                            name: shared.name.clone(),
+                            was,
+                            now,
+                        });
+                    }
                 }
             }
         }
+        if !changed.is_empty() {
+            let undo = serde_json::json!({ "made_up": {
+                "earlier": pair.earlier, "later": pair.later, "textures": changed,
+            }});
+            app.history.note(JOURNAL, "image", said.clone(), undo);
+        }
+        let t = &mut app.textures;
         t.difference = None;
         relines(app);
         want_difference(app);
@@ -1412,6 +1441,12 @@ fn keep(app: &mut App, from: Keep, all: bool) -> Result<String, String> {
 /// RimStack's `keep_textures`: both put back, then the later one set aside to keep the earlier.
 fn kept(files: &Files, chosen: &[Shared], earlier_wins: bool, said: String) -> Worked {
     let mut record = files.hidden();
+    // Set aside or not before, as recorded: the journal keeps only what really changed.
+    let was: Vec<(PathBuf, bool)> = chosen
+        .iter()
+        .flat_map(|s| [&s.earlier, &s.later])
+        .map(|png| (png.clone(), recorded(&record, png)))
+        .collect();
     let mut hidden = Vec::new();
     let done = chosen.iter().try_for_each(|shared| {
         record.unhide(&shared.earlier)?;
@@ -1433,19 +1468,222 @@ fn kept(files: &Files, chosen: &[Shared], earlier_wins: bool, said: String) -> W
         });
     let written_ok = written.is_ok();
     let problem = done.is_err() || !written_ok;
-    let said = match (done, written) {
-        (Ok(()), Ok(())) => said,
+    let told = match (done, written) {
+        (Ok(()), Ok(())) => said.clone(),
         (Err(e), _) => crate::tr!("Not every texture was kept: {}", e),
         (_, Err(e)) => crate::tr!("Not recorded, so it can't be put back from here: {}", e),
     };
+    // Only a change recorded can be taken back from the journal.
+    let journal = written_ok.then(|| {
+        let now: HashMap<&Path, bool> = hidden.iter().map(|(p, h)| (p.as_path(), *h)).collect();
+        let mut changed: Vec<Changed> = Vec::new();
+        for (png, before) in &was {
+            let Some(&after) = now.get(png.as_path()) else {
+                continue;
+            };
+            if after == *before || changed.iter().any(|c| &c.png == png) {
+                continue;
+            }
+            let on_disk = if after {
+                set_aside_name(png)
+            } else {
+                png.clone()
+            };
+            if let Ok(meta) = std::fs::metadata(&on_disk) {
+                changed.push(Changed {
+                    png: png.clone(),
+                    set_aside: after,
+                    bytes: meta.len(),
+                });
+            }
+        }
+        changed
+    });
+    let journal = journal
+        .filter(|changed| !changed.is_empty())
+        .map(|changed| Box::new((said.clone(), serde_json::json!({ "files": changed }))));
     let record = written_ok.then_some(record);
     Worked {
-        said,
+        said: told,
         problem,
         hidden,
         record,
+        journal,
         ..Worked::default()
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The journal: texture changes RimHub made, and taking them back.
+
+/// The journal's kind for a texture RimHub set aside or put back.
+pub const JOURNAL: &str = "textures";
+
+/// A texture file RimHub set aside (`set_aside`) or put back, as the journal keeps it: its
+/// `.png` under its own name, and the size of the file the change left, to see it's untouched.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Changed {
+    png: PathBuf,
+    set_aside: bool,
+    bytes: u64,
+}
+
+/// A made-up texture's change: whether the earlier and the later mod's were set aside before and
+/// after it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct MadeUpChange {
+    name: String,
+    was: (bool, bool),
+    now: (bool, bool),
+}
+
+fn set_aside_name(png: &Path) -> PathBuf {
+    let mut name = png.as_os_str().to_os_string();
+    name.push(hidden::SUFFIX);
+    PathBuf::from(name)
+}
+
+/// RimHub's record says `png` is set aside.
+fn recorded(record: &Hidden, png: &Path) -> bool {
+    png.parent()
+        .is_some_and(|folder| record.in_mod(folder).contains(&png))
+}
+
+/// Takes back a texture change from the journal: only one RimHub made and recorded, and only
+/// while the files are as it left them.
+pub fn take_back(app: &mut App, entry: &crate::history::Entry) -> Result<String, String> {
+    let unreadable = || crate::language::tr("This change can't be read, so it can't be taken back");
+    if let Some(made_up) = entry.undo.get("made_up") {
+        return take_back_made_up(app, entry, made_up)
+            .unwrap_or_else(|| Err(unreadable().to_string()));
+    }
+    let changed: Vec<Changed> = entry
+        .undo
+        .get("files")
+        .cloned()
+        .and_then(|files| serde_json::from_value(files).ok())
+        .filter(|files: &Vec<Changed>| !files.is_empty())
+        .ok_or_else(unreadable)?;
+    busy(app)?;
+    if app.hidden.busy() {
+        return Err(crate::language::tr("Wait for the texture being set aside or put back").into());
+    }
+    let files = app
+        .textures
+        .files
+        .clone()
+        .filter(|_| app.game.is_some())
+        .ok_or(crate::language::tr(
+            "Texture changes are taken back only for the installed game",
+        ))?;
+    let (id, what) = (entry.id, entry.what.clone());
+    start(app, Work::TakingBack, move |tell, _| {
+        tell.send(Heard::Worked(taken_back(&files, &changed, id, &what)));
+    })
+}
+
+/// Checks every file is as the change left it, then reverses each: all or nothing is checked,
+/// and only RimHub's own record is read and written.
+fn taken_back(files: &Files, changed: &[Changed], id: u64, what: &str) -> Worked {
+    let mut record = Hidden::read(&files.hidden_file());
+    let as_left = |c: &Changed| {
+        let aside = set_aside_name(&c.png);
+        let size = |p: &Path| {
+            std::fs::metadata(p)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| m.len())
+        };
+        match c.set_aside {
+            true => !c.png.exists() && size(&aside) == Some(c.bytes) && recorded(&record, &c.png),
+            false => !aside.exists() && size(&c.png) == Some(c.bytes) && !recorded(&record, &c.png),
+        }
+    };
+    if let Some(moved) = changed.iter().find(|c| !as_left(c)) {
+        return Worked {
+            said: crate::tr!(
+                "{} isn't as RimHub left it, so the change isn't taken back",
+                moved.png.display()
+            ),
+            problem: true,
+            rescan: true,
+            ..Worked::default()
+        };
+    }
+    let mut hidden = Vec::new();
+    let done = changed.iter().try_for_each(|c| {
+        match c.set_aside {
+            true => record.unhide(&c.png)?,
+            false => record.hide(&c.png)?,
+        }
+        hidden.push((c.png.clone(), !c.set_aside));
+        Ok::<(), rimstack_core::base::error::Error>(())
+    });
+    let written = record.write(&files.hidden_file());
+    match (done, written) {
+        (Ok(()), Ok(())) => Worked {
+            said: crate::tr!("Took back: {}", what),
+            hidden,
+            record: Some(record),
+            took_back: Some(id),
+            ..Worked::default()
+        },
+        (Err(e), _) | (_, Err(e)) => Worked {
+            said: crate::tr!("Not every texture was put as it was: {}", e),
+            problem: true,
+            hidden,
+            rescan: true,
+            ..Worked::default()
+        },
+    }
+}
+
+/// Made-up textures live in memory: taken back there, while they're as the change left them.
+fn take_back_made_up(
+    app: &mut App,
+    entry: &crate::history::Entry,
+    made_up: &serde_json::Value,
+) -> Option<Result<String, String>> {
+    let earlier = made_up.get("earlier")?.as_u64()? as u32;
+    let later = made_up.get("later")?.as_u64()? as u32;
+    let changed: Vec<MadeUpChange> =
+        serde_json::from_value(made_up.get("textures")?.clone()).ok()?;
+    if let Err(busy) = busy(app) {
+        return Some(Err(busy));
+    }
+    if app.textures.scan.is_none() {
+        let _ = read(app);
+    }
+    let scan = app.textures.scan.as_mut()?;
+    let Some(pair) = scan
+        .pairs
+        .iter_mut()
+        .find(|p| p.earlier == earlier && p.later == later)
+    else {
+        return Some(Err(crate::language::tr(
+            "These two mods no longer share these textures, so the change isn't taken back",
+        )
+        .into()));
+    };
+    let as_left = changed.iter().all(|c| {
+        pair.textures
+            .iter()
+            .any(|t| t.name == c.name && (t.earlier_hidden, t.later_hidden) == c.now)
+    });
+    if !as_left {
+        return Some(Err(crate::language::tr(
+            "These textures changed since, so the change isn't taken back",
+        )
+        .into()));
+    }
+    for t in &mut pair.textures {
+        if let Some(c) = changed.iter().find(|c| c.name == t.name) {
+            (t.earlier_hidden, t.later_hidden) = c.was;
+        }
+    }
+    app.history.took_back(entry.id);
+    after_hidden(app);
+    Some(Ok(crate::tr!("Took back: {}", entry.what)))
 }
 
 /// Makes the difference of the texture on show, when the difference is what's shown.
