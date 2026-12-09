@@ -40,6 +40,9 @@ pub enum Wanted {
 #[derive(Default)]
 pub struct State {
     pub wanted: Option<Wanted>,
+    /// The menu on show (view state): which one, and whether its Mod colour submenu is open.
+    pub open: Option<Wanted>,
+    pub colours_open: bool,
     /// The Keyboard page is open.
     pub keys_open: bool,
     /// Git repository pages being read: the mod's name and its page.
@@ -51,6 +54,9 @@ pub struct State {
 pub enum Entry {
     Item(Item),
     Separator,
+    /// A small muted name over the group that follows.
+    Heading(String),
+    /// Entries behind one line that opens them (the mod colours).
     Sub(String, Vec<Entry>),
 }
 
@@ -62,6 +68,8 @@ pub struct Item {
     pub action: Action,
     pub enabled: bool,
     pub checked: bool,
+    /// Destructive: drawn in the error colour.
+    pub danger: bool,
 }
 
 fn item(id: &str, title: impl Into<String>, action: Action) -> Entry {
@@ -71,7 +79,15 @@ fn item(id: &str, title: impl Into<String>, action: Action) -> Entry {
         action,
         enabled: true,
         checked: false,
+        danger: false,
     })
+}
+
+fn danger(entry: Entry) -> Entry {
+    match entry {
+        Entry::Item(i) => Entry::Item(Item { danger: true, ..i }),
+        other => other,
+    }
 }
 
 fn only_if(entry: Entry, enabled: bool) -> Entry {
@@ -125,26 +141,26 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
 
     let moving = match (many, side) {
         (true, Side::Active) => item(
-            "toggle",
+            "toggle-off",
             tr_n!(targets.len(), "Deactivate {} mod", "Deactivate {} mods"),
             Action::DeactivateMods {
                 mods: named.clone(),
             },
         ),
         (true, Side::Inactive) => item(
-            "toggle",
+            "toggle-on",
             tr_n!(targets.len(), "Activate {} mod", "Activate {} mods"),
             Action::ActivateMods {
                 mods: named.clone(),
             },
         ),
         (false, Side::Active) => item(
-            "toggle",
+            "toggle-off",
             tr("Deactivate this one"),
             Action::Toggle { name: name.clone() },
         ),
         (false, Side::Inactive) => item(
-            "toggle",
+            "toggle-on",
             tr("Activate"),
             Action::Toggle { name: name.clone() },
         ),
@@ -211,6 +227,7 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
         // A made-up Workshop mod has no page to open.
         let real = info.workshop.is_some();
         let mut inside = vec![
+            Entry::Heading(tr("Steam Workshop").to_string()),
             only_if(
                 item(
                     "page-steam",
@@ -258,7 +275,7 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
             .filter(|&u| crate::unsubscribe::available(s, u))
             .collect();
         if !ships.is_empty() {
-            inside.push(item(
+            inside.push(danger(item(
                 "unsubscribe",
                 if many {
                     tr_n!(
@@ -272,9 +289,9 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
                 Action::Unsubscribe {
                     mods: crate::selection::names(&ships),
                 },
-            ));
+            )));
         }
-        workshop.push(Entry::Sub(tr("Steam Workshop").to_string(), inside));
+        workshop.extend(inside);
     } else if let Some(id) = s
         .mods
         .workshop_name(&m.id)
@@ -291,31 +308,29 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
 
     let mut git = Vec::new();
     if m.git {
-        git.push(Entry::Sub(
-            tr("Git").to_string(),
-            vec![
+        git.extend([
+            Entry::Heading(tr("Git").to_string()),
+            item(
+                "git-page",
+                tr("Repository"),
+                Action::ModGitPage { name: name.clone() },
+            ),
+            only_if(
                 item(
-                    "git-page",
-                    tr("Repository"),
-                    Action::ModGitPage { name: name.clone() },
+                    "git-update",
+                    tr("Update"),
+                    Action::ModGitUpdate { name: name.clone() },
                 ),
-                only_if(
-                    item(
-                        "git-update",
-                        tr("Update"),
-                        Action::ModGitUpdate { name: name.clone() },
-                    ),
-                    info.folder.is_some(),
-                ),
-            ],
-        ));
+                info.folder.is_some(),
+            ),
+        ]);
     }
 
     let mut filing = Vec::new();
     let own_tag = m.sub.clone();
     let mut tags: Vec<String> = s.mods.tags_in(m.category);
     tags.retain(|t| *t != own_tag);
-    let mut inside: Vec<Entry> = Vec::new();
+    let mut inside: Vec<Entry> = vec![Entry::Heading(tr("Group under a tag").to_string())];
     // Several chosen: the tag of the one clicked leads, as it names who stays together.
     if many && !own_tag.is_empty() {
         tags.insert(0, own_tag.clone());
@@ -352,7 +367,7 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
             },
         ));
     }
-    filing.push(Entry::Sub(tr("Group under a tag").to_string(), inside));
+    filing.extend(inside);
     let chosen = s.mods.get(uid).and_then(|m| s.mod_colour(m));
     let mut colours = vec![item(
         "colour-auto",
@@ -381,14 +396,23 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
     filing.push(Entry::Sub(tr("Mod colour").to_string(), colours));
 
     let mut last = version_entries(s, uid, &targets);
-    if crate::copy_removal::movable(s, &targets) > 0 {
-        last.push(item(
+    let binned = crate::copy_removal::movable(s, &targets);
+    if binned > 0 {
+        last.push(danger(item(
             "bin",
-            tr("Move to the Recycle Bin…"),
+            if many {
+                tr_n!(
+                    binned,
+                    "Move {} mod to the bin…",
+                    "Move {} mods to the bin…"
+                )
+            } else {
+                tr("Move to the bin…").to_string()
+            },
             Action::RecycleAsk {
                 mods: named.clone(),
             },
-        ));
+        )));
     }
     joined(vec![
         vec![moving],

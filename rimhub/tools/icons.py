@@ -28,6 +28,8 @@ GLYPHS = [
     ("INFO", "info"),
     ("LAYERS", "layers"),
     ("TAG", "tag"),
+    ("TRASH", "trash-2"),
+    ("X", "x"),
     ("SEARCH", "search"),
     ("CHECK", "check"),
     ("LINK", "link"),

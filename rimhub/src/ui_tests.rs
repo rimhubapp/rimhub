@@ -47,7 +47,7 @@ fn right_click_on_an_active_mod_opens_its_actions() {
     rt.secondary_up(x, y);
     rt.frame(2.0 / 60.0);
     assert!(rt.state.row_popup.is_some());
-    rt.click("mod-context-item-toggle");
+    rt.click("mod-context-item-toggle-off");
     rt.frame(3.0 / 60.0);
     assert!(rt.state.row_popup.is_none());
     assert!(

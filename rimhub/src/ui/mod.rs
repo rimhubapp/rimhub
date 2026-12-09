@@ -128,11 +128,20 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mut overlays = Vec::new();
     menus::overlays(s, &k, &mut overlays);
     if let Some(request) = &s.row_popup {
-        let _ = rune_kit::Menu::from_popup_menu("mod-context", request, |s: &mut App, item, tx| {
-            s.row_popup = None;
-            tx.resolve_popup_menu(item);
-        })
-        .build(&k, &mut overlays);
+        match s.mod_menu.open {
+            Some(wanted) => menus::row_menu(s, &k, request, wanted, &mut overlays),
+            None => {
+                let _ = rune_kit::Menu::from_popup_menu(
+                    "mod-context",
+                    request,
+                    |s: &mut App, item, tx| {
+                        s.row_popup = None;
+                        tx.resolve_popup_menu(item);
+                    },
+                )
+                .build(&k, &mut overlays);
+            }
+        }
     }
     palette::overlay(s, &k, &mut overlays);
     gallery::overlay(s, &k, &mut overlays);

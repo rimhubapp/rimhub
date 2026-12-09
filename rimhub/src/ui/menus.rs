@@ -3,7 +3,7 @@
 //! a clipped panel isn't clipped with it. Which menu is open is view state (`App::menu`).
 
 use rune::{El, PopupItem, PopupMenu, Tx};
-use rune_kit::{Kit, Menu, MenuItem};
+use rune_kit::{Kit, Menu, MenuEntry, MenuItem};
 
 use super::{act, lucide};
 use crate::app::{Action, App};
@@ -38,9 +38,14 @@ pub fn toggle(s: &mut App, key: &'static str) {
 }
 
 /// A mod's menu (right-click, the Menu key, Shift+F10): its entries are built in `mod_menu`,
-/// where they can be read without a window; this draws them as a pop-up anchored at `anchor`.
+/// where they can be read without a window. A pop-up is asked for only so Rune finds where it
+/// goes (the click, or the row when a key asked); `row_menu` draws the entries in the window.
 pub fn mod_context(s: &mut App, uid: u32, anchor: impl Into<rune::PopupAnchor>, tx: &mut Tx) {
-    popup(crate::mod_menu::mod_entries(s, uid), anchor, tx);
+    if crate::mod_menu::mod_entries(s, uid).is_empty() {
+        return;
+    }
+    s.mod_menu.open = Some(crate::mod_menu::Wanted::Mod(uid));
+    place(anchor, tx);
 }
 
 /// A tag heading's menu.
@@ -51,7 +56,16 @@ pub fn tag_context(
     anchor: impl Into<rune::PopupAnchor>,
     tx: &mut Tx,
 ) {
-    popup(crate::mod_menu::tag_entries(s, side, first), anchor, tx);
+    if crate::mod_menu::tag_entries(s, side, first).is_empty() {
+        return;
+    }
+    s.mod_menu.open = Some(crate::mod_menu::Wanted::Tag(side, first));
+    place(anchor, tx);
+}
+
+fn place(anchor: impl Into<rune::PopupAnchor>, tx: &mut Tx) {
+    let nothing = PopupMenu::new().item(PopupItem::new("menu", "menu"));
+    tx.popup_menu(nothing, anchor, |_: &mut App, _, _| {});
 }
 
 /// Opens the menu an action or a key asked for (`App::mod_menu`), anchored on its row. Runs from
@@ -70,40 +84,108 @@ pub fn open_wanted(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-/// The entries as a pop-up; a pick runs the action of the entry it names.
-fn popup(entries: Vec<crate::mod_menu::Entry>, anchor: impl Into<rune::PopupAnchor>, tx: &mut Tx) {
-    use crate::mod_menu::Entry;
-    fn build(entries: &[Entry], picks: &mut Vec<(String, Action)>) -> PopupMenu {
-        let mut menu = PopupMenu::new();
-        for entry in entries {
-            menu = match entry {
-                Entry::Item(i) => {
-                    picks.push((i.id.clone(), i.action.clone()));
-                    menu.item(
-                        PopupItem::new(i.id.clone(), i.title.clone())
-                            .enabled(i.enabled)
-                            .checked(i.checked),
-                    )
-                }
-                Entry::Separator => menu.separator(),
-                Entry::Sub(title, inside) => {
-                    let inner = build(inside, picks);
-                    menu.submenu(title.clone(), inner)
-                }
-            };
+/// The glyph a menu entry wears, by its id: one small monochrome icon per line, as RimStack's.
+fn glyph(id: &str) -> Option<&'static rune::Icon> {
+    Some(match id {
+        "toggle-on" | "group-new" => &lucide::PLUS,
+        "toggle-off" | "unsubscribe" => &lucide::MINUS,
+        "open-folder" => &lucide::FOLDER,
+        "open-page" | "git-page" => &lucide::LINK,
+        "copy-name" | "copy-id" | "copy-link" | "copy-local" => &lucide::COPY,
+        "page-steam" | "page-browser" | "replacement" => &lucide::EXTERNAL,
+        "subscribe" | "git-update" => &lucide::DOWNLOAD,
+        "warn-again" | "version-warn" => &lucide::ALERT,
+        "version-ignore" => &lucide::CHECK,
+        "textures" => &lucide::IMAGE,
+        "bin" => &lucide::TRASH,
+        "group-remove" | "tag-off" => &lucide::X,
+        "colours" => &lucide::PALETTE,
+        id if id.starts_with("group-") => &lucide::TAG,
+        "tag-fold" => &lucide::LAYERS,
+        _ => return None,
+    })
+}
+
+/// A mod's or a tag's menu, drawn where its pop-up request says: a compact column of one-line
+/// entries with their glyphs, hairlines between groups, a muted heading over a group that needs a
+/// name, and destructive entries in the error colour.
+pub fn row_menu(
+    s: &App,
+    k: &Kit,
+    request: &rune::PopupMenuRequest,
+    wanted: crate::mod_menu::Wanted,
+    layer: &mut Vec<El>,
+) {
+    use crate::mod_menu::{Entry, Wanted};
+    let entries = match wanted {
+        Wanted::Mod(uid) => crate::mod_menu::mod_entries(s, uid),
+        Wanted::Tag(side, first) => crate::mod_menu::tag_entries(s, side, first),
+    };
+    let close = |s: &mut App, tx: &mut Tx| {
+        s.row_popup = None;
+        s.mod_menu.open = None;
+        s.mod_menu.colours_open = false;
+        tx.resolve_popup_menu(None);
+    };
+    fn line(i: &crate::mod_menu::Item) -> MenuItem {
+        let mut m = MenuItem::new(i.title.clone())
+            .key(format!("mod-context-item-{}", i.id))
+            .danger(i.danger);
+        if i.checked {
+            m = m.checked(true);
         }
-        menu
-    }
-    if entries.is_empty() {
-        return;
-    }
-    let mut picks = Vec::new();
-    let menu = build(&entries, &mut picks);
-    tx.popup_menu(menu, anchor, move |s: &mut App, picked, _| {
-        if let Some((_, action)) = picks.iter().find(|(id, _)| Some(id.as_str()) == picked) {
-            act(s, action.clone());
+        if let Some(g) = glyph(&i.id) {
+            m = m.icon(g);
         }
-    });
+        m
+    }
+    let point = request.point();
+    let mut menu = Menu::new("mod-context")
+        .label(tr("Mod menu"))
+        .min_width(230.0)
+        .open(true)
+        .at(point.x, point.y)
+        .on_close_tx(move |s: &mut App, tx: &mut Tx| close(s, tx));
+    for entry in entries {
+        menu = match entry {
+            Entry::Item(i) if !i.enabled => menu,
+            Entry::Item(i) => {
+                let action = i.action.clone();
+                menu.item(line(&i).on_select_tx(move |s: &mut App, tx: &mut Tx| {
+                    close(s, tx);
+                    act(s, action.clone());
+                }))
+            }
+            Entry::Separator => menu.separator(),
+            Entry::Heading(text) => menu.group_label(text),
+            Entry::Sub(title, inside) => {
+                let open = s.mod_menu.colours_open;
+                let inside = inside
+                    .into_iter()
+                    .filter_map(|e| match e {
+                        Entry::Item(i) => {
+                            let action = i.action.clone();
+                            Some(MenuEntry::item(line(&i).on_select_tx(
+                                move |s: &mut App, tx: &mut Tx| {
+                                    close(s, tx);
+                                    act(s, action.clone());
+                                },
+                            )))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                menu.item(
+                    MenuItem::new(title)
+                        .key("mod-context-item-colours")
+                        .icon(&lucide::PALETTE)
+                        .submenu(inside, open)
+                        .on_submenu(|s: &mut App, open| s.mod_menu.colours_open = open),
+                )
+            }
+        };
+    }
+    let _ = menu.build(k, layer);
 }
 
 pub(super) fn item(label: impl Into<String>, key: &str, action: Action) -> MenuItem {
