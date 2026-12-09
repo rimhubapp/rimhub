@@ -466,6 +466,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 )
                 .into());
             }
+            s.play.open = false;
             let hunt = begin(s);
             if hunt.search.suspects.is_empty() {
                 return Err(

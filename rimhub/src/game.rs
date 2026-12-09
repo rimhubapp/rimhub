@@ -79,8 +79,8 @@ impl Game {
         })
     }
 
-    /// A game to test saving with: `config` is a `ModsConfig.xml` somewhere harmless.
-    #[cfg(test)]
+    /// A game to test saving with, or to stand in for one in a scene: `config` is a
+    /// `ModsConfig.xml` somewhere harmless.
     pub fn at(config: PathBuf, library: Library) -> Game {
         let saved_ids = library.active.iter().map(|m| m.id.clone()).collect();
         Game {
@@ -127,9 +127,76 @@ impl Saving {
     }
 }
 
+/// On its first start on a new version the game leaves only its own mods in `ModsConfig.xml`:
+/// `saved` (the file's list) holds nothing but official content while the launch before it,
+/// `last`, held more (RimStack's `emptied_by_game`).
+pub fn emptied_by_game(library: &Library, saved: &[String], last: &[String]) -> bool {
+    let official = |m: &rimstack_core::mods::list::Mod| {
+        m.installed
+            .and_then(|id| library.get(id))
+            .is_some_and(|installed| installed.source == paths::Source::Official)
+    };
+    last.len() > saved.len() && library.arrange(saved).active.iter().all(official)
+}
+
 /// The backup `modsconfig::write` keeps beside the file.
 pub fn backup_of(config: &Path) -> PathBuf {
     let mut name = config.file_name().unwrap_or_default().to_os_string();
     name.push(".rimstack-backup");
     config.with_file_name(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_mod(root: &Path, folder: &str, id: &str) {
+        let about = root.join(folder).join("About");
+        std::fs::create_dir_all(&about).unwrap();
+        std::fs::write(
+            about.join("About.xml"),
+            format!("<ModMetaData><name>{folder}</name><packageId>{id}</packageId></ModMetaData>"),
+        )
+        .unwrap();
+    }
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| id.to_string()).collect()
+    }
+
+    #[test]
+    fn a_list_the_game_cut_down_to_its_own_content_is_a_reset() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings = temp.path().join("settings");
+        let game = temp.path().join("steamapps/common/RimWorld");
+        std::fs::create_dir_all(settings.join("Config")).unwrap();
+        write_mod(&game.join("Data"), "Core", "test.core");
+        write_mod(&game.join("Mods"), "first", "test.first");
+        let found = paths::Paths {
+            game: Some(game),
+            config: Some(settings),
+            ..paths::Paths::default()
+        };
+        std::fs::write(
+            found.mods_config().unwrap(),
+            "<ModsConfigData><activeMods><li>test.core</li></activeMods></ModsConfigData>",
+        )
+        .unwrap();
+        let game = Game::load(temp.path().to_owned(), &found).unwrap();
+        let before = ids(&["test.core", "test.first"]);
+        let emptied = ids(&["test.core"]);
+        assert!(emptied_by_game(&game.library, &emptied, &before));
+        // A list with a mod of the player's in it was chosen, not reset.
+        assert!(!emptied_by_game(&game.library, &before, &before));
+        // A launch that had no more in it than the file now has leaves nothing to give back.
+        assert!(!emptied_by_game(&game.library, &emptied, &emptied));
+        // Nothing but a mod that isn't installed isn't the game's own content either.
+        assert!(!emptied_by_game(
+            &game.library,
+            &ids(&["test.gone"]),
+            &before
+        ));
+        // An empty file is the game's own too.
+        assert!(emptied_by_game(&game.library, &[], &before));
+    }
 }

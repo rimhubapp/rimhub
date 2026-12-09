@@ -58,10 +58,12 @@ with Activate all (`new_activate`, one undo step) and Mark as seen (`new_seen`; 
 | `src/palette.rs` | Command palette: `commands` (entries built from `Action`s that make sense now), `matches` (fuzzy, plus "go to mod"), the palette actions | app, layout, model |
 | `src/workbench.rs` | Customize mode, inspector views (`Details`, `Issues`, `Sort`), issue stepping, Play, navigation style, Logs jump-back | app, model, layout, play |
 | `src/hunt.rs` | Mod hunt: core's `Bisect` beside the load order it began with (by `uid`); `hunt_start`/`hunt_answer`/`hunt_cancel`/`hunt_drop_found`, each round put on the load order only (the game gets it on Save); `Keeper`: the hunt kept in `<data>/RimHub/bisect.json` (RimStack's format plus rounds and the save copied) and picked up at start, the newest save copied to `<data>/RimHub/save-before-search` first, both on one thread landed in `poll`; `hunt_open_backups` | app, model, lists, `rimstack-core` bisect, saves |
-| `src/play.rs` | Game launch entry point (`launch(app)`) | app |
+| `src/play.rs` | Game launch entry point (`launch(app)`): Steam (`steam://run` with the launch arguments) or the game's own program, per Settings | app |
+| `src/before_play.rs` | "Before you play": what's in the way (`InTheWay`), Play / Save and play / Sort first / Show the problems, the launch settings, and the offer after the game empties its list (`Live::reset`) | app, play, live, lists |
 | `src/language.rs` | `LANGUAGES` (RimStack's nine catalogs from `crates/app/assets/languages`, with RimHub's own wordings from `languages/` laid over them through `translate::table`), the language installed for the frame, `tr`/`upper` and the `tr!`/`tr_n!`/`tr_count!` macros (core's `Sentence`, so places fill and plurals count the language's way) | `rimstack-core` translate, sentence |
 | `src/agent.rs` | Start-up flags (`--installed`, `--layout`, `--actions`, `--fresh`) and `--describe` | app, layout |
 | `src/ui/mod.rs` | Window root: view composition, dock, `on_key`, `kit()`, `reveal`, `open_pending` | app, chrome, panels |
+| `src/ui/play.rs` | The "Before you play" popup, the game-reset strip, the status bar's "Running" mark and Settings' Play section | app, before_play |
 | `src/ui/chrome.rs` | Top bar (brand, list selector, tabs, search, gear, Play), left rail, customize bar, status bar | app, layout, menus |
 | `src/ui/panels.rs` | Panel frame, customize grip bar, panel headers (Inactive, Load order, Inspector), Swipe, Overview | app, model, rows |
 | `src/ui/rows.rs` | Virtualized Inactive rows (single line) and Active load-order table (columns, advisory banner, previews) | app, model, images |

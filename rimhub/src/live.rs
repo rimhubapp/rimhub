@@ -18,6 +18,11 @@ pub struct Live {
     pub unavailable: bool,
     pub saved_at: Option<Instant>,
     saves_pending: bool,
+    /// RimWorld is running (the process is there), as the watcher last saw.
+    pub running: bool,
+    /// The game emptied its list of mods, as it does on its first start on a new version: the
+    /// list its last launch from RimHub had, to offer back (`Action::GameResetUseLast`).
+    pub reset: Option<Vec<String>>,
 }
 
 struct Worker {
@@ -34,6 +39,10 @@ struct Update {
     saves: bool,
     log: bool,
     config: Option<Vec<String>>,
+    running: bool,
+    /// The list of the last launch RimHub recorded, when this update looked for it (the first
+    /// one, and whenever the file's list changed); `Some(None)` when there is none.
+    launch: Option<Option<Vec<String>>>,
 }
 
 fn mark(path: &Path, hash: &mut DefaultHasher) {
@@ -83,7 +92,12 @@ fn save_stamp(settings: &Path) -> u64 {
     hash.finish()
 }
 
-fn start(game: &Game, waker: rune::Waker) -> Worker {
+fn last_launch(store: Option<&crate::launches::Store>) -> Option<Vec<String>> {
+    let launch = rimstack_core::kept::launches::read(&store?.file()).pop()?;
+    Some(launch.ids)
+}
+
+fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>) -> Worker {
     let (stop, alive) = mpsc::channel();
     let (send, updates) = mpsc::sync_channel(1);
     let paths = game.paths.clone();
@@ -105,6 +119,8 @@ fn start(game: &Game, waker: rune::Waker) -> Worker {
             false,
         );
         let mut reload = false;
+        let mut first = true;
+        let mut was_running = false;
         let mut last_mods = initial;
         let mut last_log = rimstack_core::base::watch::changed_at(&log);
         loop {
@@ -126,10 +142,11 @@ fn start(game: &Game, waker: rune::Waker) -> Worker {
             let changed = previous != observed;
             let log_stamp = rimstack_core::base::watch::changed_at(&log);
             let log_changed = log_stamp != last_log;
-            let running = (changed || log_changed)
-                && paths.game.as_ref().is_some_and(|dir| {
-                    rimstack_core::sources::maintenance::game_running(dir, &home)
-                });
+            let running_now = paths
+                .game
+                .as_ref()
+                .is_some_and(|dir| rimstack_core::sources::maintenance::game_running(dir, &home));
+            let running = (changed || log_changed) && running_now;
             let log_changed = log_changed && !running;
             if log_changed {
                 last_log = log_stamp;
@@ -143,7 +160,17 @@ fn start(game: &Game, waker: rune::Waker) -> Worker {
                 None
             };
             reload &= library.is_none();
-            if previous != config || noticed.saves || library.is_some() || log_changed {
+            // Looked for when the file's list is new to RimHub, and at the start: a game that
+            // emptied it before RimHub opened is told then.
+            let launch = (first || previous != config).then(|| last_launch(store.as_ref()));
+            let told_launch = first && launch.as_ref().is_some_and(Option::is_some);
+            if previous != config
+                || noticed.saves
+                || library.is_some()
+                || log_changed
+                || running_now != was_running
+                || told_launch
+            {
                 if send
                     .send(Update {
                         at,
@@ -152,6 +179,8 @@ fn start(game: &Game, waker: rune::Waker) -> Worker {
                         saves: noticed.saves,
                         log: log_changed,
                         config: config.clone(),
+                        running: running_now,
+                        launch,
                     })
                     .is_err()
                 {
@@ -160,6 +189,8 @@ fn start(game: &Game, waker: rune::Waker) -> Worker {
                 waker();
             }
             previous = config;
+            was_running = running_now;
+            first = false;
             if !matches!(
                 alive.recv_timeout(Duration::from_secs(2)),
                 Err(mpsc::RecvTimeoutError::Timeout)
@@ -184,7 +215,7 @@ pub fn poll(app: &mut App) -> bool {
         return false;
     };
     if app.live.worker.is_none() {
-        app.live.worker = Some(start(game, waker.clone()));
+        app.live.worker = Some(start(game, waker.clone(), app.logs.store.clone()));
     }
     if app.is_saving() {
         return false;
@@ -196,8 +227,13 @@ pub fn poll(app: &mut App) -> bool {
         .as_ref()
         .and_then(|w| w.updates.try_recv().ok())
     {
+        app.live.running = update.running;
         if app.live.saved_at.is_none_or(|saved| update.at >= saved) {
             app.live.unavailable = update.config.is_none();
+            if let (Some(ids), Some(launch)) = (&update.config, update.launch) {
+                app.live.reset =
+                    launch.filter(|last| crate::game::emptied_by_game(&game.library, ids, last));
+            }
             app.live.outside = update
                 .config
                 .filter(|ids| !modsconfig::same_order(ids, &game.saved_ids));
@@ -274,6 +310,7 @@ pub fn resolve(app: &mut App, use_disk: bool) -> Result<String, String> {
         .outside
         .take()
         .ok_or(tr("No outside load order is available."))?;
+    app.live.reset = None;
     let game = app.game.as_mut().ok_or(tr("No installed game is open."))?;
     game.saved_ids = ids;
     refresh(app, None, use_disk);
@@ -370,6 +407,31 @@ mod tests {
     }
 
     #[test]
+    fn the_watcher_tells_the_last_launch_at_the_start() {
+        let (temp, app) = fixture();
+        let store = crate::launches::Store {
+            dir: temp.path().join("kept"),
+        };
+        let was = vec!["test.first".to_string(), "test.second".to_string()];
+        store.record(&was, 1).unwrap();
+        let game = app.game.as_ref().unwrap();
+        let worker = start(game, std::sync::Arc::new(|| {}), Some(store));
+        let first = worker
+            .updates
+            .recv_timeout(Duration::from_secs(12))
+            .unwrap();
+        assert_eq!(first.launch, Some(Some(was.clone())));
+        assert_eq!(first.config, Some(vec!["test.first".to_string()]));
+        assert!(!first.running, "no game is running in a test folder");
+        // Nobody launched anything: nothing is told.
+        assert_eq!(last_launch(None), None);
+        let other = crate::launches::Store {
+            dir: temp.path().join("none"),
+        };
+        assert_eq!(last_launch(Some(&other)), None);
+    }
+
+    #[test]
     fn watcher_reports_workshop_installs_updates_removals_and_save_changes() {
         let (_temp, mut app) = fixture();
         let game = app.game.as_ref().unwrap();
@@ -377,7 +439,7 @@ mod tests {
         let workshop = paths.workshop.as_ref().unwrap();
         let save = game.settings_dir().join("Saves/Test.rws");
         write_config(&game.config, &["test.second"]);
-        let worker = start(game, std::sync::Arc::new(|| {}));
+        let worker = start(game, std::sync::Arc::new(|| {}), None);
         let next = || {
             worker
                 .updates

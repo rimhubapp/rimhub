@@ -17,6 +17,7 @@
 
 mod agent;
 mod app;
+mod before_play;
 mod brand;
 mod community;
 mod confirm;
@@ -106,6 +107,31 @@ fn lists_pair(s: &mut App) {
     act_all(s, &steps);
 }
 
+/// A game that stands in for the installed one, so a scene shows what an installed game does
+/// (nothing reads or writes it).
+fn stand_in_game(s: &mut App) {
+    s.game = Some(game::Game::at(
+        std::path::PathBuf::from("ModsConfig.xml"),
+        Default::default(),
+    ));
+}
+
+/// Unsaved changes, and a sort that would move mods.
+fn play_in_the_way(s: &mut App) {
+    stand_in_game(s);
+    act_all(
+        s,
+        &[
+            Action::Activate { name: "#1".into() },
+            Action::MoveBefore {
+                name: "#121".into(),
+                before: "#0".into(),
+            },
+            Action::Sort,
+        ],
+    );
+}
+
 fn act_all(s: &mut App, actions: &[Action]) {
     for a in actions {
         let _ = s.apply(a);
@@ -165,6 +191,33 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    // Play with something in the way: unsaved changes and a mod whose requirement is missing.
+    ("before-play", |s| {
+        play_in_the_way(s);
+        s.play.open = true;
+    }),
+    // The same in the light theme, which tints the dots and the strip differently.
+    ("before-play-light", |s| {
+        play_in_the_way(s);
+        act_all(
+            s,
+            &[Action::ThemeSet {
+                theme: theme::ThemeName::RimhubLight,
+            }],
+        );
+        s.play.open = true;
+    }),
+    // The game emptied its list of mods: the strip offers the last launch's, or the file's.
+    ("game-reset", |s| {
+        stand_in_game(s);
+        s.live.reset = Some((0..42).map(|n| format!("example.mod{n}")).collect());
+    }),
+    // RimWorld is running: Play says so and waits, and the status bar has a green mark.
+    ("game-running", |s| {
+        stand_in_game(s);
+        s.live.running = true;
+    }),
+    ("settings-play", |s| act_all(s, &[Action::SettingsOpen])),
     ("sorting", |s| {
         act_all(
             s,

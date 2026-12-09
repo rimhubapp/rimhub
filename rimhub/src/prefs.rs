@@ -75,6 +75,12 @@ pub struct Prefs {
     /// Minutes between two of those checks (RimStack's `updateEvery`), one of
     /// `mod_updates::remote::EVERY`.
     pub mod_check_minutes: u64,
+    /// Play starts the game's own program from its folder (RimStack's `launch` = "direct")
+    /// rather than asking Steam to. A Flatpak sandbox always asks Steam.
+    pub launch_directly: bool,
+    /// Given to the game when Play starts it, as in Steam's launch options (RimStack's
+    /// `launchArguments`).
+    pub launch_arguments: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -219,6 +225,8 @@ impl Default for Prefs {
             dont_ask: Default::default(),
             mod_checks: false,
             mod_check_minutes: 10,
+            launch_directly: false,
+            launch_arguments: String::new(),
         }
     }
 }
@@ -461,6 +469,8 @@ mod tests {
             dont_ask: ["unsubscribe".to_string()].into(),
             mod_checks: true,
             mod_check_minutes: 30,
+            launch_directly: true,
+            launch_arguments: "-popupwindow".into(),
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));

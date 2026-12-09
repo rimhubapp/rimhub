@@ -340,6 +340,22 @@ fn by_id(app: &App) -> HashMap<String, u32> {
     found
 }
 
+/// Makes the mods `ids` name (those installed, in that order) the load order, as one step undo
+/// takes back; false when that's the load order already. A list the player didn't pick by name.
+pub fn use_ids(app: &mut App, ids: &[String]) -> bool {
+    let found = by_id(app);
+    let mut order = Vec::new();
+    for id in ids {
+        if let Some(&uid) = found.get(&rimstack_core::rimworld::id::fold(id))
+            && !order.contains(&uid)
+        {
+            order.push(uid);
+        }
+    }
+    app.sort = None;
+    app.mods.replace_active(order)
+}
+
 fn named<'a>(app: &'a App, name: &str) -> Result<&'a Kept, String> {
     app.lists
         .find(name)
