@@ -31,6 +31,7 @@ mod first_run;
 mod gallery;
 mod game;
 mod hidden;
+mod history;
 mod hunt;
 mod images;
 mod inactive;
@@ -379,6 +380,54 @@ pub const SCENES: &[Scene] = &[
             ],
         );
         s.lists.chosen = Some("From a friend".into());
+    }),
+    // Lists' Earlier load orders and the journal: a list used twice, textures kept and one taken
+    // back, a sort kept.
+    ("lists-history", |s| {
+        act_all(
+            s,
+            &[
+                Action::ListSave {
+                    name: "Vanilla plus".into(),
+                },
+                Action::Toggle { name: "#0".into() },
+                Action::ListSave {
+                    name: "Medieval run".into(),
+                },
+                Action::ListLoad {
+                    name: "Vanilla plus".into(),
+                },
+                Action::ListLoad {
+                    name: "Medieval run".into(),
+                },
+                Action::Screen {
+                    screen: layout::Screen::Textures,
+                },
+                Action::TexturesKeep {
+                    from: textures::Keep::Earlier,
+                    all: true,
+                },
+            ],
+        );
+        let kept = s.history.kept.journal.last().map(|e| e.id);
+        if let Some(id) = kept {
+            act_all(s, &[Action::HistoryTakeBack { id }]);
+        }
+        act_all(
+            s,
+            &[
+                Action::TexturesStep { by: 1 },
+                Action::TexturesKeep {
+                    from: textures::Keep::Earlier,
+                    all: false,
+                },
+                Action::Sort,
+                Action::SortApply,
+                Action::Screen {
+                    screen: layout::Screen::Lists,
+                },
+            ],
+        );
     }),
     // The Inactive list flat by its newest updates, with the new mods' marks.
     ("inactive-sorted", |s| {
@@ -1742,6 +1791,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
         on_key: Some(ui::on_key),
         setup: Some(|s: &mut App, waker| {
             s.lists.read(Some(&waker));
+            s.history.read(Some(&waker));
             let game = s.mods.current_game();
             s.community.read(&game, Some(&waker));
             s.settings.watch(waker.clone());

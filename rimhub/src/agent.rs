@@ -126,6 +126,11 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
         let (own, rimstack) = crate::lists::default_dirs();
         app.lists = crate::lists::Lists::at(own, rimstack);
     }
+    // So is the history of earlier load orders and changes; what made-up mods kept goes.
+    let history = (app.game.is_some() && !headless)
+        .then(crate::history::default_file)
+        .flatten();
+    app.history.attach(history);
     crate::downloads::attach(app, headless);
     crate::mod_updates::attach(app, headless);
     crate::community::attach(app, headless);
@@ -306,6 +311,7 @@ pub fn describe(app: &App) -> Value {
             {"do": "list_load", "name": "Medieval run"},
             {"do": "list_rename", "name": "Medieval run", "to": "Tribal run"},
             {"do": "list_delete", "name": "Tribal run"},
+            {"do": "earlier_restore", "id": 1}, {"do": "history_take_back", "id": 2},
             {"do": "list_export", "name": "Medieval run"}, {"do": "list_export"},
             {"do": "list_import", "name": "From a friend", "text": "Harmony [brrainz.harmony][No url specified]"},
             {"do": "list_compare", "name": "Medieval run"}, {"do": "list_compare", "name": "Medieval run", "with": "Vanilla plus"},
@@ -555,6 +561,7 @@ pub fn describe(app: &App) -> Value {
         "notice": app.notice,
         "lists": kept,
         "lists_missing": app.lists.missing,
+        "history": crate::history::describe(app),
         "exported": app.lists.exported,
         "palette": palette,
         "downloads": crate::downloads::describe(app),

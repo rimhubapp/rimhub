@@ -270,6 +270,16 @@ pub enum Action {
     ListLoad {
         name: String,
     },
+    /// Puts the load order kept before a save, sort, list or hunt back in the editor (one undo
+    /// step); nothing reaches the game until Save. `id` is its id in `--describe`'s history.
+    EarlierRestore {
+        id: u64,
+    },
+    /// Takes back a change in the journal ("What RimHub changed"), through the writer that made
+    /// it; refused when what it changed is no longer as it left it.
+    HistoryTakeBack {
+        id: u64,
+    },
     ListDelete {
         name: String,
     },
@@ -1067,6 +1077,8 @@ pub struct App {
     pub settings: crate::prefs::Settings,
     saving: Option<Receiver<Result<SavedOrder, String>>>,
     pub lists: crate::lists::Lists,
+    /// Earlier load orders and the journal of what RimHub changed.
+    pub history: crate::history::History,
     pub palette: crate::palette::State,
     /// Previews decoded at the size shown, bounded by count and bytes.
     pub images: crate::images::Images,
@@ -1124,8 +1136,18 @@ pub struct App {
     pub play: crate::before_play::State,
 }
 
+/// The journal, knowing each writer's take-back: a writer that notes its changes registers here.
+fn journal_writers() -> crate::history::History {
+    let mut history = crate::history::History::default();
+    history.register(crate::lists::ORDER, crate::lists::take_back_order);
+    history.register(crate::textures::JOURNAL, crate::textures::take_back);
+    history
+}
+
 struct SavedOrder {
     ids: Vec<String>,
+    /// The load order the save replaced, kept as an earlier one once it's written.
+    before: Vec<String>,
     uids: Vec<u32>,
     at: std::time::Instant,
 }
@@ -1208,6 +1230,7 @@ impl App {
             settings: Default::default(),
             saving: None,
             lists: Default::default(),
+            history: journal_writers(),
             palette: Default::default(),
             images: Default::default(),
             opening: Vec::new(),
@@ -1334,6 +1357,14 @@ impl App {
 
     /// Runs one action. A confirmation (`crate::confirm`) runs the action it was asked for here.
     pub(crate) fn run(&mut self, action: &Action) -> Result<String, String> {
+        // The load order before a sort, another list or the hunt is kept, to restore later.
+        let before = crate::history::before(self, action);
+        let said = self.run_one(action)?;
+        crate::history::after(self, before);
+        Ok(said)
+    }
+
+    fn run_one(&mut self, action: &Action) -> Result<String, String> {
         if self.updates.closing() {
             return Err(tr("The update installer is starting").into());
         }
@@ -1784,6 +1815,9 @@ impl App {
                 )
             }
             Action::Save => return self.save(),
+            Action::EarlierRestore { .. } | Action::HistoryTakeBack { .. } => {
+                return crate::history::run(self, action);
+            }
             Action::UseOutsideOrder => return crate::live::resolve(self, true),
             Action::KeepMyOrder => return crate::live::resolve(self, false),
             Action::Revert => {
@@ -2179,9 +2213,11 @@ impl App {
         }
         let job = game.saving(self.mods.active_ids());
         let uids = self.mods.list(Side::Active).to_vec();
+        let before = game.saved_ids.clone();
         let save = move || {
             job.run().map(|ids| SavedOrder {
                 ids,
+                before,
                 uids,
                 at: std::time::Instant::now(),
             })
@@ -2205,6 +2241,18 @@ impl App {
     }
 
     fn saved(&mut self, saved: SavedOrder) -> String {
+        // What was saved before stays within reach: kept, and the save noted with a way back.
+        if !saved.before.is_empty() && saved.before != saved.ids {
+            let undo = crate::lists::order_undo(&saved.before);
+            self.history
+                .remember(crate::history::Why::Save, saved.before);
+            self.history.note(
+                crate::lists::ORDER,
+                "save",
+                tr("Saved the load order to ModsConfig.xml").into(),
+                undo,
+            );
+        }
         self.mods.mark_saved(saved.uids);
         self.live.saved_at = Some(saved.at);
         if let Some(game) = &mut self.game {
@@ -2287,6 +2335,11 @@ impl App {
         if let Some(said) = said {
             self.notice = said;
         }
+        let (history, said) = self.history.poll();
+        if let Some(said) = said {
+            self.notice = said;
+        }
+        let lists = lists | history;
         let changed = crate::downloads::poll(self) | lists | self.poll_logs();
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves() | crate::live::poll(self);
@@ -2709,6 +2762,83 @@ mod tests {
         let refused = a.apply(&Action::Save).unwrap_err();
         assert!(refused.contains("changed outside"), "{refused}");
         let _ = std::fs::remove_dir_all(config.parent().unwrap());
+    }
+
+    #[test]
+    fn saving_keeps_the_order_it_replaced_and_taking_it_back_puts_that_on_show() {
+        use crate::history::{Why, order_ids};
+        let (mut a, _config) = saveable(7);
+        let before = order_ids(&a);
+        a.apply(&Action::Activate {
+            name: "Spare 0".into(),
+        })
+        .unwrap();
+        let saved = order_ids(&a);
+        a.apply(&Action::Save).unwrap();
+        let kept = &a.history.kept;
+        assert_eq!(kept.earlier.len(), 1);
+        assert_eq!(
+            (kept.earlier[0].why, &kept.earlier[0].ids),
+            (Why::Save, &before)
+        );
+        assert_eq!(kept.journal.len(), 1);
+        let save = kept.journal[0].clone();
+        assert_eq!(save.kind, crate::lists::ORDER);
+        assert_eq!(save.undo["ids"], serde_json::json!(before));
+
+        a.apply(&Action::HistoryTakeBack { id: save.id }).unwrap();
+        assert_eq!(
+            order_ids(&a),
+            before,
+            "the order before the save is on show"
+        );
+        assert!(a.history.entry(save.id).unwrap().taken_back);
+        assert!(a.mods.changes() > 0, "nothing is written until Save");
+        let err = a
+            .apply(&Action::HistoryTakeBack { id: save.id })
+            .unwrap_err();
+        assert!(err.contains("already"), "{err}");
+        // What was on show is kept too, and restoring it is one undo step.
+        let other = a.history.kept.earlier.last().unwrap().clone();
+        assert_eq!((other.why, &other.ids), (Why::List, &saved));
+        a.apply(&Action::EarlierRestore { id: other.id }).unwrap();
+        assert_eq!(order_ids(&a), saved);
+        a.apply(&Action::Undo).unwrap();
+        assert_eq!(order_ids(&a), before);
+        assert!(a.apply(&Action::EarlierRestore { id: 99 }).is_err());
+        assert!(a.apply(&Action::HistoryTakeBack { id: 99 }).is_err());
+    }
+
+    #[test]
+    fn a_sort_and_a_hunt_keep_the_order_before_them_and_a_sort_is_taken_back() {
+        use crate::history::{Why, order_ids};
+        let mut a = app();
+        let order = a.mods.list(Side::Active).to_vec();
+        let last = a.mods.get(*order.last().unwrap()).unwrap().name.clone();
+        let first = a.mods.get(order[0]).unwrap().name.clone();
+        a.apply(&Action::MoveBefore {
+            name: last,
+            before: first,
+        })
+        .unwrap();
+        let unsorted = order_ids(&a);
+        a.apply(&Action::Sort).unwrap();
+        assert!(a.history.kept.earlier.is_empty(), "nothing moved yet");
+        a.apply(&Action::SortApply).unwrap();
+        let earlier = a.history.kept.earlier.last().unwrap().clone();
+        assert_eq!((earlier.why, &earlier.ids), (Why::Sort, &unsorted));
+        let sort = a.history.kept.journal.last().unwrap().clone();
+        assert_eq!(sort.what, "Sorted the load order");
+        a.apply(&Action::HistoryTakeBack { id: sort.id }).unwrap();
+        assert_eq!(order_ids(&a), unsorted);
+
+        a.apply(&Action::EarlierRestore { id: earlier.id }).unwrap();
+        assert_eq!(a.notice, "That is the load order already");
+        let mut a = App::demo();
+        let before = order_ids(&a);
+        a.apply(&Action::HuntStart).unwrap();
+        let hunt = a.history.kept.earlier.last().unwrap();
+        assert_eq!((hunt.why, &hunt.ids), (Why::Hunt, &before));
     }
 
     #[test]

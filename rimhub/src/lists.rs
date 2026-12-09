@@ -356,6 +356,39 @@ pub fn use_ids(app: &mut App, ids: &[String]) -> bool {
     app.mods.replace_active(order)
 }
 
+/// The journal's kind for a change to the load order (a sort, a save): its `undo` holds the load
+/// order from before it (`{"ids": [...]}`), which taking it back puts on show.
+pub const ORDER: &str = "order";
+
+pub fn order_undo(ids: &[String]) -> serde_json::Value {
+    serde_json::json!({ "ids": ids })
+}
+
+/// Takes back a sort or a save by putting the load order from before it in the editor, as one
+/// undo step; Save writes it, as with any list.
+pub fn take_back_order(app: &mut App, entry: &crate::history::Entry) -> Result<String, String> {
+    let ids: Vec<String> = entry
+        .undo
+        .get("ids")
+        .cloned()
+        .and_then(|ids| serde_json::from_value(ids).ok())
+        .ok_or(crate::language::tr(
+            "This change can't be read, so it can't be taken back",
+        ))?;
+    let moved = use_ids(app, &ids);
+    app.history.took_back(entry.id);
+    Ok(match moved {
+        true => crate::tr!(
+            "Took back: {}. The load order from before it is on show (undo takes it back; Save writes it)",
+            entry.what
+        ),
+        false => crate::tr!(
+            "Took back: {}. The load order was already as it was before",
+            entry.what
+        ),
+    })
+}
+
 fn named<'a>(app: &'a App, name: &str) -> Result<&'a Kept, String> {
     app.lists
         .find(name)
