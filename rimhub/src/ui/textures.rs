@@ -13,9 +13,9 @@
 use std::borrow::Cow;
 
 use rimstack_core::mods::textures::State;
-use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Drag, El, GrowthSpec, Phase, ScrollSpec, Tx, WheelEvent, col, el, icon, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, TextInput,
 };
 
 use super::{act, empty, lucide, plural, surfaces};
@@ -777,8 +777,10 @@ fn compare(s: &App, k: &Kit) -> El {
             .child(side_card(s, pair, shared, true, k))
             .child(side_card(s, pair, shared, false, k)),
         Look::Difference => difference(s, pair, k),
+        Look::Wipe => wipe(s, pair, shared, k),
     };
     side.child(top)
+        .child(view_bar(s, k))
         .child(middle)
         .child(pair_actions(s, pair, k))
 }
@@ -786,7 +788,6 @@ fn compare(s: &App, k: &Kit) -> El {
 /// One mod's version: where it loads, whether it's used, the picture, its size, and a button
 /// to use it.
 fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> El {
-    let sf = surfaces();
     let uid = if earlier { pair.earlier } else { pair.later };
     let used = match earlier {
         true => shared.keeps_earlier(),
@@ -807,39 +808,21 @@ fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> E
         (false, true) => Badge::new("Set aside").variant(BadgeVariant::Neutral),
         (false, false) => Badge::new("Not used").variant(BadgeVariant::Neutral),
     };
-    let pixels = match s.textures.made_up() {
-        true => Some(s.textures.made_up_picture(uid, &shared.name)),
-        false => s
-            .images
-            .get(&shared.on_disk(earlier), crate::textures::PICTURE),
-    };
+    let pixels = source_picture(s, pair, shared, earlier)
+        .and_then(|pixels| s.textures.framed(&pixels, None));
     let which = if earlier { "earlier" } else { "later" };
     let picture = match pixels {
-        Some(pixels) => el()
-            .key(format!("textures-picture-{which}"))
-            .role("img")
-            .label(format!("{} from {}", shared.name, name(s, uid)))
-            .w_full()
-            .grow(1.0)
-            .min_h(80.0)
-            .radius(6.0)
-            .clip_rounded(6.0)
-            .fill(sf.well)
-            .padding(8.0)
-            .pixels_fit(&pixels, rune::SurfaceFit::Fit),
-        None => col()
-            .key(format!("textures-picture-{which}"))
-            .w_full()
-            .grow(1.0)
-            .min_h(80.0)
-            .radius(6.0)
-            .fill(sf.well)
-            .center()
-            .child(
-                text("Can't be shown")
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
-            ),
+        Some(pixels) => picture_view(
+            s,
+            format!("textures-picture-{which}"),
+            format!("{} from {}", shared.name, name(s, uid)),
+            &pixels,
+        ),
+        None => missing_picture(
+            format!("textures-picture-{which}"),
+            "Preview unavailable",
+            k,
+        ),
     };
     let (bytes, size) = match earlier {
         true => (shared.earlier_bytes, shared.earlier_size),
@@ -918,6 +901,279 @@ fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> E
         )
 }
 
+fn source_picture(s: &App, pair: &Pair, shared: &Shared, earlier: bool) -> Option<rune::Pixels> {
+    if s.textures.made_up() {
+        let uid = if earlier { pair.earlier } else { pair.later };
+        Some(s.textures.made_up_picture(uid, &shared.name))
+    } else {
+        s.textures
+            .preview_images
+            .get(&shared.on_disk(earlier), crate::textures::PICTURE)
+    }
+}
+
+/// A framed picture of the comparison: the wheel zooms it around the pointer in every look, and
+/// a drag pans it once zoomed in (or, in the slider, moves the divider when grabbed near it).
+fn picture_view(
+    s: &App,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    pixels: &rune::Pixels,
+) -> El {
+    let key = key.into();
+    let (w, h) = pixels.size();
+    let aspect = w as f32 / h.max(1) as f32;
+    let zoomed = s.textures.view.zoom > 1.0;
+    let wipe = key == WIPE_PICTURE;
+    let picture = el()
+        .key(key.clone())
+        .role("img")
+        .label(label.into())
+        .w_full()
+        .grow(1.0)
+        .min_h(80.0)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .fill(surfaces().well)
+        .padding(PICTURE_PAD)
+        .pixels_fit(pixels, rune::SurfaceFit::Fit)
+        .on_wheel(move |s: &mut App, e: WheelEvent, tx: &mut Tx| {
+            wheel_zoom(s, e, tx, key.clone(), aspect)
+        });
+    let picture = match (wipe, zoomed) {
+        (_, true) => picture.cursor(rune::Cursor::Grab),
+        (true, false) => picture.cursor(rune::Cursor::ResizeColumn),
+        (false, false) => return picture,
+    };
+    picture.on_drag(move |s: &mut App, d: &mut Drag, _| {
+        if d.cancelled() || aspect <= 0.0 {
+            return;
+        }
+        let [left, _, width, height] = fitted(d.w, d.h, aspect);
+        if d.phase == Phase::Down {
+            // Grabbing near the divider (or anywhere, with nothing to pan) moves it.
+            let divider = left + s.textures.view.split * width;
+            let near = (d.start_x - divider).abs() <= DIVIDER_GRAB;
+            d.data = if wipe && (near || s.textures.view.zoom <= 1.0) {
+                1.0
+            } else {
+                0.0
+            };
+            if d.data == 0.0 {
+                return;
+            }
+        }
+        if d.data == 1.0 {
+            let at = ((d.x - left) / width).clamp(0.0, 1.0);
+            if at != s.textures.view.split {
+                act(s, Action::TexturesSplit { at });
+            }
+            return;
+        }
+        let [last_x, last_y] = d.data_xy();
+        d.set_data_xy([d.dx, d.dy]);
+        let (x, y) = ((d.dx - last_x) / width, (d.dy - last_y) / height);
+        if x != 0.0 || y != 0.0 {
+            act(s, Action::TexturesPan { x, y });
+        }
+    })
+}
+
+const WIPE_PICTURE: &str = "textures-wipe-picture";
+
+/// The well's padding around a picture, which the pointer maths must leave out.
+const PICTURE_PAD: f32 = 8.0;
+
+/// How near the divider, in points, a press grabs it rather than panning.
+const DIVIDER_GRAB: f32 = 14.0;
+
+/// Where a picture of `aspect` sits when fitted into a `w` × `h` well: left, top, width, height.
+fn fitted(w: f32, h: f32, aspect: f32) -> [f32; 4] {
+    let (room_w, room_h) = (
+        (w - 2.0 * PICTURE_PAD).max(1.0),
+        (h - 2.0 * PICTURE_PAD).max(1.0),
+    );
+    let height = room_h.min(room_w / aspect).max(1.0);
+    let width = (height * aspect).max(1.0);
+    [
+        PICTURE_PAD + (room_w - width) / 2.0,
+        PICTURE_PAD + (room_h - height) / 2.0,
+        width,
+        height,
+    ]
+}
+
+/// Zooms by the wheel's travel, around the spot under the pointer. The well's size isn't in the
+/// event, so it's read from the laid-out element once the event is handled.
+fn wheel_zoom(s: &mut App, e: WheelEvent, tx: &mut Tx, key: String, aspect: f32) -> bool {
+    let along = if e.dy.abs() >= e.dx.abs() { e.dy } else { e.dx };
+    if along == 0.0 || aspect <= 0.0 {
+        return true;
+    }
+    // Wheel up (content moving down) zooms in; a notch of a mouse wheel is about 1.3×.
+    let scale = s.textures.view.zoom * (along * 0.004).clamp(-1.0, 1.0).exp2();
+    let (x, y) = (e.x, e.y);
+    tx.read_elements(move |s: &mut App, elements, _| {
+        let around = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some(key.as_str()))
+            .map(|el| {
+                let [left, top, width, height] = fitted(el.rect[2], el.rect[3], aspect);
+                [(x - left) / width, (y - top) / height]
+            });
+        act(s, Action::TexturesZoom { scale, around });
+    });
+    true
+}
+
+/// Zoom, the slider's divider, a reset, and what the pointer does.
+fn view_bar(s: &App, k: &Kit) -> El {
+    let view = s.textures.view;
+    let wipe = s.textures.look == Look::Wipe;
+    let hint = match (wipe, view.zoom > 1.0) {
+        (true, true) => "Drag the line to compare, elsewhere to pan · scroll to zoom",
+        (true, false) => "Drag across the picture to move the line · scroll to zoom",
+        (false, true) => "Drag the picture to pan · scroll to zoom",
+        (false, false) => "Scroll over a picture to zoom in",
+    };
+    row()
+        .key("textures-view-bar")
+        .w_full()
+        .px(14.0)
+        .pb(8.0)
+        .gap(12.0)
+        .center_y()
+        .flex_wrap()
+        .child(
+            Slider::new("textures-zoom", view.zoom)
+                .range(1.0..=crate::textures::MOST_ZOOM)
+                .step(0.25)
+                .width(110.0)
+                .label("Zoom")
+                .value_text(format!("{:.2}×", view.zoom))
+                .control_size(ControlSize::Small)
+                .on_change(|s: &mut App, scale, _| {
+                    act(
+                        s,
+                        Action::TexturesZoom {
+                            scale,
+                            around: None,
+                        },
+                    )
+                })
+                .build(k),
+        )
+        .children(wipe.then(|| {
+            Slider::new("textures-split", view.split)
+                .label("Divider")
+                .value_text(format!("{:.0}% earlier", view.split * 100.0))
+                .width(110.0)
+                .control_size(ControlSize::Small)
+                .on_change(|s: &mut App, at, _| act(s, Action::TexturesSplit { at }))
+                .build(k)
+        }))
+        .child(
+            Button::new("Reset view")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(view == crate::textures::TextureView::default())
+                .on_press(|s: &mut App| act(s, Action::TexturesResetView))
+                .build(k)
+                .key("textures-reset-view")
+                .help("Show the whole picture, with the slider's line in the middle"),
+        )
+        .child(
+            text(hint)
+                .key("textures-view-hint")
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_muted)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+}
+
+fn missing_picture(key: impl Into<String>, message: &str, k: &Kit) -> El {
+    col()
+        .key(key.into())
+        .w_full()
+        .grow(1.0)
+        .min_h(80.0)
+        .radius(6.0)
+        .fill(surfaces().well)
+        .center()
+        .child(text(message).font(k.ty.small).color(k.c.text_faint))
+}
+
+/// Both versions in one picture, the earlier mod's left of a line that a drag moves.
+fn wipe(s: &App, pair: &Pair, shared: &Shared, k: &Kit) -> El {
+    let earlier = source_picture(s, pair, shared, true);
+    let later = source_picture(s, pair, shared, false);
+    let line = k.c.border_focus;
+    let enc = |c: f32| (rune::color::srgb_encode(c) * 255.0).round() as u8;
+    let line = [enc(line.r), enc(line.g), enc(line.b), 255];
+    let picture = match (earlier, later) {
+        (Some(first), Some(last)) => match s.textures.framed(&last, Some((&first, line))) {
+            Some(pixels) => picture_view(
+                s,
+                WIPE_PICTURE,
+                format!(
+                    "{} from {} left of the line, {} right of it",
+                    shared.name,
+                    name(s, pair.earlier),
+                    name(s, pair.later)
+                ),
+                &pixels,
+            ),
+            None => missing_picture(WIPE_PICTURE, "Loading previews…", k),
+        },
+        _ => missing_picture(WIPE_PICTURE, "Preview unavailable", k),
+    };
+    let side = |uid: u32, earlier: bool| {
+        let used = match earlier {
+            true => shared.keeps_earlier(),
+            false => !shared.keeps_earlier(),
+        };
+        let said = match earlier {
+            true => format!("◀ {}", name(s, uid)),
+            false => format!("{} ▶", name(s, uid)),
+        };
+        row()
+            .gap(6.0)
+            .center_y()
+            .min_w(0.0)
+            .shrink()
+            .child(
+                text(said)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(k.ty.small)
+                    .color(k.c.text_base),
+            )
+            .children(used.then(|| Badge::new("Used").variant(BadgeVariant::Success).build(k)))
+    };
+    col()
+        .key("textures-wipe")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(6.0)
+        .px(14.0)
+        .pb(10.0)
+        .child(picture)
+        .child(
+            row()
+                .key("textures-wipe-names")
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(side(pair.earlier, true))
+                .child(el().grow(1.0))
+                .child(side(pair.later, false)),
+        )
+}
+
 fn difference(s: &App, pair: &Pair, k: &Kit) -> El {
     let sf = surfaces();
     let t = &s.textures;
@@ -938,7 +1194,7 @@ fn difference(s: &App, pair: &Pair, k: &Kit) -> El {
                     }
                 ),
             };
-            (Some(d.pixels.clone()), said, false)
+            (t.framed(&d.pixels, None), said, false)
         }
         Some((_, Err(why))) => (None, why.clone(), true),
         None => (None, "Working out the difference…".to_string(), false),
@@ -952,18 +1208,12 @@ fn difference(s: &App, pair: &Pair, k: &Kit) -> El {
         .px(14.0)
         .pb(10.0)
         .child(match picture {
-            Some(pixels) => el()
-                .key("textures-difference-picture")
-                .role("img")
-                .label("The pixels that differ")
-                .w_full()
-                .grow(1.0)
-                .min_h(80.0)
-                .radius(6.0)
-                .clip_rounded(6.0)
-                .fill(sf.well)
-                .padding(8.0)
-                .pixels_fit(&pixels, rune::SurfaceFit::Fit),
+            Some(pixels) => picture_view(
+                s,
+                "textures-difference-picture",
+                "The pixels that differ",
+                &pixels,
+            ),
             None => el()
                 .w_full()
                 .grow(1.0)

@@ -565,3 +565,148 @@ fn with_a_window_reading_runs_on_a_thread_that_poll_lands() {
     assert_eq!(a.textures.pairs().len(), 1);
     assert!(a.notice.starts_with("Textures read"), "{}", a.notice);
 }
+
+#[test]
+fn comparison_actions_move_the_split_and_clamp_the_shared_view() {
+    let mut app = made_up();
+    on(&mut app, Action::TexturesLook { look: Look::Wipe });
+    assert_eq!(app.textures.look, Look::Wipe);
+    on(&mut app, Action::TexturesSplit { at: -1.0 });
+    assert_eq!(app.textures.view.split, 0.0);
+    on(&mut app, Action::TexturesSplit { at: 2.0 });
+    assert_eq!(app.textures.view.split, 1.0);
+    on(
+        &mut app,
+        Action::TexturesZoom {
+            scale: 40.0,
+            around: None,
+        },
+    );
+    assert_eq!(app.textures.view.zoom, MOST_ZOOM);
+    on(
+        &mut app,
+        Action::TexturesZoom {
+            scale: 2.0,
+            around: None,
+        },
+    );
+    assert_eq!(
+        app.textures.view.pan(),
+        [0.0, 0.0],
+        "zooming on the middle keeps it"
+    );
+    on(&mut app, Action::TexturesPan { x: 5.0, y: -5.0 });
+    assert_eq!(
+        app.textures.view.pan(),
+        [0.5, -0.5],
+        "never past the picture's edge"
+    );
+    on(
+        &mut app,
+        Action::TexturesZoom {
+            scale: 0.5,
+            around: None,
+        },
+    );
+    assert_eq!(app.textures.view.zoom, 1.0);
+    assert_eq!(
+        app.textures.view.pan(),
+        [0.0, 0.0],
+        "the whole picture can't be moved"
+    );
+    // Zooming on the left edge keeps the left edge where it is.
+    on(
+        &mut app,
+        Action::TexturesZoom {
+            scale: 2.0,
+            around: Some([0.0, 0.5]),
+        },
+    );
+    assert_eq!(app.textures.view.pan(), [0.5, 0.0]);
+    for bad in [
+        Action::TexturesZoom {
+            scale: f32::NAN,
+            around: None,
+        },
+        Action::TexturesZoom {
+            scale: 2.0,
+            around: Some([f32::INFINITY, 0.0]),
+        },
+        Action::TexturesSplit { at: f32::NAN },
+        Action::TexturesPan {
+            x: 0.0,
+            y: f32::NAN,
+        },
+    ] {
+        assert!(app.apply(&bad).is_err(), "{bad:?}");
+    }
+    on(
+        &mut app,
+        Action::TexturesLook {
+            look: Look::Difference,
+        },
+    );
+    assert_eq!(
+        app.textures.view.zoom, 2.0,
+        "the view is shared by every look"
+    );
+    on(&mut app, Action::TexturesResetView);
+    assert_eq!(app.textures.view, TextureView::default());
+}
+
+#[test]
+fn the_slider_shows_the_earlier_left_of_the_line_and_zoom_samples_both_alike() {
+    let red = |r: u8| [r, 0, 0, 255];
+    let line = [1, 2, 3, 255];
+    let earlier = Pixels::from_rgba(1, 1, red(20).to_vec());
+    let later = Pixels::from_rgba(2, 1, [red(40), red(60)].concat());
+    let at = |p: &Pixels, x: u32| {
+        let (w, h) = p.size();
+        assert_eq!(
+            (w, h),
+            (512, 256),
+            "the later picture's shape, at a fixed size"
+        );
+        let i = x as usize * 4;
+        p.rgba()[i..i + 4].to_vec()
+    };
+    let mut view = TextureView::default();
+    let wipe = view.wipe(&later, &earlier, line).unwrap();
+    assert_eq!(at(&wipe, 100), red(20));
+    assert_eq!(at(&wipe, 256), line);
+    assert_eq!(at(&wipe, 300), red(60));
+    view.split = 0.0;
+    let wipe = view.wipe(&later, &earlier, line).unwrap();
+    assert_eq!(at(&wipe, 100), red(40), "all the later one's");
+    view.zoom_to(2.0, [0.5, 0.5]);
+    view.move_by(1.0, 0.0);
+    assert_eq!(
+        at(&view.picture(&later).unwrap(), 500),
+        red(40),
+        "the left half fills it"
+    );
+    view.split = 1.0;
+    let wipe = view.wipe(&later, &earlier, line).unwrap();
+    assert_eq!(
+        at(&wipe, 300),
+        red(20),
+        "all the earlier one's, zoomed alike"
+    );
+
+    // A rebuild that changes nothing reuses the picture drawn.
+    let mut app = made_up();
+    app.textures.view = view;
+    let first = app.textures.framed(&later, Some((&earlier, line))).unwrap();
+    let again = app.textures.framed(&later, Some((&earlier, line))).unwrap();
+    assert_eq!(first.signature(), again.signature());
+    app.textures.view.split = 0.5;
+    let moved = app.textures.framed(&later, Some((&earlier, line))).unwrap();
+    assert_ne!(first.signature(), moved.signature());
+    app.textures.view = TextureView::default();
+    let whole = app.textures.framed(&later, None).unwrap();
+    assert_eq!(
+        whole.signature(),
+        later.signature(),
+        "unzoomed shows the texture itself"
+    );
+}

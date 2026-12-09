@@ -602,6 +602,26 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("textures-slider", |s| {
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Textures,
+                },
+                Action::TexturesStep { by: 1 },
+                Action::TexturesLook {
+                    look: textures::Look::Wipe,
+                },
+                Action::TexturesSplit { at: 0.4 },
+                Action::TexturesZoom {
+                    scale: 2.0,
+                    around: None,
+                },
+                Action::TexturesPan { x: 0.15, y: -0.1 },
+            ],
+        )
+    }),
     ("textures-light", |s| {
         act_all(
             s,
@@ -1187,6 +1207,8 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
             s.settings.watch(waker.clone());
             s.hunt_keeper.run_in_background(waker.clone());
             s.find.keep_recent_in_background();
+            s.textures.preview_images.run_in_background();
+            s.textures.preview_images.wake_view_on_decode(waker.clone());
             s.waker = Some(waker);
             live::poll(s);
             first_run::look_soon(s);
@@ -1206,6 +1228,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
                 | s.settings.poll()
                 | ui::logs::reveal(s, tx)
                 | ui::find::reveal(s, tx)
+                | s.textures.preview_images.take_view_change()
                 | ui::textures::reveal(s, tx)
                 | ui::reveal_pending(s, tx)
                 | play::poll(s)

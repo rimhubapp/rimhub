@@ -98,15 +98,17 @@ pub enum Look {
     SideBySide,
     /// The pixels that differ, coloured as in the later mod's picture.
     Difference,
+    Wipe,
 }
 
 impl Look {
-    pub const ALL: [Look; 2] = [Look::SideBySide, Look::Difference];
+    pub const ALL: [Look; 3] = [Look::SideBySide, Look::Wipe, Look::Difference];
 
     pub fn label(self) -> &'static str {
         match self {
             Look::SideBySide => "Side by side",
             Look::Difference => "Difference",
+            Look::Wipe => "Slider",
         }
     }
 
@@ -114,6 +116,7 @@ impl Look {
         match self {
             Look::SideBySide => "side-by-side",
             Look::Difference => "difference",
+            Look::Wipe => "wipe",
         }
     }
 }
@@ -571,6 +574,13 @@ pub struct Textures {
     /// Index into the picked pair's `textures`.
     pub texture: Option<usize>,
     pub look: Look,
+    /// Zoom, pan and the slider's divider, shared by every look.
+    pub view: TextureView,
+    /// Framed pictures, by what they were drawn from: see `framed`.
+    shown: RefCell<Vec<(ShownKey, Pixels)>>,
+    /// The real textures on show. Their own cache, not the app's thumbnails, because the
+    /// slider and zoom read their pixels, and a decode landing must rebuild the view.
+    pub preview_images: crate::images::Images,
     /// The difference of the texture on show, by `Shared::key`.
     pub difference: Option<(String, Result<Diff, String>)>,
     differing: Option<(String, Receiver<Result<Diff, String>>)>,
@@ -610,6 +620,9 @@ impl Default for Textures {
             pair: None,
             texture: None,
             look: Look::SideBySide,
+            view: TextureView::default(),
+            shown: RefCell::default(),
+            preview_images: crate::images::Images::bounded(12, 12 << 20),
             difference: None,
             differing: None,
             all_mods: false,
@@ -1457,6 +1470,156 @@ fn want_difference(app: &mut App) {
     }
 }
 
+/// How the comparison is looked at, the same in every look so switching between them keeps
+/// the spot being studied: where the slider's divider sits, how far in, and where to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextureView {
+    /// The divider's place across the frame, 0 to 1: the earlier mod's picture shows left of it.
+    pub split: f32,
+    /// 1 fits the whole picture; up to `MOST_ZOOM`.
+    pub zoom: f32,
+    /// How far the picture is moved from the middle, as fractions of the frame. At most half
+    /// the overflow each way, so the picture's edge never comes inside the frame.
+    pan: [f32; 2],
+}
+
+pub const MOST_ZOOM: f32 = 8.0;
+
+/// The long side of a zoomed or slider picture, whatever the texture's size: big enough to
+/// look sharp in the frame, small enough to redraw while dragging.
+const SHOWN_SIDE: u32 = 512;
+
+/// Zoomed or slider pictures kept, so a rebuild that changes nothing draws nothing anew:
+/// one per picture on screen at most, plus slack for a look switch.
+const MOST_SHOWN: usize = 4;
+
+impl Default for TextureView {
+    fn default() -> Self {
+        Self {
+            split: 0.5,
+            zoom: 1.0,
+            pan: [0.0; 2],
+        }
+    }
+}
+
+impl TextureView {
+    pub fn pan(&self) -> [f32; 2] {
+        self.pan
+    }
+
+    fn move_by(&mut self, x: f32, y: f32) {
+        let limit = (self.zoom - 1.0) / 2.0;
+        for (offset, delta) in self.pan.iter_mut().zip([x, y]) {
+            *offset = (*offset + delta).clamp(-limit, limit);
+        }
+    }
+
+    /// Zooms to `scale`, keeping the spot at `around` (fractions of the frame, the middle by
+    /// default) where it is, as a wheel turned over a picture should.
+    fn zoom_to(&mut self, scale: f32, around: [f32; 2]) {
+        let zoom = scale.clamp(1.0, MOST_ZOOM);
+        let ratio = zoom / self.zoom;
+        for (offset, at) in self.pan.iter_mut().zip(around) {
+            let from_middle = at.clamp(0.0, 1.0) - 0.5;
+            *offset = from_middle - (from_middle - *offset) * ratio;
+        }
+        self.zoom = zoom;
+        self.move_by(0.0, 0.0);
+    }
+
+    /// The picture as framed by this view; `None` until its pixels are decoded.
+    pub fn picture(self, base: &Pixels) -> Option<Pixels> {
+        if self.zoom <= 1.0 {
+            return Some(base.clone());
+        }
+        base.with_rgba(|w, h, bytes| self.sample((w, h, bytes), None))
+    }
+
+    /// Both versions in one picture, sampled in the same place so they line up: the earlier
+    /// left of the divider, the later right of it, and a `line` along the divider. The later
+    /// picture sets the shape, as it's the one the game uses.
+    pub fn wipe(self, later: &Pixels, earlier: &Pixels, line: [u8; 4]) -> Option<Pixels> {
+        later.with_rgba(|w, h, bytes| {
+            earlier.with_rgba(|ew, eh, earlier_bytes| {
+                self.sample((w, h, bytes), Some(((ew, eh, earlier_bytes), line)))
+            })
+        })?
+    }
+
+    /// Nearest-pixel sampling, so a texture's pixels stay crisp squares when zoomed rather than
+    /// blurring, and the result has `SHOWN_SIDE` on its long side whatever the source's size.
+    fn sample(self, (w, h, bytes): Raster, earlier: Option<(Raster, [u8; 4])>) -> Pixels {
+        let long = w.max(h).max(1) as f32;
+        let width = ((w as f32 * SHOWN_SIDE as f32 / long).round() as u32).max(1);
+        let height = ((h as f32 * SHOWN_SIDE as f32 / long).round() as u32).max(1);
+        let mut out = Vec::with_capacity((width * height * 4) as usize);
+        let at = |p: u32, n: u32, offset: f32| {
+            (0.5 + ((p as f32 + 0.5) / n as f32 - 0.5 - offset) / self.zoom).clamp(0.0, 1.0)
+        };
+        let cut = self.split * width as f32;
+        for y in 0..height {
+            let sy = at(y, height, self.pan[1]);
+            for x in 0..width {
+                let centre = x as f32 + 0.5;
+                let (sw, sh, rgba) = match earlier {
+                    Some((_, line)) if (centre - cut).abs() < 2.0 => {
+                        out.extend_from_slice(&line);
+                        continue;
+                    }
+                    Some((first, _)) if centre < cut => first,
+                    _ => (w, h, bytes),
+                };
+                let sx = at(x, width, self.pan[0]);
+                let ix = ((sx * sw as f32) as u32).min(sw.saturating_sub(1));
+                let iy = ((sy * sh as f32) as u32).min(sh.saturating_sub(1));
+                let i = (iy as usize * sw as usize + ix as usize) * 4;
+                match rgba.get(i..i + 4) {
+                    Some(px) => out.extend_from_slice(px),
+                    None => out.extend_from_slice(&[0; 4]),
+                }
+            }
+        }
+        Pixels::from_rgba(width, height, out)
+    }
+}
+
+/// A picture's width, height and RGBA bytes.
+type Raster<'a> = (u32, u32, &'a [u8]);
+
+/// What a framed picture was drawn from, so the same frame isn't drawn twice.
+type ShownKey = ([u32; 4], (u64, u64), Option<((u64, u64), [u8; 4])>);
+
+impl Textures {
+    /// `base` framed by the view, or the slider's picture when `earlier` comes with its divider
+    /// colour, kept for the next rebuild.
+    pub fn framed(&self, base: &Pixels, earlier: Option<(&Pixels, [u8; 4])>) -> Option<Pixels> {
+        let v = self.view;
+        if earlier.is_none() && v.zoom <= 1.0 {
+            return Some(base.clone());
+        }
+        let split = if earlier.is_some() { v.split } else { 0.0 };
+        let key: ShownKey = (
+            [v.zoom, v.pan[0], v.pan[1], split].map(f32::to_bits),
+            base.signature(),
+            earlier.map(|(p, line)| (p.signature(), line)),
+        );
+        let mut kept = self.shown.borrow_mut();
+        if let Some((_, found)) = kept.iter().find(|(k, _)| *k == key) {
+            return Some(found.clone());
+        }
+        let drawn = match earlier {
+            Some((first, line)) => v.wipe(base, first, line)?,
+            None => v.picture(base)?,
+        };
+        if kept.len() >= MOST_SHOWN {
+            kept.remove(0);
+        }
+        kept.push((key, drawn.clone()));
+        Some(drawn)
+    }
+}
+
 fn diff_of(earlier: &RgbaImage, later: &RgbaImage) -> Diff {
     let found = texdiff::of(earlier, later);
     let pixels = Pixels::new();
@@ -2091,7 +2254,33 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             match look {
                 Look::SideBySide => "Showing both side by side".into(),
                 Look::Difference => "Showing the pixels that differ".into(),
+                Look::Wipe => "Comparing with the slider".into(),
             }
+        }
+        Action::TexturesSplit { at } if at.is_finite() => {
+            app.textures.view.split = at.clamp(0.0, 1.0);
+            "Moved the comparison divider".into()
+        }
+        Action::TexturesZoom { scale, around }
+            if scale.is_finite() && around.iter().flatten().all(|a| a.is_finite()) =>
+        {
+            let view = &mut app.textures.view;
+            view.zoom_to(*scale, around.unwrap_or([0.5, 0.5]));
+            match view.zoom > 1.0 {
+                true => format!("Zoomed in {:.1}×", view.zoom),
+                false => "Showing the whole texture".into(),
+            }
+        }
+        Action::TexturesPan { x, y } if x.is_finite() && y.is_finite() => {
+            app.textures.view.move_by(*x, *y);
+            "Moved the texture".into()
+        }
+        Action::TexturesResetView => {
+            app.textures.view = TextureView::default();
+            "Reset the texture view".into()
+        }
+        Action::TexturesSplit { .. } | Action::TexturesZoom { .. } | Action::TexturesPan { .. } => {
+            return Err("Enter a finite number for the texture view".into());
         }
         Action::TexturesKeep { from, all } => return keep(app, *from, *all),
         Action::TexturesAllMods { on } => {
@@ -2504,6 +2693,7 @@ pub fn describe(app: &App) -> serde_json::Value {
         "pair": pair,
         "texture": texture,
         "look": t.look,
+        "view": { "split": t.view.split, "zoom": t.view.zoom, "pan": t.view.pan() },
         "difference": difference,
         "all_mods": t.all_mods,
         "mods_with_textures": scan.rows.len(),

@@ -52,6 +52,11 @@ struct Inner {
     /// Pictures that could not be read: not tried again this run.
     unreadable: HashSet<Key>,
     workers: usize,
+    /// Wakes the window when a decode lands, for a view that draws something of its own from
+    /// the decoded pixels (the textures' slider and zoom), which the pixels' own update can't reach.
+    view_waker: Option<rune::Waker>,
+    /// A decode landed since `take_view_change` last asked.
+    view_changed: bool,
     /// Count and bytes kept at most, when not `MOST_COUNT` and `MOST_BYTES`: the picture
     /// viewer keeps a few big pictures rather than thousands of thumbnails.
     bounds: Option<(usize, usize)>,
@@ -83,6 +88,16 @@ impl Images {
     /// Decode on worker threads from now on: there is a window to wake.
     pub fn run_in_background(&mut self) {
         self.background = !self.in_place;
+    }
+
+    /// Rebuild the view when it uses decoded pixels to derive another image.
+    pub fn wake_view_on_decode(&mut self, waker: rune::Waker) {
+        lock(&self.shared).view_waker = Some(waker);
+    }
+
+    /// Whether a decode landed since last asked, so the view must be built again.
+    pub fn take_view_change(&mut self) -> bool {
+        std::mem::take(&mut lock(&self.shared).view_changed)
     }
 
     /// Always decode in place, even after `run_in_background`: nobody watches this run, and
@@ -168,7 +183,13 @@ fn work(shared: &Shared) {
         }
         drop(inner);
         let decoded = decode(&key.0, key.1);
-        land(&mut lock(shared), &key, decoded);
+        let mut inner = lock(shared);
+        land(&mut inner, &key, decoded);
+        if let Some(waker) = inner.view_waker.clone() {
+            inner.view_changed = true;
+            drop(inner);
+            waker();
+        }
     }
 }
 

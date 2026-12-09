@@ -629,3 +629,88 @@ fn the_workshops_preview_opens_large_and_steps_by_key_thumbnail_swipe_and_wheel(
     tick(&mut rt);
     assert!(!rt.state.gallery.is_open(), "Escape closes it");
 }
+
+/// Presses on `from`, moves to `to` in a few steps and lets go: a gesture an element's own
+/// `on_drag` handles, which, unlike `drag`, carries no payload.
+fn pull(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) {
+    let mut t = 10.0;
+    rt.pointer_down(from.0, from.1);
+    for step in 1..=4 {
+        let f = step as f32 / 4.0;
+        rt.pointer_move(from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+        rt.frame(t / 60.0);
+        t += 1.0;
+    }
+    rt.pointer_up(to.0, to.1);
+    rt.frame(t / 60.0);
+    rt.frame((t + 1.0) / 60.0);
+}
+
+#[test]
+fn texture_slider_and_pan_respond_to_pointer_drags_and_the_wheel() {
+    use crate::app::Action;
+    let mut app = App::demo();
+    app.apply(&Action::Screen {
+        screen: layout::Screen::Textures,
+    })
+    .unwrap();
+    let mut rt = runtime(app);
+    let view = |rt: &Runtime<App>| rt.state.textures.view;
+
+    // The wheel zooms any look's picture around the pointer: here near its top-left.
+    let [x, y, w, h] = rect(&rt, "textures-picture-later");
+    let (wx, wy) = (x + w * 0.3, y + h * 0.3);
+    rt.pointer_move(wx, wy);
+    rt.frame(2.0 / 60.0);
+    rt.wheel_event(rune::WheelEvent::new(0.0, 240.0).at(wx, wy).notch(true));
+    rt.frame(3.0 / 60.0);
+    rt.frame(4.0 / 60.0);
+    assert!(view(&rt).zoom > 1.5, "{:?}", view(&rt));
+    let [px, py] = view(&rt).pan();
+    assert!(
+        px > 0.0 && py > 0.0,
+        "the spot under the pointer stays: {:?}",
+        view(&rt)
+    );
+    rt.click("textures-reset-view");
+    assert_eq!(view(&rt), crate::textures::TextureView::default());
+
+    // Unzoomed, a drag across the slider's picture moves the line to the pointer.
+    rt.click("textures-look-wipe");
+    rt.frame(5.0 / 60.0);
+    let [x, y, w, h] = rect(&rt, "textures-wipe-picture");
+    let middle = y + h / 2.0;
+    pull(&mut rt, (x + w * 0.5, middle), (x + w * 0.2, middle));
+    assert!(view(&rt).split < 0.35, "{:?}", view(&rt));
+    let [x, y, w, _] = rect(&rt, "textures-split");
+    pull(&mut rt, (x + w * 0.3, y + 6.0), (x + w * 0.9, y + 6.0));
+    assert!(
+        view(&rt).split > 0.75,
+        "the divider slider: {:?}",
+        view(&rt)
+    );
+
+    // Zoomed, a drag away from the line pans the picture instead, and one on it moves it.
+    rt.state.apply(&Action::TexturesSplit { at: 0.5 }).unwrap();
+    rt.state
+        .apply(&Action::TexturesZoom {
+            scale: 2.0,
+            around: None,
+        })
+        .unwrap();
+    let mut rt = runtime(rt.state);
+    let [x, y, w, h] = rect(&rt, "textures-wipe-picture");
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    pull(
+        &mut rt,
+        (cx + w * 0.2, cy),
+        (cx + w * 0.2 + 40.0, cy + 25.0),
+    );
+    assert_eq!(view(&rt).split, 0.5);
+    let [px, py] = view(&rt).pan();
+    assert!(px > 0.0 && py > 0.0, "{:?}", view(&rt));
+    pull(&mut rt, (cx, cy), (cx - w * 0.3, cy));
+    assert!(view(&rt).split < 0.4, "{:?}", view(&rt));
+    rt.click("textures-reset-view");
+    assert_eq!(view(&rt), crate::textures::TextureView::default());
+}
