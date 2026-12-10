@@ -41,7 +41,7 @@ impl Item {
         self.up() as f64 / (self.up() + self.down()) as f64
     }
 
-    fn json(&self) -> Value {
+    fn description(&self) -> String {
         let mut description = format!("[b]{}[/b]\nA made-up item.", self.title);
         if self.id == "3100000002" {
             description.push_str(concat!(
@@ -55,7 +55,11 @@ impl Item {
                 "it should hold. Try a second shelf farther away for large deliveries.",
             ));
         }
-        json!({
+        description
+    }
+
+    fn json(&self, short: bool) -> Value {
+        let mut file = json!({
             "result": 1,
             "publishedfileid": self.id,
             "creator": self.creator,
@@ -63,8 +67,6 @@ impl Item {
             "file_size": (1_048_576 + self.n).to_string(),
             "preview_url": "",
             "title": self.title,
-            "file_description": description,
-            "short_description": "A made-up item.",
             "time_updated": self.updated(),
             "banned": false,
             "subscriptions": self.subscriptions(),
@@ -74,7 +76,13 @@ impl Item {
             "vote_data": {"score": self.score(), "votes_up": self.up(), "votes_down": self.down()},
             "previews": (1..=3).map(|k| json!({"url": format!("https://shared.fastly.steamstatic.com/fixture/{}/{k}.jpg", self.id), "preview_type": 0})).collect::<Vec<_>>(),
             "children": self.children.iter().map(|c| json!({"publishedfileid": c})).collect::<Vec<_>>(),
-        })
+        });
+        if short {
+            file["short_description"] = json!("A made-up item.");
+        } else {
+            file["file_description"] = json!(self.description());
+        }
+        file
     }
 }
 
@@ -158,7 +166,7 @@ fn page(mut found: Vec<Item>, args: &Value) -> Value {
         .iter()
         .skip(start)
         .take(size)
-        .map(Item::json)
+        .map(|item| item.json(args["return_short_description"] == true))
         .collect();
     let mut response = json!({"total": total, "publishedfiledetails": shown});
     if start + size < total {
@@ -177,7 +185,7 @@ impl Transport for Canned {
                 let found: Vec<Value> = all
                     .iter()
                     .filter(|i| ids.contains(&i.id))
-                    .map(Item::json)
+                    .map(|item| item.json(false))
                     .collect();
                 json!({"response": {"publishedfiledetails": found}})
             }
@@ -186,7 +194,10 @@ impl Transport for Canned {
                 let mut mine: Vec<Item> = all.into_iter().filter(|i| i.creator == who).collect();
                 mine.sort_by_key(|i| std::cmp::Reverse(i.updated()));
                 let total = mine.len();
-                let shown: Vec<Value> = mine.iter().map(Item::json).collect();
+                let shown: Vec<Value> = mine
+                    .iter()
+                    .map(|item| item.json(args["return_short_description"] == true))
+                    .collect();
                 json!({"response": {"total": total, "publishedfiledetails": shown}})
             }
         };

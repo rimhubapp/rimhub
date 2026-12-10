@@ -202,10 +202,12 @@ pub(crate) fn details_of(file: &Value) -> Option<Details> {
     };
     let count = |key: &str| file.get(key).and_then(number).unwrap_or(0);
     let children = texts(file, "children", "publishedfileid");
-    let description = match text("file_description") {
-        d if d.is_empty() => text("description"),
-        d => d,
-    };
+    let description = ["file_description", "description", "short_description"]
+        .iter()
+        .filter_map(|key| file.get(key).and_then(Value::as_str))
+        .find(|text| !text.is_empty())
+        .unwrap_or_default()
+        .to_string();
     let votes = file.get("vote_data").map(|v| Votes {
         up: v.get("votes_up").and_then(number).unwrap_or(0),
         down: v.get("votes_down").and_then(number).unwrap_or(0),

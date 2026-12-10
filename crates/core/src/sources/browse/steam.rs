@@ -97,6 +97,7 @@ pub struct Steam {
     index: Option<Arc<Index>>,
     show_mature: bool,
     state: Mutex<State>,
+    opening: Mutex<()>,
 }
 
 fn capitalised(tag: &str) -> String {
@@ -130,6 +131,7 @@ impl Steam {
             index,
             show_mature,
             state: Mutex::default(),
+            opening: Mutex::default(),
         }
     }
 
@@ -154,13 +156,6 @@ impl Steam {
             true => &[],
             false => &SEXUAL_DESCRIPTORS,
         }
-    }
-
-    fn learn(&self, files: &[Details]) {
-        let ids: Vec<String> = files.iter().map(|d| d.id.clone()).collect();
-        self.state()
-            .memory
-            .learn(&ids, Ok(files.to_vec()), Instant::now());
     }
 
     fn shape(&self, request: &Request) -> Shape {
@@ -201,7 +196,7 @@ impl Steam {
             excluded_descriptors: self.excluded(),
         });
         let found = steamapi::parse_query(&self.ask(Call::QueryFiles, &args)?)?;
-        self.learn(&found.files);
+        self.state().memory.learn_summaries(&found.files);
         Ok(found)
     }
 
@@ -289,13 +284,17 @@ impl Steam {
         Ok(Page { ids, total })
     }
 
+    fn fetch_details(&self, ids: &[String]) {
+        let answer = self
+            .ask(Call::GetDetails, &steamapi::get_details(ids))
+            .and_then(|text| steamapi::parse_get_details(&text));
+        self.state().memory.learn(ids, answer, Instant::now());
+    }
+
     fn shared(&self, ids: &[String]) -> Result<Vec<Arc<Details>>, Error> {
         let todo = self.state().memory.unasked(ids, Instant::now());
         for chunk in todo.chunks(DETAILS_CHUNK) {
-            let answer = self
-                .ask(Call::GetDetails, &steamapi::get_details(chunk))
-                .and_then(|text| steamapi::parse_get_details(&text));
-            self.state().memory.learn(chunk, answer, Instant::now());
+            self.fetch_details(chunk);
         }
         let state = self.state();
         let mut found = Vec::new();
@@ -358,6 +357,18 @@ impl Browse for Steam {
 
     fn details(&self, ids: &[String]) -> Result<Vec<Details>, Error> {
         Ok(self.shared(ids)?.iter().map(|d| (**d).clone()).collect())
+    }
+
+    fn item_details(&self, id: &str) -> Result<Option<Details>, Error> {
+        // Opening the same item twice should only upgrade its cached summary once.
+        let _opening = self.opening.lock().unwrap_or_else(|e| e.into_inner());
+        let ids = [id.to_string()];
+        let mut found = self.shared(&ids)?;
+        if self.state().memory.needs_full(id, Instant::now()) {
+            self.fetch_details(&ids);
+            found = self.shared(&ids)?;
+        }
+        Ok(found.first().map(|d| (**d).clone()))
     }
 
     fn sorts(&self) -> Vec<Sort> {
@@ -433,7 +444,7 @@ impl Browse for Steam {
         for page in 1..=AUTHOR_PAGES {
             let args = steamapi::user_files(&creator, page, PAGE_LIMIT, self.excluded());
             let found = steamapi::parse_user_files(&self.ask(Call::GetUserFiles, &args)?)?;
-            self.learn(&found.files);
+            self.state().memory.learn_summaries(&found.files);
             ids.extend(found.files.iter().map(|f| f.id.clone()));
             if found.files.len() < PAGE_LIMIT || ids.len() >= found.total {
                 break;
@@ -631,6 +642,34 @@ mod tests {
             plain.entry("3100000001").unwrap().title,
             "Fixture Better Storage"
         );
+    }
+
+    #[test]
+    fn opening_a_search_result_fetches_its_full_description_once() {
+        let recording = Arc::new(Recording(Mutex::default()));
+        let steam = Steam::new(key(), recording.clone(), None, false);
+        let search = request("storage", Sort::Relevance);
+        let page = ids(&steam, &search);
+        assert_eq!(page.len(), 2);
+        let rows = steam.details(&page).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.description == "A made-up item."));
+        let id = "3100000002";
+        assert_eq!(
+            steam.details(&[id.into()]).unwrap()[0].description,
+            "A made-up item."
+        );
+        assert_eq!(recording.0.lock().unwrap().len(), 1);
+
+        let opened = steam.item_details(id).unwrap().unwrap();
+        assert!(opened.description.contains("[h2]Storage options[/h2]"));
+        assert_eq!(
+            recording.0.lock().unwrap()[1]["publishedfileids"],
+            serde_json::json!([id])
+        );
+        assert_eq!(ids(&steam, &search), page);
+        assert_eq!(steam.item_details(id).unwrap().unwrap(), opened);
+        assert_eq!(recording.0.lock().unwrap().len(), 3);
     }
 
     #[test]
