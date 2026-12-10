@@ -1,4 +1,12 @@
 {
+ "Hide installed": "Скрыть установленные",
+ "All matching mods are installed": "Все подходящие моды установлены",
+ "Couldn't load more results: {}": "Не удалось загрузить остальные результаты: {}",
+ "Load more": "Загрузить ещё",
+ "Show less": "Показать меньше",
+ "There is no longer description to show": "Более длинного описания нет",
+ "Popular this week": "Популярное за неделю",
+ "Popular all time": "Популярное за всё время",
  "Copy {} lines": "Копировать строки ({})",
  "Copied {} lines": "Скопировано строк: {}",
  "Active incompatibilities: {}": "Активные несовместимости: {}",
@@ -2388,5 +2396,9 @@
  "{}: {} mod in the load order. The pack lists it and where to get it; the mod itself isn't in it.": "{}: модов в порядке загрузки: {}. Сборка перечисляет их и указывает, где взять; сами моды в неё не входят.",
  "{}: {} mod, made with {}": "{}: модов: {}, создано в {}",
  "{}: {} mods in the load order. The pack lists them and where to get them; the mods themselves aren't in it.": "{}: модов в порядке загрузки: {}. Сборка перечисляет их и указывает, где взять; сами моды в неё не входят.",
- "{}: {} mods, made with {}": "{}: модов: {}, создано в {}"
+ "{}: {} mods, made with {}": "{}: модов: {}, создано в {}",
+ "Popular this month": "Популярное за месяц",
+ "Popular for 3 months": "Популярное за 3 месяца",
+ "Popular for 6 months": "Популярное за 6 месяцев",
+ "Popular this year": "Популярное за год"
 }

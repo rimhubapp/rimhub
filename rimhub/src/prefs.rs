@@ -53,6 +53,7 @@ pub struct Prefs {
     pub rimstack_key_checked: bool,
     /// Steam's adult content is left out of the Workshop browser unless this is on.
     pub show_mature: bool,
+    pub workshop_hide_installed: bool,
     /// The Inactive list's order as RimStack keeps it (`columns::kept`): "" by category,
     /// "name", "updated down".
     pub inactive_order: String,
@@ -360,6 +361,7 @@ impl Default for Prefs {
             workshop_watched: Default::default(),
             rimstack_key_checked: false,
             show_mature: false,
+            workshop_hide_installed: false,
             inactive_order: String::new(),
             patch_hints: true,
             mod_rows: ModRows::Compact,
@@ -647,6 +649,7 @@ mod tests {
             rimstack_key_checked: true,
             inactive_order: String::new(),
             show_mature: true,
+            workshop_hide_installed: true,
             patch_hints: false,
             mod_rows: ModRows::Large,
             hidden_columns: vec![ModColumn::Version],

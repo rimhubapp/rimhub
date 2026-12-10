@@ -723,6 +723,31 @@ fn scroll_through(
     (times, built, keyed)
 }
 
+#[test]
+fn scrolling_the_workshop_grid_loads_the_final_page() {
+    let mut app = App::demo();
+    app.workshop.page = 6;
+    app.apply(&Action::Screen {
+        screen: crate::layout::Screen::Workshop,
+    })
+    .unwrap();
+    let mut rt = Runtime::new(app, ui::view, (540.0, 330.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(rt.state.workshop.rows.len(), 6);
+    let [x, y, w, h] = rect(&rt, "workshop-grid");
+    rt.wheel(x + w / 2.0, y + h / 2.0, -700.0);
+    for n in 1..30 {
+        rt.frame(n as f64 / 60.0);
+    }
+    assert_eq!(rt.state.workshop.rows.len(), 6);
+    rt.wheel(x + w / 2.0, y + h / 2.0, -2_000.0);
+    for n in 30..60 {
+        rt.frame(n as f64 / 60.0);
+    }
+    assert_eq!(rt.state.workshop.rows.len(), 7);
+    assert!(!rt.state.workshop.more);
+}
+
 fn at(times: &[f64], p: f64) -> f64 {
     times[((times.len() - 1) as f64 * p).round() as usize]
 }

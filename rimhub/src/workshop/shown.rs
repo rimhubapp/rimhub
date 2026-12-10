@@ -82,8 +82,9 @@ pub struct Shown {
     pub loaded: bool,
     pub updated: u64,
     pub problem: Option<String>,
-    /// As Steam has it: BBCode, read by `markup::blocks` in the view.
+    /// Raw Steam BBCode, including the pictures the gallery can open.
     pub description: String,
+    pub description_text: String,
     /// Label and value: visitors, subscribers, favourites.
     pub stats: Vec<(String, String)>,
     /// Size, created, updated, votes: each a sentence.
@@ -114,6 +115,10 @@ fn number(n: u64) -> String {
 }
 
 impl Shown {
+    pub fn description_preview(&self) -> Option<&str> {
+        super::description::preview(&self.description_text)
+    }
+
     pub fn has_facts(&self) -> bool {
         !self.facts.is_empty() || self.votes.is_some()
     }
@@ -191,6 +196,9 @@ impl Shown {
             updated: details.map_or(0, |d| d.updated),
             problem,
             description: details.map_or_else(String::new, |d| d.description.clone()),
+            description_text: details.map_or_else(String::new, |d| {
+                super::description::plain_text(&d.description)
+            }),
             stats,
             facts,
             votes: details

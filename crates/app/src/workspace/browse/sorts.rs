@@ -39,7 +39,7 @@ pub struct SortOffer {
 fn label(sort: Sort, words: bool) -> Sentence {
     match sort {
         Sort::Relevance if words => say!("Best match"),
-        Sort::Relevance => say!("Most popular"),
+        Sort::Relevance | Sort::MostPopular => say!("Most popular"),
         Sort::Trending { days: 1 } => say!("Trending today"),
         Sort::Trending { .. } => say!("Trending this week"),
         Sort::MostSubscribed => say!("Most subscribed"),

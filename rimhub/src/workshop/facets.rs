@@ -244,11 +244,16 @@ fn chip(id: String, label: String, exclude: bool) -> Chip {
     Chip { id, label, exclude }
 }
 
-/// Steam keeps Trending for a window of 1 to 7 days.
-const SORTS: [(&str, Sort); 6] = [
+/// Steam ranks by votes within any window of days, as its own Workshop pages do.
+const SORTS: [(&str, Sort); 11] = [
     ("relevance", Sort::Relevance),
     ("trending1", Sort::Trending { days: 1 }),
     ("trending7", Sort::Trending { days: 7 }),
+    ("trending30", Sort::Trending { days: 30 }),
+    ("trending90", Sort::Trending { days: 90 }),
+    ("trending180", Sort::Trending { days: 180 }),
+    ("trending365", Sort::Trending { days: 365 }),
+    ("popular-all", Sort::MostPopular),
     ("subscribed", Sort::MostSubscribed),
     ("recent", Sort::MostRecent),
     ("updated", Sort::LastUpdated),
@@ -283,22 +288,30 @@ pub struct SortOffer {
 fn label(sort: Sort, words: bool) -> &'static str {
     match sort {
         Sort::Relevance if words => named("Best match"),
-        Sort::Relevance => named("Most popular"),
+        Sort::Relevance | Sort::MostPopular => named("Popular all time"),
         Sort::Trending { days: 1 } => named("Trending today"),
-        Sort::Trending { .. } => named("Trending this week"),
+        Sort::Trending { days: 30 } => named("Popular this month"),
+        Sort::Trending { days: 90 } => named("Popular for 3 months"),
+        Sort::Trending { days: 180 } => named("Popular for 6 months"),
+        Sort::Trending { days: 365 } => named("Popular this year"),
+        Sort::Trending { .. } => named("Popular this week"),
         Sort::MostSubscribed => named("Most subscribed"),
         Sort::MostRecent => named("Newest"),
         Sort::LastUpdated => named("Recently updated"),
     }
 }
 
-/// The sorts `offered` by the source, in RimStack's order. Without words, relevance means
-/// nothing to the database, so only Steam (the key) offers it then.
-pub fn offers(offered: &[Sort], words: bool, key_mode: bool) -> Vec<SortOffer> {
+/// The sorts `offered` by the source, in RimStack's order.
+pub fn offers(offered: &[Sort], words: bool) -> Vec<SortOffer> {
     SORTS
         .iter()
-        .filter(|(_, sort)| offered.contains(sort))
-        .filter(|(_, sort)| *sort != Sort::Relevance || words || key_mode)
+        // A source that ranks by trend takes any window, not only the ones it lists.
+        .filter(|(_, sort)| {
+            offered.contains(sort)
+                || matches!(sort, Sort::Trending { .. })
+                    && offered.iter().any(|o| matches!(o, Sort::Trending { .. }))
+        })
+        .filter(|(_, sort)| *sort != Sort::Relevance || words)
         .map(|(id, sort)| SortOffer {
             id,
             label: label(*sort, words),
@@ -306,12 +319,16 @@ pub fn offers(offered: &[Sort], words: bool, key_mode: bool) -> Vec<SortOffer> {
         .collect()
 }
 
-/// The sort in use: the player's if offered, else the best match with words, the newest without.
+/// The player's sort if available, then the best match with words or weekly popularity.
 pub fn effective(wanted: &str, offers: &[SortOffer], words: bool) -> &'static str {
     let offered = |id: &str| offers.iter().find(|offer| offer.id == id).map(|o| o.id);
-    let default = if words { "relevance" } else { "recent" };
+    let defaults = if words {
+        ["relevance", "recent"]
+    } else {
+        ["trending7", "recent"]
+    };
     offered(wanted)
-        .or_else(|| offered(default))
+        .or_else(|| defaults.into_iter().find_map(offered))
         .or_else(|| offers.first().map(|offer| offer.id))
         .unwrap_or("relevance")
 }
@@ -387,13 +404,13 @@ mod tests {
     #[test]
     fn the_sort_in_use_is_the_players_if_offered_else_the_newest_or_the_best_match() {
         let cache = [Sort::Relevance, Sort::MostRecent, Sort::LastUpdated];
-        let words = offers(&cache, true, false);
-        let bare = offers(&cache, false, false);
+        let words = offers(&cache, true);
+        let bare = offers(&cache, false);
         assert_eq!(effective("", &words, true), "relevance");
         assert_eq!(effective("", &bare, false), "recent");
         assert_eq!(effective("updated", &bare, false), "updated");
         assert_eq!(effective("subscribed", &bare, false), "recent");
-        assert_eq!(label(Sort::Relevance, false), "Most popular");
+        assert_eq!(label(Sort::MostPopular, false), "Popular all time");
         for id in sort_ids() {
             assert_eq!(id_of(sort_of(id).unwrap()), id);
         }

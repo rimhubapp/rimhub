@@ -42,6 +42,19 @@ impl Item {
     }
 
     fn json(&self) -> Value {
+        let mut description = format!("[b]{}[/b]\nA made-up item.", self.title);
+        if self.id == "3100000002" {
+            description.push_str(concat!(
+                "\n[h2]Storage options[/h2]",
+                "\nArrange supplies on shelves or in crates. Keep ingredients close to the workbench ",
+                "and move reserves where they are easy to find.",
+                "\n[list][*]Group supplies by purpose.[*]Keep frequently used items ready.",
+                "[*]Give spare materials a place of their own.[/list]",
+                "\n[h2]Getting started[/h2]",
+                "\nPlace a shelf near a workstation. Give it a name, then select the kinds of items ",
+                "it should hold. Try a second shelf farther away for large deliveries.",
+            ));
+        }
         json!({
             "result": 1,
             "publishedfileid": self.id,
@@ -50,7 +63,7 @@ impl Item {
             "file_size": (1_048_576 + self.n).to_string(),
             "preview_url": "",
             "title": self.title,
-            "file_description": format!("[b]{}[/b]\nA made-up item.", self.title),
+            "file_description": description,
             "short_description": "A made-up item.",
             "time_updated": self.updated(),
             "banned": false,

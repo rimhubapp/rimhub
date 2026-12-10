@@ -106,11 +106,11 @@ fn capitalised(tag: &str) -> String {
         .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
-fn ranking(sort: Sort, words: bool) -> (u32, Option<u8>) {
+fn ranking(sort: Sort, words: bool) -> (u32, Option<u16>) {
     match sort {
         Sort::Relevance if words => (query_type::TEXT, None),
-        Sort::Relevance => (query_type::BY_VOTE, None),
-        Sort::Trending { days } => (query_type::TREND, Some(days.clamp(1, 7))),
+        Sort::Relevance | Sort::MostPopular => (query_type::BY_VOTE, None),
+        Sort::Trending { days } => (query_type::TREND, Some(days.max(1))),
         Sort::MostSubscribed => (query_type::MOST_SUBSCRIBED, None),
         Sort::MostRecent => (query_type::NEWEST, None),
         Sort::LastUpdated => (query_type::LAST_UPDATED, None),
@@ -363,6 +363,7 @@ impl Browse for Steam {
     fn sorts(&self) -> Vec<Sort> {
         vec![
             Sort::Relevance,
+            Sort::MostPopular,
             Sort::Trending { days: 1 },
             Sort::Trending { days: 7 },
             Sort::MostSubscribed,

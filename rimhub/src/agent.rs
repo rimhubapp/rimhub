@@ -465,6 +465,8 @@ pub fn describe(app: &App) -> Value {
     if let (Some(all), Value::Array(more)) = (
         actions.as_array_mut(),
         json!([
+                {"do": "workshop_switch", "switch": "hide_installed", "on": true},
+                {"do": "workshop_description", "expanded": true},
                 {"do": "settings_page", "page": "troubleshooting"},
                 {"do": "settings_find", "text": "font"},
                 {"do": "settings_reset", "page": "appearance"},

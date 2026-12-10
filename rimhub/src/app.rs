@@ -1056,8 +1056,7 @@ pub enum Action {
         #[serde(default)]
         text: Option<String>,
     },
-    /// Sorts the results: `relevance`, `trending1`, `trending7`, `subscribed`, `recent`,
-    /// `updated` (as far as the source in use offers them).
+    /// Sorts the results by an id from `workshop.sorts`, such as `popular-all` or `recent`.
     WorkshopSort {
         sort: String,
     },
@@ -1078,8 +1077,7 @@ pub enum Action {
         #[serde(default)]
         chip: Option<String>,
     },
-    /// `hide_unowned`, `show_incompatible`, `collections` (with a key) or `mature`; flips it
-    /// without `on`.
+    /// Sets a Workshop switch, or flips it without `on`.
     WorkshopSwitch {
         switch: crate::workshop::Switch,
         #[serde(default)]
@@ -1087,6 +1085,11 @@ pub enum Action {
     },
     /// The next page of results.
     WorkshopMore,
+    /// Expands or collapses the opened Workshop item's description.
+    WorkshopDescription {
+        #[serde(default)]
+        expanded: Option<bool>,
+    },
     /// Opens an item's details by its Workshop id; without one, closes them.
     WorkshopSelect {
         #[serde(default)]
@@ -2699,6 +2702,7 @@ impl App {
             | Action::WorkshopClear { .. }
             | Action::WorkshopSwitch { .. }
             | Action::WorkshopMore
+            | Action::WorkshopDescription { .. }
             | Action::WorkshopSelect { .. }
             | Action::WorkshopRelated { .. }
             | Action::WorkshopBack
