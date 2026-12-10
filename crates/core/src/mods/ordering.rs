@@ -5,6 +5,7 @@ use crate::mods::list::{self, Category, Mod};
 use crate::mods::rules::{self, Kind, Rule};
 use crate::mods::sort;
 use crate::mods::userrules::UserRules;
+use crate::rimworld::official::{self, LoadRank};
 
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
@@ -17,6 +18,14 @@ pub struct Sources<'a> {
 }
 
 pub fn all_rules(library: &Library, mods: &[Mod], sources: Sources) -> Vec<Rule> {
+    rules_and_ranks(library, mods, sources).0
+}
+
+fn rules_and_ranks(
+    library: &Library,
+    mods: &[Mod],
+    sources: Sources,
+) -> (Vec<Rule>, Vec<LoadRank>) {
     let abouts = library.abouts(mods);
     let mut found = rules::among(&abouts, &library.game_version);
     found.extend(sources.yours.rules(&abouts));
@@ -32,7 +41,49 @@ pub fn all_rules(library: &Library, mods: &[Mod], sources: Sources) -> Vec<Rule>
     if let Some(community) = sources.community {
         found.extend(community.rules(&abouts));
     }
-    found
+    let ranks = load_ranks(library, mods, &found);
+    found.retain(|r| {
+        let (Some(&first), Some(&then)) = (ranks.get(r.first), ranks.get(r.then)) else {
+            return false;
+        };
+        first <= then
+            && (matches!(then, LoadRank::BeforeCore | LoadRank::Mod)
+                || !matches!(r.kind, Kind::Inferred | Kind::Hint | Kind::CommunityBottom))
+    });
+    (found, ranks)
+}
+
+fn load_ranks(library: &Library, mods: &[Mod], rules: &[Rule]) -> Vec<LoadRank> {
+    let mut ranks: Vec<_> = library
+        .abouts(mods)
+        .into_iter()
+        .zip(mods)
+        .map(|(about, m)| official::load_rank(about.map_or(&m.id, |a| &a.package_id)))
+        .collect();
+    let mut before = vec![Vec::new(); mods.len()];
+    for r in rules {
+        if !matches!(r.kind, Kind::Inferred | Kind::Hint | Kind::CommunityBottom)
+            && ranks.get(r.first) == Some(&LoadRank::Mod)
+            && let Some(required) = before.get_mut(r.then)
+        {
+            required.push(r.first);
+        }
+    }
+    // Explicit prerequisites of Core, including their own prerequisites, may precede it.
+    let mut early: Vec<_> = ranks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &rank)| (rank == LoadRank::Core).then_some(i))
+        .collect();
+    while let Some(i) = early.pop() {
+        for &required in &before[i] {
+            if ranks[required] == LoadRank::Mod {
+                ranks[required] = LoadRank::BeforeCore;
+                early.push(required);
+            }
+        }
+    }
+    ranks
 }
 
 pub fn place(rules: &[Rule], at: usize, count: usize) -> usize {
@@ -55,7 +106,7 @@ pub fn sorted_by_category(
     mut mods: Vec<Mod>,
     sources: Sources,
 ) -> (Vec<Mod>, sort::Sorted) {
-    let found = all_rules(library, &mods, sources);
+    let (found, ranks) = rules_and_ranks(library, &mods, sources);
     for m in &mut mods {
         m.category = m.filed;
     }
@@ -88,6 +139,7 @@ pub fn sorted_by_category(
         .collect();
     let bottom = Category::Last as usize * per_category;
     let mut sorted = sort::sort_grouped(&own, bottom, &found);
+    sorted.order.sort_by_key(|&at| ranks[at]);
     for group in &mut sorted.groups {
         *group /= per_category;
     }

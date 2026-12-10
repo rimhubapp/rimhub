@@ -111,8 +111,10 @@ pub fn broken(s: &App) -> Vec<Broken> {
 /// Your broken rules as Issues, each on the mod that should load later.
 pub fn problems(s: &App) -> Vec<Problem> {
     let name = |u: u32| s.mods.get(u).map_or("", |m| m.name.as_str());
+    let official = |uid| s.mods.get(uid).is_some_and(crate::model::is_official);
     broken(s)
         .into_iter()
+        .filter(|b| !official(b.first) && !official(b.then))
         .map(|b| Problem {
             kind: "your_order",
             uid: b.then,
@@ -465,7 +467,7 @@ mod tests {
         let mut s = App::demo();
         let (a, b, ua, ub) = two(&s);
         s.apply(&Action::UserRuleAdd { first: b, then: a }).unwrap();
-        s.apply(&Action::Sort).unwrap();
+        s.apply(&Action::SortPreview).unwrap();
         s.apply(&Action::SortApply).unwrap();
         let at = |u| s.mods.place(u).unwrap().1;
         assert!(at(ub) < at(ua));
@@ -518,7 +520,7 @@ mod tests {
         s.apply(&Action::Undo).unwrap();
         assert_eq!(your_issues(&s).len(), 1);
         // Sort fixes it too.
-        s.apply(&Action::Sort).unwrap();
+        s.apply(&Action::SortPreview).unwrap();
         s.apply(&Action::SortApply).unwrap();
         assert!(your_issues(&s).is_empty());
     }

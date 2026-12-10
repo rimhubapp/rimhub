@@ -388,7 +388,7 @@ mod tests {
         })
         .unwrap();
         let width = a.layout.clone();
-        a.apply(&Action::Sort).unwrap();
+        a.apply(&Action::SortPreview).unwrap();
         assert_eq!(a.view(), View::Sort);
         assert_eq!(a.layout, width, "the load order keeps its width");
         a.apply(&Action::SortApply).unwrap();
@@ -402,7 +402,7 @@ mod tests {
             a.settings.prefs.patch_hints,
             "on by default, as in RimStack"
         );
-        a.apply(&Action::Sort).unwrap();
+        a.apply(&Action::SortPreview).unwrap();
         a.apply(&Action::PatchHints { on: true }).unwrap();
         assert!(a.sort.is_some(), "the same setting keeps the preview");
         a.apply(&Action::PatchHints { on: false }).unwrap();

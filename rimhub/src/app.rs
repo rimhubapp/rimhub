@@ -203,7 +203,7 @@ pub enum Action {
     PlayClose,
     /// "Save and play": saves the load order, then starts RimWorld with it.
     PlaySave,
-    /// "Sort first": shows what Sort would move, to keep or discard.
+    /// "Sort first": applies the current load rules before play.
     PlaySort,
     /// "Show the problems": opens Issues on the first mod whose problems will cause errors.
     PlayProblems,
@@ -287,8 +287,10 @@ pub enum Action {
     Revert,
     UseOutsideOrder,
     KeepMyOrder,
-    /// Works out the sorted order and shows every move with its reason; nothing changes yet.
+    /// Sorts the active order as one undo step using the rules currently available.
     Sort,
+    /// Shows every proposed move with its reason.
+    SortPreview,
     /// Keeps the sort on show (one step for undo).
     SortApply,
     SortCancel,
@@ -1387,7 +1389,8 @@ pub struct App {
     pub live: crate::live::Live,
     /// A sort on show, waiting to be kept or dropped.
     pub sort: Option<sorting::Preview>,
-    sort_scan: Option<sorting::Pending>,
+    pub(crate) sort_files: sorting::FileRules,
+    sort_checked: Option<(u64, u64)>,
     /// Wakes the window when a save finishes; `None` headless, where saves run in place.
     pub waker: Option<Waker>,
     /// Theme, text size and the rest of Settings.
@@ -1577,7 +1580,8 @@ impl App {
             game: None,
             live: Default::default(),
             sort: None,
-            sort_scan: None,
+            sort_files: sorting::FileRules::default(),
+            sort_checked: None,
             waker: None,
             settings: Default::default(),
             saving: None,
@@ -1814,6 +1818,7 @@ impl App {
         );
         if edits {
             self.sort = None;
+            self.sort_files.offer = false;
         }
         Ok(match action {
             Action::Select { name } => {
@@ -2269,42 +2274,30 @@ impl App {
                 self.dep_prompt = None;
                 tr("Back to the saved load order (undo takes it back)").into()
             }
-            Action::Sort => {
-                // The preview docks beside the load order, which is on the Mods tab.
+            Action::Sort | Action::SortPreview => {
                 self.show(Screen::Mods);
-                if self.sort_scan.is_some() {
-                    return Ok(tr("Checking mod files for load rules…").into());
-                }
                 let scan = self
                     .game
                     .as_ref()
                     .and_then(|g| sorting::Scan::of(&self.mods, g));
-                match (scan, &self.waker) {
-                    (Some(scan), Some(waker)) => {
-                        self.sort = None;
-                        self.sort_scan = Some(sorting::Pending::start(scan, waker.clone())?);
-                        tr("Checking mod files for load rules…").into()
-                    }
-                    (scan, _) => {
-                        let rules = scan.map_or_else(Vec::new, |scan| scan.read());
-                        self.show_sort(&rules)
-                    }
+                let rules = self
+                    .sort_files
+                    .for_order(scan.as_ref(), self.mods.list(Side::Active));
+                if let Some(scan) = scan {
+                    self.check_sort_files(scan, true)?;
+                }
+                let preview = self.plan_sort(&rules);
+                if matches!(action, Action::SortPreview) {
+                    self.show_sort(preview)
+                } else {
+                    self.sort = None;
+                    self.sort_files.offer = false;
+                    self.keep_sort(preview)
                 }
             }
             Action::SortApply => {
                 let preview = self.sort.take().ok_or(tr("No sort on show"))?;
-                let n = preview.moves.len();
-                self.mods
-                    .set_active_order(preview.order, &preview.categories);
-                if self.layout.contains(&Panel::Sort) {
-                    self.layout.remove(&Panel::Sort);
-                }
-                self.dep_prompt = None;
-                tr_n!(
-                    n,
-                    "Sorted: {} mod moved (undo takes it back)",
-                    "Sorted: {} mods moved (undo takes it back)"
-                )
+                self.keep_sort(preview)
             }
             Action::SortCancel => {
                 self.sort.take().ok_or(tr("No sort on show"))?;
@@ -2831,7 +2824,7 @@ impl App {
         self.saving.is_some()
     }
 
-    fn show_sort(&mut self, rules: &[rimstack_core::mods::infer::Inferred]) -> String {
+    fn plan_sort(&self, rules: &[rimstack_core::mods::infer::Inferred]) -> sorting::Preview {
         let fallback = Library::default();
         let library = self.game.as_ref().map_or(&fallback, |g| &g.library);
         let extra = sorting::Extra {
@@ -2839,7 +2832,28 @@ impl App {
             community: self.community.for_sort(&self.settings.prefs.databases_off),
             hints: self.settings.prefs.patch_hints,
         };
-        let preview = sorting::preview(&self.mods, library, extra, rules);
+        sorting::preview(&self.mods, library, extra, rules)
+    }
+
+    fn keep_sort(&mut self, preview: sorting::Preview) -> String {
+        if self.layout.contains(&Panel::Sort) {
+            self.layout.remove(&Panel::Sort);
+        }
+        let n = preview.moves.len();
+        if n == 0 {
+            return tr("Already sorted: nothing would move").into();
+        }
+        self.mods
+            .set_active_order(preview.order, &preview.categories);
+        self.dep_prompt = None;
+        tr_n!(
+            n,
+            "Sorted: {} mod moved (undo takes it back)",
+            "Sorted: {} mods moved (undo takes it back)"
+        )
+    }
+
+    fn show_sort(&mut self, preview: sorting::Preview) -> String {
         let n = preview.moves.len();
         if n == 0 {
             self.sort = None;
@@ -2863,30 +2877,45 @@ impl App {
         )
     }
 
-    fn poll_sort(&mut self) -> bool {
-        use std::sync::mpsc::TryRecvError;
+    fn check_sort_files(&mut self, scan: sorting::Scan, requested: bool) -> Result<(), String> {
+        let path = self
+            .history
+            .path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|dir| dir.join("sort-file-rules-v1.json"));
+        self.sort_files
+            .start(scan, path, self.waker.clone(), requested)
+    }
 
-        let Some(pending) = self.sort_scan.as_ref() else {
-            return false;
-        };
-        let result = pending.result.try_recv();
-        if matches!(result, Err(TryRecvError::Empty)) {
-            return false;
+    fn poll_sort(&mut self) -> bool {
+        let game = self.game.as_ref();
+        let current = || game.and_then(|g| sorting::Scan::of(&self.mods, g));
+        use sorting::ScanResult;
+        let result = self.sort_files.poll(current, self.mods.list(Side::Active));
+        match &result {
+            Some(ScanResult::Current { before, after }) => {
+                if before != after && self.plan_sort(before).order != self.plan_sort(after).order {
+                    self.sort_files.offer = true;
+                }
+            }
+            Some(ScanResult::Failed) => {
+                self.notice = tr("Could not check mod files. Sort again to retry.").into();
+            }
+            _ => {}
         }
-        let pending = self.sort_scan.take().expect("pending sort");
-        let current = self
-            .game
-            .as_ref()
-            .and_then(|g| sorting::Scan::of(&self.mods, g));
-        self.notice = match result {
-            Ok(rules) if current.as_ref() == Some(pending.scan.as_ref()) => self.show_sort(&rules),
-            Ok(_) => tr(
-                "The active mods changed while checking files. Sort again to check the new order.",
-            )
-            .into(),
-            Err(_) => tr("Could not check mod files. Sort again to retry.").into(),
-        };
-        true
+        if let Some(game) = game
+            && self.waker.is_some()
+        {
+            let stamp = (self.mods.revision(), game.mod_stamp);
+            if self.sort_checked != Some(stamp) || matches!(result, Some(ScanResult::Superseded)) {
+                self.sort_checked = Some(stamp);
+                if let Some(scan) = current() {
+                    let _ = self.check_sort_files(scan, false);
+                }
+            }
+        }
+        result.is_some()
     }
 
     /// Lands finished background work and reports whether the screen changed.
@@ -2913,7 +2942,8 @@ impl App {
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves() | crate::live::poll(self);
         let changed = changed | crate::mod_updates::poll(self);
-        let changed = changed | crate::facts::poll(self) | crate::latest::poll(self);
+        let changed =
+            changed | self.poll_sort() | crate::facts::poll(self) | crate::latest::poll(self);
         let changed = changed | crate::columns::poll(self);
         let changed = changed | crate::local_copy::poll(self) | crate::play::poll_backup(self);
         let changed = changed | crate::find::poll(self);
@@ -2935,7 +2965,7 @@ impl App {
         let changed = changed | crate::mod_settings::poll(self);
         let changed = changed | crate::modpack::flow::poll(self);
         let changed = changed | crate::workshop::poll(self);
-        let changed = changed | crate::gallery::poll(self) | self.poll_sort();
+        let changed = changed | crate::gallery::poll(self);
         let Some(rx) = &self.saving else {
             return changed;
         };
@@ -3399,8 +3429,7 @@ mod tests {
         .unwrap();
         let unsorted = order_ids(&a);
         a.apply(&Action::Sort).unwrap();
-        assert!(a.history.kept.earlier.is_empty(), "nothing moved yet");
-        a.apply(&Action::SortApply).unwrap();
+        assert_ne!(order_ids(&a), unsorted);
         let earlier = a.history.kept.earlier.last().unwrap().clone();
         assert_eq!((earlier.why, &earlier.ids), (Why::Sort, &unsorted));
         let sort = a.history.kept.journal.last().unwrap().clone();
@@ -3438,7 +3467,7 @@ mod tests {
         })
         .unwrap();
         let moved = a.mods.list(Side::Active).to_vec();
-        a.apply(&Action::Sort).unwrap();
+        a.apply(&Action::SortPreview).unwrap();
         let preview = a.sort.clone().expect("a sort on show");
         assert!(
             preview.moves.iter().any(|m| m.name == last),

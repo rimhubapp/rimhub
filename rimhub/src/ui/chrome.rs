@@ -693,6 +693,7 @@ fn divider(k: &Kit) -> El {
 }
 
 pub fn status_bar(s: &App, k: &Kit) -> El {
+    let sort_again = s.sort_files.offer && !s.live.unavailable && s.live.outside.is_none();
     let sf = surfaces();
     let changes = s.mods.changes();
     let changed = if changes == 0 {
@@ -757,21 +758,38 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
                 .font(k.ty.small)
                 .color(k.c.text_muted),
         )
-        .child(
-            text(if s.live.unavailable {
+        .child({
+            let notice = text(if s.live.unavailable {
                 tr("ModsConfig.xml could not be read").into()
             } else if s.live.outside.is_some() {
                 tr!("Load order changed outside {}", crate::brand::NAME)
+            } else if sort_again {
+                tr("Load rules changed.").into()
             } else {
                 tr(&s.notice).to_owned()
             })
             .key("notice")
             .role("status")
             .font(k.ty.small)
-            .color(k.c.text_base)
-            .grow(1.0)
-            .truncate(),
-        )
+            .color(k.c.text_base);
+            if sort_again {
+                notice
+            } else {
+                notice.grow(1.0).truncate()
+            }
+        })
+        .children(sort_again.then(|| {
+            text(tr("Sort again"))
+                .key("status-sort-again")
+                .role("button")
+                .label(tr("Sort again"))
+                .focusable(true)
+                .font(k.ty.small)
+                .color(k.c.text_accent)
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut App| act(s, Action::Sort))
+        }))
+        .children(sort_again.then(|| el().grow(1.0)))
         .children(super::shell::last_start(s, k).filter(|_| s.live.outside.is_none()))
         .children(
             (s.live.outside.is_none() && s.shell.last_start.is_none()).then(|| {

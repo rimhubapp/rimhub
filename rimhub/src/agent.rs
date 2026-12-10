@@ -554,6 +554,7 @@ pub fn describe(app: &App) -> Value {
             {"do": "notices_open"}, {"do": "notices_close"}, {"do": "notices_clear"},
             {"do": "report_problem"}, {"do": "last_start_open"},
             {"do": "show_filtered", "text": "is:error"}, {"do": "mods_reread"}, {"do": "save_back_up"},
+            {"do": "sort"}, {"do": "sort_preview"}, {"do": "sort_apply"}, {"do": "sort_cancel"},
             {"do": "play_close"}, {"do": "play_save"}, {"do": "play_sort"}, {"do": "play_problems"},
             {"do": "launch_directly", "on": false},
             {"do": "launch_arguments", "text": "-popupwindow"},

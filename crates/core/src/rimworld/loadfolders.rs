@@ -15,7 +15,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn applies(&self, is_active: &dyn Fn(&str) -> bool) -> bool {
+    pub fn applies(&self, is_active: &dyn Fn(&str) -> bool) -> bool {
         (self.any_of.is_empty() || self.any_of.iter().any(|m| is_active(m)))
             && self.all_of.iter().all(|m| is_active(m))
             && !self.none_of.iter().any(|m| is_active(m))
@@ -88,9 +88,17 @@ pub fn every_folder(root: &Path, game_version: &str) -> Vec<PathBuf> {
 }
 
 fn folders_where(root: &Path, game_version: &str, takes: &dyn Fn(&Entry) -> bool) -> Vec<PathBuf> {
-    let listed = std::fs::read_to_string(root.join("LoadFolders.xml"))
-        .ok()
-        .and_then(|xml| declared(&xml, game_version));
+    let xml = std::fs::read_to_string(root.join("LoadFolders.xml")).ok();
+    resolve(root, game_version, xml.as_deref(), takes)
+}
+
+pub fn resolve(
+    root: &Path,
+    game_version: &str,
+    xml: Option<&str>,
+    takes: &dyn Fn(&Entry) -> bool,
+) -> Vec<PathBuf> {
+    let listed = xml.and_then(|xml| declared(xml, game_version));
     let mut wanted: Vec<PathBuf> = match listed {
         Some(entries) => entries
             .iter()

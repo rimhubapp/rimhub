@@ -360,7 +360,7 @@ pub fn order_ids(app: &App) -> Vec<String> {
 pub fn before(app: &App, action: &crate::app::Action) -> Option<(Why, Vec<String>)> {
     use crate::app::Action;
     let why = match action {
-        Action::SortApply => Why::Sort,
+        Action::Sort | Action::SortApply => Why::Sort,
         Action::ListLoad { .. } | Action::EarlierRestore { .. } => Why::List,
         Action::HistoryTakeBack { id } => {
             // Only a change that puts another load order on show uses another list.

@@ -90,7 +90,7 @@ fn toolbar_and_panel_headers_fit_at_1280_and_1440() {
                 name: "#121".into(),
                 before: "#0".into(),
             });
-            let _ = a.apply(&Action::Sort);
+            let _ = a.apply(&Action::SortPreview);
         }),
         ("rail", |a| {
             let _ = a.apply(&Action::Navigation { nav: Nav::Rail });
