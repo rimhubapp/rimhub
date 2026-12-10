@@ -550,7 +550,8 @@ fn land(app: &mut App, landed: Landed) -> Result<String, String> {
         }
         Job::Back(id) => {
             app.history.took_back(id);
-            let said = tr!("Took back: {}", done.what);
+            // `what` already reads "Took back: …".
+            let said = done.what.clone();
             // The take-back is a change like any other: backed up, and itself in the journal.
             app.history.note(JOURNAL, "sliders", done.what, undo);
             said
