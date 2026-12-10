@@ -11,9 +11,6 @@
 //! The bytes are untrusted: every read is bounds-checked, sizes are capped, and anything not
 //! understood leaves that field's default as `None` rather than failing the whole class.
 
-// Only the tests call it until the settings editor shows defaults (a later package).
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::HashMap;
 
 /// DLLs bigger than this aren't read: no mod's settings assembly comes near it.

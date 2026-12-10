@@ -10,6 +10,7 @@
 //! Which mod a file belongs to, and whether that mod is on, is worked out from the lists as they
 //! stand, so it follows every edit of the load order without reading anything again.
 
+pub mod defaults;
 pub mod dll;
 pub mod keyed;
 pub mod scan;
@@ -171,12 +172,29 @@ pub struct Edit {
 pub struct Flat {
     pub row: xml::Row,
     pub changed: bool,
+    /// The mod's default for a top-level setting, when its DLL says.
+    pub default: Option<FieldDefault>,
+}
+
+/// A setting's default, ready to show and to set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldDefault {
+    /// As the editor says it ("On", "0.25").
+    pub said: String,
+    /// What an edit sets the field to.
+    pub set: String,
+    /// The saved value isn't the default.
+    pub differs: bool,
 }
 
 /// What the editor shows for one file: its rows and the raw text.
 pub struct Shown {
     pub rows: Vec<Flat>,
     pub lines: Vec<String>,
+    /// Some setting's default is known.
+    pub known: bool,
+    /// How many settings differ from their defaults.
+    pub differing: usize,
 }
 
 /// A file that was there at the last scan and isn't now, for a mod that is on.
@@ -254,6 +272,10 @@ pub struct ModSettings {
     shown: RefCell<Option<ShownCache>>,
     /// The mod's own wording of the open file's settings.
     pub labels: keyed::Slot,
+    /// The defaults of the open file's settings, from the mod's DLL.
+    pub defaults: defaults::Slot,
+    /// Only the settings that differ from their defaults are listed.
+    pub only_changed: bool,
 }
 
 impl ModSettings {
@@ -521,7 +543,7 @@ fn wanted_file(app: &App) -> Option<File> {
 /// Starts what's on screen and not read yet: the listing, then the file on show.
 pub fn sync(app: &mut App) -> bool {
     let changed = sync_files(app);
-    keyed::sync(app) | changed
+    keyed::sync(app) | defaults::sync(app) | changed
 }
 
 fn sync_files(app: &mut App) -> bool {
@@ -575,6 +597,7 @@ pub fn poll(app: &mut App) -> bool {
     }
     changed |= write::poll(app);
     changed |= keyed::poll(app);
+    changed |= defaults::poll(app);
     changed | sync(app)
 }
 
@@ -818,6 +841,36 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             said?;
             tr("Changed, not saved yet").into()
         }
+        Action::ModSettingsResetField { path } => {
+            let name = app
+                .mod_settings
+                .view
+                .as_ref()
+                .map(|v| v.file.clone())
+                .ok_or_else(|| tr("Open a settings file first"))?;
+            let at = find(app, &name)?;
+            editable(app, at)?;
+            let value = shown(app, &name)
+                .and_then(|sh| {
+                    sh.rows
+                        .iter()
+                        .find(|f| f.row.path == *path)
+                        .and_then(|f| f.default.as_ref().map(|d| d.set.clone()))
+                })
+                .ok_or_else(|| tr!("No default is known for {}", path))?;
+            let said = edit(app, &name, path, &value);
+            app.mod_settings.field_error = said.as_ref().err().cloned();
+            said?;
+            tr("Reset to the default, not saved yet").into()
+        }
+        Action::ModSettingsOnlyChanged { on } => {
+            app.mod_settings.only_changed = *on;
+            app.mod_settings.edit_rev += 1;
+            match on {
+                true => tr("Showing only settings changed from their defaults").into(),
+                false => tr("Showing every setting").into(),
+            }
+        }
         Action::ModSettingsField { file, path } => {
             let at = find(app, file)?;
             let name = app.mod_settings.files()[at].name.clone();
@@ -950,16 +1003,38 @@ pub fn shown(app: &App, file: &str) -> Option<std::rc::Rc<Shown>> {
                 .collect()
         })
         .unwrap_or_default();
-    let rows: Vec<Flat> = doc
+    let defaults = app.mod_settings.defaults.of(file);
+    let mut rows: Vec<Flat> = doc
         .rows()
         .into_iter()
         .map(|row| Flat {
             changed: !row.heading && was.get(row.path.as_str()).is_some_and(|v| *v != row.value),
+            default: defaults
+                .filter(|_| row.depth == 0 && !row.heading)
+                .and_then(|d| d.get(&row.raw))
+                .map(|v| FieldDefault {
+                    said: defaults::said(v),
+                    set: defaults::as_text(v),
+                    differs: !defaults::is_default(&row.value, v),
+                }),
             row,
         })
         .collect();
+    let known = rows.iter().any(|f| f.default.is_some());
+    let differing = rows
+        .iter()
+        .filter(|f| f.default.as_ref().is_some_and(|d| d.differs))
+        .count();
+    if app.mod_settings.only_changed && known {
+        rows.retain(|f| f.default.as_ref().is_some_and(|d| d.differs));
+    }
     let lines = scan::lines(&String::from_utf8_lossy(&doc.render()));
-    let shown = std::rc::Rc::new(Shown { rows, lines });
+    let shown = std::rc::Rc::new(Shown {
+        rows,
+        lines,
+        known,
+        differing,
+    });
     *app.mod_settings.shown.borrow_mut() = Some((key, shown.clone()));
     Some(shown)
 }
@@ -1010,6 +1085,7 @@ pub fn describe(app: &App) -> Value {
         "reset": cache.reset.iter().map(|r| json!({"file": r.file, "mod": r.name})).collect::<Vec<_>>(),
         "open": settings.open,
         "raw": settings.raw,
+        "only_changed": settings.only_changed,
         "editing": settings.edit.as_ref().map(|e| json!({
             "file": e.file,
             "changes": e.current.changes_from(&e.base),
@@ -1700,5 +1776,118 @@ mod tests {
                 .any(|i| matches!(i, Item::Heading(Status::Active, _)))
         );
         let _ = on;
+    }
+
+    const CLASSED: &str = "<SettingsBlock>
+	<ModSettings Class=\"Made.Up\">
+		<steelCostFactor>2.0</steelCostFactor>
+		<showLetters>true</showLetters>
+		<alertSound>Loud</alertSound>
+		<other>3</other>
+	</ModSettings>
+</SettingsBlock>";
+    const M: &str = "SettingsBlock/ModSettings/";
+
+    #[test]
+    fn defaults_are_matched_by_key_and_changes_are_compared_by_type() {
+        let (mut app, dir, _own, [on, _]) = editing();
+        std::fs::write(dir.path().join(&on), CLASSED).unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        open(&mut app, &on);
+        let sh = shown(&app, &on).unwrap();
+        let of = |raw: &str| sh.rows.iter().find(|f| f.row.raw == raw).unwrap();
+        // 2.0 is not the default of 1; True and true are the same.
+        let steel = of("steelCostFactor").default.as_ref().unwrap();
+        assert_eq!((steel.said.as_str(), steel.differs), ("1", true));
+        let letters = of("showLetters").default.as_ref().unwrap();
+        assert_eq!((letters.said.as_str(), letters.differs), ("On", false));
+        assert!(of("alertSound").default.as_ref().unwrap().differs);
+        // Not in the class: no default, never "changed".
+        assert!(of("other").default.is_none());
+        assert!(sh.known);
+        assert_eq!(sh.differing, 2);
+        // No file edit is pending: a default is not an edit.
+        assert!(app.mod_settings.edit.is_none());
+    }
+
+    #[test]
+    fn reset_is_an_unsaved_edit_and_only_changed_lists_what_differs() {
+        let (mut app, dir, _own, [on, off]) = editing();
+        std::fs::write(dir.path().join(&on), CLASSED).unwrap();
+        std::fs::write(dir.path().join(&off), CLASSED).unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        open(&mut app, &on);
+        let path = format!("{M}steelCostFactor");
+        app.apply(&Action::ModSettingsResetField { path: path.clone() })
+            .unwrap();
+        let edit = app.mod_settings.edit.as_ref().unwrap();
+        assert_eq!(edit.current.changes_from(&edit.base), 1);
+        assert_eq!(edit.current.find(&path).unwrap().value, "1");
+        // Written nowhere until Save.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&on)).unwrap(),
+            CLASSED
+        );
+        let sh = shown(&app, &on).unwrap();
+        assert_eq!(sh.differing, 1);
+        // A setting without a default can't be reset.
+        assert!(
+            app.apply(&Action::ModSettingsResetField {
+                path: format!("{M}other")
+            })
+            .is_err()
+        );
+
+        app.apply(&Action::ModSettingsOnlyChanged { on: true })
+            .unwrap();
+        let sh = shown(&app, &on).unwrap();
+        let raws: Vec<_> = sh.rows.iter().map(|f| f.row.raw.as_str()).collect();
+        assert_eq!(raws, ["alertSound"]);
+        assert!(app.mod_settings.only_changed);
+        app.apply(&Action::ModSettingsOnlyChanged { on: false })
+            .unwrap();
+        assert_eq!(shown(&app, &on).unwrap().rows.len(), 4);
+
+        // A mod that's off can be read with its defaults, not reset.
+        app.apply(&Action::ModSettingsDiscard).unwrap();
+        open(&mut app, &off);
+        assert!(shown(&app, &off).unwrap().known);
+        assert!(
+            app.apply(&Action::ModSettingsResetField { path })
+                .unwrap_err()
+                .contains("off")
+        );
+        assert!(app.mod_settings.edit.is_none());
+    }
+
+    #[test]
+    fn a_window_reads_defaults_off_its_thread() {
+        let (mut app, dir, _own, [on, _]) = editing();
+        std::fs::write(dir.path().join(&on), CLASSED).unwrap();
+        let (woke, waited) = channel();
+        app.waker = Some(std::sync::Arc::new(move || {
+            let _ = woke.send(());
+        }));
+        app.apply(&Action::ModSettingsScan).unwrap();
+        waited.recv().unwrap();
+        poll(&mut app);
+        open(&mut app, &on);
+        for _ in 0..50 {
+            if shown(&app, &on).is_some_and(|sh| sh.known) {
+                break;
+            }
+            let _ = waited.recv_timeout(std::time::Duration::from_millis(200));
+            poll(&mut app);
+        }
+        assert!(shown(&app, &on).unwrap().known);
+    }
+
+    #[test]
+    fn a_file_without_a_class_has_no_defaults_and_no_problem() {
+        let (mut app, _dir, _own, [on, _]) = editing();
+        open(&mut app, &on);
+        let sh = shown(&app, &on).unwrap();
+        assert!(!sh.known);
+        assert!(sh.rows.iter().all(|f| f.default.is_none()));
     }
 }

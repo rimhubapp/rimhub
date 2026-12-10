@@ -2264,5 +2264,16 @@
  "Typing in a setting": "Digitazione in un'impostazione",
  "XML": "XML",
  "Settings file gone: may have been reset": "File delle impostazioni assente: forse reimpostato",
- "Labels from the mod's own text": "Etichette dal testo della mod stessa"
+ "Labels from the mod's own text": "Etichette dal testo della mod stessa",
+ "Default: {}": "Predefinito: {}",
+ "Show only changed": "Mostra solo i modificati",
+ "{} setting changed from default": "{} impostazione diversa dal predefinito",
+ "{} settings changed from default": "{} impostazioni diverse dal predefinito",
+ "No setting differs from its default": "Nessuna impostazione differisce dal predefinito",
+ "Set this back to the mod's default; Save keeps it": "Ripristina il valore predefinito della mod; Salva lo mantiene",
+ "Open a settings file first": "Apri prima un file di impostazioni",
+ "No default is known for {}": "Nessun valore predefinito noto per {}",
+ "Reset to the default, not saved yet": "Ripristinato al predefinito, non ancora salvato",
+ "Showing only settings changed from their defaults": "Vengono mostrate solo le impostazioni diverse dal predefinito",
+ "Showing every setting": "Vengono mostrate tutte le impostazioni"
 }

@@ -211,6 +211,16 @@ impl Doc {
         })
     }
 
+    /// The `Class` the file's settings block names (`<ModSettings Class="Ns.Type">`), if any.
+    pub fn class(&self) -> Option<String> {
+        let parsed = roxmltree::Document::parse(&self.text).ok()?;
+        parsed
+            .descendants()
+            .filter(|n| n.is_element())
+            .find_map(|n| n.attribute("Class"))
+            .map(str::to_owned)
+    }
+
     /// The SHA-256 of the bytes this was read from: what a save expects to find on disk.
     pub fn hash(&self) -> &str {
         &self.hash

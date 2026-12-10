@@ -621,6 +621,11 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
         .filter(|_| !s.live.running)
         .map(|why| note(&format!("{p}-reason"), why.clone(), k));
     let worded = !s.mod_settings.raw && shown(s, file).is_some_and(|sh| worded(s, file, &sh));
+    let from_default = (!s.mod_settings.raw)
+        .then(|| shown(s, file))
+        .flatten()
+        .filter(|sh| sh.known)
+        .map(|sh| default_line(s, p, sh.differing, k));
     let head = col()
         .w_full()
         .gap(6.0)
@@ -636,6 +641,7 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
             )
         }))
         .children(dirty)
+        .children(from_default)
         .children(reason);
     let out = col()
         .key(p.to_owned())
@@ -648,6 +654,36 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
         Some(h) => out.h(h),
         None => out.h_full(),
     }
+}
+
+/// How many settings differ from their defaults, and the filter to list only those.
+fn default_line(s: &App, p: &str, differing: usize, k: &Kit) -> El {
+    let on = s.mod_settings.only_changed;
+    row()
+        .key(format!("{p}-from-default"))
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(tr_n!(
+                differing,
+                "{} setting changed from default",
+                "{} settings changed from default"
+            ))
+            .key(format!("{p}-from-default-count"))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+        )
+        .child(
+            Switch::new(on)
+                .label(tr("Show only changed"))
+                .on_toggle(move |s: &mut App| act(s, Action::ModSettingsOnlyChanged { on: !on }))
+                .build(k)
+                .key(format!("{p}-only-changed")),
+        )
 }
 
 fn editor_body(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
@@ -746,13 +782,18 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
         return note(&format!("{p}-problem"), tr("Reading…").into(), k);
     };
     if sh.rows.is_empty() {
-        return note(
+        let says = match sh.known {
+            true => tr("No setting differs from its default"),
+            false => tr("This file holds no settings"),
+        };
+        return col().w_full().px(12.0).py(6.0).child(note(
             &format!("{p}-problem"),
-            tr("This file holds no settings").into(),
+            says.into(),
             k,
-        );
+        ));
     }
     let (name, key, kit) = (file.to_owned(), p.to_owned(), k.clone());
+    let wording = worded(s, file, &sh);
     let line = line_height(s, file, &sh);
     let rows = col()
         .key(format!("{p}-rows"))
@@ -766,6 +807,8 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
             s.mod_settings.field_error.clone(),
             s.settings.prefs.language.as_deref(),
             s.mod_settings.labels.rev,
+            s.mod_settings.defaults.rev,
+            s.mod_settings.only_changed,
         ))
         .virtual_rows(
             sh.rows.len(),
@@ -781,7 +824,7 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
                 }
             },
             move |s: &App, i| match shown(s, &name).and_then(|sh| sh.rows.get(i).cloned()) {
-                Some(flat) => setting_row(s, &name, &key, &flat, can, line, &kit),
+                Some(flat) => setting_row(s, &name, &key, &flat, (can, wording), line, &kit),
                 None => el().h(line),
             },
         );
@@ -806,13 +849,31 @@ fn worded(s: &App, file: &str, sh: &Shown) -> bool {
 
 /// Rows make room for an explanation when the mod has any.
 fn line_height(s: &App, file: &str, sh: &Shown) -> f32 {
-    match worded(s, file, sh) {
-        true => TALL,
-        false => SETTING,
-    }
+    let lines = usize::from(worded(s, file, sh)) + usize::from(sh.known);
+    SETTING + (TALL - SETTING) * lines as f32
 }
 
-fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, can: bool, line_h: f32, k: &Kit) -> El {
+/// A muted pill, the mark of a setting whose saved value isn't its default.
+fn changed_pill(key: String, k: &Kit) -> El {
+    row()
+        .key(key)
+        .h(20.0)
+        .px(8.0)
+        .center()
+        .radius(10.0)
+        .border(1.0, k.c.border_base)
+        .child(text(tr("Changed")).font(k.ty.small).color(k.c.text_muted))
+}
+
+fn setting_row(
+    s: &App,
+    file: &str,
+    p: &str,
+    flat: &Flat,
+    (can, wording): (bool, bool),
+    line_h: f32,
+    k: &Kit,
+) -> El {
     let r = &flat.row;
     let found = s.mod_settings.labels.of(file, &r.raw);
     let label = found
@@ -867,15 +928,23 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, can: bool, line_h: f32
         })
         .child(second)
         // Room for the mod's own wording of the setting, when something fills it.
-        .child(
+        .children(wording.then(|| {
             text(tip.clone().unwrap_or_default())
                 .key(format!("{p}-explain-{}", r.path))
                 .font(k.ty.small)
                 .color(k.c.text_muted)
                 .w_full()
                 .wrap()
-                .max_lines(2),
-        );
+                .max_lines(2)
+        }))
+        .children(flat.default.as_ref().map(|d| {
+            text(tr!("Default: {}", d.said))
+                .key(format!("{p}-default-{}", r.path))
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .w_full()
+                .truncate()
+        }));
     let line = row()
         .key(format!("{p}-row-{}", r.path))
         .role("listitem")
@@ -896,7 +965,24 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, can: bool, line_h: f32
         };
         return line.child(text(says).font(k.ty.small).color(k.c.text_faint));
     }
-    line.child(control(s, file, p, flat, can, wrong.is_some(), k))
+    let editable = can && r.editable;
+    let differs = flat.default.as_ref().filter(|d| d.differs);
+    let pill = differs.map(|_| changed_pill(format!("{p}-differs-{}", r.path), k));
+    let reset = differs.filter(|_| editable).map(|_| {
+        let path = r.path.clone();
+        Button::new(tr("Reset"))
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| {
+                act(s, Action::ModSettingsResetField { path: path.clone() })
+            })
+            .build(k)
+            .key(format!("{p}-reset-{}", r.path))
+            .help(tr("Set this back to the mod's default; Save keeps it"))
+    });
+    line.children(pill)
+        .children(reset)
+        .child(control(s, file, p, flat, can, wrong.is_some(), k))
 }
 
 fn control(s: &App, file: &str, p: &str, flat: &Flat, can: bool, bad: bool, k: &Kit) -> El {
