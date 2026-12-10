@@ -38,6 +38,9 @@ pub struct Prefs {
     /// After a game started from RimHub ends, ask whether its mods worked. Off until the player
     /// turns it on (Settings, or the first run).
     pub ask_after_games: bool,
+    /// Where answers are sent: the address of a reports server. Empty until the player sets one,
+    /// and with it empty nothing is ever sent.
+    pub reports_url: String,
     /// Mods whose replacement isn't suggested again, by the key the replacements list uses (the
     /// Workshop id; RimStack's `replacementsIgnored`).
     pub replacements_ignored: Vec<String>,
@@ -358,6 +361,7 @@ impl Default for Prefs {
             check_updates: false,
             databases_off: Vec::new(),
             ask_after_games: false,
+            reports_url: String::new(),
             replacements_ignored: Vec::new(),
             setup_done: false,
             folders: Default::default(),
@@ -643,6 +647,7 @@ mod tests {
             check_updates: false,
             databases_off: vec![crate::community::Database::WorksOn],
             ask_after_games: true,
+            reports_url: "https://reports.example".into(),
             replacements_ignored: vec!["1076950211".into()],
             setup_done: true,
             folders: crate::first_run::Folders {

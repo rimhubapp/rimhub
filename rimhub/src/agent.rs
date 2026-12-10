@@ -142,6 +142,7 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
     crate::rentry::attach(app, headless);
     crate::steamcmd::attach(app, headless);
     crate::community::attach(app, headless);
+    crate::reports::attach(app, headless);
     crate::workshop::attach(app, headless);
     // Your rules are the player's too: read and kept only for the installed game in a window.
     if app.game.is_some() && !headless {
@@ -496,7 +497,11 @@ pub fn describe(app: &App) -> Value {
                 {"do": "survey_dismiss", "never": false},
                 {"do": "survey_cancel"},
                 {"do": "survey_answer", "mod": "Better Pawns", "answer": "worked"},
-                {"do": "survey_show_all"}, {"do": "survey_search", "text": "pawns"}
+                {"do": "survey_show_all"}, {"do": "survey_search", "text": "pawns"},
+                {"do": "reports_note"}, {"do": "reports_url", "url": "https://reports.example"},
+                {"do": "survey_preview"}, {"do": "survey_back"}, {"do": "survey_send"},
+                {"do": "reports_forget_install", "delete_first": true},
+                {"do": "reports_install_hash", "copy": false}
         ]),
     ) {
         all.extend(more);
@@ -720,6 +725,7 @@ pub fn describe(app: &App) -> Value {
         "actions": actions,
         "community": crate::community::describe(app),
         "sessions": crate::session::describe(app),
+        "reports": crate::reports::describe(app),
         "your_rules": crate::yours::describe(app),
         "notes": crate::notes::describe(app),
         "inactive": crate::inactive::describe(app),

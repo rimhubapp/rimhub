@@ -1,0 +1,1 @@
+{ "error": "unsupported_media_type", "why": "Reports are sent as application/json.", "retry_after": null }

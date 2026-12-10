@@ -2,18 +2,20 @@
 //! just ended, each with three choices (Worked, Didn't work, Didn't touch it / don't know, which
 //! is what every row starts as), the first 15 until "Show all", then a search.
 //!
-//! The rows and their order are `crate::session`'s; this draws them and builds actions. Nothing
-//! is sent from here: "Review what will be sent" is where the next package picks up.
+//! The rows and their order are `crate::session`'s; this draws them and builds actions. "Review
+//! what will be sent" swaps the list for the review (`review`): the exact JSON, the privacy note
+//! and Send, which `crate::reports` handles.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextInput};
 
 use super::{act, empty, lucide};
 use crate::app::{Action, App};
 use crate::language::tr;
+use crate::reports::Reviewed;
 use crate::session::{Answer, Note, Row};
 use crate::{tr, tr_n};
 
@@ -57,6 +59,9 @@ pub fn body(s: &App, k: &Kit) -> El {
             k,
         );
     };
+    if let Some(reviewed) = &s.reports.reviewing {
+        return review(s, reviewed, k);
+    }
     let (rows, total) = crate::session::shown(s);
     let searching = !s.sessions.draft.search.text.trim().is_empty();
     let all = s.sessions.draft.all;
@@ -208,15 +213,15 @@ pub fn body(s: &App, k: &Kit) -> El {
         .flex_wrap()
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
         .child(
-            // Reviewing and sending is the next package's: this stays off until it exists.
             Button::new(tr("Review what will be sent"))
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Small)
-                .disabled(true)
+                .disabled(answered == 0)
+                .on_press(|s: &mut App| act(s, Action::SurveyPreview))
                 .build(k)
                 .key("survey-review")
                 .help(tr(
-                    "Coming soon: you'll see exactly what would be sent first",
+                    "You'll see exactly what would be sent, and nothing goes until you press Send",
                 )),
         )
         .child(
@@ -248,6 +253,218 @@ pub fn body(s: &App, k: &Kit) -> El {
         .children(search)
         .child(list)
         .children(more)
+        .child(footer)
+}
+
+/// The review's rows are fixed-height virtual rows: the JSON's lines, and the answers in words.
+const LINE: f32 = 16.0;
+const PLAIN: f32 = 22.0;
+
+/// "This is exactly what will be sent": the answers in words, the report's exact text, the
+/// privacy note and Send.
+fn review(s: &App, r: &Reviewed, k: &Kit) -> El {
+    let url = s.settings.prefs.reports_url.trim();
+    let title = col()
+        .key("review-title")
+        .w_full()
+        .px(14.0)
+        .pt(12.0)
+        .pb(6.0)
+        .gap(2.0)
+        .child(
+            text(tr("This is exactly what will be sent"))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong)
+                .wrap(),
+        )
+        .child(
+            text(tr(
+                "Only the mods you answered, with your answer, your RimWorld version and a random ID made by this copy of RimHub. No mod list, names or paths.",
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap(),
+        );
+    let to = match url.is_empty() {
+        true => row()
+            .key("review-no-server")
+            .w_full()
+            .px(14.0)
+            .pb(6.0)
+            .gap(6.0)
+            .child(icon(&lucide::CIRCLE_ALERT, 13.0).color(k.c.warning.fg))
+            .child(
+                text(tr(
+                    "No reports server is set, so nothing can be sent. Add its address in Settings, Community data.",
+                ))
+                .font(k.ty.small)
+                .color(k.c.warning.fg)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+            ),
+        false => row().key("review-server").w_full().px(14.0).pb(6.0).child(
+            text(tr!("Goes to {}", url))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .truncate(),
+        ),
+    };
+
+    // The answers in words, then the JSON: each a scrolling list of fixed-height rows.
+    let lines = Arc::new(r.lines.clone());
+    let plain = {
+        let drawn = lines.clone();
+        let kit = k.clone();
+        col()
+            .key("review-list")
+            .role("list")
+            .label(tr("The answers that will be sent"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(
+                col()
+                    .key("review-answers")
+                    .w_full()
+                    .growth(GrowthSpec::default())
+                    .virtual_rows_version(lines.len())
+                    .virtual_rows(
+                        lines.len(),
+                        PLAIN,
+                        move |_: &App, i| Cow::Owned(format!("review-answer-{i}")),
+                        move |_: &App, i| match drawn.get(i) {
+                            Some((name, worked)) => row()
+                                .key(format!("review-answer-{i}"))
+                                .w_full()
+                                .h(PLAIN)
+                                .px(14.0)
+                                .gap(8.0)
+                                .center_y()
+                                .child(
+                                    text(name.clone())
+                                        .font(kit.ty.ui)
+                                        .color(kit.c.text_base)
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(match worked {
+                                        true => tr("worked"),
+                                        false => tr("didn't work"),
+                                    })
+                                    .font(kit.ty.small_medium)
+                                    .color(match worked {
+                                        true => kit.c.success.fg,
+                                        false => kit.c.danger.fg,
+                                    }),
+                                ),
+                            None => el().h(PLAIN),
+                        },
+                    ),
+            )
+            .scroll_bar(k)
+    };
+    let json: Arc<Vec<String>> = Arc::new(r.body.lines().map(str::to_owned).collect());
+    let code = {
+        let drawn = json.clone();
+        let kit = k.clone();
+        col()
+            .key("review-json")
+            .role("list")
+            .label(tr("The exact text that will be sent"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .radius(6.0)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_weak)
+            .scroll(ScrollSpec::default())
+            .child(
+                col()
+                    .key("review-lines")
+                    .w_full()
+                    .growth(GrowthSpec::default())
+                    .virtual_rows_version(json.len())
+                    .virtual_rows(
+                        json.len(),
+                        LINE,
+                        move |_: &App, i| Cow::Owned(format!("review-line-{i}")),
+                        move |_: &App, i| {
+                            row().h(LINE).px(8.0).center_y().child(
+                                text(drawn.get(i).cloned().unwrap_or_default())
+                                    .font(kit.ty.mono)
+                                    .color(kit.c.text_base),
+                            )
+                        },
+                    ),
+            )
+            .scroll_bar(k)
+    };
+    let code = col().w_full().grow(1.0).min_h(0.0).px(14.0).child(code);
+
+    // The privacy note, a few lines tall with its own scroll.
+    let mut paragraphs = col().w_full().gap(4.0);
+    for line in crate::reports::privacy_note() {
+        paragraphs = paragraphs.child(text(line).font(k.ty.small).color(k.c.text_muted).wrap());
+    }
+    let note = col()
+        .key("review-privacy")
+        .w_full()
+        .max_h(96.0)
+        .px(14.0)
+        .pt(8.0)
+        .scroll(ScrollSpec::default())
+        .child(paragraphs);
+
+    let n = r.lines.len();
+    let sending = s.reports.busy();
+    let footer = row()
+        .key("review-footer")
+        .w_full()
+        .px(14.0)
+        .py(8.0)
+        .gap(10.0)
+        .center_y()
+        .flex_wrap()
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+        .child(
+            Button::new(tr("Send"))
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Small)
+                .disabled(url.is_empty() || sending)
+                .on_press(|s: &mut App| act(s, Action::SurveySend))
+                .build(k)
+                .key("review-send"),
+        )
+        .child(
+            text(tr_n!(n, "{} answer to send", "{} answers to send"))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(
+            Button::new(tr("Back"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::SurveyBack))
+                .build(k)
+                .key("review-back"),
+        );
+    col()
+        .key("review")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(title)
+        .child(to)
+        .child(plain)
+        .child(code)
+        .child(note)
         .child(footer)
 }
 

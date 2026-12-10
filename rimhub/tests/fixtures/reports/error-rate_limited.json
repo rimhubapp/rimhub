@@ -1,0 +1,1 @@
+{ "error": "rate_limited", "why": "You have sent enough reports for today. Try again later.", "retry_after": 3600 }

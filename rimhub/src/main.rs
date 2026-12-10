@@ -58,6 +58,7 @@ mod play;
 mod prefs;
 mod reference;
 mod rentry;
+mod reports;
 mod saves;
 mod selection;
 mod session;
@@ -1566,6 +1567,49 @@ pub const SCENES: &[Scene] = &[
                 answer,
             });
         }
+    }),
+    // The review of a survey's answers: exactly what would be sent, the privacy note and Send,
+    // to a made-up server address.
+    ("survey-review", |s| {
+        use crate::session::Session;
+        let uids: Vec<u32> = s.mods.list(model::Side::Active)[..8].to_vec();
+        // Made-up mods have no package IDs of their own, which a report needs.
+        s.mods.learn(|uid, m| {
+            let Some(at) = uids.iter().position(|&u| u == uid) else {
+                return false;
+            };
+            m.id = format!("madeup.mod{at}");
+            m.version = if at % 2 == 0 { "1.2.3" } else { "" }.into();
+            true
+        });
+        let keys: Vec<String> = uids
+            .iter()
+            .filter_map(|&u| s.mods.get(u).map(model::rule_key))
+            .collect();
+        let _ = s.apply(&Action::ReportsAsk { on: true });
+        let _ = s.apply(&Action::ReportsUrl {
+            url: "https://reports.example".into(),
+        });
+        s.sessions.prompt = Some(Session {
+            time: 1_000,
+            ids: keys,
+            ended: launches::now() - 7_200,
+            game: "1.6".into(),
+            ..Default::default()
+        });
+        let _ = s.apply(&Action::SurveyOpen);
+        for (at, answer) in [
+            (0, session::Answer::Worked),
+            (1, session::Answer::Didnt),
+            (2, session::Answer::Worked),
+            (3, session::Answer::Worked),
+        ] {
+            let _ = s.apply(&Action::SurveyAnswer {
+                target: format!("#{}", uids[at]),
+                answer,
+            });
+        }
+        let _ = s.apply(&Action::SurveyPreview);
     }),
     // Made-up community data downloaded, the works-on list switched off again.
     ("settings-community", |s| {

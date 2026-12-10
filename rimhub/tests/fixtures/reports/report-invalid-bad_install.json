@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "install": "too-short",
+  "game": "1.6",
+  "game_build": "1.6.4633",
+  "rimhub": "0.2.0",
+  "answers": [
+    {
+      "package_id": "madeup.roads",
+      "workshop_id": null,
+      "mod_version": null,
+      "worked": true
+    }
+  ]
+}
