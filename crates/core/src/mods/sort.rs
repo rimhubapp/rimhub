@@ -52,7 +52,7 @@ pub fn sort(count: usize, rules: &[Rule]) -> Sorted {
 /// Sorting the result again changes nothing.
 pub fn sort_grouped(groups: &[usize], bottom_group: usize, rules: &[Rule]) -> Sorted {
     let count = groups.len();
-    let (kept, mut dropped) = without_loops(count, rules);
+    let (kept, dropped) = without_loops(count, rules);
     let own_place: Vec<usize> = (0..count).collect();
     let any_valid = ordered(count, &kept, &own_place).expect("kept rules have no loop");
 
@@ -83,11 +83,15 @@ pub fn sort_grouped(groups: &[usize], bottom_group: usize, rules: &[Rule]) -> So
         let earliest = after[m].iter().map(|&later| group[later]).min();
         group[m] = group[m].min(earliest.unwrap_or(usize::MAX));
     }
-    // A hint that would take a mod out of its group gives way, as it does in a loop.
-    let (kept, against): (Vec<Rule>, Vec<Rule>) = kept
-        .into_iter()
-        .partition(|r| r.kind != Kind::Hint || group[r.first] <= group[r.then]);
-    dropped.extend(against);
+    // A patch can join a later group so its target stays in its own group.
+    for rule in kept.iter().filter(|r| r.kind == Kind::Hint) {
+        after[rule.first].push(rule.then);
+    }
+    for &m in &any_valid {
+        for &later in &after[m] {
+            group[later] = group[later].max(group[m]);
+        }
+    }
     let place: Vec<usize> = (0..count).map(|m| group[m] * count + m).collect();
     Sorted {
         order: ordered(count, &kept, &place).expect("kept rules have no loop"),
@@ -383,16 +387,16 @@ mod tests {
     }
 
     #[test]
-    fn a_hint_orders_mods_inside_a_group_but_takes_none_out_of_it() {
+    fn a_patch_hint_delays_the_patch_without_moving_its_target() {
         let hint = |first, then| Rule {
             first,
             then,
             kind: Kind::Hint,
         };
         let across = sort_grouped(&[0, 0, 3, 1], 9, &[hint(2, 0)]);
-        assert_eq!(across.groups, vec![0, 0, 3, 1]);
-        assert_eq!(across.order, vec![0, 1, 3, 2]);
-        assert_eq!(across.dropped, vec![hint(2, 0)]);
+        assert_eq!(across.groups, vec![3, 0, 3, 1]);
+        assert_eq!(across.order, vec![1, 3, 2, 0]);
+        assert_eq!(across.kept, vec![hint(2, 0)]);
         let inside = sort_grouped(&[0, 3, 3], 9, &[hint(2, 1)]);
         assert_eq!(inside.order, vec![0, 2, 1]);
     }

@@ -103,6 +103,11 @@ pub fn rule_key(m: &Mod) -> String {
     }
 }
 
+pub fn is_official(m: &Mod) -> bool {
+    use rimstack_core::rimworld::official::{LoadRank, load_rank};
+    matches!(load_rank(&m.id), LoadRank::Core | LoadRank::Expansion)
+}
+
 pub struct Mods {
     all: Vec<Mod>,
     removed: HashSet<u32>,
@@ -1071,8 +1076,9 @@ impl Mods {
                     text: crate::tr!("{} lists RimWorld {} at most", m.name, m.latest_game),
                 });
             }
-            // Only what breaks a game: a loader, the game or a DLC after content has started.
+            // A category is enough to flag a late loader, but it cannot establish a DLC rule.
             if let Some(h) = highest
+                && !is_official(m)
                 && m.category <= Category::Game
                 && h >= Category::Content
             {

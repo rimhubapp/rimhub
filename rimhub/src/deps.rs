@@ -571,6 +571,7 @@ impl DepGraph {
     pub fn dep_problems(&self, mods: &Mods) -> Vec<Problem> {
         let mut out = Vec::new();
         let name_of = |u: u32| mods.get(u).map(|m| m.name.as_str()).unwrap_or("");
+        let official = |uid| mods.get(uid).is_some_and(crate::model::is_official);
         for &uid in mods.list(Side::Active) {
             let d = self.of(uid);
             let me = name_of(uid);
@@ -592,12 +593,21 @@ impl DepGraph {
                         uid,
                         text: crate::tr!("{} needs {} (inactive)", me, req.name),
                     }),
-                    ReqStatus::OutOfOrder { at } => out.push(Problem {
-                        kind: "dep_order",
-                        uid,
-                        text: crate::tr!("{} requires {} (#{} loads later)", me, req.name, at + 1),
-                    }),
-                    ReqStatus::ActiveOk => {}
+                    ReqStatus::OutOfOrder { at }
+                        if !official(uid) && !req.uid.is_some_and(official) =>
+                    {
+                        out.push(Problem {
+                            kind: "dep_order",
+                            uid,
+                            text: crate::tr!(
+                                "{} requires {} (#{} loads later)",
+                                me,
+                                req.name,
+                                at + 1
+                            ),
+                        })
+                    }
+                    ReqStatus::ActiveOk | ReqStatus::OutOfOrder { .. } => {}
                 }
             }
             for &clash in &d.incompatible_active {
@@ -610,7 +620,7 @@ impl DepGraph {
                 }
             }
             for rule in &d.rules {
-                if rule.broken {
+                if rule.broken && !official(uid) && !official(rule.other_uid) {
                     let verb = if rule.load_after {
                         "should load after"
                     } else {

@@ -975,7 +975,7 @@ mod tests {
     fn community_rules_move_a_mod_in_sort_only_while_on() {
         let mut s = App::demo();
         let moves = |s: &mut App| {
-            let _ = s.apply(&Action::Sort);
+            let _ = s.apply(&Action::SortPreview);
             let n = s.sort.as_ref().map_or(0, |p| p.moves.len());
             let community = s.sort.as_ref().is_some_and(|p| {
                 p.moves

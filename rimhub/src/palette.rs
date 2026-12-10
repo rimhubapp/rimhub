@@ -101,6 +101,7 @@ pub fn commands(s: &App) -> Vec<Entry> {
         ));
     } else {
         out.push(entry(order, say!("Sort the load order"), &[], Action::Sort));
+        out.push(entry(order, say!("Preview sort"), &[], Action::SortPreview));
     }
     if changes > 0 && s.game.is_some() && !s.is_saving() {
         out.push(entry(

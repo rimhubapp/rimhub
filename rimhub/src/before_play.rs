@@ -388,7 +388,7 @@ mod tests {
             before: format!("#{first}"),
         })
         .unwrap();
-        app.apply(&Action::Sort).unwrap();
+        app.apply(&Action::SortPreview).unwrap();
         let moves = app.sort.as_ref().map(|p| p.moves.len());
         assert_eq!(app.in_the_way().sort, moves);
         app.apply(&Action::Play).unwrap();

@@ -161,7 +161,7 @@ fn play_in_the_way(s: &mut App) {
                 name: "#121".into(),
                 before: "#0".into(),
             },
-            Action::Sort,
+            Action::SortPreview,
         ],
     );
 }
@@ -356,10 +356,11 @@ pub const SCENES: &[Scene] = &[
                     name: "#60".into(),
                     before: "#1".into(),
                 },
-                Action::Sort,
+                Action::SortPreview,
             ],
         )
     }),
+    ("sort-rules-updated", |s| s.sort_files.offer = true),
     ("issues", |s| {
         // Two loaders dragged under content: real errors, beside the version advisories.
         let active = s.mods.list(model::Side::Active).to_vec();
@@ -486,7 +487,7 @@ pub const SCENES: &[Scene] = &[
                     from: textures::Keep::Earlier,
                     all: false,
                 },
-                Action::Sort,
+                Action::SortPreview,
                 Action::SortApply,
                 Action::Screen {
                     screen: layout::Screen::Lists,

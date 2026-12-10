@@ -3,6 +3,26 @@ use std::path::Path;
 
 const CORE: &str = "ludeon.rimworld";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LoadRank {
+    BeforeCore,
+    Core,
+    Expansion,
+    Mod,
+}
+
+/// The game's fixed order, before regular mods.
+pub fn load_rank(package: &str) -> LoadRank {
+    let package = id::split_steam(package).0;
+    if package == CORE {
+        LoadRank::Core
+    } else if package.starts_with("ludeon.rimworld.") {
+        LoadRank::Expansion
+    } else {
+        LoadRank::Mod
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Official {
     pub name: String,

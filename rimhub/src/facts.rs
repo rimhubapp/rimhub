@@ -70,7 +70,8 @@ pub struct Facts {
     /// The orders detected from files, by the uid of the mod that loads after, for the active
     /// list they were detected for.
     detected: Option<(u64, BTreeMap<u32, Vec<Found>>)>,
-    detecting: Option<(u64, Vec<u32>, Receiver<Vec<Inferred>>)>,
+    rules_generation: u64,
+    detecting: bool,
     /// The category choices under "Filed under" are open.
     pub filing: bool,
 }
@@ -96,7 +97,7 @@ impl Facts {
     }
 
     pub fn reading(&self) -> bool {
-        self.reading.is_some() || self.detecting.is_some()
+        self.reading.is_some() || self.detecting
     }
 
     fn keep(&mut self, uid: u32, read: Read) {
@@ -339,24 +340,11 @@ pub fn poll(app: &mut App) -> bool {
             Err(TryRecvError::Empty) => {}
         }
     }
-    if let Some((for_stamp, uids, rx)) = &app.facts.detecting {
-        match rx.try_recv() {
-            Ok(rules) => {
-                let found = by_mod(app, uids, &rules);
-                let for_stamp = *for_stamp;
-                app.facts.detecting = None;
-                if for_stamp == stamp {
-                    app.facts.detected = Some((stamp, found));
-                }
-                changed = true;
-            }
-            Err(TryRecvError::Disconnected) => {
-                app.facts.detecting = None;
-                changed = true;
-            }
-            Err(TryRecvError::Empty) => {}
-        }
+    if app.facts.rules_generation != app.sort_files.generation {
+        app.facts.rules_generation = app.sort_files.generation;
+        app.facts.detected = None;
     }
+    app.facts.detecting = app.sort_files.checking();
     let Some(uid) = app.selected.filter(|&u| app.mods.get(u).is_some()) else {
         return changed;
     };
@@ -388,10 +376,7 @@ pub fn poll(app: &mut App) -> bool {
             },
         }
     }
-    if app.details_tab == crate::workbench::DetailsTab::Order
-        && app.facts.detected.is_none()
-        && app.facts.detecting.is_none()
-    {
+    if app.details_tab == crate::workbench::DetailsTab::Order && app.facts.detected.is_none() {
         changed |= detect(app, stamp);
     }
     changed
@@ -402,32 +387,19 @@ fn detect(app: &mut App, stamp: u64) -> bool {
         app.facts.detected = Some((stamp, made_up_orders(app)));
         return true;
     };
-    let Some(scan) = crate::sorting::Scan::of(&app.mods, game) else {
-        app.facts.detected = Some((stamp, BTreeMap::new()));
-        return true;
+    let active = app.mods.list(Side::Active);
+    let Some((uids, rules)) = app.sort_files.detected(game.mod_stamp, active) else {
+        if active
+            .iter()
+            .all(|&uid| app.mods.get(uid).and_then(|m| m.installed).is_none())
+        {
+            app.facts.detected = Some((stamp, BTreeMap::new()));
+            return true;
+        }
+        return false;
     };
-    let uids = app.mods.list(Side::Active).to_vec();
-    match app.waker.clone() {
-        None => {
-            let rules = scan.read();
-            let found = by_mod(app, &uids, &rules);
-            app.facts.detected = Some((stamp, found));
-            true
-        }
-        Some(wake) => {
-            let (tx, rx) = mpsc::channel();
-            app.facts.detecting = Some((stamp, uids, rx));
-            std::thread::spawn(move || {
-                let rules = std::panic::catch_unwind(|| scan.read());
-                if let Ok(rules) = rules {
-                    let _ = tx.send(rules);
-                }
-                drop(tx);
-                wake();
-            });
-            false
-        }
-    }
+    app.facts.detected = Some((stamp, by_mod(app, &uids, rules)));
+    true
 }
 
 /// The detected orders by the uid of the mod that loads after, among the active `uids` the scan

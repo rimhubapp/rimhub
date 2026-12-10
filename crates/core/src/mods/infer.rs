@@ -228,9 +228,9 @@ pub fn infer(
         .enumerate()
         .map(|(i, n)| (n.to_lowercase(), i))
         .collect();
-    let only = |owners: Option<&Vec<usize>>, me: usize| -> Option<usize> {
+    let only = |owners: Option<&Vec<usize>>, me: usize, allow_official| -> Option<usize> {
         match owners?.as_slice() {
-            [one] if *one != me && !skip[*one] => Some(*one),
+            [one] if *one != me && (allow_official || !skip[*one]) => Some(*one),
             _ => None,
         }
     };
@@ -254,20 +254,23 @@ pub fn infer(
         }
     };
     for (me, s) in scanned.iter().enumerate() {
+        if skip[me] {
+            continue;
+        }
         // The game checks an assembly's types as it loads it: what it uses must already be loaded.
         for (name, dll) in &s.uses {
-            if let Some(other) = only(assembly_of.get(name.as_str()), me) {
+            if let Some(other) = only(assembly_of.get(name.as_str()), me, false) {
                 add(other, me, say!("{} uses its code", shown(dll, me)), true);
             }
         }
         for (target, dll) in &s.patches {
-            if let Some(other) = only(type_of.get(target.as_str()), me) {
+            if let Some(other) = only(type_of.get(target.as_str()), me, false) {
                 add(other, me, say!("{} patches its code", shown(dll, me)), true);
             }
         }
         // The game only takes a parent from the def's own mod or an earlier one.
         for (parent, file) in &s.parents {
-            if let Some(other) = only(base_of.get(parent.as_str()), me) {
+            if let Some(other) = only(base_of.get(parent.as_str()), me, false) {
                 add(
                     other,
                     me,
@@ -277,10 +280,7 @@ pub fn infer(
             }
         }
         for (asked, file) in &s.asks_for {
-            if let Some(&other) = by_name
-                .get(&asked.to_lowercase())
-                .filter(|o| **o != me && !skip[**o])
-            {
+            if let Some(&other) = by_name.get(&asked.to_lowercase()).filter(|o| **o != me) {
                 add(
                     other,
                     me,
@@ -290,7 +290,7 @@ pub fn infer(
             }
         }
         for (def, file) in &s.patched {
-            if let Some(other) = only(defined_by.get(def.as_str()), me) {
+            if let Some(other) = only(defined_by.get(def.as_str()), me, true) {
                 add(
                     other,
                     me,
@@ -559,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_inferred_when_more_than_one_mod_could_be_meant_or_it_is_the_game() {
+    fn only_an_unambiguous_target_yields_a_patch_rule() {
         let mods = [
             scanned(&["Steel", "Shared"], &[], &[], &[], &[]),
             scanned(&["Shared"], &[], &[], &[], &[]),
@@ -574,6 +574,8 @@ mod tests {
         let names = ["Core", "Other", "Patch"].map(String::from);
         let roots = vec![PathBuf::from("/m"); 3];
         let borrowed: Vec<&Scanned> = mods.iter().collect();
-        assert!(infer(&borrowed, &names, &[true, false, false], &roots).is_empty());
+        let found = infer(&borrowed, &names, &[true, false, false], &roots);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].first, found[0].then), (0, 2));
     }
 }
