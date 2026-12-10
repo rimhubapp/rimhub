@@ -1,6 +1,6 @@
 //! The Mod settings panel (every settings file on one line, filtered to the ones whose mod is
 //! off or gone) and the Details view's Settings tab (the selected mod's files, one shown as
-//! XML). Both only read.
+//! XML). Both read; the one change is "Set aside…" on a file whose mod isn't installed (`write`).
 
 use std::borrow::Cow;
 
@@ -88,6 +88,22 @@ fn folder_button(s: &App, key: &'static str, k: &Kit) -> El {
         .build(k)
         .key(key)
         .help(folder_help(s, "Open the folder the game keeps settings in"))
+}
+
+/// For a file whose mod isn't installed: moves it out of Config, after a question.
+fn aside_button(s: &App, key: String, file: String, k: &Kit) -> El {
+    Button::new(tr("Set aside…"))
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .disabled(!real(s))
+        .on_press(move |s: &mut App| act(s, Action::ModSettingsSetAsideAsk { file: file.clone() }))
+        .build(k)
+        .key(key)
+        .help(if real(s) {
+            tr("Move this file out of the game's Config folder; History can put it back")
+        } else {
+            tr("Made-up settings have no folder: start with --installed")
+        })
 }
 
 fn copy_button(s: &App, key: String, file: String, k: &Kit) -> El {
@@ -315,6 +331,10 @@ fn file_row(s: &App, l: &Listed, k: &Kit) -> El {
                     .color(k.c.text_faint)
                     .truncate(),
             ),
+        )
+        .children(
+            (l.status == Status::NotInstalled)
+                .then(|| aside_button(s, format!("mod-settings-aside-{name}"), name.clone(), k)),
         )
         .child(copy_button(
             s,

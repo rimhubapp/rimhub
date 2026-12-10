@@ -18,6 +18,9 @@ pub struct File {
     pub modified: u64,
     /// A made-up file's text. `None` for a file on disk.
     pub made_up: Option<String>,
+    /// The SHA-256 of the bytes read (`write::sha256`), the proof for a change that they are
+    /// still what's on disk. `None` for a made-up file, or one over [`MOST_BYTES`].
+    pub sha256: Option<String>,
 }
 
 /// Whether `name` is a mod's settings file. `Prefs.xml`, `KeyPrefs.xml`, `ModsConfig.xml` and
@@ -85,11 +88,16 @@ pub fn list(config: &Path) -> Result<Vec<File>, String> {
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
+        let sha256 = (about.len() <= MOST_BYTES)
+            .then(|| std::fs::read(entry.path()).ok())
+            .flatten()
+            .map(|bytes| super::write::sha256(&bytes));
         files.push(File {
             name,
             bytes: about.len(),
             modified,
             made_up: None,
+            sha256,
         });
     }
     files.sort_by_cached_key(|f| f.name.to_lowercase());

@@ -11,6 +11,7 @@
 //! stand, so it follows every edit of the load order without reading anything again.
 
 pub mod scan;
+pub mod write;
 
 use crate::language::tr;
 use crate::{tr, tr_n};
@@ -154,6 +155,10 @@ pub struct ModSettings {
     /// Say how many were read when the scan lands: only when it was asked for.
     announce: bool,
     cache: RefCell<Option<Cache>>,
+    /// RimHub's folder in the data folder, where backups and set-aside copies go.
+    pub own: Option<PathBuf>,
+    /// A change to a settings file on its thread: `write::poll` lands it.
+    pub writing: Option<write::Writing>,
 }
 
 impl ModSettings {
@@ -199,6 +204,15 @@ pub fn attach(app: &mut App, headless: bool) {
         _ => Source::Off,
     };
     app.mod_settings = ModSettings::at(source);
+    app.mod_settings.own = crate::lists::default_dirs()
+        .0
+        .and_then(|lists| lists.parent().map(PathBuf::from));
+}
+
+/// The folder changed under the lists: reads it again and drops the text on show.
+fn refresh(app: &mut App) {
+    app.mod_settings.view = None;
+    start_scan(app);
 }
 
 /// A made-up mod's folder name: its name's letters and digits.
@@ -370,6 +384,7 @@ pub fn poll(app: &mut App) -> bool {
         app.mod_settings.view = Some(view);
         changed = true;
     }
+    changed |= write::poll(app);
     changed | sync(app)
 }
 
@@ -472,6 +487,20 @@ fn folder(app: &App) -> Result<&PathBuf, String> {
     }
 }
 
+/// A settings file whose mod isn't installed: its name and what the listing read of it. Any
+/// other is refused.
+fn orphan(app: &mut App, name: &str) -> Result<(String, Option<String>), String> {
+    let at = find(app, name)?;
+    let file = app.mod_settings.files()[at].clone();
+    if listed(app).all[at].status != Status::NotInstalled {
+        return Err(tr!(
+            "{}'s mod is installed, so its settings stay where they are",
+            file.name
+        ));
+    }
+    Ok((file.name, file.sha256))
+}
+
 /// Handles the mod settings actions for `App::run`.
 pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     Ok(match action {
@@ -523,6 +552,28 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             let path = folder(app)?.join(&name);
             app.clipboard = Some(path.display().to_string());
             tr!("Copied the path of {}", name)
+        }
+        Action::ModSettingsSetAsideAsk { file } => {
+            let (name, _) = orphan(app, file)?;
+            app.confirm = Some(crate::confirm::Ask {
+                setting: None,
+                title: tr("Set this settings file aside").into(),
+                lines: vec![tr!(
+                    "{} is moved out of the game's Config folder: its mod isn't installed. A copy stays in RimHub's folder, and History can put it back.",
+                    name
+                )],
+                go_label: named("Set aside"),
+                danger: false,
+                go: Action::ModSettingsSetAside { file: name },
+                cancel: Action::ModSettingsAsideCancel,
+                dont_ask: false,
+            });
+            tr("Waiting for your answer").into()
+        }
+        Action::ModSettingsSetAside { file } => {
+            folder(app)?;
+            let (name, sha) = orphan(app, file)?;
+            return write::set_aside(app, &name, sha);
         }
         _ => unreachable!("only mod settings actions come here"),
     })
@@ -606,6 +657,7 @@ fn made_up(app: &App) -> Vec<File> {
             bytes: text.len() as u64,
             modified: now.saturating_sub(hours * HOUR),
             made_up: Some(text),
+            sha256: None,
         }
     };
     let mut files = Vec::new();
@@ -629,6 +681,7 @@ fn made_up(app: &App) -> Vec<File> {
             bytes: scan::MOST_BYTES + 1_900_000,
             modified: now.saturating_sub(5 * HOUR),
             made_up: None,
+            sha256: None,
         });
     }
     files.push(file("2884210001", "HaulingSettings", 1, 6000));
@@ -838,5 +891,69 @@ mod tests {
         app.mod_settings = ModSettings::at(Source::Off);
         app.apply(&Action::ModSettingsScan).unwrap();
         assert_eq!(app.mod_settings.read, Some(Err(Failed::Off)));
+    }
+
+    #[test]
+    fn a_file_without_its_mod_is_set_aside_after_asking_and_history_puts_it_back() {
+        let (mut app, dir, [on, off]) = app();
+        let own = tempfile::tempdir().unwrap();
+        app.mod_settings.own = Some(own.path().to_path_buf());
+        app.options.running = |_, _| false;
+        let gone = "Mod_GoneModForGood_Settings.xml".to_owned();
+        let bytes: &[u8] = b"\xEF\xBB\xBF<SettingsBlock>\r\n\t<a>1</a>\r\n</SettingsBlock>";
+        std::fs::write(dir.path().join(&gone), bytes).unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+
+        // Only a file whose mod isn't installed may be set aside.
+        for kept in [&on, &off] {
+            let why = app
+                .apply(&Action::ModSettingsSetAsideAsk { file: kept.clone() })
+                .unwrap_err();
+            assert!(why.contains("installed"), "{why}");
+        }
+        assert!(app.confirm.is_none());
+        // Nothing moves until the question is answered.
+        app.apply(&Action::ModSettingsSetAsideAsk { file: gone.clone() })
+            .unwrap();
+        assert!(dir.path().join(&gone).exists());
+        app.apply(&Action::ConfirmNo).unwrap();
+        assert!(dir.path().join(&gone).exists() && app.history.kept.journal.is_empty());
+
+        // The game is running: refused, and nothing is kept.
+        app.apply(&Action::ModSettingsSetAsideAsk { file: gone.clone() })
+            .unwrap();
+        app.live.running = true;
+        let why = app.apply(&Action::ConfirmYes).unwrap_err();
+        assert!(why.contains("Close RimWorld"), "{why}");
+        app.live.running = false;
+        assert!(dir.path().join(&gone).exists());
+        assert!(!write::backups_in(own.path()).exists());
+
+        // The file changed after the listing read it: refused.
+        std::fs::write(dir.path().join(&gone), b"<SettingsBlock/>").unwrap();
+        let why = app
+            .apply(&Action::ModSettingsSetAside { file: gone.clone() })
+            .unwrap_err();
+        assert!(why.contains("changed outside RimHub"), "{why}");
+        std::fs::write(dir.path().join(&gone), bytes).unwrap();
+
+        app.apply(&Action::ModSettingsSetAsideAsk { file: gone.clone() })
+            .unwrap();
+        app.apply(&Action::ConfirmYes).unwrap();
+        assert!(!dir.path().join(&gone).exists());
+        assert!(!app.mod_settings.files().iter().any(|f| f.name == gone));
+        let entry = app.history.kept.journal.last().cloned().unwrap();
+        assert_eq!(entry.kind, write::JOURNAL);
+        let undo: write::Undo = serde_json::from_value(entry.undo.clone()).unwrap();
+        let kept = write::backups_in(own.path()).join(&undo.backup_id);
+        assert_eq!(std::fs::read(kept.join(&gone)).unwrap(), bytes);
+        let aside = write::aside_in(own.path()).join(&undo.backup_id);
+        assert_eq!(std::fs::read(aside.join(&gone)).unwrap(), bytes);
+
+        app.apply(&Action::HistoryTakeBack { id: entry.id })
+            .unwrap();
+        assert_eq!(std::fs::read(dir.path().join(&gone)).unwrap(), bytes);
+        assert!(app.mod_settings.files().iter().any(|f| f.name == gone));
+        assert!(app.history.entry(entry.id).unwrap().taken_back);
     }
 }

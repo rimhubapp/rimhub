@@ -567,6 +567,7 @@ fn glyph(name: &str) -> &'static Icon {
         "save" => &lucide::SAVE,
         "image" => &lucide::IMAGE,
         "download" => &lucide::DOWNLOAD,
+        "sliders" => &lucide::WRENCH,
         "list" => &lucide::LIST,
         _ => &lucide::CLOCK,
     }

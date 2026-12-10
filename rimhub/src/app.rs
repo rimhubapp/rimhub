@@ -761,6 +761,15 @@ pub enum Action {
     ModSettingsCopyPath {
         file: String,
     },
+    /// Asks before setting aside a settings file whose mod isn't installed.
+    ModSettingsSetAsideAsk {
+        file: String,
+    },
+    /// Moves that file out of `Config` (a copy is kept; History puts it back); refused while the
+    /// game runs.
+    ModSettingsSetAside {
+        file: String,
+    },
     /// Opens the folder RimHub copies saves into.
     SavesOpenBackups,
     /// Types into Find in files' box and checks the pattern; Return (or `find_start`) searches.
@@ -1392,6 +1401,10 @@ fn journal_writers() -> crate::history::History {
     history.register(
         crate::mod_updates::applied::JOURNAL,
         crate::mod_updates::applied::take_back,
+    );
+    history.register(
+        crate::mod_settings::write::JOURNAL,
+        crate::mod_settings::write::take_back,
     );
     history
 }
@@ -2488,7 +2501,9 @@ impl App {
             | Action::ModSettingsFilter { .. }
             | Action::ModSettingsShow { .. }
             | Action::ModSettingsOpenFolder
-            | Action::ModSettingsCopyPath { .. } => {
+            | Action::ModSettingsCopyPath { .. }
+            | Action::ModSettingsSetAsideAsk { .. }
+            | Action::ModSettingsSetAside { .. } => {
                 return crate::mod_settings::run(self, action);
             }
             Action::CommunityFetch

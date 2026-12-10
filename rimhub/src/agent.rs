@@ -589,6 +589,8 @@ pub fn describe(app: &App) -> Value {
         {"do": "mod_settings_show", "file": "Mod_<folder>_<Class>.xml"},
         {"do": "mod_settings_open_folder"},
         {"do": "mod_settings_copy_path", "file": "Mod_<folder>_<Class>.xml"},
+        {"do": "mod_settings_set_aside_ask", "file": "Mod_<folder>_<Class>.xml"},
+        {"do": "mod_settings_set_aside", "file": "Mod_<folder>_<Class>.xml"},
         {"do": "details_tab", "tab": "settings"},
     ]);
     if let (Some(all), Value::Array(more)) = (actions.as_array_mut(), settings_files) {
@@ -713,7 +715,7 @@ pub fn describe(app: &App) -> Value {
                           "first-start", "first-found-<folder>", "first-folder-<folder>", "first-folder-<folder>-auto",
                           "first-db-<database>", "first-sort-community", "first-themes", "first-layouts", "layout-<preset>", "first-text-size", "first-ui-scale", "first-nav"],
             "mod_settings": ["mod-settings-summary", "mod-settings-folder", "mod-settings-read", "mod-settings-filter-<all|off|not-installed>",
-                             "mod-settings-list", "mod-settings-file-<file>", "mod-settings-copy-<file>", "details-tab-settings",
+                             "mod-settings-list", "mod-settings-file-<file>", "mod-settings-copy-<file>", "mod-settings-aside-<file>", "confirm-mod-settings-aside", "details-tab-settings",
                              "details-settings", "details-settings-file-<file>", "details-settings-folder", "details-settings-copy",
                              "details-settings-xml", "details-settings-problem"],
             "saves": ["saves-summary", "saves-filter", "saves-read", "saves-open-folder", "saves-folder-all", "saves-folder-<folder>",

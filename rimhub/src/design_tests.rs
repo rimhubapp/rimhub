@@ -678,3 +678,63 @@ fn saves_keys_pick_a_save_and_use_its_mods() {
     assert!(rt.state.mods.changes() > 0, "{}", rt.state.notice);
     assert_eq!(rt.state.screen, Screen::Mods);
 }
+
+/// The write path (`mod_settings/write.rs`) is the only code in `src/` that creates, replaces or
+/// removes a file in the game's `Config` folder; `ModsConfig.xml` goes through core's
+/// `modsconfig::write`. A writer call within a few lines of the word `Config` anywhere else
+/// (test code excluded: it works in temp dirs) fails, so a new writer has to go through
+/// `Change`, with its backup, journal and take-back.
+#[test]
+fn only_the_write_path_touches_config() {
+    const WRITERS: [&str; 6] = [
+        "fs::write(",
+        "File::create(",
+        "rename(",
+        "remove_file(",
+        "fs::copy(",
+        "OpenOptions::new(",
+    ];
+    fn rust_files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    assert!(files.len() > 50, "the walk found the sources");
+    let mut found = Vec::new();
+    for path in files {
+        let relative = path
+            .strip_prefix(&src)
+            .unwrap()
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let in_tests = relative.contains("tests") || relative.ends_with("design_tests.rs");
+        if relative == "mod_settings/write.rs" || in_tests {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let code = text.split("#[cfg(test)]").next().unwrap();
+        let lines: Vec<&str> = code.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            if line.trim_start().starts_with("//") || !WRITERS.iter().any(|w| line.contains(w)) {
+                continue;
+            }
+            let near = lines[at.saturating_sub(4)..(at + 2).min(lines.len())].join("\n");
+            if near.contains("Config") {
+                found.push(format!("{relative}:{}: {}", at + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "these write near \"Config\" outside mod_settings/write.rs:\n{}",
+        found.join("\n")
+    );
+}

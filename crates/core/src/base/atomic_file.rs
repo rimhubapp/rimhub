@@ -14,6 +14,41 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), Error> {
     put(&partial_beside(&real), &real, contents.as_ref()).map_err(failed)
 }
 
+/// Replaces `path` with `new` only while it still holds exactly `expected`: the caller's proof
+/// that nobody changed it since it was read. The file is read again just before the move, so
+/// only a write in the last instant between that read and the rename is missed. A link is
+/// followed. Nothing is changed when it refuses (`Kind::Refused`) or fails.
+pub fn replace_if(path: &Path, expected: &[u8], new: &[u8]) -> Result<(), Error> {
+    crate::base::waits::slow(&format!("{} written", path.display()));
+    let failed = |e: std::io::Error| Error::file(path, e);
+    let real = through_links(path);
+    if std::fs::read(&real).map_err(failed)? != expected {
+        return Err(changed_since_read(path));
+    }
+    put(&partial_beside(&real), &real, new).map_err(failed)
+}
+
+/// Makes `path` with `new` only while nothing is there: the same proof for a file that wasn't.
+/// A file that appears between the check and the move is replaced, as a rename does.
+pub fn create_if_absent(path: &Path, new: &[u8]) -> Result<(), Error> {
+    crate::base::waits::slow(&format!("{} written", path.display()));
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err(changed_since_read(path));
+    }
+    let failed = |e: std::io::Error| Error::file(path, e);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    put(&partial_beside(path), path, new).map_err(failed)
+}
+
+fn changed_since_read(path: &Path) -> Error {
+    Error::refused(crate::said!(
+        "{} was changed outside since it was read",
+        path.display()
+    ))
+}
+
 pub fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), Error> {
     let text = serde_json::to_vec(value)
         .map_err(|e| Error::format(crate::said!("{}: {}", path.display(), e)))?;
@@ -214,5 +249,35 @@ mod tests {
             let kept = std::fs::read_to_string(file).unwrap();
             assert!(texts.contains(&kept), "a file of {} bytes", kept.len());
         }
+    }
+
+    #[test]
+    fn replace_if_replaces_only_what_it_was_told_the_file_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.xml");
+        let held: &[u8] = b"\xEF\xBB\xBFone\r\n";
+        std::fs::write(&path, held).unwrap();
+        let stale = replace_if(&path, b"other", b"two").unwrap_err();
+        assert_eq!(stale.kind(), crate::base::error::Kind::Refused);
+        assert_eq!(std::fs::read(&path).unwrap(), held);
+        replace_if(&path, held, b"two\r\n").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two\r\n");
+        // Only the file is left: no partial.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // A file that isn't there can't be replaced.
+        let gone = replace_if(&dir.path().join("b.xml"), b"", b"x").unwrap_err();
+        assert_eq!(gone.kind(), crate::base::error::Kind::File);
+    }
+
+    #[test]
+    fn create_if_absent_refuses_a_file_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.xml");
+        create_if_absent(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let there = create_if_absent(&path, b"newer").unwrap_err();
+        assert_eq!(there.kind(), crate::base::error::Kind::Refused);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
