@@ -1110,8 +1110,8 @@ fn select(s: &mut App, id: String) -> Result<String, String> {
         .or_else(|| source.entry(&id).map(|e| e.title))
         .unwrap_or_else(|| id.clone());
     run_job(s, move |tx| {
-        let (details, problem) = match source.details(std::slice::from_ref(&id)) {
-            Ok(found) => (found.into_iter().find(|d| d.id == id), None),
+        let (details, problem) = match source.item_details(&id) {
+            Ok(found) => (found, None),
             Err(why) => (None, Some(why.to_string())),
         };
         let entry = source.entry(&id).or_else(|| {

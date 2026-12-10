@@ -6,17 +6,22 @@ use std::time::{Duration, Instant};
 
 const RETRY_AFTER: Duration = Duration::from_secs(180);
 
+struct Cached {
+    details: Arc<Details>,
+    summary: bool,
+}
+
 /// Holds no lock and asks nothing: a caller takes `unasked`, asks, and hands the answer to `learn`.
 #[derive(Default)]
 pub struct Memory {
-    found: HashMap<String, Arc<Details>>,
+    found: HashMap<String, Cached>,
     unknown: HashSet<String>,
     failed: HashMap<String, (Instant, Error)>,
 }
 
 impl Memory {
     pub fn get(&self, id: &str) -> Option<Arc<Details>> {
-        self.found.get(id).cloned()
+        self.found.get(id).map(|item| Arc::clone(&item.details))
     }
 
     pub fn failure(&self, id: &str, now: Instant) -> Option<Error> {
@@ -37,6 +42,37 @@ impl Memory {
             .collect()
     }
 
+    pub(super) fn needs_full(&self, id: &str, now: Instant) -> bool {
+        self.found.get(id).is_some_and(|item| item.summary)
+            && !self.unknown.contains(id)
+            && self.failure(id, now).is_none()
+    }
+
+    pub(super) fn learn_summaries(&mut self, files: &[Details]) {
+        for details in files {
+            // Search refreshes row metadata without discarding the opened item's description
+            // until Steam reports a newer revision.
+            let full = self.found.get(&details.id).filter(|item| !item.summary);
+            let mut details = details.clone();
+            if let Some(item) = full {
+                if item.details.updated > details.updated {
+                    continue;
+                }
+                if item.details.updated == details.updated {
+                    details.description.clone_from(&item.details.description);
+                }
+            }
+            let summary = full.is_none_or(|item| item.details.updated < details.updated);
+            self.found.insert(
+                details.id.clone(),
+                Cached {
+                    details: Arc::new(details),
+                    summary,
+                },
+            );
+        }
+    }
+
     pub fn learn(&mut self, asked: &[String], answer: Result<Vec<Details>, Error>, now: Instant) {
         match answer {
             Ok(details) => {
@@ -47,7 +83,13 @@ impl Memory {
                     }
                 }
                 for d in details {
-                    self.found.insert(d.id.clone(), Arc::new(d));
+                    self.found.insert(
+                        d.id.clone(),
+                        Cached {
+                            details: Arc::new(d),
+                            summary: false,
+                        },
+                    );
                 }
             }
             Err(error) => {

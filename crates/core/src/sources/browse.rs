@@ -65,6 +65,14 @@ pub trait Browse: Send + Sync {
     /// Blocks on the network for the cache. A mod Steam does not know is left out.
     fn details(&self, ids: &[String]) -> Result<Vec<Details>, Error>;
 
+    /// Details for an opened item, including its full description when available.
+    fn item_details(&self, id: &str) -> Result<Option<Details>, Error> {
+        Ok(self
+            .details(&[id.to_string()])?
+            .into_iter()
+            .find(|d| d.id == id))
+    }
+
     /// What the source knows of a mod without asking: `requires` is as published, known or not.
     fn entry(&self, id: &str) -> Option<Entry>;
 
