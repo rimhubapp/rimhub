@@ -1441,3 +1441,165 @@ fn the_first_run_and_settings_pick_a_layout_style_by_card() {
     rt.frame(3.0 / 60.0);
     assert_eq!(rt.state.layout, Preset::RimPy.layout());
 }
+
+/// Types in the Mods filter as a person would, then clicks its ×.
+#[test]
+fn the_mods_filters_clear_button_empties_the_box_and_the_filter() {
+    use rune::{Key, KeyEvent};
+    let mut rt = runtime(app());
+    rt.click("filter");
+    rt.key(KeyEvent {
+        key: Key::Text("zzz".into()),
+        mods: Default::default(),
+    });
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.filter.text, "zzz");
+    assert_eq!(rt.state.mods.matched(Side::Inactive), 0);
+    rt.click("filter/action");
+    assert_eq!(rt.state.filter.text, "");
+    assert_eq!(rt.state.mods.filter(), "");
+
+    // Terms already lifted into pills stay: they have their own ×.
+    rt.update(|s, _| {
+        s.apply(&crate::app::Action::Filter {
+            text: "is:new zzz".into(),
+        })
+        .unwrap();
+    });
+    rt.frame(3.0 / 60.0);
+    rt.click("filter/action");
+    assert_eq!(rt.state.filter.text, "");
+    assert_eq!(rt.state.filter_pills, ["is:new"]);
+}
+
+/// Every other box that draws a × empties on a click of it.
+#[test]
+fn every_search_boxs_clear_button_empties_it() {
+    use crate::app::Action;
+    use crate::layout::Screen;
+    let screen = |screen| Action::Screen { screen };
+    let text = || "steel".to_string();
+    let search = || Action::FindStart {
+        text: Some("Steel".into()),
+    };
+    type Read = fn(&App) -> &str;
+    let cases: Vec<(&str, Vec<Action>, Read)> = vec![
+        (
+            "settings-find",
+            vec![Action::SettingsOpen, Action::SettingsFind { text: text() }],
+            |s| &s.options.find.text,
+        ),
+        (
+            "logs-filter",
+            vec![
+                Action::LogsGenerate { lines: 50 },
+                screen(Screen::Logs),
+                Action::LogsFilter { text: text() },
+            ],
+            |s| &s.logs.filter.text,
+        ),
+        (
+            "logs-group-filter",
+            vec![
+                Action::LogsGenerate { lines: 500 },
+                screen(Screen::Logs),
+                Action::LogsFilterErrors { text: text() },
+            ],
+            |s| &s.logs.group_filter.text,
+        ),
+        (
+            "find-query",
+            vec![screen(Screen::Find), Action::FindQuery { text: text() }],
+            |s| &s.find.query.text,
+        ),
+        (
+            "find-filter",
+            vec![
+                screen(Screen::Find),
+                search(),
+                Action::FindFilter { text: text() },
+            ],
+            |s| &s.find.filter.text,
+        ),
+        (
+            "find-preview-query",
+            vec![
+                screen(Screen::Find),
+                search(),
+                Action::FindStep { by: 1 },
+                Action::FindPreviewQuery { text: text() },
+            ],
+            |s| &s.find.preview_query.text,
+        ),
+        (
+            "saves-filter",
+            vec![screen(Screen::Saves), Action::SavesFilter { text: text() }],
+            |s| &s.saves.filter.text,
+        ),
+        (
+            "textures-filter",
+            vec![
+                screen(Screen::Textures),
+                Action::TexturesFilter { text: text() },
+            ],
+            |s| &s.textures.filter.text,
+        ),
+        (
+            "workshop-query",
+            vec![
+                screen(Screen::Workshop),
+                Action::WorkshopQuery { text: text() },
+            ],
+            |s| &s.workshop.query.text,
+        ),
+    ];
+    for (key, actions, read) in cases {
+        let mut a = app();
+        for action in &actions {
+            a.apply(action).unwrap_or_else(|e| panic!("{key}: {e}"));
+        }
+        let mut rt = runtime(a);
+        assert!(!read(&rt.state).is_empty(), "{key} starts with text");
+        rt.click(&format!("{key}/action"));
+        assert_eq!(read(&rt.state), "", "{key}");
+    }
+}
+
+/// The detail pane under the log list holds the whole selected line as text a person can mark
+/// with the pointer, to copy it with Ctrl+C.
+#[test]
+fn the_selected_log_line_can_be_marked_with_the_pointer() {
+    let mut rt = logs_runtime(200);
+    rt.click("log-1");
+    rt.frame(3.0 / 60.0);
+    rt.frame(4.0 / 60.0);
+    let r = rect(&rt, "logs-detail-text");
+    let y = r[1] + 6.0;
+    rt.pointer_down(r[0] + 2.0, y);
+    rt.pointer_move(r[0] + r[2] - 2.0, y);
+    rt.frame(5.0 / 60.0);
+    rt.pointer_move(r[0] + r[2] - 1.0, y);
+    rt.frame(6.0 / 60.0);
+    rt.pointer_up(r[0] + r[2] - 1.0, y);
+    rt.frame(7.0 / 60.0);
+    let marked = rt.selected_text().unwrap_or_default();
+    assert!(!marked.is_empty(), "dragging over the line marks its text");
+}
+
+/// An action names a mod `#<uid>`; the status bar shows the mod's name.
+#[test]
+fn a_message_that_names_a_mod_by_uid_shows_its_name() {
+    let a = app();
+    let (uid, name) = {
+        let u = a.mods.list(crate::model::Side::Active)[0];
+        (u, a.mods.get(u).unwrap().name.clone())
+    };
+    assert_eq!(
+        a.with_mod_names(&format!("Moved #{uid} up")),
+        format!("Moved {name} up")
+    );
+    assert_eq!(
+        a.with_mod_names("Error #99999999 here, C#"),
+        "Error #99999999 here, C#"
+    );
+}

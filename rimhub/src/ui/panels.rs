@@ -156,7 +156,12 @@ pub fn filter(s: &App, k: &Kit) -> El {
         .on_change(|s: &mut App, _: &mut Tx| crate::filter::typed(s))
         .on_key(|s: &mut App, ev: &rune::KeyEvent, _: &mut Tx| super::inactive::filter_key(s, ev));
     if !s.filter.text.is_empty() {
-        input = input.clear_button();
+        // Rune only draws the ×; emptying the box is ours to do.
+        input = input.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+            // The pills have their own ×: this one empties what's typed.
+            let text = s.filter_pills.join(" ");
+            act(s, Action::Filter { text })
+        });
     }
     input
         .build(k)

@@ -602,7 +602,15 @@ fn group_filter(s: &App, k: &Kit) -> El {
             act(s, Action::LogsFilterErrors { text });
         });
     if !s.logs.group_filter.text.is_empty() {
-        builder = builder.clear_button();
+        // Rune only draws the ×; emptying the box is ours to do.
+        builder = builder.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+            act(
+                s,
+                Action::LogsFilterErrors {
+                    text: String::new(),
+                },
+            )
+        });
     }
     row()
         .w_full()
@@ -926,7 +934,15 @@ fn filter_bar(s: &App, loaded: &Loaded, k: &Kit) -> El {
             act(s, Action::LogsFilter { text });
         });
     if !s.logs.filter.text.is_empty() {
-        builder = builder.clear_button();
+        // Rune only draws the ×; emptying the box is ours to do.
+        builder = builder.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+            act(
+                s,
+                Action::LogsFilter {
+                    text: String::new(),
+                },
+            )
+        });
     }
     let input = builder.build(k).key("logs-filter");
     let shown = s.logs.rows();
@@ -1171,7 +1187,8 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
                 .key("logs-detail-text")
                 .font(k.ty.mono)
                 .color(colour)
-                .wrap(),
+                .wrap()
+                .selectable(true),
         )
 }
 
@@ -1302,7 +1319,8 @@ fn problem(s: &App, loaded: &Loaded, k: &Kit) -> El {
                     t.trim_end().to_string()
                 })
                 .font(k.ty.mono)
-                .color(k.c.text_muted);
+                .color(k.c.text_muted)
+                .selectable(true);
                 c.child(if wrap { t.wrap() } else { t.truncate() })
             });
         col()
@@ -1382,7 +1400,8 @@ fn problem(s: &App, loaded: &Loaded, k: &Kit) -> El {
                     .key("logs-problem-logged")
                     .font(k.ty.small)
                     .color(k.c.text_base)
-                    .wrap(),
+                    .wrap()
+                    .selectable(true),
             )
             .children(trace),
     )

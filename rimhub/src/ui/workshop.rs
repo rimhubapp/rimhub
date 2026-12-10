@@ -177,7 +177,15 @@ fn header(s: &App, k: &Kit) -> El {
         })
         .on_submit(|s: &mut App, _: &mut Tx| act(s, Action::WorkshopSearch { text: None }));
     if !w.query.text.is_empty() {
-        query = query.clear_button();
+        // Rune only draws the ×; emptying the box is ours to do.
+        query = query.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+            act(
+                s,
+                Action::WorkshopQuery {
+                    text: String::new(),
+                },
+            )
+        });
     }
     let filters = (!wide).then(|| {
         let open = w.filters_open;

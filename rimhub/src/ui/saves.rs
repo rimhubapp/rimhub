@@ -179,7 +179,15 @@ fn header(s: &App, k: &Kit) -> El {
                 act(s, Action::SavesFilter { text });
             });
         if !s.saves.filter.text.is_empty() {
-            input = input.clear_button();
+            // Rune only draws the ×; emptying the box is ours to do.
+            input = input.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+                act(
+                    s,
+                    Action::SavesFilter {
+                        text: String::new(),
+                    },
+                )
+            });
         }
         input.build(k).key("saves-filter")
     });
