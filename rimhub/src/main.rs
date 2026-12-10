@@ -172,6 +172,7 @@ enum HubScene {
     Feed,
     Empty,
     Offline,
+    Updating,
     Narrow,
 }
 
@@ -180,6 +181,35 @@ fn hub_scene(s: &mut App, which: HubScene) {
     let now = launches::now();
     if !matches!(which, HubScene::Empty) {
         hub::made_up_feed(s, now);
+    }
+    if matches!(which, HubScene::Updating) {
+        let uid = s.mods.list(model::Side::Active)[0];
+        let time = launches::now().saturating_sub(30);
+        for (wid, at, have, text) in [
+            (
+                "9182736401",
+                time,
+                time - 1,
+                "Fixed the alerts on the research bench.",
+            ),
+            (
+                "9182736402",
+                time - 60,
+                time,
+                "Added a new option for window layouts.",
+            ),
+        ] {
+            let package = s.mods.get(uid).unwrap().id.clone();
+            s.hub.steam.installed.insert(wid.into(), have);
+            s.hub.add(vec![hub::steam::item(
+                wid,
+                package,
+                rimstack_core::sources::changes::Note {
+                    time: at,
+                    text: text.into(),
+                },
+            )]);
+        }
     }
     if matches!(which, HubScene::Offline) {
         s.hub.view.notice = Some(hub::view::Notice::Offline);
@@ -790,19 +820,17 @@ pub const SCENES: &[Scene] = &[
     // Details of a made-up Workshop mod, a tab each, and the overview when nothing is selected.
     ("details-about", |s| {
         details_scene(s, workbench::DetailsTab::About);
-        s.latest.notes.insert(
-            "29".to_owned() + &format!("{:08}", s.selected.unwrap_or(0)),
-            vec![
-                rimstack_core::sources::changes::Note {
-                    time: 1_731_000_000,
-                    text: "Fixed the tick rate on big colonies and added a setting to turn the new alerts off.".into(),
-                },
-                rimstack_core::sources::changes::Note {
-                    time: 1_726_000_000,
-                    text: "Compatible with 1.5.".into(),
-                },
-            ],
-        );
+        if let Some(uid) = s.selected
+            && let Some(m) = s.mods.get(uid)
+        {
+            let items = [
+                (1_731_000_000, "Fixed the tick rate on big colonies and added a setting to turn the new alerts off."),
+                (1_726_000_000, "Compatible with 1.5."),
+            ].into_iter().map(|(time, text)| hub::steam::item(
+                "9182736401", m.id.clone(), rimstack_core::sources::changes::Note { time, text: text.into() }
+            )).collect();
+            s.hub.items = items;
+        }
     }),
     ("details-about-fetch", |s| {
         details_scene(s, workbench::DetailsTab::About);
@@ -1143,6 +1171,7 @@ pub const SCENES: &[Scene] = &[
     ("hub", |s| hub_scene(s, HubScene::Feed)),
     ("hub-empty", |s| hub_scene(s, HubScene::Empty)),
     ("hub-offline", |s| hub_scene(s, HubScene::Offline)),
+    ("hub-updating", |s| hub_scene(s, HubScene::Updating)),
     // The feed in half the width, beside Details.
     ("hub-narrow", |s| hub_scene(s, HubScene::Narrow)),
     ("find", |s| {

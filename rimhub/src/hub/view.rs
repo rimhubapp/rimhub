@@ -136,6 +136,7 @@ impl Pass {
                 .logs
                 .history
                 .time(crate::launches::Pick::Last)
+                .max(app.mod_updates.last_start)
                 .unwrap_or(0),
         };
         Pass {
@@ -263,6 +264,7 @@ pub fn feed(app: &App) -> Rc<Feed> {
         .logs
         .history
         .time(crate::launches::Pick::Last)
+        .max(app.mod_updates.last_start)
         .unwrap_or(0);
     let key: Key = (
         hub.rev.get(),

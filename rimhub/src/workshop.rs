@@ -22,7 +22,7 @@
 
 mod description;
 mod facets;
-mod key;
+pub(crate) mod key;
 mod shown;
 #[cfg(test)]
 mod tests;

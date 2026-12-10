@@ -337,6 +337,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         act(s, Action::ShortcutsOpen);
         return true;
     }
+    if s.screen == crate::layout::Screen::Hub && ev.is_command('r') && !tx.text_focused() {
+        act(s, Action::HubRefresh { name: None });
+        return true;
+    }
     if ev.is_command('k') {
         let open = !s.palette.open;
         act(

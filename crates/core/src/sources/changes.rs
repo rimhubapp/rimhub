@@ -126,9 +126,6 @@ pub enum NotesProblem {
     Refused {
         wait: Option<u64>,
     },
-    /// 404: the page is gone (the mod was unlisted or removed), which is not worth asking again
-    /// until the mod changes.
-    Gone,
     Failed(String),
 }
 
@@ -163,9 +160,6 @@ pub fn fetch_steam_notes(workshop_id: &str) -> Result<Vec<Note>, NotesProblem> {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse().ok());
         return Err(NotesProblem::Refused { wait });
-    }
-    if status == 404 {
-        return Err(NotesProblem::Gone);
     }
     if !(200..300).contains(&status) {
         return Err(NotesProblem::Failed(format!(
@@ -241,10 +235,6 @@ pub fn fetch_notes(
                 pause(std::time::Duration::from_secs(secs));
                 continue;
             }
-            Err(NotesProblem::Gone) => vec![Note {
-                time: 0,
-                text: "steamcommunity.com: 404".into(),
-            }],
             Err(NotesProblem::Failed(problem)) => vec![Note {
                 time: 0,
                 text: problem,

@@ -14,7 +14,7 @@ use super::chrome::{Mark, Tone};
 use super::{act, empty, lucide, surfaces};
 use crate::app::{Action, App};
 use crate::hub::view::{self, Feed, Group, Line, Notice, Scope, Since};
-use crate::hub::{Act, Item, Source};
+use crate::hub::{Act, Item, Source, State, steam};
 use crate::language::tr;
 use crate::tr;
 
@@ -258,6 +258,37 @@ fn segmented(key: &str, label: &str, pills: Vec<El>) -> El {
         .children(pills)
 }
 
+pub(super) fn show(s: &mut App, scope: Scope, since: Since) {
+    for action in [
+        Action::HubScope { scope },
+        Action::HubSince { since },
+        Action::HubSources { only: Vec::new() },
+        Action::HubUnreadOnly { on: false },
+        Action::Screen {
+            screen: crate::layout::Screen::Hub,
+        },
+    ] {
+        act(s, action);
+    }
+}
+
+fn refresh(s: &App, k: &Kit) -> El {
+    Button::new(if s.hub.view.fetching {
+        tr("Fetching…")
+    } else if s.hub.items.is_empty() {
+        tr("Check now")
+    } else {
+        tr("Refresh")
+    })
+    .icon(&lucide::REFRESH)
+    .variant(ButtonVariant::Neutral)
+    .control_size(ControlSize::Small)
+    .disabled(s.hub.view.fetching)
+    .on_press(|s: &mut App| act(s, Action::HubRefresh { name: None }))
+    .build(k)
+    .key("hub-refresh")
+}
+
 fn header(s: &App, feed: &Feed, k: &Kit) -> El {
     let v = &s.hub.view;
     let scope_pills = {
@@ -369,6 +400,9 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
         let ago = crate::launches::relative(at, crate::launches::now());
         summary.insert(0, tr!("Checked {}", ago));
     }
+    if steam::fallback(s) {
+        summary.push(tr("Using Steam without your key").into());
+    }
     col()
         .key("hub-header")
         .w_full()
@@ -391,6 +425,7 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
                         .truncate(),
                 )
                 .child(el().grow(1.0))
+                .children((!s.hub.items.is_empty()).then(|| refresh(s, k)))
                 .child(
                     Button::new(tr("Mark all read"))
                         .icon(&lucide::CHECK)
@@ -482,7 +517,16 @@ fn none(s: &App, feed: &Feed, k: &Kit) -> El {
                 "RimHub notices changes to your mods' About files by itself; turn on update checks to also read Workshop change notes.",
             ),
             k,
-        );
+        ).child(row().gap(8.0)
+            .child(refresh(s, k))
+            .child(Button::new(tr("Settings"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| {
+                    act(s, Action::SettingsOpen);
+                    act(s, Action::SettingsPage { page: crate::settings_screen::Page::Workshop });
+                })
+                .build(k).key("hub-settings")));
     }
     let says = if v.unread_only && feed.matching > 0 {
         match v.scope {
@@ -674,6 +718,32 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
     let link = item.link.is_some() || item.acts.iter().any(|a| matches!(a, Act::Open(_)));
     let show = item.acts.contains(&Act::ShowInList) && mod_named.is_some();
     let mut actions = row().gap(4.0).center_y();
+    let state = steam::state(s, item);
+    if state == State::Pending && item.acts.contains(&Act::Update) {
+        let id = id.clone();
+        let sent =
+            steam::identity(item).is_some_and(|(wid, _)| s.mod_updates.remote.asked.contains(wid));
+        actions = actions.child(
+            Button::new(if sent {
+                tr("Sent to Steam")
+            } else {
+                tr("Update")
+            })
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .disabled(sent)
+            .on_press(move |s: &mut App| act(s, Action::HubUpdate { id: id.clone() }))
+            .build(k)
+            .key(format!("hub-row-{key}-update")),
+        );
+    } else if item.source == Source::Steam && state == State::Installed {
+        actions = actions.child(
+            text(tr("Installed"))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .key(format!("hub-row-{key}-installed")),
+        );
+    }
     if link {
         let id = id.clone();
         actions = actions.child(

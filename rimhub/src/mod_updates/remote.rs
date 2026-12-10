@@ -56,6 +56,9 @@ pub fn data_dir() -> Option<PathBuf> {
 pub trait Ask: Send + Sync {
     /// Blocks: Steam's details of Workshop ids. Ids it doesn't know are left out.
     fn details(&self, ids: &[String]) -> Result<Vec<Details>, String>;
+    fn hub_key(&self, _kept: bool) -> Option<rimstack_core::rimworld::steamapi::ApiKey> {
+        None
+    }
     /// Blocks: fetches the checkout's remote and counts the commits it's behind.
     fn behind(&self, checkout: &Path) -> Result<u64, String>;
 }
@@ -64,6 +67,10 @@ pub trait Ask: Send + Sync {
 pub struct Web;
 
 impl Ask for Web {
+    fn hub_key(&self, kept: bool) -> Option<rimstack_core::rimworld::steamapi::ApiKey> {
+        crate::hub::details::key(kept)
+    }
+
     fn details(&self, ids: &[String]) -> Result<Vec<Details>, String> {
         workshop::fetch_details(ids).map_err(|e| put(e.sentence()))
     }
@@ -225,6 +232,8 @@ struct Checked {
     /// The watched items as they were when the check began.
     before: BTreeMap<String, u64>,
     asked: bool,
+    steam: crate::hub::steam::Upstream,
+    copies: HashMap<String, u64>,
 }
 
 #[derive(Default)]
@@ -574,6 +583,7 @@ fn find(app: &App, name: &str) -> Result<Available, String> {
             .and_then(|uid| rows.iter().find(|s| s.uid == Some(uid))),
     };
     row.map(|s| s.row.clone())
+        .or_else(|| crate::hub::steam::update_available(app, app.find(name)?))
         .ok_or_else(|| tr!("{} has no update waiting", name))
 }
 
@@ -696,6 +706,12 @@ fn start(app: &mut App, asked: bool) {
         rimsort: data_dir().and_then(|own| crate::community::rimsort_dir(&own)),
         watched: app.settings.prefs.workshop_watched.clone(),
         ask,
+        hub_ids: if app.settings.prefs.mod_checks {
+            crate::hub::steam::eligible_ids(app)
+        } else {
+            HashSet::new()
+        },
+        keep_key: app.settings.prefs.steam_key_kept,
     };
     let (tx, rx) = mpsc::channel();
     app.mod_updates.remote.pending = Some(rx);
@@ -724,6 +740,8 @@ struct Job {
     rimsort: Option<PathBuf>,
     watched: BTreeMap<String, u64>,
     ask: Option<Arc<dyn Ask>>,
+    hub_ids: HashSet<String>,
+    keep_key: bool,
 }
 
 impl Job {
@@ -747,6 +765,8 @@ impl Job {
             .collect();
         let mut watched = Vec::new();
         let mut problem = None;
+        let mut times = BTreeMap::new();
+        let mut fallback = false;
         if let Some(ask) = &self.ask {
             let asked: BTreeSet<String> = ids
                 .iter()
@@ -754,9 +774,38 @@ impl Job {
                 .chain(self.watched.keys().cloned())
                 .collect();
             let asked: Vec<String> = asked.into_iter().collect();
-            let answer = match asked.is_empty() {
-                true => Ok(Vec::new()),
-                false => ask.details(&asked),
+            let keyed_ids: Vec<_> = asked
+                .iter()
+                .filter(|id| self.hub_ids.contains(*id))
+                .cloned()
+                .collect();
+            let key = ask.hub_key(self.keep_key && !keyed_ids.is_empty());
+            let answer = if asked.is_empty() {
+                Ok(Vec::new())
+            } else if let Some(key) = key {
+                match crate::hub::details::keyed(&keyed_ids, &key) {
+                    Ok(mut found) => {
+                        let rest: Vec<_> = asked
+                            .into_iter()
+                            .filter(|id| !self.hub_ids.contains(id))
+                            .collect();
+                        if rest.is_empty() {
+                            Ok(found)
+                        } else {
+                            ask.details(&rest).map(|other| {
+                                found.extend(other);
+                                found
+                            })
+                        }
+                    }
+                    Err(()) => {
+                        fallback = true;
+                        ask.details(&asked)
+                    }
+                }
+            } else {
+                fallback = self.keep_key && !keyed_ids.is_empty();
+                ask.details(&asked)
             };
             match answer {
                 Ok(details) => {
@@ -766,6 +815,11 @@ impl Job {
                         .filter(|d| ids.contains(&d.id))
                         .cloned()
                         .collect();
+                    times.extend(
+                        mine.iter()
+                            .filter(|d| !d.banned && d.updated > 0)
+                            .map(|d| (d.id.clone(), d.updated)),
+                    );
                     kept.answered(&ours, &mine, now());
                     watched = details
                         .into_iter()
@@ -796,12 +850,22 @@ impl Job {
             }
         }
         let mut report = self.report(&kept, &record, &known);
+        let offline = problem.is_some();
         report.problem = problem;
         Checked {
             report,
             watched,
             before: self.watched,
             asked: self.ask.is_some(),
+            steam: crate::hub::steam::Upstream {
+                times,
+                fallback,
+                offline,
+            },
+            copies: known
+                .into_iter()
+                .map(|(id, (version, _))| (id, version.updated))
+                .collect(),
         }
     }
 
@@ -988,6 +1052,8 @@ fn land(app: &mut App) -> bool {
             return true;
         }
     };
+    app.hub.steam.installed_copies = checked.copies;
+    app.hub.touch();
     let remote = &mut app.mod_updates.remote;
     remote.pending = None;
     remote.report = checked.report;
@@ -1037,6 +1103,7 @@ fn land(app: &mut App) -> bool {
             "{} watched mods were updated on the Workshop"
         ),
     };
+    crate::hub::steam::after_check(app, checked.steam);
     true
 }
 

@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rimstack_core::base::watch;
-use rimstack_core::sources::changes::{self, AtLaunch, Fetching, Note};
+use rimstack_core::sources::changes::{self, AtLaunch};
 use rimstack_core::sources::downloads::{self, Changed};
 
 use crate::app::{Action, App};
@@ -16,8 +16,6 @@ use crate::tr_n;
 pub mod applied;
 pub mod remote;
 
-const MOST_ASKED: usize = 40;
-const MOST_NOTES: usize = 4;
 pub const PAGE_SIZE: usize = 40;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -41,15 +39,12 @@ pub struct Updates {
     launched: Option<u64>,
     pub only: Only,
     pub page: usize,
-    fetching: Option<(Receiver<Fetching>, mpsc::Sender<()>)>,
-    pub progress: Option<(usize, usize)>,
-    pub refused: bool,
-    notes: BTreeMap<String, Vec<Note>>,
     /// Updates waiting upstream: Steam and Git asked (`remote`).
     pub remote: remote::Remote,
 }
 
 struct Scan {
+    installed: HashMap<String, u64>,
     rows: Vec<Changed>,
     last_start: Option<u64>,
     based_on_launch: bool,
@@ -107,10 +102,6 @@ pub fn poll(app: &mut App) -> bool {
             s.pending = Some(rx);
             s.rows.clear();
             s.page = 0;
-            s.notes.clear();
-            s.fetching = None;
-            s.progress = None;
-            s.refused = false;
             changed = true;
             std::thread::spawn(move || {
                 let times = steam
@@ -134,9 +125,8 @@ pub fn poll(app: &mut App) -> bool {
                     let items = downloads::items(&library, &HashSet::new());
                     rows = downloads::changed(&items, &updated, &times);
                     for (mod_id, m) in library.ids().filter(|(_, m)| m.git) {
-                        let mut notes = changes::git_notes(&m.path, time);
+                        let notes = changes::git_notes(&m.path, time);
                         if let Some(newest) = notes.first().map(|n| n.time) {
-                            notes.truncate(MOST_NOTES);
                             rows.push(Changed {
                                 git: true,
                                 id: m.path.to_string_lossy().into_owned(),
@@ -145,12 +135,23 @@ pub fn poll(app: &mut App) -> bool {
                                 active: false,
                                 was: time,
                                 now: Some(newest),
-                                notes,
+                                notes: Vec::new(),
                             });
                         }
                     }
                 }
+                let mut installed = times;
+                let copies = rimstack_core::kept::copies::Copies::read(
+                    &file.with_file_name("steamcmd-copies.json"),
+                );
+                installed.extend(library.loadable().filter_map(|(_, m)| {
+                    let copy = downloads::is_copy(m)
+                        .then(|| copies.get(&m.folder))
+                        .flatten()?;
+                    Some((m.folder.clone(), copy.have.updated))
+                }));
                 let _ = tx.send(Scan {
+                    installed,
                     rows,
                     last_start: baseline.as_ref().map(|record| record.time).or(last),
                     based_on_launch: baseline.is_some(),
@@ -169,6 +170,8 @@ pub fn poll(app: &mut App) -> bool {
                         s.input.as_ref() == Some(&(game.config.clone(), game.mod_stamp))
                     })
                 {
+                    app.hub.steam.installed = scan.installed;
+                    app.hub.touch();
                     s.rows = scan.rows;
                     s.based_on_launch = scan.based_on_launch;
                     s.last_start = scan.last_start;
@@ -186,61 +189,17 @@ pub fn poll(app: &mut App) -> bool {
             Err(TryRecvError::Empty) => {}
         }
     }
-    let mut finished = false;
-    if let Some((rx, _stop)) = &s.fetching {
-        loop {
-            let event = match rx.try_recv() {
-                Ok(event) => event,
-                Err(TryRecvError::Disconnected) => {
-                    finished = true;
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
-            };
-            changed = true;
-            match event {
-                Fetching::Fetched { id, notes } => {
-                    s.notes.insert(id, notes);
-                }
-                Fetching::Under { done } => {
-                    s.refused = false;
-                    if let Some((_, total)) = s.progress {
-                        s.progress = Some((done, total));
-                        finished = done == total;
-                    }
-                }
-                Fetching::Waiting { .. } => {
-                    s.refused = true;
-                }
-                Fetching::GaveUp { .. } => {
-                    s.refused = true;
-                    finished = true;
-                }
-            }
-        }
-    }
-    if finished {
-        s.progress = None;
-        s.fetching = None;
-        changed = true;
-    }
     changed
 }
 
 pub struct Row<'a> {
     pub uid: u32,
     pub active: bool,
-    pub day: String,
     pub changed: &'a Changed,
-    pub notes: &'a [Note],
 }
 
 pub fn count(app: &App) -> usize {
     app.mod_updates.rows.len()
-}
-
-pub fn workshop_available(app: &App) -> bool {
-    app.mod_updates.rows.iter().any(|row| !row.git)
 }
 
 pub fn rows(app: &App) -> Vec<Row<'_>> {
@@ -268,37 +227,19 @@ pub fn rows(app: &App) -> Vec<Row<'_>> {
                 Only::Inactive if active => return None,
                 _ => {}
             }
-            let day = changed
-                .now
-                .and_then(|time| chrono::DateTime::from_timestamp(i64::try_from(time).ok()?, 0))
-                .map_or_else(String::new, |date| {
-                    date.with_timezone(&chrono::Local)
-                        .format("%Y-%m-%d")
-                        .to_string()
-                });
-            let notes = if changed.git {
-                &changed.notes
-            } else {
-                app.mod_updates
-                    .notes
-                    .get(&changed.id)
-                    .map_or(&[][..], Vec::as_slice)
-            };
             Some(Row {
                 uid,
                 active,
-                day,
                 changed,
-                notes,
             })
         })
         .collect();
-    rows.sort_by(|a, b| {
-        b.day
-            .cmp(&a.day)
-            .then(b.active.cmp(&a.active))
-            .then(b.changed.now.cmp(&a.changed.now))
-            .then(a.uid.cmp(&b.uid))
+    rows.sort_by_key(|row| {
+        (
+            std::cmp::Reverse(row.active),
+            std::cmp::Reverse(row.changed.now),
+            row.uid,
+        )
     });
     rows
 }
@@ -352,68 +293,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             )));
         }
         Action::ChangedFetchNotes => {
-            let s = &mut app.mod_updates;
-            if s.fetching.is_some() {
-                return Err(tr("Already fetching change notes.").into());
-            }
-            if s.file.is_none() {
-                return Err(tr("Fetching change notes needs an installed game.").into());
-            }
-            let mut asked: Vec<_> = s
-                .rows
-                .iter()
-                .filter(|r| {
-                    !r.git
-                        && s.notes
-                            .get(&r.id)
-                            .is_none_or(|notes| notes.iter().any(|note| note.time == 0))
-                })
-                .map(|r| (r.id.clone(), r.was, r.now))
-                .collect();
-            asked.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
-            let asked: Vec<_> = asked
-                .into_iter()
-                .take(MOST_ASKED)
-                .map(|(id, was, _)| (id, was))
-                .collect();
-            let total = asked.len();
-            if total == 0 {
-                return Ok(tr("No Workshop change notes to fetch.").into());
-            }
-            let (tx, rx) = mpsc::channel();
-            let (stop, alive) = mpsc::channel::<()>();
-            let wake = app.waker.clone();
-            s.fetching = Some((rx, stop));
-            s.progress = Some((0, total));
-            s.refused = false;
-            std::thread::spawn(move || {
-                changes::fetch_notes(
-                    &asked,
-                    MOST_NOTES,
-                    &|id| {
-                        if alive.try_recv() == Err(TryRecvError::Disconnected) {
-                            return Err(changes::NotesProblem::Refused { wait: None });
-                        }
-                        changes::fetch_steam_notes(id)
-                    },
-                    &|delay| {
-                        let _ = alive.recv_timeout(delay);
-                    },
-                    &now,
-                    &mut |event| {
-                        if tx.send(event).is_ok()
-                            && let Some(wake) = &wake
-                        {
-                            wake();
-                        }
-                    },
-                )
-            });
-            return Ok(tr_n!(
-                total,
-                "Fetching notes for {} mod",
-                "Fetching notes for {} mods"
-            ));
+            return app.run(&Action::HubRefresh { name: None });
         }
         _ => unreachable!(),
     }
@@ -431,20 +311,13 @@ pub fn scene(app: &mut App) {
         let name = app.mods.get(uid).unwrap().name.clone();
         app.mod_updates.rows.push(Changed {
             git: idx == 0,
-            id: (2009463077 + idx).to_string(),
+            id: (9182736401 + idx).to_string(),
             mod_id: ModId::new(uid, 0),
             name,
             active: side == Side::Active,
             was: 1_760_000_000,
             now: Some(1_760_086_400 - idx as u64 * 60),
-            notes: if idx == 0 {
-                vec![Note {
-                    time: 1_760_086_400,
-                    text: "Fixed an issue loading saved settings.".into(),
-                }]
-            } else {
-                Vec::new()
-            },
+            notes: Vec::new(),
         });
     }
     app.show(Screen::Downloads);
@@ -533,6 +406,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].changed.id, "123");
         assert_eq!(found[0].changed.now, Some(12));
+        assert_eq!(app.hub.steam.installed["123"], 12);
 
         fs::remove_file(stamp).unwrap();
         app.game.as_mut().unwrap().mod_stamp += 1;
@@ -553,6 +427,7 @@ mod tests {
         app.mod_updates.pending = Some(rx);
         app.game.as_mut().unwrap().mod_stamp = 1;
         tx.send(Scan {
+            installed: HashMap::new(),
             rows: Vec::new(),
             last_start: Some(77),
             based_on_launch: true,
@@ -560,26 +435,6 @@ mod tests {
         .unwrap();
         assert!(poll(&mut app));
         assert_eq!(app.mod_updates.last_start, None);
-    }
-
-    #[test]
-    fn a_steam_refusal_shows_and_a_successful_retry_clears_it() {
-        let mut app = App::demo();
-        let (tx, rx) = mpsc::channel();
-        let (stop, _alive) = mpsc::channel();
-        app.mod_updates.fetching = Some((rx, stop));
-        app.mod_updates.progress = Some((0, 1));
-        tx.send(Fetching::Waiting {
-            done: 0,
-            resume: 30,
-        })
-        .unwrap();
-        assert!(poll(&mut app));
-        assert!(app.mod_updates.refused);
-        tx.send(Fetching::Under { done: 1 }).unwrap();
-        assert!(poll(&mut app));
-        assert!(!app.mod_updates.refused);
-        assert_eq!(app.mod_updates.progress, None);
     }
 
     #[test]
@@ -597,18 +452,16 @@ mod tests {
         assert_eq!(rows(&app)[0].uid, uid);
         app.apply(&Action::ChangedOpenNotes { uid }).unwrap();
         assert!(
-            matches!(&app.opening[0], crate::info::Opening::Page(url) if url.ends_with("/2009463078"))
+            matches!(&app.opening[0], crate::info::Opening::Page(url) if url.ends_with("/9182736402"))
         );
         app.apply(&Action::ChangedShow { uid }).unwrap();
         assert_eq!(app.selected, Some(uid));
     }
 
     #[test]
-    fn downloads_card_filters_and_opens_a_mod_with_pointer_controls() {
+    fn downloads_summary_opens_the_hub() {
         let mut app = App::demo();
         scene(&mut app);
-        let active = app.mods.list(Side::Active)[0];
-        let inactive = app.mods.list(Side::Inactive)[0];
         let mut rt = rune::Runtime::new(
             app,
             crate::ui::view,
@@ -618,21 +471,9 @@ mod tests {
         rt.frame(0.0);
         rt.settle_all();
         rt.frame(1.0 / 60.0);
-        assert!(
-            rt.find(&format!("downloads-changed-row-{active}"))
-                .is_some()
-        );
-        rt.click("downloads-changed-filter-inactive");
+        rt.click("downloads-changed-hub");
         rt.frame(2.0 / 60.0);
-        rt.settle_all();
-        assert!(
-            rt.find(&format!("downloads-changed-row-{active}"))
-                .is_none()
-        );
-        rt.click(&format!("downloads-changed-show-{inactive}"));
-        rt.frame(3.0 / 60.0);
-        assert_eq!(rt.state.selected, Some(inactive));
-        assert_eq!(rt.state.screen, Screen::Mods);
-        assert!(rt.find("details-changed").is_some());
+        assert_eq!(rt.state.screen, Screen::Hub);
+        assert_eq!(rt.state.hub.view.since, crate::hub::view::Since::LastLaunch);
     }
 }
