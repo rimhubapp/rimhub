@@ -20,7 +20,7 @@ use rune_kit::{
 use super::{act, lucide, menus};
 use crate::app::{Action, App};
 use crate::launches::Pick;
-use crate::logs::{LISTED_CHARS, Loaded, View, cut};
+use crate::logs::{LISTED_CHARS, LineSelection, Loaded, View, cut};
 
 /// One log line. Fixed, so a jump lands exactly and nothing is measured ahead.
 pub const LINE: f32 = 20.0;
@@ -103,14 +103,20 @@ fn line_keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('c') {
-        super::lists::act_copying(s, Action::LogsCopyLine { line: None }, tx);
+        super::lists::act_copying(s, Action::LogsCopySelection, tx);
         return true;
     }
     let at = s.logs.line.and_then(|l| s.logs.row_of(l));
     let Some(line) = step(ev, at, s.logs.rows()).and_then(|row| s.logs.line_at(row)) else {
         return false;
     };
-    act(s, Action::LogsSelectLine { line: line + 1 });
+    act(
+        s,
+        Action::LogsSelectLine {
+            line: line + 1,
+            how: Default::default(),
+        },
+    );
     // A step moves the view by as little as shows the line; a jump from elsewhere centres it.
     s.logs.reveal = None;
     if let Some(key) = line_key(s, line) {
@@ -1093,7 +1099,7 @@ fn line_row(s: &App, line: usize, k: &Kit) -> El {
     };
     let level = loaded.level(line);
     let colour = tone(level, k);
-    let selected = s.logs.line == Some(line);
+    let selected = s.logs.is_selected(line);
     let wrap = s.logs.wrap_lines;
     let said = if wrap {
         let said = cut(loaded.line(line), WRAPPED_CHARS);
@@ -1128,9 +1134,31 @@ fn line_row(s: &App, line: usize, k: &Kit) -> El {
         )
         .child(marker(level, k))
         .child(said)
-        .on_press(move |s: &mut App| act(s, Action::LogsSelectLine { line: line + 1 }))
+        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            let held = tx.mods();
+            let how = if held.shift {
+                LineSelection::Range
+            } else if held.ctrl || held.cmd {
+                LineSelection::Toggle
+            } else {
+                LineSelection::Only
+            };
+            act(
+                s,
+                Action::LogsSelectLine {
+                    line: line + 1,
+                    how,
+                },
+            );
+        })
         .on_secondary_press(move |s: &mut App, press, tx| {
-            act(s, Action::LogsSelectLine { line: line + 1 });
+            act(
+                s,
+                Action::LogsSelectLine {
+                    line: line + 1,
+                    how: Default::default(),
+                },
+            );
             menus::line_context(s, line, press, tx);
         });
     // One line sits on the row's middle; a wrapped one reads from the top.
@@ -1174,13 +1202,32 @@ fn detail(s: &App, loaded: &Loaded, k: &Kit) -> El {
         Some(Level::Warning) => tr!("Line {} · warning", at),
         None => tr!("Line {}", at),
     };
+    let count = s.logs.selection_count();
     strip
         .child(
-            text(about)
-                .key("logs-detail-about")
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted)
-                .truncate(),
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .flex_wrap()
+                .child(
+                    text(about)
+                        .key("logs-detail-about")
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_muted)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .children((count > 1).then(|| {
+                    Button::new(tr!("Copy {} lines", count))
+                        .control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Neutral)
+                        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                            super::lists::act_copying(s, Action::LogsCopySelection, tx)
+                        })
+                        .build(k)
+                        .key("logs-copy-selection")
+                })),
         )
         .child(
             text(loaded.line(line).to_string())
@@ -1231,7 +1278,15 @@ fn problem(s: &App, loaded: &Loaded, k: &Kit) -> El {
             Button::new(tr("Show in log"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut App| act(s, Action::LogsSelectLine { line }))
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::LogsSelectLine {
+                            line,
+                            how: Default::default(),
+                        },
+                    )
+                })
                 .build(k)
                 .key("logs-problem-show")
                 .help(tr("Brings its first line into view in the log")),

@@ -364,6 +364,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             act(s, Action::CustomizeCancel);
             return true;
         }
+        if s.screen == Screen::Logs && s.logs.selection_count() > 1 {
+            act(s, Action::LogsClearSelection);
+            return true;
+        }
         if s.screen == Screen::Mods && crate::selection::is_many(s) {
             act(s, Action::SelectClear);
             return true;

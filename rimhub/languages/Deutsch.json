@@ -1,4 +1,8 @@
 {
+ "Copy {} lines": "{} Zeilen kopieren",
+ "Copied {} lines": "{} Zeilen kopiert",
+ "Active incompatibilities: {}": "Aktive Inkompatibilitäten: {}",
+ "Updates available: {}": "Verfügbare Updates: {}",
  "Get it yourself": "Selbst besorgen",
  "This link can't be used": "Dieser Link kann nicht verwendet werden",
  "Get {} mod": "{} Mod holen",

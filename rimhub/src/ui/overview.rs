@@ -39,7 +39,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         .scroll(ScrollSpec::default())
         .child(head)
         .child(verdict(s, &errors, advisories.len(), k))
-        .children(review(s, k))
+        .children(review(s, &errors, k))
         .child(kept(s, k))
         .child(
             text(tr("Select a mod to see it here"))
@@ -158,9 +158,35 @@ fn title_of(errors: &[crate::model::Problem], advisories: usize, dirty: bool) ->
     }
 }
 
-fn review(s: &App, k: &Kit) -> Option<El> {
+fn review(s: &App, errors: &[crate::model::Problem], k: &Kit) -> Option<El> {
     let mut lines = col().w_full().gap(6.0);
     let mut any = false;
+    let conflicts = errors.iter().filter(|p| p.kind == "incompatible").count();
+    if conflicts > 0 {
+        any = true;
+        lines = lines.child(said(
+            "overview-conflicts",
+            tr!("Active incompatibilities: {}", conflicts),
+            Some((
+                tr("Show"),
+                "overview-conflicts-show",
+                Action::Inspect {
+                    view: Inspector::Issues,
+                },
+            )),
+            k,
+        ));
+    }
+    let updates = s.mod_updates.remote.count();
+    if updates > 0 {
+        any = true;
+        lines = lines.child(said(
+            "overview-updates",
+            tr!("Updates available: {}", updates),
+            Some((tr("Show"), "overview-updates-show", Action::ModUpdatesOpen)),
+            k,
+        ));
+    }
     let changed = crate::mod_updates::count(s);
     if changed > 0 {
         any = true;

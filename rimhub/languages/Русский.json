@@ -1,4 +1,8 @@
 {
+ "Copy {} lines": "Копировать строки ({})",
+ "Copied {} lines": "Скопировано строк: {}",
+ "Active incompatibilities: {}": "Активные несовместимости: {}",
+ "Updates available: {}": "Доступные обновления: {}",
  "Get it yourself": "Найдите самостоятельно",
  "This link can't be used": "Эту ссылку нельзя использовать",
  "Get {} mod": "Получить {} мод",

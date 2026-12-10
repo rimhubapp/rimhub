@@ -859,6 +859,19 @@ pub const SCENES: &[Scene] = &[
         );
         s.selected = None;
     }),
+    ("overview-review", |s| {
+        crate::mod_updates::remote::made_up(s);
+        if let Some(roles) = crate::deps::DemoRoles::for_mods(&s.mods) {
+            act_all(
+                s,
+                &[Action::Activate {
+                    name: format!("#{}", roles.inact_clash),
+                }],
+            );
+        }
+        act_all(s, &[Action::DismissPrompt]);
+        s.selected = None;
+    }),
     ("overview-unread", |s| {
         s.unread =
             Some("RimWorld's folder wasn't found: no game or Workshop folder was set.".into());
@@ -931,6 +944,22 @@ pub const SCENES: &[Scene] = &[
                 Action::LogsSelectGroup { at: 1 },
             ],
         )
+    }),
+    ("logs-selection", |s| {
+        act_all(
+            s,
+            &[
+                Action::LogsGenerate { lines: 400 },
+                Action::LogsSelectLine {
+                    line: 1,
+                    how: logs::LineSelection::Only,
+                },
+                Action::LogsSelectLine {
+                    line: 4,
+                    how: logs::LineSelection::Range,
+                },
+            ],
+        );
     }),
     ("logs-filtered", |s| {
         act_all(

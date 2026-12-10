@@ -1,4 +1,8 @@
 {
+ "Copy {} lines": "{}줄 복사",
+ "Copied {} lines": "{}줄 복사됨",
+ "Active incompatibilities: {}": "활성 모드 간 충돌: {}",
+ "Updates available: {}": "사용 가능한 업데이트: {}",
  "Get it yourself": "직접 구하세요",
  "This link can't be used": "이 링크는 사용할 수 없습니다",
  "Get {} mod": "모드 {}개 받기",

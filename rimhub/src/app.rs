@@ -526,6 +526,8 @@ pub enum Action {
     /// Asks Steam and Git now whether installed mods have updates (Workshop mods, SteamCMD
     /// copies, Git checkouts in the Mods folder, watched Workshop items).
     ModUpdatesCheck,
+    /// Opens the Updates section of Downloads.
+    ModUpdatesOpen,
     /// Checks for mod updates by themselves, every `mod_check_minutes`, or only when asked.
     ModUpdatesAuto {
         on: bool,
@@ -607,7 +609,14 @@ pub enum Action {
     /// Selects a line of the log by its number (1-based) and jumps to it.
     LogsSelectLine {
         line: usize,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "crate::logs::LineSelection::is_only")]
+        how: crate::logs::LineSelection,
     },
+    /// Keeps only the focused line selected.
+    LogsClearSelection,
+    /// Copies all selected log lines in log order.
+    LogsCopySelection,
     /// What the Logs panel's left side lists: `errors` (the error groups) or `mods` (the errors
     /// counted by the mod they point at).
     LogsView {
@@ -1598,6 +1607,12 @@ impl App {
         }
     }
 
+    pub fn restore_settings(&mut self, settings: crate::prefs::Settings) {
+        self.logs.wrap_lines = settings.prefs.logs_wrap_lines;
+        self.logs.wrap_trace = settings.prefs.logs_wrap_trace;
+        self.settings = settings;
+    }
+
     pub fn deps(&self) -> std::cell::Ref<'_, crate::deps::DepGraph> {
         self.deps_cache.borrow_mut().rebuild_if_stale(
             &self.mods,
@@ -2396,6 +2411,15 @@ impl App {
             | Action::ChangedShow { .. }
             | Action::ChangedOpenNotes { .. }
             | Action::ChangedFetchNotes => return crate::mod_updates::run(self, action),
+            Action::ModUpdatesOpen => {
+                self.show(Screen::Downloads);
+                return crate::downloads::run(
+                    self,
+                    &Action::DownloadsSection {
+                        section: crate::downloads::Section::Updates,
+                    },
+                );
+            }
             Action::ModUpdatesCheck
             | Action::ModUpdatesAuto { .. }
             | Action::ModUpdatesEvery { .. }
@@ -2474,8 +2498,10 @@ impl App {
                 }
             },
             Action::LogsPick { log } => self.pick_log(*log)?,
-            Action::LogsWrapTrace { on } => self.logs.set_wrap_trace(*on),
-            Action::LogsWrapLines { .. }
+            Action::LogsWrapTrace { .. }
+            | Action::LogsWrapLines { .. }
+            | Action::LogsCopySelection
+            | Action::LogsClearSelection
             | Action::LogsFilterErrors { .. }
             | Action::LogsToggleRun { .. }
             | Action::LogsSelectMod { .. }
@@ -2509,7 +2535,7 @@ impl App {
             }
             Action::LogsFilter { text } => self.logs.filter_by(text, self.waker.as_ref()),
             Action::LogsSelectGroup { at } => self.logs.select_group(*at)?,
-            Action::LogsSelectLine { line } => self.logs.select_line(*line)?,
+            Action::LogsSelectLine { line, how } => self.logs.select_line_with(*line, *how)?,
             Action::LogsView { view } => self.logs.set_view(*view)?,
             Action::LogsOnlyMod { name } => self.logs.only_mod(name.clone())?,
             Action::LogsEveryMod => self.logs.every_mod(),
@@ -3608,8 +3634,18 @@ mod tests {
         assert!(shown > 0 && shown < 5_000, "{shown}");
         a.apply(&Action::LogsSelectGroup { at: 0 }).unwrap();
         assert_eq!(a.logs.line, Some(groups[0].line));
-        assert!(a.apply(&Action::LogsSelectLine { line: 0 }).is_err());
-        a.apply(&Action::LogsSelectLine { line: 3 }).unwrap();
+        assert!(
+            a.apply(&Action::LogsSelectLine {
+                line: 0,
+                how: Default::default()
+            })
+            .is_err()
+        );
+        a.apply(&Action::LogsSelectLine {
+            line: 3,
+            how: Default::default(),
+        })
+        .unwrap();
         assert_eq!(a.logs.line, Some(2));
     }
 
@@ -3787,7 +3823,11 @@ mod tests {
         assert_eq!(a.opening.len(), 1);
         a.apply(&Action::LogsCopyLine { line: Some(2) }).unwrap();
         assert_eq!(a.clipboard.take().as_deref(), Some("two"));
-        a.apply(&Action::LogsSelectLine { line: 1 }).unwrap();
+        a.apply(&Action::LogsSelectLine {
+            line: 1,
+            how: Default::default(),
+        })
+        .unwrap();
         a.apply(&Action::LogsCopyLine { line: None }).unwrap();
         assert_eq!(a.clipboard.take().as_deref(), Some("one"));
         assert!(a.apply(&Action::LogsCopyLine { line: Some(3) }).is_err());
@@ -3801,6 +3841,60 @@ mod tests {
 
         a.apply(&Action::LogsWrapLines { on: true }).unwrap();
         assert!(a.logs.wrap_lines);
+    }
+
+    #[test]
+    fn log_range_toggle_and_copy_use_the_visible_rows_and_full_text() {
+        use crate::logs::LineSelection::{Only, Range, Toggle};
+
+        let mut a = app();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Player.log");
+        let long = format!("keep {}", "very long text ".repeat(100));
+        std::fs::write(&path, format!("keep first\nskip\n{long}\nkeep last\n")).unwrap();
+        a.apply(&Action::LogsOpen {
+            path: Some(path.display().to_string()),
+        })
+        .unwrap();
+        a.apply(&Action::LogsFilter {
+            text: "keep".into(),
+        })
+        .unwrap();
+
+        a.apply(&Action::LogsSelectLine { line: 4, how: Only })
+            .unwrap();
+        a.apply(&Action::LogsSelectLine {
+            line: 1,
+            how: Range,
+        })
+        .unwrap();
+        assert_eq!(a.logs.selection_count(), 3);
+        assert!(!a.logs.is_selected(1), "the filtered line is skipped");
+        a.apply(&Action::LogsSelectLine {
+            line: 1,
+            how: Toggle,
+        })
+        .unwrap();
+        assert_eq!(a.logs.selection_count(), 2);
+        a.apply(&Action::LogsCopySelection).unwrap();
+        assert_eq!(a.clipboard.take(), Some(format!("{long}\nkeep last")));
+
+        a.apply(&Action::LogsClearSelection).unwrap();
+        assert_eq!(a.logs.selection_count(), 1);
+        assert!(a.logs.is_selected(a.logs.line.unwrap()));
+        let line = a.logs.line.unwrap() + 1;
+        a.apply(&Action::LogsSelectLine { line, how: Toggle })
+            .unwrap();
+        assert_eq!(a.logs.selection_count(), 0);
+        a.apply(&Action::LogsSelectLine { line: 4, how: Only })
+            .unwrap();
+        a.apply(&Action::LogsSelectLine {
+            line: 1,
+            how: Range,
+        })
+        .unwrap();
+        a.apply(&Action::LogsReread).unwrap();
+        assert_eq!(a.logs.selection_count(), 0);
     }
 
     #[test]

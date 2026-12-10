@@ -543,6 +543,68 @@ fn arrows_move_through_the_log_lines_the_error_groups_and_the_launches() {
 }
 
 #[test]
+fn escape_keeps_the_focused_log_line_and_hides_bulk_copy() {
+    use crate::logs::LineSelection::{Only, Range};
+
+    let mut rt = logs_runtime(400);
+    rt.on_key = Some(ui::on_key);
+    rt.update(|s, _| {
+        s.apply(&Action::LogsSelectLine { line: 1, how: Only })
+            .unwrap();
+        s.apply(&Action::LogsSelectLine {
+            line: 4,
+            how: Range,
+        })
+        .unwrap();
+    });
+    rt.frame(3.0 / 60.0);
+    rt.settle_all();
+    rt.frame(4.0 / 60.0);
+    assert!(rt.find("logs-copy-selection").is_some());
+    let mut at = 4.0 / 60.0;
+    tap(&mut rt, rune::Key::Escape, &mut at);
+    assert_eq!(rt.state.logs.selection_count(), 1);
+    assert_eq!(rt.state.logs.line, Some(3));
+    assert!(rt.find("logs-copy-selection").is_none());
+}
+
+#[test]
+fn overview_review_links_open_issues_and_mod_updates() {
+    use crate::{downloads::Section, layout::Screen, workbench::Inspector};
+
+    let mut rt = runtime(App::demo());
+    assert!(rt.find("overview-conflicts-show").is_none());
+    assert!(rt.find("overview-updates-show").is_none());
+
+    rt.update(|s, _| {
+        let roles = crate::deps::DemoRoles::for_mods(&s.mods).unwrap();
+        s.apply(&Action::Activate {
+            name: format!("#{}", roles.inact_clash),
+        })
+        .unwrap();
+        s.apply(&Action::DismissPrompt).unwrap();
+        crate::mod_updates::remote::made_up(s);
+        s.selected = None;
+    });
+    rt.frame(2.0 / 60.0);
+    rt.click("overview-updates-show");
+    rt.frame(3.0 / 60.0);
+    assert_eq!(rt.state.screen, Screen::Downloads);
+    assert_eq!(rt.state.downloads.section, Section::Updates);
+
+    rt.update(|s, _| {
+        s.apply(&Action::Screen {
+            screen: Screen::Mods,
+        })
+        .unwrap()
+    });
+    rt.frame(4.0 / 60.0);
+    rt.click("overview-conflicts-show");
+    rt.frame(5.0 / 60.0);
+    assert_eq!(rt.state.inspector, Inspector::Issues);
+}
+
+#[test]
 fn a_right_click_on_a_line_copies_it_and_wrapped_lines_grow_without_building_more() {
     let mut rt = rune::App::new(rune::AppSpec::new("test", SIZE, app, ui::view))
         .on_popup_menu(|s, request, _| s.row_popup = Some(request))
