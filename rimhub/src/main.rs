@@ -1549,6 +1549,7 @@ pub const SCENES: &[Scene] = &[
             before_time: now - 90_000,
             // The first twenty minus the two nearest the end are what the game before ran.
             before: keys[..18].to_vec(),
+            ..Default::default()
         });
         s.sessions
             .said

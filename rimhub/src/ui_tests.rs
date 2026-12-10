@@ -1998,7 +1998,10 @@ fn yes_on_the_banner_opens_the_survey_and_a_click_answers_a_row() {
     rt.click(&key);
     rt.frame(4.0 / 60.0);
     assert_eq!(
-        rt.state.sessions.draft.answer(first),
+        rt.state
+            .sessions
+            .draft
+            .answer(&crate::session::rows(&rt.state)[0].key),
         crate::session::Answer::Didnt
     );
     rt.click(&format!("survey-row-{first}-unknown"));

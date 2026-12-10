@@ -256,10 +256,11 @@ fn note(r: &Row, game: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     match r.note {
         Note::New => parts.push(tr("new since the last game").into()),
-        Note::Updated(at) => parts.push(tr!(
+        Note::Updated(Some(at)) => parts.push(tr!(
             "updated {}",
             crate::launches::relative(at, crate::launches::now())
         )),
+        Note::Updated(None) => parts.push(tr("new version since the last game").into()),
         Note::Unlisted if game.is_empty() => parts.push(tr("doesn't list this game").into()),
         Note::Unlisted => parts.push(tr!("doesn't list RimWorld {}", game)),
         Note::Plain => {}
@@ -273,7 +274,7 @@ fn note(r: &Row, game: &str) -> String {
 }
 
 fn mod_row(s: &App, r: &Row, game: &str, k: &Kit) -> El {
-    let chosen = s.sessions.draft.answer(r.uid);
+    let chosen = s.sessions.draft.answer(&r.key);
     let target = format!("#{}", r.uid);
     let choices = Answer::ALL
         .into_iter()

@@ -173,7 +173,11 @@ fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>)
                         .as_ref()
                         .map(|s| rimstack_core::kept::launches::read(&s.file()))
                         .unwrap_or_default();
-                    crate::session::started(&launches, crate::launches::now())
+                    let versions = store
+                        .as_ref()
+                        .map(|s| crate::launches::read_versions(&s.versions_file()))
+                        .unwrap_or_default();
+                    crate::session::started(&launches, &versions, crate::launches::now())
                 })
                 .flatten();
             let launch = (first || previous != config).then(|| last_launch(store.as_ref()));

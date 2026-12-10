@@ -67,6 +67,22 @@ impl Store {
     pub fn record(&self, ids: &[String], now: u64) -> Result<(), String> {
         launches::record(&self.file(), ids, now).map_err(|e| e.to_string())
     }
+
+    pub fn versions_file(&self) -> PathBuf {
+        self.dir.join("launch-versions.json")
+    }
+
+    /// As `record`, and notes each mod's `modVersion` (folded id, version) beside it, so the
+    /// survey after the next game can tell which mods changed. Slow: off the window's thread.
+    pub fn record_with_versions(
+        &self,
+        ids: &[String],
+        versions: &[(String, String)],
+        now: u64,
+    ) -> Result<(), String> {
+        self.record(ids, now)?;
+        write_versions(&self.versions_file(), versions, now)
+    }
 }
 
 /// Where a recorded launch's log comes from.
@@ -380,6 +396,56 @@ pub fn now() -> u64 {
         .elapsed()
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Launches whose versions are kept: the same as the launches themselves.
+const KEPT_VERSIONS: usize = 30;
+/// Mods noted per launch, and the longest id or version kept: the file stays small.
+const MAX_NOTED: usize = 5_000;
+const MAX_TEXT: usize = 200;
+
+/// The versions kept with each launch, oldest first: when it was recorded, and the `modVersion`
+/// of each mod that lists one, by folded id. Ids and versions only, no paths.
+pub fn read_versions(path: &Path) -> Vec<(u64, std::collections::HashMap<String, String>)> {
+    let Some(serde_json::Value::Array(items)) = rimstack_core::base::atomic_file::read_json(path)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let time = item.get("time")?.as_u64()?;
+            let mods = item.get("mods")?.as_object()?;
+            let noted = mods
+                .iter()
+                .filter_map(|(id, v)| Some((id.clone(), v.as_str()?.to_owned())))
+                .collect();
+            Some((time, noted))
+        })
+        .collect()
+}
+
+fn write_versions(path: &Path, versions: &[(String, String)], now: u64) -> Result<(), String> {
+    let mut kept = read_versions(path);
+    let cut = |s: &str| s.chars().take(MAX_TEXT).collect::<String>();
+    let mods: serde_json::Map<String, serde_json::Value> = versions
+        .iter()
+        .filter(|(id, v)| !id.is_empty() && !v.is_empty())
+        .take(MAX_NOTED)
+        .map(|(id, v)| (cut(id), serde_json::Value::String(cut(v))))
+        .collect();
+    kept.retain(|(time, _)| *time != now);
+    let mut items: Vec<serde_json::Value> = kept
+        .iter()
+        .map(|(time, mods)| serde_json::json!({ "time": time, "mods": mods }))
+        .collect();
+    items.push(serde_json::json!({ "time": now, "mods": mods }));
+    let from = items.len().saturating_sub(KEPT_VERSIONS);
+    rimstack_core::base::atomic_file::write(
+        path,
+        serde_json::Value::Array(items[from..].to_vec()).to_string(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

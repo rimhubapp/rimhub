@@ -36,6 +36,13 @@ pub fn launch(app: &mut crate::app::App) -> Result<String, String> {
             .store
             .clone()
             .map(|store| (store, app.mods.active_ids()));
+        job.versions = app
+            .mods
+            .list(crate::model::Side::Active)
+            .iter()
+            .filter_map(|&u| app.mods.get(u))
+            .map(|m| (crate::model::rule_key(m), m.version.clone()))
+            .collect();
     }
     queue(job, SystemLauncher, waker)
 }
@@ -196,6 +203,8 @@ struct Job {
     arguments: String,
     /// Where to record the launch and the load order it started with.
     record: Option<(crate::launches::Store, Vec<String>)>,
+    /// The active mods' `modVersion`s (folded id, version), kept with the launch.
+    versions: Vec<(String, String)>,
 }
 
 impl Job {
@@ -214,6 +223,7 @@ impl Job {
             method: launch_method(sandbox::sandboxed(), chosen_or_guessed(directly, Some(dir))),
             arguments,
             record: None,
+            versions: Vec::new(),
         })
     }
 
@@ -240,7 +250,8 @@ impl Job {
             .map_err(|why| crate::tr!("Could not launch RimWorld. {}{}", why, warning))?;
         // Only a launch that started is recorded, as RimStack records them.
         if let Some((store, ids)) = &self.record
-            && let Err(why) = store.record(ids, crate::launches::now())
+            && let Err(why) =
+                store.record_with_versions(ids, &self.versions, crate::launches::now())
         {
             eprintln!("rimhub: launch not recorded: {why}");
         }
@@ -415,6 +426,7 @@ mod tests {
                 method: Method::Direct,
                 arguments: String::new(),
                 record: None,
+                versions: Vec::new(),
             }
         }
     }

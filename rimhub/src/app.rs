@@ -2242,6 +2242,10 @@ impl App {
                 self.layout_changed();
                 tr!("Opened {}", tr(panel.title()))
             }
+            // The survey isn't kept in the tray: closing it is cancelling it.
+            Action::Close {
+                panel: Panel::Survey,
+            } => return crate::session::run(self, &Action::SurveyCancel),
             Action::Close { panel } => {
                 if !self.layout.remove(panel) {
                     return Err(tr!("{} is not open", tr(panel.title())));
@@ -3188,6 +3192,10 @@ impl App {
     pub fn workspace(&self) -> layout::Workspace {
         let mut screens = self.stashed.clone();
         screens.insert(self.screen, self.layout.clone());
+        // The survey belongs to a game just played: never kept for the next start.
+        for kept in screens.values_mut() {
+            kept.remove(&Panel::Survey);
+        }
         layout::Workspace {
             screen: self.screen,
             screens,
@@ -3196,6 +3204,9 @@ impl App {
 
     /// Starts from a kept workspace: its tab showing, the rest stashed.
     pub fn restore_workspace(&mut self, mut w: layout::Workspace) {
+        for kept in w.screens.values_mut() {
+            kept.remove(&Panel::Survey);
+        }
         self.screen = w.screen;
         self.layout = w
             .screens

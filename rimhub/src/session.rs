@@ -14,7 +14,9 @@
 //! reviewing and sending them is a later package. Nothing here sends anything or touches the
 //! network.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use rimstack_core::kept::launches::Launch;
 use rimstack_core::rimworld::official::{LoadRank, load_rank};
@@ -49,15 +51,20 @@ pub struct Session {
     pub before_time: u64,
     /// The mods that launch loaded, without the base game and its expansions.
     pub before: Vec<String>,
+    /// Their `modVersion`s then, by folded id, where RimHub noted them (it does from the launch
+    /// that added this on); a mod whose version differs now counts as updated.
+    pub before_versions: HashMap<String, String>,
 }
 
-/// The ids of a launch that are mods: the base game and its expansions are left out.
+/// The ids of a launch that are mods, folded the way `rule_key` folds an installed mod's (lower
+/// case, a Workshop copy's `_steam` dropped): launches keep About.xml's spelling. The base game
+/// and its expansions are left out.
 fn mod_ids(launch: &Launch) -> Vec<String> {
     launch
         .ids
         .iter()
         .filter(|id| !matches!(load_rank(id), LoadRank::Core | LoadRank::Expansion))
-        .cloned()
+        .map(|id| rimstack_core::rimworld::id::split_steam(id).0)
         .collect()
 }
 
@@ -73,7 +80,11 @@ impl Session {
 
 /// The session a game that just appeared belongs to: the newest recorded launch, if it was
 /// recorded shortly before `now`. Older than that, or none, means the game was started elsewhere.
-pub fn started(launches: &[Launch], now: u64) -> Option<Session> {
+pub fn started(
+    launches: &[Launch],
+    versions: &[(u64, HashMap<String, String>)],
+    now: u64,
+) -> Option<Session> {
     let last = launches.last()?;
     (now.saturating_sub(last.time) <= START_WINDOW_SECS && last.time <= now + START_WINDOW_SECS)
         .then(|| {
@@ -81,6 +92,9 @@ pub fn started(launches: &[Launch], now: u64) -> Option<Session> {
             if let Some(previous) = launches.len().checked_sub(2).map(|at| &launches[at]) {
                 session.before_time = previous.time;
                 session.before = mod_ids(previous);
+                if let Some((_, noted)) = versions.iter().find(|(time, _)| *time == previous.time) {
+                    session.before_versions = noted.clone();
+                }
             }
             session
         })
@@ -104,7 +118,12 @@ pub struct Sessions {
     /// What was said before, by mod (folded package ID) and game version: shown as a hint, and
     /// replaced by a new answer. Filled when answers are sent.
     pub said: HashMap<(String, String), bool>,
+    /// The rows of the open survey, kept until the mods, the session or what was said changes.
+    cache: RefCell<Option<(Stamp, Arc<Vec<Row>>)>>,
 }
+
+/// What the cached rows were built from.
+type Stamp = (u64, u64, u64, usize, usize, usize, usize);
 
 /// One mod's answer. "Don't know" is the default and is never sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,17 +158,27 @@ impl Answer {
 /// The open survey's answers, what is on show, and the search.
 #[derive(Debug, Default)]
 pub struct Draft {
-    /// Only the rows answered Worked or Didn't work; the rest are "don't know".
-    pub answers: HashMap<u32, Answer>,
+    /// Only the rows answered Worked or Didn't work, by folded package ID; the rest are "don't
+    /// know".
+    pub answers: HashMap<String, Given>,
     pub all: bool,
     pub search: rune::TextEdit,
     /// Changes whenever the rows do, so the virtual list redraws.
     pub revision: u64,
 }
 
+/// An answer and the `modVersion` the mod had, which a report carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Given {
+    pub answer: Answer,
+    /// Empty when the mod lists none.
+    pub mod_version: String,
+}
+
 impl Draft {
-    pub fn answer(&self, uid: u32) -> Answer {
-        self.answers.get(&uid).copied().unwrap_or_default()
+    /// The answer for the mod with this folded package ID.
+    pub fn answer(&self, key: &str) -> Answer {
+        self.answers.get(key).map_or(Answer::Unknown, |g| g.answer)
     }
 
     /// How many rows are set to Worked or Didn't work: what would be sent.
@@ -163,8 +192,9 @@ impl Draft {
 pub enum Note {
     /// Not in the game before this one.
     New,
-    /// Changed since the game before this one, as of this time.
-    Updated(u64),
+    /// Changed since the game before this one: Steam updated it at this time, or, without one, its
+    /// version differs.
+    Updated(Option<u64>),
     /// Doesn't list the game version that ran.
     Unlisted,
     Plain,
@@ -173,32 +203,54 @@ pub enum Note {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub uid: u32,
+    /// The mod's folded package ID: what answers are kept and sent by.
+    pub key: String,
     pub name: String,
     pub note: Note,
     /// What the player said before about this mod on this game version.
     pub hint: Option<bool>,
 }
 
-/// Whether a mod's newest listed game version is older than `game` or missing.
+/// Whether a mod's newest listed game version is older than `game` or missing. Never when the
+/// game's version isn't known: there is nothing to compare with.
 fn unlisted(listed: &str, game: &str) -> bool {
     let parse = |v: &str| {
         let mut parts = v.split('.').map(|p| p.trim().parse::<u32>().ok());
         Some((parts.next().flatten()?, parts.next().flatten()?))
     };
-    match (parse(listed), parse(game)) {
-        (Some(listed), Some(game)) => listed < game,
-        (None, _) => true,
-        _ => false,
-    }
+    let Some(game) = parse(game) else {
+        return false;
+    };
+    parse(listed).is_none_or(|listed| listed < game)
 }
 
 /// Every installed mod of the open survey's session, in the order the survey asks: new since the
 /// game before, then updated since, then those that don't list the game, then the rest, each
 /// group by name.
-pub fn rows(s: &App) -> Vec<Row> {
+pub fn rows(s: &App) -> Arc<Vec<Row>> {
     let Some(session) = &s.sessions.survey else {
-        return Vec::new();
+        return Arc::default();
     };
+    let stamp: Stamp = (
+        s.mods.revision(),
+        session.time,
+        session.ended,
+        session.before_time as usize,
+        session.before.len() + session.before_versions.len(),
+        s.sessions.said.len(),
+        session.ids.len(),
+    );
+    if let Some((was, rows)) = &*s.sessions.cache.borrow()
+        && *was == stamp
+    {
+        return rows.clone();
+    }
+    let rows = Arc::new(build(s, session));
+    *s.sessions.cache.borrow_mut() = Some((stamp, rows.clone()));
+    rows
+}
+
+fn build(s: &App, session: &Session) -> Vec<Row> {
     let wanted: HashSet<&str> = session.ids.iter().map(String::as_str).collect();
     let before: HashSet<&str> = session.before.iter().map(String::as_str).collect();
     let had_before = session.before_time > 0;
@@ -211,23 +263,36 @@ pub fn rows(s: &App) -> Vec<Row> {
             if !wanted.contains(key.as_str()) || !seen.insert(key.clone()) {
                 continue;
             }
-            let updated = m
+            // Steam's update time (Workshop mods), or a different `modVersion` than at the
+            // launch before (any mod).
+            let steam = m
                 .updated
                 .filter(|&at| had_before && at > session.before_time);
+            let changed = had_before
+                && !m.version.is_empty()
+                && session
+                    .before_versions
+                    .get(&key)
+                    .is_some_and(|then| *then != m.version);
             let (rank, note) = if had_before && !before.contains(key.as_str()) {
                 (0, Note::New)
-            } else if let Some(at) = updated {
-                (1, Note::Updated(at))
+            } else if steam.is_some() || changed {
+                (1, Note::Updated(steam))
             } else if unlisted(&m.latest_game, &session.game) {
                 (2, Note::Unlisted)
             } else {
                 (3, Note::Plain)
             };
-            let hint = s.sessions.said.get(&(key, session.game.clone())).copied();
+            let hint = s
+                .sessions
+                .said
+                .get(&(key.clone(), session.game.clone()))
+                .copied();
             rows.push((
                 rank,
                 Row {
                     uid,
+                    key,
                     name: m.name.clone(),
                     note,
                     hint,
@@ -246,20 +311,21 @@ pub fn shown(s: &App) -> (Vec<Row>, usize) {
     let word = s.sessions.draft.search.text.trim().to_lowercase();
     if !word.is_empty() {
         let found = all
-            .into_iter()
+            .iter()
             .filter(|r| {
                 r.name.to_lowercase().contains(&word)
                     || s.mods
                         .get(r.uid)
                         .is_some_and(|m| m.id.to_lowercase().contains(&word))
             })
+            .cloned()
             .collect();
         return (found, total);
     }
     if s.sessions.draft.all {
-        return (all, total);
+        return (all.to_vec(), total);
     }
-    (all.into_iter().take(FIRST_ROWS).collect(), total)
+    (all.iter().take(FIRST_ROWS).cloned().collect(), total)
 }
 
 impl Sessions {
@@ -313,20 +379,26 @@ fn survey_open(s: &App) -> Result<(), String> {
     }
 }
 
-/// The mod a survey action names, if the open survey asks about it.
-fn survey_mod(s: &App, name: &str) -> Result<u32, String> {
+/// The row a survey action names: `#uid`, the shown name or the package ID, among the rows of
+/// the open survey only, so a second copy of a mod that wasn't in that game can't be meant.
+fn survey_row(s: &App, name: &str) -> Result<Row, String> {
     survey_open(s)?;
-    let uid = s
-        .find(name)
-        .ok_or_else(|| crate::tr!("No mod is named {}.", format!("{:?}", name)))?;
-    if rows(s).iter().any(|r| r.uid == uid) {
-        Ok(uid)
-    } else {
-        Err(crate::tr!(
-            "{} isn't one of the mods in that game",
-            s.mods.get(uid).map_or(name, |m| m.name.as_str())
-        ))
-    }
+    let rows = rows(s);
+    let wanted = name.trim();
+    let uid = wanted.strip_prefix('#').and_then(|n| n.parse::<u32>().ok());
+    let key = rimstack_core::rimworld::id::split_steam(wanted).0;
+    rows.iter()
+        .find(|r| match uid {
+            Some(uid) => r.uid == uid,
+            None => r.key == key || r.name.eq_ignore_ascii_case(wanted),
+        })
+        .cloned()
+        .ok_or_else(|| {
+            crate::tr!(
+                "{} isn't one of the mods in that game",
+                format!("{:?}", name)
+            )
+        })
 }
 
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
@@ -378,25 +450,35 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             Ok(tr("Not asking about that game").into())
         }
         Action::SurveyCancel => {
-            if s.sessions.survey.take().is_none() {
+            // Also what the panel's close button does, so no survey is left behind it.
+            let open = s.sessions.survey.take().is_some();
+            let shown = s.layout.remove(&Panel::Survey);
+            if !open && !shown {
                 return Err(tr("There is no survey open").into());
             }
             s.sessions.draft = Draft::default();
-            if s.layout.contains(&Panel::Survey) {
-                s.layout.remove(&Panel::Survey);
-            }
+            s.layout_changed();
             Ok(tr("Survey closed").into())
         }
         Action::SurveyAnswer { target, answer } => {
-            let uid = survey_mod(s, target)?;
+            let row = survey_row(s, target)?;
+            let mod_version = s
+                .mods
+                .get(row.uid)
+                .map_or_else(String::new, |m| m.version.clone());
             let draft = &mut s.sessions.draft;
             match answer {
-                Answer::Unknown => draft.answers.remove(&uid),
-                _ => draft.answers.insert(uid, *answer),
+                Answer::Unknown => draft.answers.remove(&row.key),
+                _ => draft.answers.insert(
+                    row.key,
+                    Given {
+                        answer: *answer,
+                        mod_version,
+                    },
+                ),
             };
             draft.revision += 1;
-            let name = s.mods.get(uid).map_or("", |m| m.name.as_str());
-            Ok(crate::tr!("{}: {}", name, tr(answer.label())))
+            Ok(crate::tr!("{}: {}", row.name, tr(answer.label())))
         }
         Action::SurveyShowAll => {
             survey_open(s)?;
@@ -436,7 +518,7 @@ pub fn describe(s: &App) -> serde_json::Value {
             serde_json::json!({
                 "total": total,
                 "shown": rows.iter().map(|r| serde_json::json!({
-                    "mod": r.name, "uid": r.uid, "answer": s.sessions.draft.answer(r.uid).key(),
+                    "mod": r.name, "uid": r.uid, "answer": s.sessions.draft.answer(&r.key).key(),
                     "note": format!("{:?}", r.note), "said_before": r.hint,
                 })).collect::<Vec<_>>(),
                 "answered": s.sessions.draft.answered(),
@@ -460,6 +542,10 @@ mod tests {
         }
     }
 
+    fn key_of(app: &App, uid: u32) -> String {
+        rule_key(app.mods.get(uid).unwrap())
+    }
+
     fn session(time: u64) -> Session {
         Session {
             time,
@@ -477,15 +563,15 @@ mod tests {
                 &["ludeon.rimworld", "ludeon.rimworld.royalty", "test.first"],
             ),
         ];
-        let found = started(&launches, 1030).unwrap();
+        let found = started(&launches, &[], 1030).unwrap();
         assert_eq!(found.time, 1000);
         assert_eq!(
             found.ids,
             ["test.first"],
             "the base game and DLC are left out"
         );
-        assert_eq!(started(&launches, 1000 + START_WINDOW_SECS + 1), None);
-        assert_eq!(started(&[], 5), None);
+        assert_eq!(started(&launches, &[], 1000 + START_WINDOW_SECS + 1), None);
+        assert_eq!(started(&[], &[], 5), None);
     }
 
     #[test]
@@ -638,6 +724,7 @@ mod tests {
             game: "1.6".into(),
             before_time: 500,
             before,
+            ..Default::default()
         });
         app.apply(&Action::SurveyOpen).unwrap();
         (app, uids)
@@ -664,7 +751,12 @@ mod tests {
         assert_eq!(at(4), 3, "then the one not listing 1.6");
         assert_eq!(
             notes[..4],
-            [Note::New, Note::New, Note::Updated(900), Note::Unlisted]
+            [
+                Note::New,
+                Note::New,
+                Note::Updated(Some(900)),
+                Note::Unlisted
+            ]
         );
         let rest: Vec<String> = rows(&app)[4..]
             .iter()
@@ -689,7 +781,7 @@ mod tests {
         let (mut app, uids) = surveyed(4);
         assert!(
             uids.iter()
-                .all(|&u| app.sessions.draft.answer(u) == Answer::Unknown)
+                .all(|&u| app.sessions.draft.answer(&key_of(&app, u)) == Answer::Unknown)
         );
         assert_eq!(app.sessions.draft.answered(), 0);
         let said = |app: &mut App, answer| {
@@ -700,9 +792,15 @@ mod tests {
             .unwrap()
         };
         said(&mut app, Answer::Worked);
-        assert_eq!(app.sessions.draft.answer(uids[0]), Answer::Worked);
+        assert_eq!(
+            app.sessions.draft.answer(&key_of(&app, uids[0])),
+            Answer::Worked
+        );
         said(&mut app, Answer::Didnt);
-        assert_eq!(app.sessions.draft.answer(uids[0]), Answer::Didnt);
+        assert_eq!(
+            app.sessions.draft.answer(&key_of(&app, uids[0])),
+            Answer::Didnt
+        );
         assert_eq!(app.sessions.draft.answered(), 1);
         said(&mut app, Answer::Unknown);
         assert_eq!(app.sessions.draft.answered(), 0);
@@ -751,9 +849,16 @@ mod tests {
         let key = rule_key(app.mods.get(uids[1]).unwrap());
         app.sessions.said.insert((key.clone(), "1.6".into()), true);
         app.sessions.said.insert((key, "1.5".into()), false);
-        let row = rows(&app).into_iter().find(|r| r.uid == uids[1]).unwrap();
+        let row = rows(&app)
+            .iter()
+            .find(|r| r.uid == uids[1])
+            .cloned()
+            .unwrap();
         assert_eq!(row.hint, Some(true), "this game's answer only");
-        assert_eq!(app.sessions.draft.answer(uids[1]), Answer::Unknown);
+        assert_eq!(
+            app.sessions.draft.answer(&key_of(&app, uids[1])),
+            Answer::Unknown
+        );
     }
 
     #[test]
@@ -770,6 +875,215 @@ mod tests {
                 answer: Answer::Worked
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_launch_in_about_xmls_spelling_still_matches_the_installed_mods() {
+        let mut app = App::demo();
+        let uid = app.mods.list(Side::Active)[0];
+        app.mods.learn(|u, m| {
+            if u == uid {
+                m.id = "Ann.Roads_steam".into();
+            }
+            u == uid
+        });
+        let launches = [
+            launch(10, &["Ludeon.RimWorld", "Ann.Roads"]),
+            launch(
+                1000,
+                &[
+                    "Ludeon.RimWorld",
+                    "Ann.Roads_steam",
+                    "Ludeon.RimWorld.Royalty",
+                ],
+            ),
+        ];
+        let mut found = started(&launches, &[], 1010).unwrap();
+        assert_eq!(
+            found.ids,
+            ["ann.roads"],
+            "folded, `_steam` dropped, base game out"
+        );
+        assert_eq!(found.before, ["ann.roads"]);
+        found.ended = 1100;
+        found.game = "1.6".into();
+        app.sessions.prompt = Some(found);
+        app.apply(&Action::SurveyOpen).unwrap();
+        let rows = rows(&app);
+        assert_eq!(rows.len(), 1, "the installed mod is found");
+        assert_ne!(rows[0].note, Note::New, "and isn't called new");
+        assert_eq!(rows[0].key, "ann.roads");
+    }
+
+    #[test]
+    fn closing_the_panel_cancels_the_survey_and_a_saved_workspace_never_holds_it() {
+        let (mut app, _) = surveyed(3);
+        assert!(app.layout.is_maximized(&Panel::Survey));
+        let w = app.workspace();
+        assert!(w.screens.values().all(|l| !l.contains(&Panel::Survey)));
+        assert!(w.screens.values().all(|l| l.maximized().is_none()));
+        let mut kept = app.workspace();
+        kept.screens.get_mut(&app.screen).unwrap().dock_at_root(
+            Panel::Survey,
+            DockEdge::Right,
+            0.5,
+        );
+        app.restore_workspace(kept);
+        assert!(!app.layout.contains(&Panel::Survey), "never restored");
+
+        let (mut app, _) = surveyed(3);
+        app.apply(&Action::Close {
+            panel: Panel::Survey,
+        })
+        .unwrap();
+        assert!(app.sessions.survey.is_none());
+        assert_eq!(app.sessions.draft.answered(), 0);
+        assert!(!app.layout.contains(&Panel::Survey));
+        assert!(app.layout.maximized().is_none());
+        // A panel with no survey behind it (an old layout) still closes.
+        app.layout.dock_at_root(Panel::Survey, DockEdge::Right, 0.5);
+        app.apply(&Action::SurveyCancel).unwrap();
+        assert!(!app.layout.contains(&Panel::Survey));
+    }
+
+    #[test]
+    fn a_changed_version_marks_a_mod_updated_even_without_a_steam_time() {
+        let (mut app, uids) = surveyed(4);
+        let key = key_of(&app, uids[1]);
+        app.mods.learn(|u, m| {
+            if u == uids[1] {
+                m.version = "2.0".into();
+                m.updated = None;
+            }
+            u == uids[1]
+        });
+        let session = app.sessions.survey.as_mut().unwrap();
+        session
+            .before_versions
+            .insert(key.clone(), "1.0".to_string());
+        let row = rows(&app)
+            .iter()
+            .find(|r| r.uid == uids[1])
+            .cloned()
+            .unwrap();
+        assert_eq!(row.note, Note::Updated(None));
+        // A mod whose version wasn't noted isn't a change.
+        let session = app.sessions.survey.as_mut().unwrap();
+        session.before_versions.remove(&key);
+        let row = rows(&app)
+            .iter()
+            .find(|r| r.uid == uids[1])
+            .cloned()
+            .unwrap();
+        assert_ne!(row.note, Note::Updated(None));
+    }
+
+    #[test]
+    fn answers_are_kept_by_package_id_with_the_mod_version_and_names_resolve_among_the_rows() {
+        let (mut app, uids) = surveyed(3);
+        app.mods.learn(|u, m| {
+            if u == uids[0] {
+                m.version = "3.1".into();
+            }
+            u == uids[0]
+        });
+        let key = key_of(&app, uids[0]);
+        let name = app.mods.get(uids[0]).unwrap().name.clone();
+        app.apply(&Action::SurveyAnswer {
+            target: name.to_uppercase(),
+            answer: Answer::Worked,
+        })
+        .unwrap();
+        let given = &app.sessions.draft.answers[&key];
+        assert_eq!(
+            (given.answer, given.mod_version.as_str()),
+            (Answer::Worked, "3.1")
+        );
+        app.apply(&Action::SurveyAnswer {
+            target: key.clone(),
+            answer: Answer::Didnt,
+        })
+        .unwrap();
+        assert_eq!(app.sessions.draft.answer(&key), Answer::Didnt);
+        let err = app
+            .apply(&Action::SurveyAnswer {
+                target: "No Such Mod".into(),
+                answer: Answer::Worked,
+            })
+            .unwrap_err();
+        assert!(err.contains("isn't one of the mods in that game"), "{err}");
+    }
+
+    #[test]
+    fn nothing_is_unlisted_when_the_game_version_is_unknown() {
+        assert!(unlisted("1.4", "1.6"));
+        assert!(unlisted("", "1.6"));
+        assert!(!unlisted("1.6", "1.6"));
+        assert!(!unlisted("", ""), "no game to compare with");
+        assert!(!unlisted("1.4", ""));
+    }
+
+    #[test]
+    fn rows_are_built_once_until_something_they_use_changes() {
+        let (mut app, uids) = surveyed(5);
+        let first = rows(&app);
+        assert!(Arc::ptr_eq(&first, &rows(&app)), "kept between frames");
+        app.mods.learn(|u, m| {
+            if u == uids[0] {
+                m.latest_game = "1.0".into();
+            }
+            u == uids[0]
+        });
+        let after = rows(&app);
+        assert!(
+            !Arc::ptr_eq(&first, &after),
+            "rebuilt when the mods changed"
+        );
+        assert!(
+            after
+                .iter()
+                .any(|r| r.uid == uids[0] && r.note == Note::Unlisted)
+        );
+        app.sessions
+            .said
+            .insert(("some.mod".into(), "1.6".into()), true);
+        assert!(
+            !Arc::ptr_eq(&after, &rows(&app)),
+            "and when what was said did"
+        );
+    }
+
+    #[test]
+    fn the_versions_of_a_launch_are_kept_bounded_and_found_for_the_next_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::launches::Store {
+            dir: dir.path().to_path_buf(),
+        };
+        let ids = vec!["Ann.Roads".to_string()];
+        let versions = vec![
+            ("ann.roads".to_string(), "1.0".to_string()),
+            ("no.version".to_string(), String::new()),
+        ];
+        store.record_with_versions(&ids, &versions, 100).unwrap();
+        store
+            .record_with_versions(&ids, &[("ann.roads".into(), "1.1".into())], 200)
+            .unwrap();
+        let noted = crate::launches::read_versions(&store.versions_file());
+        assert_eq!(noted.len(), 2);
+        assert_eq!(noted[0].1.len(), 1, "a mod without a version isn't noted");
+        let launches = rimstack_core::kept::launches::read(&store.file());
+        let found = started(&launches, &noted, 210).unwrap();
+        assert_eq!(found.before_time, 100);
+        assert_eq!(found.before_versions["ann.roads"], "1.0");
+        for at in 0..40 {
+            store
+                .record_with_versions(&ids, &versions, 300 + at)
+                .unwrap();
+        }
+        assert_eq!(
+            crate::launches::read_versions(&store.versions_file()).len(),
+            30
         );
     }
 }
