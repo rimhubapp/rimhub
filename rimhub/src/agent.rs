@@ -598,6 +598,14 @@ pub fn describe(app: &App) -> Value {
         {"do": "mod_settings_raw_toggle"},
         {"do": "mod_settings_discard"},
         {"do": "mod_settings_save"},
+        {"do": "modpack_export_ask"},
+        {"do": "modpack_export_toggle", "file": "Mod_<folder>_<Class>.xml"},
+        {"do": "modpack_export_cancel"},
+        {"do": "modpack_export_to", "path": "C:/Users/me/Documents/my-pack.rhml"},
+        {"do": "modpack_import_from", "path": "C:/Users/me/Documents/my-pack.rhml"},
+        {"do": "modpack_import_toggle", "file": "Mod_<folder>_<Class>.xml"},
+        {"do": "modpack_import_cancel"},
+        {"do": "modpack_import_confirm"},
         {"do": "details_tab", "tab": "settings"},
     ]);
     if let (Some(all), Value::Array(more)) = (actions.as_array_mut(), settings_files) {

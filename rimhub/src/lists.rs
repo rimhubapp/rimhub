@@ -318,7 +318,7 @@ pub fn id_of(m: &Mod) -> String {
     format!("madeup.{slug}")
 }
 
-fn active_ids(app: &App) -> Vec<String> {
+pub(crate) fn active_ids(app: &App) -> Vec<String> {
     app.mods
         .list(Side::Active)
         .iter()
@@ -328,7 +328,7 @@ fn active_ids(app: &App) -> Vec<String> {
 }
 
 /// Every mod by the ID a list would name it by; the first of twins wins, the load order first.
-fn by_id(app: &App) -> HashMap<String, u32> {
+pub(crate) fn by_id(app: &App) -> HashMap<String, u32> {
     let mut found = HashMap::new();
     for side in [Side::Active, Side::Inactive] {
         for &uid in app.mods.list(side) {

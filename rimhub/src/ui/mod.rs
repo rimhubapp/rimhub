@@ -24,6 +24,7 @@ mod lucide;
 mod marks;
 mod menus;
 mod mod_settings;
+pub mod modpack;
 mod overview;
 mod palette;
 pub mod panels;
@@ -154,6 +155,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     gallery::overlay(s, &k, &mut overlays);
     selection::recycle_question(s, &k, &mut overlays);
     confirm::overlay(s, &k, &mut overlays);
+    modpack::overlay(s, &k, &mut overlays);
     play::overlay(s, &k, &mut overlays);
     shortcuts::overlay(s, &k, &mut overlays);
     shell::overlay(s, &k, &mut overlays);

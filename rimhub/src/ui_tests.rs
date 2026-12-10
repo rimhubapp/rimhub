@@ -1703,3 +1703,72 @@ fn a_message_that_names_a_mod_by_uid_shows_its_name() {
         "Error #99999999 here, C#"
     );
 }
+
+#[test]
+fn the_export_dialog_opens_from_mod_settings_and_ticks_files() {
+    let mut app = App::demo();
+    app.apply(&Action::ModSettingsScan).unwrap();
+    let mut rt = runtime(app);
+    rt.frame(2.0 / 60.0);
+    assert!(rt.find("modpack-export-dialog").is_none());
+    rt.click("mod-settings-export");
+    rt.frame(3.0 / 60.0);
+    rt.frame(4.0 / 60.0);
+    for key in [
+        "modpack-export-dialog",
+        "modpack-export-files",
+        "modpack-export-cancel",
+        "modpack-export-go",
+    ] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
+    // Files of mods that are off start unticked; the first that's on is ticked.
+    let files = &rt.state.modpack.export.as_ref().unwrap().files;
+    let at = files.iter().position(|f| f.on).unwrap();
+    assert!(files.iter().any(|f| !f.on));
+    let first = files[at].file.clone();
+    let on = move |rt: &Runtime<App>| rt.state.modpack.export.as_ref().unwrap().files[at].on;
+    assert!(on(&rt));
+    rt.click(&format!("modpack-export-file-{first}"));
+    rt.frame(5.0 / 60.0);
+    assert!(!on(&rt));
+    rt.click("modpack-export-cancel");
+    rt.frame(6.0 / 60.0);
+    rt.frame(7.0 / 60.0);
+    assert!(rt.state.modpack.export.is_none());
+    assert!(rt.find("modpack-export-dialog").is_none());
+}
+
+#[test]
+fn the_import_preview_lists_what_is_missing_and_what_would_change() {
+    let mut app = App::demo();
+    app.modpack.import = Some(crate::modpack::flow::sample(&app));
+    let mut rt = runtime(app);
+    rt.frame(2.0 / 60.0);
+    rt.frame(3.0 / 60.0);
+    for key in [
+        "modpack-import-dialog",
+        "modpack-import-summary",
+        "modpack-import-warning",
+        "modpack-import-missing",
+        "modpack-import-missing-list",
+        "modpack-import-missing-madeup.longbows",
+        "modpack-import-files",
+        "modpack-import-file-Mod_SteelWorks_Settings.xml",
+        "modpack-import-file-Mod_TidyColony_Settings.xml",
+        "modpack-import-cancel",
+        "modpack-import-go",
+    ] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
+    let same = |rt: &Runtime<App>| rt.state.modpack.import.as_ref().unwrap().files[2].on;
+    assert!(!same(&rt));
+    rt.click("modpack-import-file-Mod_TidyColony_Settings.xml");
+    rt.frame(4.0 / 60.0);
+    assert!(same(&rt));
+    rt.click("modpack-import-cancel");
+    rt.frame(5.0 / 60.0);
+    rt.frame(6.0 / 60.0);
+    assert!(rt.state.modpack.import.is_none());
+    assert!(rt.find("modpack-import-dialog").is_none());
+}

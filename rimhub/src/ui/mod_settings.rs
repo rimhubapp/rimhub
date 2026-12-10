@@ -151,17 +151,25 @@ pub fn body(s: &App, k: &Kit) -> El {
         tr_n!(files.len(), "{} file", "{} files"),
         size(total)
     );
-    // Export and Import are 7d's.
-    let soon = |label: &str, key: &'static str, glyph: &'static rune::Icon| {
-        Button::new(tr(label))
-            .icon(glyph)
-            .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .disabled(true)
-            .build(k)
-            .key(key)
-            .help(tr("Coming soon"))
-    };
+    // A modpack: the load order, where its mods come from, and these settings files.
+    let export = Button::new(tr("Export"))
+        .icon(&lucide::DOWNLOAD)
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut App| act(s, Action::ModpackExportAsk))
+        .build(k)
+        .key("mod-settings-export")
+        .help(tr(
+            "Make a modpack of the load order with its settings files",
+        ));
+    let import = Button::new(tr("Import"))
+        .icon(&lucide::UPLOAD)
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .on_press_tx(|s: &mut App, tx: &mut rune::Tx| super::modpack::pick(s, tx))
+        .build(k)
+        .key("mod-settings-import")
+        .help(tr("Open a modpack: its list and its settings files"));
     let header = row()
         .key("mod-settings-header")
         .w_full()
@@ -180,8 +188,8 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .min_w(0.0)
                 .truncate(),
         )
-        .child(soon("Export", "mod-settings-export", &lucide::DOWNLOAD))
-        .child(soon("Import", "mod-settings-import", &lucide::UPLOAD))
+        .child(export)
+        .child(import)
         .child(folder_button(s, "mod-settings-folder", k))
         .child(read_button(s, k));
     let banner = s.live.running.then(|| {
