@@ -2263,5 +2263,6 @@
  "Too large to show": "Demasiado grande para mostrarlo",
  "Typing in a setting": "Escribiendo en un ajuste",
  "XML": "XML",
- "Settings file gone: may have been reset": "Archivo de ajustes ausente: quizá restablecido"
+ "Settings file gone: may have been reset": "Archivo de ajustes ausente: quizá restablecido",
+ "Labels from the mod's own text": "Etiquetas del texto del propio mod"
 }

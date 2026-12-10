@@ -200,6 +200,7 @@ fn mod_settings_screen_lists_by_state_and_a_row_opens_the_editor() {
     for key in [
         "mod-settings-editor".to_owned(),
         "mod-settings-editor-raw".to_owned(),
+        "mod-settings-editor-labels-note".to_owned(),
         format!("mod-settings-editor-row-{steel}"),
         format!("mod-settings-editor-explain-{steel}"),
         format!("mod-settings-editor-set-{path}"),

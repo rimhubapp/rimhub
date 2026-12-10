@@ -2264,5 +2264,6 @@
  "Too large to show": "Trop volumineux pour être affiché",
  "Typing in a setting": "Saisie dans un réglage",
  "XML": "XML",
- "Settings file gone: may have been reset": "Fichier de réglages absent : peut-être réinitialisé"
+ "Settings file gone: may have been reset": "Fichier de réglages absent : peut-être réinitialisé",
+ "Labels from the mod's own text": "Libellés tirés du texte du mod lui-même"
 }
