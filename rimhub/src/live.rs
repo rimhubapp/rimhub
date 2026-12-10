@@ -298,10 +298,12 @@ pub fn poll(app: &mut App) -> bool {
         .and_then(|w| w.updates.try_recv().ok())
     {
         app.live.running = update.running;
-        app.sessions.observe(
+        app.sessions.observe_at(
             update.running,
             update.started.clone(),
             app.settings.prefs.ask_after_games,
+            crate::launches::now(),
+            &app.mods.current_game(),
         );
         if app.live.saved_at.is_none_or(|saved| update.at >= saved) {
             app.live.unavailable = update.config.is_none();

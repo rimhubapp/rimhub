@@ -485,7 +485,8 @@ pub fn describe(app: &App) -> Value {
                 {"do": "update_every", "hours": 6},
                 {"do": "reports_ask", "on": true},
                 {"do": "survey_open"},
-                {"do": "survey_dismiss", "never": false}
+                {"do": "survey_dismiss", "never": false},
+                {"do": "survey_cancel"}
         ]),
     ) {
         all.extend(more);
@@ -744,9 +745,10 @@ pub fn describe(app: &App) -> Value {
                      "logs-problem-logged", "logs-problem-trace", "logs-wrap-trace", "logs-copy-trace",
                      "logs-since", "logs-since-expand", "logs-since-list", "logs-since-use", "logs-record-use", "logs-reread",
                      "logs-open-file", "logs-copy-path", "logs-wrap-lines", "logs-copy-selection", "logs-group-filter", "logs-more-<at>", "mod-context-item-copy-line"],
+            "session_banner": ["session-prompt", "session-prompt-said", "session-prompt-yes", "session-prompt-later", "session-prompt-never"],
             "first_run": ["first-run", "first-step-<n>", "first-title", "first-content", "first-back", "first-skip", "first-next",
                           "first-start", "first-found-<folder>", "first-folder-<folder>", "first-folder-<folder>-auto",
-                          "first-db-<database>", "first-sort-community", "first-themes", "first-layouts", "layout-<preset>", "first-text-size", "first-ui-scale", "first-nav"],
+                          "first-db-<database>", "first-ask-after-games", "first-sort-community", "first-themes", "first-layouts", "layout-<preset>", "first-text-size", "first-ui-scale", "first-nav"],
             "mod_settings": ["mod-settings-summary", "mod-settings-folder", "mod-settings-read", "mod-settings-filter-<all|off|not-installed>",
                              "mod-settings-list", "mod-settings-file-<file>", "mod-settings-copy-<file>", "mod-settings-aside-<file>", "confirm-mod-settings-aside", "details-tab-settings",
                              "details-settings", "details-settings-file-<file>", "details-settings-folder", "details-settings-copy",

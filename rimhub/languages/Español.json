@@ -2409,12 +2409,15 @@
  "After a game you started from RimHub ends, ask whether its mods worked. Nothing is sent without your say-so.": "Cuando termine una partida iniciada desde RimHub, preguntar si sus mods funcionaron. No se envía nada sin tu permiso.",
  "after a game you start here, ask whether its mods worked": "tras una partida iniciada aquí, preguntar si sus mods funcionaron",
  "Telling other players": "Avisar a otros jugadores",
- "Asking after games is already {}": "Preguntar tras las partidas ya está {}",
  "RimHub will ask after a game it started whether mods worked": "RimHub preguntará tras una partida iniciada desde él si los mods funcionaron",
  "RimHub won't ask about games": "RimHub no preguntará por las partidas",
  "There is no finished game to answer about": "No hay ninguna partida terminada sobre la que responder",
  "Thanks. The questions aren't ready yet": "Gracias. Las preguntas aún no están listas",
  "There is nothing to dismiss": "No hay nada que descartar",
  "RimHub won't ask about games. Settings can turn it back on": "RimHub no preguntará por las partidas. Se puede volver a activar en Ajustes",
- "Not asking about that game": "No se preguntará por esa partida"
+ "Not asking about that game": "No se preguntará por esa partida",
+ "Asking after games is already on": "Preguntar tras las partidas ya está activado",
+ "Asking after games is already off": "Preguntar tras las partidas ya está desactivado",
+ "There is no survey open": "No hay ninguna encuesta abierta",
+ "Survey closed": "Encuesta cerrada"
 }

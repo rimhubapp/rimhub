@@ -17,7 +17,6 @@ use rimstack_core::rimworld::official::{LoadRank, load_rank};
 
 use crate::app::{Action, App};
 use crate::language::tr;
-use crate::tr;
 
 /// A launch recorded this long before the game appeared still counts as its start: Steam can
 /// take a while to start the process after Play records the launch.
@@ -30,6 +29,10 @@ pub struct Session {
     pub time: u64,
     /// The mods that were loaded, in order, without the base game and its expansions.
     pub ids: Vec<String>,
+    /// When the game exited, in seconds since 1970; 0 until it has.
+    pub ended: u64,
+    /// The game version it ran on ("1.6"); empty until it has ended.
+    pub game: String,
 }
 
 impl Session {
@@ -42,6 +45,8 @@ impl Session {
                 .filter(|id| !matches!(load_rank(id), LoadRank::Core | LoadRank::Expansion))
                 .cloned()
                 .collect(),
+            ended: 0,
+            game: String::new(),
         }
     }
 }
@@ -58,6 +63,9 @@ pub fn started(launches: &[Launch], now: u64) -> Option<Session> {
 pub struct Sessions {
     /// The game is running, as of the last update.
     was_running: bool,
+    /// The newest launch already taken as a session: one launch can't be asked about twice, as
+    /// when the game is started again from Steam soon after.
+    last_used: u64,
     /// The RimHub-started game that is running now.
     under_way: Option<Session>,
     /// A finished session the player hasn't answered: the banner.
@@ -69,16 +77,35 @@ pub struct Sessions {
 impl Sessions {
     /// Takes what the watcher saw: whether the game is running, and, when it just appeared, the
     /// RimHub launch it belongs to (`None` for a game started some other way).
+    #[cfg(test)]
     pub fn observe(&mut self, running: bool, started: Option<Session>, ask: bool) {
+        self.observe_at(running, started, ask, 0, "");
+    }
+
+    /// As `observe`, noting when the game ended and which version it ran on.
+    pub fn observe_at(
+        &mut self,
+        running: bool,
+        started: Option<Session>,
+        ask: bool,
+        now: u64,
+        game: &str,
+    ) {
         let appeared = running && !self.was_running;
-        if let Some(session) = started {
-            self.under_way = Some(session);
-        } else if appeared {
-            self.under_way = None;
+        match started {
+            Some(session) if session.time > self.last_used => {
+                self.last_used = session.time;
+                self.under_way = Some(session);
+            }
+            // A launch already used, or none: a game started some other way.
+            _ if appeared => self.under_way = None,
+            _ => {}
         }
         if self.was_running && !running {
             let finished = self.under_way.take();
-            if ask && let Some(session) = finished {
+            if ask && let Some(mut session) = finished {
+                session.ended = now;
+                session.game = game.to_owned();
                 self.prompt = Some(session);
             }
         }
@@ -95,10 +122,11 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::ReportsAsk { on } => {
             if s.settings.prefs.ask_after_games == *on {
-                return Ok(tr!(
-                    "Asking after games is already {}",
-                    if *on { tr("on") } else { tr("off") }
-                ));
+                return Ok(match on {
+                    true => tr("Asking after games is already on"),
+                    false => tr("Asking after games is already off"),
+                }
+                .into());
             }
             s.settings.prefs.ask_after_games = *on;
             if !on {
@@ -121,17 +149,22 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             Ok(tr("Thanks. The questions aren't ready yet").into())
         }
         Action::SurveyDismiss { never } => {
-            if s.sessions.prompt.is_none() && s.sessions.survey.is_none() {
+            if s.sessions.prompt.is_none() {
                 return Err(tr("There is nothing to dismiss").into());
             }
             s.sessions.prompt = None;
-            s.sessions.survey = None;
             if *never {
                 s.settings.prefs.ask_after_games = false;
                 s.settings.changed();
                 return Ok(tr("RimHub won't ask about games. Settings can turn it back on").into());
             }
             Ok(tr("Not asking about that game").into())
+        }
+        Action::SurveyCancel => {
+            if s.sessions.survey.take().is_none() {
+                return Err(tr("There is no survey open").into());
+            }
+            Ok(tr("Survey closed").into())
         }
         _ => unreachable!("only session actions reach the sessions"),
     }
@@ -169,6 +202,8 @@ mod tests {
         Session {
             time,
             ids: vec!["test.first".into()],
+            ended: 0,
+            game: String::new(),
         }
     }
 
@@ -224,6 +259,37 @@ mod tests {
     }
 
     #[test]
+    fn one_launch_asks_once_even_if_the_game_is_started_again() {
+        let mut s = Sessions::default();
+        s.observe_at(true, Some(session(1)), true, 0, "1.6");
+        s.observe_at(false, None, true, 90, "1.6");
+        let asked = s.prompt.take().unwrap();
+        assert_eq!((asked.ended, asked.game.as_str()), (90, "1.6"));
+        // Started again from Steam: the same launch is still the newest record.
+        s.observe_at(true, Some(session(1)), true, 100, "1.6");
+        s.observe_at(false, None, true, 200, "1.6");
+        assert!(s.prompt.is_none());
+        s.observe_at(true, Some(session(2)), true, 300, "1.6");
+        s.observe_at(false, None, true, 400, "1.6");
+        assert_eq!(s.prompt.map(|p| p.time), Some(2));
+    }
+
+    #[test]
+    fn cancelling_the_survey_leaves_the_prompt() {
+        let mut app = App::demo();
+        assert!(app.apply(&Action::SurveyCancel).is_err());
+        app.sessions.survey = Some(session(1));
+        app.sessions.prompt = Some(session(2));
+        app.apply(&Action::SurveyDismiss { never: false }).unwrap();
+        assert!(
+            app.sessions.survey.is_some(),
+            "Not now keeps an open survey"
+        );
+        app.apply(&Action::SurveyCancel).unwrap();
+        assert!(app.sessions.survey.is_none());
+    }
+
+    #[test]
     fn nothing_is_asked_unless_asking_is_on() {
         let mut s = Sessions::default();
         s.observe(true, Some(session(1)), false);
@@ -256,7 +322,7 @@ mod tests {
 
         app.sessions.prompt = Some(session(6));
         app.apply(&Action::SurveyDismiss { never: false }).unwrap();
-        assert!(app.sessions.prompt.is_none() && app.sessions.survey.is_none());
+        assert!(app.sessions.prompt.is_none());
         assert!(
             app.settings.prefs.ask_after_games,
             "Not now keeps asking on"

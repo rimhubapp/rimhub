@@ -1517,6 +1517,8 @@ pub const SCENES: &[Scene] = &[
         s.sessions.prompt = Some(session::Session {
             time: 1_000,
             ids: vec!["ann.roads".into()],
+            ended: 1_100,
+            game: "1.6".into(),
         });
     }),
     // Made-up community data downloaded, the works-on list switched off again.
