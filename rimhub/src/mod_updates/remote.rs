@@ -1200,6 +1200,7 @@ pub fn made_up(app: &mut App) {
 pub fn scene(app: &mut App) {
     made_up(app);
     app.show(crate::layout::Screen::Downloads);
+    app.downloads.section = crate::downloads::Section::Updates;
 }
 
 /// The `downloads-updates-open` scene: the folds open, and Steam asked about its first update.
@@ -1294,6 +1295,7 @@ pub fn scene_checking(app: &mut App) {
     std::mem::forget(tx);
     app.mod_updates.remote.pending = Some(rx);
     app.show(crate::layout::Screen::Downloads);
+    app.downloads.section = crate::downloads::Section::Updates;
 }
 
 /// `--describe`'s view of the update check.

@@ -209,7 +209,9 @@ fn header(s: &App, k: &Kit) -> El {
             Action::Screen {
                 screen: crate::layout::Screen::Downloads,
             },
-        )
+        );
+        let section = crate::downloads::Section::Queue;
+        act(s, Action::DownloadsSection { section });
     })
     .build(k)
     .key("workshop-downloads")

@@ -75,6 +75,11 @@ pub fn line_context(s: &mut App, line: usize, anchor: impl Into<rune::PopupAncho
     place(anchor, tx);
 }
 
+fn row_more(s: &mut App, wanted: crate::mod_menu::Wanted, anchor: String, tx: &mut Tx) {
+    s.mod_menu.open = Some(wanted);
+    place(anchor, tx);
+}
+
 fn place(anchor: impl Into<rune::PopupAnchor>, tx: &mut Tx) {
     let nothing = PopupMenu::new().item(PopupItem::new("menu", "menu"));
     tx.popup_menu(nothing, anchor, |_: &mut App, _, _| {});
@@ -92,6 +97,11 @@ pub fn open_wanted(s: &mut App, tx: &mut Tx) -> bool {
         Wanted::Tag(side, first) => {
             tag_context(s, side, first, format!("{}-tag-{first}", side.key()), tx)
         }
+        Wanted::Replacement(uid) => {
+            row_more(s, wanted, format!("downloads-replacement-{uid}-more"), tx)
+        }
+        Wanted::Download(id) => row_more(s, wanted, format!("download-{id}-more"), tx),
+        Wanted::Changed(uid) => row_more(s, wanted, format!("downloads-changed-more-{uid}"), tx),
         Wanted::LogLine(line) => {
             if let Some(key) = super::logs::line_key(s, line) {
                 line_context(s, line, key, tx);
@@ -108,6 +118,9 @@ fn glyph(id: &str) -> Option<&'static rune::Icon> {
         "toggle-off" | "unsubscribe" => &lucide::MINUS,
         "open-folder" => &lucide::FOLDER,
         "open-page" | "git-page" => &lucide::LINK,
+        "show-old" | "show" => &lucide::SEARCH,
+        "change-notes" => &lucide::EXTERNAL,
+        "ignore" => &lucide::X,
         "copy-name" | "copy-id" | "copy-link" | "copy-local" | "copy-line" => &lucide::COPY,
         "page-steam" | "page-browser" | "replacement" => &lucide::EXTERNAL,
         "subscribe" | "git-update" | "requirements" => &lucide::DOWNLOAD,
@@ -138,6 +151,9 @@ pub fn row_menu(
         Wanted::Mod(uid) => crate::mod_menu::mod_entries(s, uid),
         Wanted::Tag(side, first) => crate::mod_menu::tag_entries(s, side, first),
         Wanted::LogLine(line) => crate::mod_menu::line_entries(line),
+        Wanted::Replacement(uid) => crate::mod_menu::replacement_entries(s, uid),
+        Wanted::Download(id) => crate::mod_menu::download_entries(s, id),
+        Wanted::Changed(uid) => crate::mod_menu::changed_entries(uid),
     };
     let close = |s: &mut App, tx: &mut Tx| {
         s.row_popup = None;

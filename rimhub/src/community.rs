@@ -551,6 +551,39 @@ pub fn apply(s: &mut App) {
     s.mods.set_workshop_names(names);
 }
 
+/// The `replacements` scene's list: enough made-up replacements to scroll, one of them long.
+pub fn made_up_many(s: &mut App) {
+    let rules: Vec<serde_json::Value> = [Side::Active, Side::Inactive]
+        .into_iter()
+        .flat_map(|side| s.mods.list(side).iter().copied())
+        .filter_map(|u| s.mods.get(u))
+        .step_by(3)
+        .take(30)
+        .enumerate()
+        .map(|(i, m)| {
+            let new = match i {
+                1 => format!(
+                    "{}: the Community Maintained Edition, now with every old patch",
+                    m.name
+                ),
+                _ => format!("{} (Continued)", m.name),
+            };
+            serde_json::json!({
+                "oldWorkshopId": rule_key(m), "oldName": m.name,
+                "newWorkshopId": format!("35000001{i:02}"), "newName": new,
+                "newAuthor": "Made-up Maintainer", "newVersions": ["1.5", "1.6"],
+            })
+        })
+        .collect();
+    let list = serde_json::json!({ "rules": rules }).to_string();
+    if let (Ok(data), Some(held)) = (
+        replacements::parse(&list),
+        s.community.replacements.as_mut(),
+    ) {
+        held.data = Arc::new(data);
+    }
+}
+
 /// The id the replacements list knows a mod by: an installed Workshop mod's item id (its
 /// folder), or a made-up mod's `rule_key`. Local and Git mods have none.
 pub fn replacement_key(s: &App, uid: u32) -> Option<String> {
@@ -979,8 +1012,12 @@ mod tests {
         assert!(err.contains("doesn't know"), "{err}");
         s.apply(&Action::CommunityFetch).unwrap();
         let queued = s.downloads.entries.len();
+        let section = crate::downloads::Section::Replacements;
+        s.apply(&Action::DownloadsSection { section }).unwrap();
         s.apply(&add).unwrap();
         assert_eq!(s.screen, crate::layout::Screen::Downloads);
+        assert_eq!(s.downloads.section, crate::downloads::Section::Queue);
+        s.apply(&Action::DownloadsSection { section }).unwrap();
         assert!(s.downloads.entries.len() > queued);
         assert!(s.apply(&add).is_err(), "queued already");
 
@@ -994,6 +1031,16 @@ mod tests {
         s.apply(&Action::ReplacementAdd { name: name.clone() })
             .unwrap();
         assert_eq!(s.downloads.entries.len(), queued + 1);
+        assert_eq!(s.downloads.section, section, "adding stays on the list");
+        // Queued: the row's button shows the old mod, so the menu doesn't repeat it.
+        let entries = crate::mod_menu::replacement_entries(&s, old);
+        assert!(
+            entries
+                .iter()
+                .all(|e| !matches!(e, crate::mod_menu::Entry::Item(i) if i.id == "show-old"))
+        );
+        s.apply(&Action::ChangedOpen).unwrap();
+        assert_eq!(s.downloads.section, crate::downloads::Section::Updates);
         s.apply(&Action::ReplacementShow { name }).unwrap();
         assert_eq!(s.selected, Some(old));
         assert_eq!(s.screen, crate::layout::Screen::Mods);

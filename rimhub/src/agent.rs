@@ -495,6 +495,7 @@ pub fn describe(app: &App) -> Value {
             {"do": "confirm_dont_ask", "on": true},
             {"do": "confirm_yes"}, {"do": "confirm_no"},
             {"do": "ask_before", "what": "unsubscribe", "on": true},
+            {"do": "downloads_section", "section": "replacements"},
             {"do": "changed_open"}, {"do": "changed_filter", "only": "active"},
             {"do": "changed_page", "page": 1},
             {"do": "changed_show", "uid": 0}, {"do": "changed_open_notes", "uid": 0},

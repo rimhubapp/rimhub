@@ -101,6 +101,7 @@ pub fn attach(s: &mut App, headless: bool) {
 pub fn describe(s: &App) -> serde_json::Value {
     let d = &s.downloads;
     serde_json::json!({
+        "section": d.section,
         "pasted": d.pasted,
         "not_understood": d.not_understood,
         "looking_up": d.is_looking_up(),

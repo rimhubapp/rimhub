@@ -2,7 +2,7 @@
 //! updated, and the copies and checkouts the check has something else to say about.
 //!
 //! Nothing here updates by itself: every Update and Update all is a press. Rows are one line (the
-//! name, a muted old → new, a chip when there's something to say, a quiet Update button); the
+//! name, a muted old → new, a chip when there's something to say, an Update button); the
 //! lists are headed by small muted titles, and inactive mods fold away under their active ones.
 
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use rune::{Color, El, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
-use super::{act, lucide, surfaces};
+use super::{act, lucide};
 use crate::app::{Action, App};
 use crate::language::tr;
 use crate::mod_updates::remote::{self, Available, Group, Listed, Shown, Via};
@@ -60,7 +60,7 @@ fn chip(k: &Kit, key: String, said: String, tone: Tone, glyph: &'static rune::Ic
 
 fn quiet(said: &str) -> Button {
     Button::new(said.to_owned())
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
 }
 
@@ -83,7 +83,7 @@ fn line(k: &Kit, l: Line) -> El {
         .role("listitem")
         .label(said.trim().to_owned())
         .w_full()
-        .h(28.0)
+        .h(36.0)
         .gap(8.0)
         .center_y()
         .child(
@@ -91,7 +91,8 @@ fn line(k: &Kit, l: Line) -> El {
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)
                 .shrink()
-                .truncate(),
+                .truncate()
+                .help(l.name.clone()),
         )
         .child(
             text(l.change)
@@ -155,9 +156,9 @@ fn card(
         .role("region")
         .label(title.to_owned())
         .w_full()
-        .padding(10.0)
-        .gap(4.0)
-        .radius(6.0)
+        .padding(12.0)
+        .gap(6.0)
+        .radius(8.0)
         .border(1.0, tone.map_or(k.c.border_weak, |c| c.alpha(0.5)))
         .child(heading(k, &format!("{key}-heading"), title, count, end))
         .children(body)
@@ -352,7 +353,7 @@ fn named_line(
         .role("listitem")
         .label(name.to_owned())
         .w_full()
-        .h(28.0)
+        .h(36.0)
         .gap(8.0)
         .center_y()
         .child(
@@ -360,7 +361,8 @@ fn named_line(
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)
                 .shrink()
-                .truncate(),
+                .truncate()
+                .help(name.to_owned()),
         )
         .children(said.map(|said| {
             text(said)
@@ -506,8 +508,9 @@ fn from_git(s: &App, k: &Kit, uids: &HashMap<ModId, (u32, bool)>) -> Option<El> 
     ))
 }
 
-/// What the Downloads screen shows above the paste box and the queue.
-pub fn card_of(s: &App, k: &Kit) -> El {
+/// The Downloads screen's Updates section: the check and what it found, then what changed
+/// since the game last started.
+pub fn section(s: &App, k: &Kit) -> El {
     let r = &s.mod_updates.remote;
     let rows = remote::shown(s);
     let checking = r.checking();
@@ -517,49 +520,18 @@ pub fn card_of(s: &App, k: &Kit) -> El {
         remote::checked_said(s)
     };
     let installed = rows.iter().filter(|i| i.row.via != Via::Watched).count();
-    let head = row()
-        .key("downloads-updates-head")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .flex_wrap()
-        .child(
-            text(tr("MOD UPDATES"))
-                .font(k.ty.text_xsmall_medium)
-                .color(k.c.text_muted),
-        )
-        .children((installed > 0).then(|| {
-            rune_kit::Badge::new(installed.to_string())
-                .variant(rune_kit::BadgeVariant::Accent)
-                .build(k)
-                .key("downloads-updates-count")
-        }))
-        .child(
-            text(status)
-                .key("downloads-updates-status")
-                .role("status")
-                .font(k.ty.small)
-                .color(if checking {
-                    k.c.text_accent
-                } else {
-                    k.c.text_faint
-                })
-                .shrink()
-                .truncate(),
-        )
-        .child(el().grow(1.0))
-        .child(
-            Button::new(tr("Check for updates"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .disabled(checking)
-                .on_press(|s: &mut App| act(s, Action::ModUpdatesCheck))
-                .build(k)
-                .key("downloads-updates-check")
-                .help(tr(
-                    "Asks Steam about your Workshop mods and SteamCMD copies (only their ids are sent) and Git about each checkout in the Mods folder. Nothing is updated until you press Update.",
-                )),
-        );
+    let check = || {
+        Button::new(tr("Check for updates"))
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .disabled(checking)
+            .on_press(|s: &mut App| act(s, Action::ModUpdatesCheck))
+            .build(k)
+            .key("downloads-updates-check")
+            .help(tr(
+                "Asks Steam about your Workshop mods and SteamCMD copies (only their ids are sent) and Git about each checkout in the Mods folder. Nothing is updated until you press Update.",
+            ))
+    };
 
     let waits = remote::steam_waits(s).then(|| {
         row()
@@ -680,31 +652,81 @@ pub fn card_of(s: &App, k: &Kit) -> El {
         )),
         _ => None,
     };
-    col()
+    let changed = super::downloads::changed_card(s, k);
+    // With nothing to list, the check is the one thing to do, in the middle.
+    let bare = parts.is_empty() && changed.is_none() && waits.is_none();
+    let head = row()
+        .key("downloads-updates-head")
+        // In line with the cards below, which keep clear of the scroll bar.
+        .pr(14.0)
+        .w_full()
+        .h(28.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(tr("Mod updates"))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
+        .children((installed > 0).then(|| {
+            rune_kit::Badge::new(installed.to_string())
+                .variant(rune_kit::BadgeVariant::Accent)
+                .build(k)
+                .key("downloads-updates-count")
+        }))
+        .child(
+            text(status)
+                .key("downloads-updates-status")
+                .role("status")
+                .font(k.ty.small)
+                .color(if checking {
+                    k.c.text_accent
+                } else {
+                    k.c.text_faint
+                })
+                .shrink()
+                .truncate(),
+        )
+        .child(el().grow(1.0))
+        .children((!bare).then(check));
+    let page = super::downloads::page()
         .key("downloads-updates")
         .role("region")
         .label(tr("Mod updates"))
+        .child(head);
+    if bare {
+        let said = said.map_or_else(|| tr("No updates to show").to_owned(), |(said, _)| said);
+        return page.child(super::downloads::empty(
+            "downloads-updates-note",
+            said,
+            Some(check()),
+            k,
+        ));
+    }
+    let content = col()
+        .key("downloads-updates-scroll")
         .w_full()
-        .max_w(1280.0)
-        .px(14.0)
-        .py(10.0)
-        .gap(6.0)
-        .fill(surfaces().panel)
-        .border_sides([0.0, 1.0, 1.0, 1.0], k.c.border_weak)
-        .child(head)
+        .grow(1.0)
+        .min_h(0.0)
+        // Clear of the scroll bar.
+        .pr(14.0)
+        .gap(14.0)
         .children(waits)
         .children(said.map(|(said, tone)| {
             text(said)
                 .key("downloads-updates-note")
                 .font(k.ty.small)
                 .color(tone)
+                .w_full()
                 .wrap()
         }))
         .children((!parts.is_empty()).then(|| {
             col()
                 .key("downloads-updates-list")
                 .w_full()
-                .gap(10.0)
+                .gap(18.0)
                 .children(parts)
         }))
+        .children(changed);
+    page.child(super::downloads::scrolling(content, k))
 }

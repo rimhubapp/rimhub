@@ -706,7 +706,16 @@ pub const SCENES: &[Scene] = &[
     // Downloads with replacements suggested and SteamCMD not yet there.
     ("replacements", |s| {
         let screen = layout::Screen::Downloads;
-        act_all(s, &[Action::CommunityFetch, Action::Screen { screen }]);
+        let section = downloads::Section::Replacements;
+        act_all(
+            s,
+            &[
+                Action::CommunityFetch,
+                Action::Screen { screen },
+                Action::DownloadsSection { section },
+            ],
+        );
+        community::made_up_many(s);
         s.steamcmd.found = Some(false);
         // Never written to: it only makes the button show.
         s.steamcmd.dir = Some("made-up".into());

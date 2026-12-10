@@ -39,6 +39,10 @@ pub enum Wanted {
     Tag(Side, u32),
     /// A line of the log (0-based).
     LogLine(usize),
+    /// The ⋯ of a Downloads row: a mod's replacement, a queue entry, a changed mod.
+    Replacement(u32),
+    Download(u32),
+    Changed(u32),
 }
 
 #[derive(Default)]
@@ -109,6 +113,70 @@ pub fn line_entries(line: usize) -> Vec<Entry> {
         Action::LogsCopyLine {
             line: Some(line + 1),
         },
+    )]
+}
+
+/// What a replacement's row keeps behind its ⋯: all but the button the row shows.
+pub fn replacement_entries(s: &App, uid: u32) -> Vec<Entry> {
+    let Some(new) = crate::community::replacement(s, uid) else {
+        return Vec::new();
+    };
+    let have = s.downloads.installed.contains(&new.workshop_id);
+    let name = format!("#{uid}");
+    let mut pages = Vec::new();
+    if !have {
+        pages.push(item(
+            "page-browser",
+            tr("Workshop page"),
+            Action::ReplacementOpen { name: name.clone() },
+        ));
+        // The row's own button is Show old mod once there's nothing to add.
+        if !s.downloads.is_queued(&new.workshop_id) {
+            pages.push(item(
+                "show-old",
+                tr("Show old mod"),
+                Action::ReplacementShow { name: name.clone() },
+            ));
+        }
+    }
+    let mut rest = vec![item(
+        "ignore",
+        tr("Ignore"),
+        Action::ReplacementIgnore {
+            name: Some(name.clone()),
+        },
+    )];
+    if crate::unsubscribe::available(s, uid) {
+        rest.push(danger(item(
+            "unsubscribe",
+            tr("Unsubscribe…"),
+            Action::Unsubscribe { mods: vec![name] },
+        )));
+    }
+    joined(vec![pages, rest])
+}
+
+/// A finished download's other action, when its button is Activate.
+pub fn download_entries(s: &App, id: u32) -> Vec<Entry> {
+    let found = s.downloads.entry(id).and_then(|e| {
+        (!e.package_id.is_empty())
+            .then(|| s.find(&e.package_id))
+            .flatten()
+            .or_else(|| s.find(&e.title))
+    });
+    found
+        .map(|uid| {
+            let name = format!("#{uid}");
+            vec![item("show", tr("Show"), Action::ModUpdatesShow { name })]
+        })
+        .unwrap_or_default()
+}
+
+pub fn changed_entries(uid: u32) -> Vec<Entry> {
+    vec![item(
+        "change-notes",
+        tr("Change notes"),
+        Action::ChangedOpenNotes { uid },
     )]
 }
 

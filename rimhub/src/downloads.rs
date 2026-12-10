@@ -45,6 +45,37 @@ pub use unsubscribing::{
 pub use wiring::{attach, describe, relink, scene};
 
 /// What a line of the paste or the queue is.
+/// The Downloads screen's parts: one shows at a time, with the whole height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Section {
+    /// The paste box and the queue.
+    #[default]
+    Queue,
+    Updates,
+    Replacements,
+}
+
+impl Section {
+    pub const ALL: [Section; 3] = [Section::Queue, Section::Updates, Section::Replacements];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Queue => named("Queue & add"),
+            Section::Updates => named("Updates"),
+            Section::Replacements => named("Replacements"),
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Section::Queue => "queue",
+            Section::Updates => "updates",
+            Section::Replacements => "replacements",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -239,6 +270,8 @@ enum Msg {
 
 /// The paste box, what it understood, and the queue.
 pub struct Downloads {
+    /// The part of the screen on show.
+    pub section: Section,
     pub entries: Vec<Entry>,
     pub paste: TextEdit,
     pub pasted: Vec<Pasted>,
@@ -279,6 +312,7 @@ impl Downloads {
     pub fn new(backend: Arc<dyn Downloader>) -> Downloads {
         let (tx, rx) = channel();
         Downloads {
+            section: Section::default(),
             entries: Vec::new(),
             paste: TextEdit::new(""),
             pasted: Vec::new(),
@@ -615,6 +649,7 @@ fn add_requirements(s: &mut App, name: &str) -> Result<String, String> {
         return Err(tr("Already queued").into());
     }
     s.show(crate::layout::Screen::Downloads);
+    s.downloads.section = Section::Queue;
     Ok(crate::tr_n!(
         n,
         "Added {} missing mod to Downloads",
@@ -626,6 +661,10 @@ fn add_requirements(s: &mut App, name: &str) -> Result<String, String> {
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::AddRequirements { name } => add_requirements(s, name),
+        Action::DownloadsSection { section } => {
+            s.downloads.section = *section;
+            Ok(crate::language::tr(section.label()).into())
+        }
         Action::ReplacementAdd { name } => {
             use crate::language::tr;
             let uid = s
@@ -673,6 +712,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.downloads.entries.last_mut().unwrap().steam_subscription = true;
             s.downloads.changed(true);
             s.show(crate::layout::Screen::Downloads);
+            s.downloads.section = Section::Queue;
             Ok(tr("Queued Steam subscription").into())
         }
         Action::DownloadsPaste { text } => {
