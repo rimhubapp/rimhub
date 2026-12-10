@@ -10,6 +10,7 @@
 //! Which mod a file belongs to, and whether that mod is on, is worked out from the lists as they
 //! stand, so it follows every edit of the load order without reading anything again.
 
+pub mod keyed;
 pub mod scan;
 pub mod write;
 pub mod xml;
@@ -250,6 +251,8 @@ pub struct ModSettings {
     /// Bumped when the file on show or its edits change.
     pub edit_rev: u64,
     shown: RefCell<Option<ShownCache>>,
+    /// The mod's own wording of the open file's settings.
+    pub labels: keyed::Slot,
 }
 
 impl ModSettings {
@@ -516,6 +519,11 @@ fn wanted_file(app: &App) -> Option<File> {
 
 /// Starts what's on screen and not read yet: the listing, then the file on show.
 pub fn sync(app: &mut App) -> bool {
+    let changed = sync_files(app);
+    keyed::sync(app) | changed
+}
+
+fn sync_files(app: &mut App) -> bool {
     let wanted = tab_on_show(app) || app.layout.contains(&Panel::ModSettings);
     let mut changed = false;
     if wanted && app.mod_settings.read.is_none() && !app.mod_settings.is_scanning() {
@@ -565,6 +573,7 @@ pub fn poll(app: &mut App) -> bool {
         changed = true;
     }
     changed |= write::poll(app);
+    changed |= keyed::poll(app);
     changed | sync(app)
 }
 
@@ -1279,6 +1288,54 @@ mod tests {
         waited.recv().unwrap();
         assert!(poll(&mut app));
         assert!(app.mod_settings.files().iter().any(|f| f.name == on));
+    }
+
+    #[test]
+    fn opening_a_file_lands_the_mods_own_labels_off_the_window_thread() {
+        let (mut app, dir, [on, _]) = app();
+        std::fs::write(
+            dir.path().join(&on),
+            "<SettingsBlock>
+	<ModSettings>
+		<steelCostFactor>1.25</steelCostFactor>
+		<alertSound>Quiet</alertSound>
+	</ModSettings>
+</SettingsBlock>",
+        )
+        .unwrap();
+        let (woke, waited) = channel();
+        app.waker = Some(std::sync::Arc::new(move || {
+            let _ = woke.send(());
+        }));
+        app.apply(&Action::ModSettingsScan).unwrap();
+        waited.recv().unwrap();
+        poll(&mut app);
+        app.apply(&Action::ModSettingsOpen { file: on.clone() })
+            .unwrap();
+        // Nothing is read on this thread: no labels yet.
+        assert!(app.mod_settings.labels.of(&on, "steelCostFactor").is_none());
+        for _ in 0..50 {
+            if app.mod_settings.labels.of(&on, "steelCostFactor").is_some() {
+                break;
+            }
+            let _ = waited.recv_timeout(std::time::Duration::from_millis(200));
+            poll(&mut app);
+        }
+        let found = app.mod_settings.labels.of(&on, "steelCostFactor").unwrap();
+        assert_eq!(found.label, "Steel cost factor");
+        assert_eq!(
+            found.tip.as_deref(),
+            Some(
+                "How much steel a building costs, as a multiple of the usual. Applies to new orders."
+            )
+        );
+        // A setting the mod has no words for keeps its readable name.
+        assert!(app.mod_settings.labels.of(&on, "alertSound").is_none());
+        assert!(
+            app.mod_settings
+                .labels
+                .any(&on, ["alertSound", "steelCostFactor"])
+        );
     }
 
     #[test]

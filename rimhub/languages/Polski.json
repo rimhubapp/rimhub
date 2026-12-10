@@ -2265,5 +2265,6 @@
  "Too large to show": "Za duży, by go pokazać",
  "Typing in a setting": "Wpisywanie w ustawieniu",
  "XML": "XML",
- "Settings file gone: may have been reset": "Brak pliku ustawień: mógł zostać zresetowany"
+ "Settings file gone: may have been reset": "Brak pliku ustawień: mógł zostać zresetowany",
+ "Labels from the mod's own text": "Etykiety z własnego tekstu moda"
 }

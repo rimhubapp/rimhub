@@ -2263,5 +2263,6 @@
  "Too large to show": "표시하기에는 너무 큽니다",
  "Typing in a setting": "설정에 입력하는 중",
  "XML": "XML",
- "Settings file gone: may have been reset": "설정 파일 없음: 초기화됐을 수 있음"
+ "Settings file gone: may have been reset": "설정 파일 없음: 초기화됐을 수 있음",
+ "Labels from the mod's own text": "모드 자체 텍스트에서 가져온 이름"
 }

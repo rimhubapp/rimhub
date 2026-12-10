@@ -15,8 +15,8 @@ use crate::language::tr;
 use crate::mod_settings::scan::{MOST_BYTES, Problem};
 use crate::mod_settings::xml::Kind;
 use crate::mod_settings::{
-    Filter, Flat, Item, Listed, Source, Status, editable, listed, of_selected, on_show, shown,
-    shown_doc,
+    Filter, Flat, Item, Listed, Shown, Source, Status, editable, listed, of_selected, on_show,
+    shown, shown_doc,
 };
 use crate::{tr, tr_n};
 
@@ -26,6 +26,8 @@ use super::{act, empty, lucide};
 const ROW: f32 = 40.0;
 /// A line of the editor.
 const SETTING: f32 = 56.0;
+/// A line with the mod's own explanation under it.
+const TALL: f32 = 74.0;
 /// The editor column's widest, and a value field's width.
 const COLUMN: f32 = 760.0;
 const FIELD: f32 = 180.0;
@@ -618,6 +620,7 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
         .err()
         .filter(|_| !s.live.running)
         .map(|why| note(&format!("{p}-reason"), why.clone(), k));
+    let worded = !s.mod_settings.raw && shown(s, file).is_some_and(|sh| worded(s, file, &sh));
     let head = col()
         .w_full()
         .gap(6.0)
@@ -625,6 +628,13 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
         .py(8.0)
         .child(title)
         .child(meta)
+        .children(worded.then(|| {
+            note(
+                &format!("{p}-labels-note"),
+                tr("Labels from the mod's own text").into(),
+                k,
+            )
+        }))
         .children(dirty)
         .children(reason);
     let out = col()
@@ -743,6 +753,7 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
         );
     }
     let (name, key, kit) = (file.to_owned(), p.to_owned(), k.clone());
+    let line = line_height(s, file, &sh);
     let rows = col()
         .key(format!("{p}-rows"))
         .w_full()
@@ -754,10 +765,11 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
             s.mod_settings.field.clone(),
             s.mod_settings.field_error.clone(),
             s.settings.prefs.language.as_deref(),
+            s.mod_settings.labels.rev,
         ))
         .virtual_rows(
             sh.rows.len(),
-            SETTING,
+            line,
             {
                 let key = key.clone();
                 let name = name.clone();
@@ -769,8 +781,8 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
                 }
             },
             move |s: &App, i| match shown(s, &name).and_then(|sh| sh.rows.get(i).cloned()) {
-                Some(flat) => setting_row(s, &name, &key, &flat, can, &kit),
-                None => el().h(SETTING),
+                Some(flat) => setting_row(s, &name, &key, &flat, can, line, &kit),
+                None => el().h(line),
             },
         );
     col()
@@ -785,8 +797,28 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
         .scroll_bar(k)
 }
 
-fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, can: bool, k: &Kit) -> El {
+/// Whether any of the file's settings found its wording in the mod's own text.
+fn worded(s: &App, file: &str, sh: &Shown) -> bool {
+    s.mod_settings
+        .labels
+        .any(file, sh.rows.iter().map(|f| f.row.raw.as_str()))
+}
+
+/// Rows make room for an explanation when the mod has any.
+fn line_height(s: &App, file: &str, sh: &Shown) -> f32 {
+    match worded(s, file, sh) {
+        true => TALL,
+        false => SETTING,
+    }
+}
+
+fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, can: bool, line_h: f32, k: &Kit) -> El {
     let r = &flat.row;
+    let found = s.mod_settings.labels.of(file, &r.raw);
+    let label = found
+        .as_ref()
+        .map_or_else(|| r.label.clone(), |f| f.label.clone());
+    let tip = found.and_then(|f| f.tip);
     let dot = match flat.changed {
         true => el()
             .key(format!("{p}-changed-{}", r.path))
@@ -818,8 +850,8 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, can: bool, k: &Kit) ->
         .grow(1.0)
         .min_w(0.0)
         .gap(1.0)
-        .child(
-            text(r.label.clone())
+        .child({
+            let name = text(label.clone())
                 .font(k.ty.small_medium)
                 .color(if r.heading {
                     k.c.text_strong
@@ -827,22 +859,29 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, can: bool, k: &Kit) ->
                     k.c.text_base
                 })
                 .w_full()
-                .truncate(),
-        )
+                .truncate();
+            match &tip {
+                Some(tip) => name.help(tip.clone()),
+                None => name,
+            }
+        })
         .child(second)
         // Room for the mod's own wording of the setting, when something fills it.
         .child(
-            text(String::new())
+            text(tip.clone().unwrap_or_default())
                 .key(format!("{p}-explain-{}", r.path))
                 .font(k.ty.small)
-                .color(k.c.text_muted),
+                .color(k.c.text_muted)
+                .w_full()
+                .wrap()
+                .max_lines(2),
         );
     let line = row()
         .key(format!("{p}-row-{}", r.path))
         .role("listitem")
-        .label(r.label.clone())
+        .label(label.clone())
         .w_full()
-        .h(SETTING)
+        .h(line_h)
         .pl(12.0 + 16.0 * r.depth as f32)
         .pr(12.0)
         .gap(8.0)

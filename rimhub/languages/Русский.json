@@ -2268,5 +2268,6 @@
  "Too large to show": "Слишком велик для показа",
  "Typing in a setting": "Ввод в настройке",
  "XML": "XML",
- "Settings file gone: may have been reset": "Файл настроек пропал: возможно, сброшен"
+ "Settings file gone: may have been reset": "Файл настроек пропал: возможно, сброшен",
+ "Labels from the mod's own text": "Названия из собственного текста мода"
 }
