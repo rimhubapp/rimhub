@@ -296,7 +296,7 @@ fn app_with_items() -> (App, String) {
     a.hub.items = vec![
         mine("mine1", 1),
         mine("mine2", 2),
-        item("other", "example.other", 3, 0),
+        item("other", "test.mod1", 3, 0),
     ];
     (a, key)
 }
@@ -596,4 +596,152 @@ fn dropping_the_writer_flushes_what_was_sent() {
     drop(writer);
     let loaded = store::load(dir.path(), NOW);
     assert_eq!(loaded.items.len(), 1);
+}
+
+fn feed_app() -> App {
+    let mut a = App::demo();
+    made_up_feed(&mut a, crate::launches::now());
+    a
+}
+
+fn shown_ids(a: &App) -> Vec<String> {
+    let feed = view::feed(a);
+    feed.lines
+        .iter()
+        .filter_map(|l| match l {
+            view::Line::Item(i) => Some(a.hub.items[*i].id.clone()),
+            view::Line::Group(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn hub_scope_sources_unread_and_since_filter_the_feed() {
+    use view::{Scope, Since};
+    let mut a = feed_app();
+    let active = shown_ids(&a);
+    assert!(active.contains(&"steam:1:1".to_string()));
+    assert!(
+        !active.contains(&"about:made:2".to_string()),
+        "an inactive mod's"
+    );
+    assert!(
+        active.contains(&"news:made:1".to_string()),
+        "RimWorld's own news"
+    );
+
+    a.apply(&Action::HubScope {
+        scope: Scope::Installed,
+    })
+    .unwrap();
+    assert!(shown_ids(&a).contains(&"about:made:2".to_string()));
+
+    a.apply(&Action::HubSources {
+        only: vec![Source::About, Source::Commit],
+    })
+    .unwrap();
+    assert_eq!(
+        shown_ids(&a),
+        ["about:made:1", "about:made:2", "git:made:1"]
+    );
+
+    a.apply(&Action::HubUnreadOnly { on: true }).unwrap();
+    assert_eq!(shown_ids(&a), ["about:made:2", "git:made:1"]);
+    a.apply(&Action::HubSources { only: Vec::new() }).unwrap();
+    a.apply(&Action::HubUnreadOnly { on: false }).unwrap();
+
+    a.apply(&Action::HubSince {
+        since: Since::Days(7),
+    })
+    .unwrap();
+    assert!(
+        !shown_ids(&a).contains(&"steam:2:2".to_string()),
+        "40 days old"
+    );
+    a.apply(&Action::HubSince { since: Since::All }).unwrap();
+    assert!(shown_ids(&a).contains(&"steam:2:2".to_string()));
+
+    // One mod, by its package id; one that isn't known shows nothing.
+    let key = a.hub.items[0].mod_key.clone().unwrap();
+    a.apply(&Action::HubScope {
+        scope: Scope::Mod { name: key },
+    })
+    .unwrap();
+    assert_eq!(shown_ids(&a), ["steam:1:1"]);
+    a.apply(&Action::HubScope {
+        scope: Scope::Mod {
+            name: "no.such.mod".into(),
+        },
+    })
+    .unwrap();
+    assert!(shown_ids(&a).is_empty());
+}
+
+#[test]
+fn hub_more_opens_and_reads_and_refuses_what_is_gone() {
+    let mut a = feed_app();
+    let id = "steam:1:1".to_string();
+    assert!(a.hub.is_unread(&a.hub.items[0]));
+    a.apply(&Action::HubMore {
+        id: id.clone(),
+        open: true,
+    })
+    .unwrap();
+    assert!(a.hub.view.open.contains(&id));
+    assert!(!a.hub.is_unread(&a.hub.items[0]));
+    a.apply(&Action::HubMore {
+        id: id.clone(),
+        open: false,
+    })
+    .unwrap();
+    assert!(a.hub.view.open.is_empty());
+    assert!(
+        a.apply(&Action::HubMore {
+            id: "gone".into(),
+            open: true
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn hub_open_pushes_the_page_marks_it_read_and_refuses_an_item_without_one() {
+    let mut a = feed_app();
+    a.apply(&Action::HubOpen {
+        id: "steam:1:1".into(),
+    })
+    .unwrap();
+    assert!(!a.hub.is_unread(&a.hub.items[0]));
+    assert_eq!(a.opening.len(), 1);
+    assert!(
+        a.apply(&Action::HubOpen {
+            id: "about:made:1".into()
+        })
+        .is_err()
+    );
+    assert_eq!(a.opening.len(), 1);
+}
+
+#[test]
+fn hub_read_all_reads_what_the_filters_show_and_the_rail_counts_active_only() {
+    let mut a = feed_app();
+    assert_eq!(a.hub.unread(), 3);
+    assert_eq!(view::feed(&a).rail, 2);
+    a.apply(&Action::HubSources {
+        only: vec![Source::Commit],
+    })
+    .unwrap();
+    a.apply(&Action::HubReadAll).unwrap();
+    assert_eq!(a.hub.unread(), 2, "only the commit note was shown");
+    a.apply(&Action::HubSources { only: Vec::new() }).unwrap();
+    a.apply(&Action::HubReadAll).unwrap();
+    // The inactive mod's note was hidden by the scope, so it stays unread and out of the rail.
+    assert_eq!(a.hub.unread(), 1);
+    assert_eq!(view::feed(&a).rail, 0);
+    a.apply(&Action::HubMute {
+        name: a.hub.items[2].mod_key.clone().unwrap(),
+        muted: true,
+    })
+    .unwrap();
+    assert_eq!(a.hub.unread(), 0);
 }

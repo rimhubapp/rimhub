@@ -38,6 +38,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         Panel::Saves => super::saves::body(s, k),
         Panel::Find => super::find::body(s, k),
         Panel::Workshop => super::workshop::body(s, k),
+        Panel::Hub => super::hub::body(s, k),
         Panel::Textures => super::textures::body(s, k),
         Panel::ModSettings => super::mod_settings::body(s, k),
     };
@@ -50,6 +51,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         | Panel::Swipe
         | Panel::Saves
         | Panel::Find
+        | Panel::Hub
         | Panel::Workshop => sf.win,
         Panel::Textures => sf.win,
         Panel::Inactive | Panel::Details | Panel::Overview | Panel::Sort | Panel::Lists => sf.panel,
@@ -129,6 +131,7 @@ fn header(s: &App, p: Panel, k: &Kit) -> El {
                 Panel::Saves => super::saves::count(s),
                 Panel::Find => super::find::count(s),
                 Panel::Workshop => super::workshop::count(s),
+                Panel::Hub => super::hub::count(s),
                 Panel::Textures => super::textures::count(s),
                 _ => None,
             };

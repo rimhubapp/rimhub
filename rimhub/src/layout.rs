@@ -37,6 +37,8 @@ pub enum Panel {
     Find,
     /// The Workshop browser: search the Steam Workshop and queue downloads.
     Workshop,
+    /// The hub: what changed in the player's mods, as one feed.
+    Hub,
     /// Textures: conflicts between mods side by side, and DDS files.
     Textures,
     /// The game's mod settings files, and the editor: the Mod settings screen.
@@ -45,7 +47,7 @@ pub enum Panel {
 }
 
 impl Panel {
-    pub const ALL: [Panel; 15] = [
+    pub const ALL: [Panel; 16] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -59,6 +61,7 @@ impl Panel {
         Panel::Saves,
         Panel::Find,
         Panel::Workshop,
+        Panel::Hub,
         Panel::Textures,
         Panel::ModSettings,
     ];
@@ -66,6 +69,7 @@ impl Panel {
     pub fn title(self) -> &'static str {
         match self {
             Panel::Workshop => named("Workshop"),
+            Panel::Hub => named("Hub"),
             Panel::Inactive => named("Inactive mods"),
             Panel::Active => named("Load order"),
             Panel::Details => named("Details"),
@@ -99,6 +103,7 @@ impl Panel {
             Panel::Saves => "saves",
             Panel::Find => "find",
             Panel::Workshop => "workshop",
+            Panel::Hub => "hub",
             Panel::Textures => "textures",
             Panel::ModSettings => "mod-settings",
         }
@@ -138,6 +143,9 @@ impl Panel {
             ),
             Panel::Workshop => named(
                 "The Steam Workshop searched: open an item, queue it and what it needs on Downloads.",
+            ),
+            Panel::Hub => named(
+                "What changed in your mods: version bumps, new requirements and more, newest first.",
             ),
             Panel::Textures => {
                 named("Textures two mods both ship, side by side, and each mod's DDS files.")
@@ -303,6 +311,8 @@ pub enum Screen {
     Find,
     /// The Workshop browser.
     Workshop,
+    /// What changed in the player's mods.
+    Hub,
     /// Conflicting textures side by side, and DDS files.
     Textures,
     /// Every mod's saved settings file, and the editor for the ones of mods that are on.
@@ -313,8 +323,9 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 10] = [
+    pub const ALL: [Screen; 11] = [
         Screen::Mods,
+        Screen::Hub,
         Screen::Downloads,
         Screen::Lists,
         Screen::Logs,
@@ -326,8 +337,9 @@ impl Screen {
         Screen::Settings,
     ];
     /// The tabs drawn in the toolbar, in order; Ctrl+Tab steps through these.
-    pub const TABS: [Screen; 9] = [
+    pub const TABS: [Screen; 10] = [
         Screen::Mods,
+        Screen::Hub,
         Screen::Downloads,
         Screen::Lists,
         Screen::Logs,
@@ -341,6 +353,7 @@ impl Screen {
     pub fn title(self) -> &'static str {
         match self {
             Screen::Workshop => named("Workshop"),
+            Screen::Hub => named("Hub"),
             Screen::Mods => named("Mods"),
             Screen::Downloads => named("Downloads"),
             Screen::Lists => named("Lists"),
@@ -363,6 +376,7 @@ impl Screen {
             Screen::Saves => "saves",
             Screen::Find => "find",
             Screen::Workshop => "workshop",
+            Screen::Hub => "hub",
             Screen::Textures => "textures",
             Screen::ModSettings => "mod-settings",
             Screen::Settings => "settings",
@@ -384,6 +398,7 @@ impl Screen {
             Screen::Saves => return DockLayout::single(Saves),
             Screen::Find => return DockLayout::single(Find),
             Screen::Workshop => return DockLayout::single(Workshop),
+            Screen::Hub => return DockLayout::single(Hub),
             Screen::Textures => return DockLayout::single(Textures),
             Screen::ModSettings => return DockLayout::single(ModSettings),
             Screen::Settings => return DockLayout::single(Settings),
@@ -404,6 +419,7 @@ impl Panel {
             Panel::Saves => Screen::Saves,
             Panel::Find => Screen::Find,
             Panel::Workshop => Screen::Workshop,
+            Panel::Hub => Screen::Hub,
             Panel::Textures => Screen::Textures,
             Panel::ModSettings => Screen::ModSettings,
             _ => Screen::Mods,

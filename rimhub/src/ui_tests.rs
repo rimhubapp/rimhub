@@ -1965,3 +1965,138 @@ fn the_import_preview_lists_what_is_missing_and_what_would_change() {
     assert!(rt.state.modpack.import.is_none());
     assert!(rt.find("modpack-import-dialog").is_none());
 }
+
+/// The Hub with made-up news, in a window tall enough to lay out every row.
+fn hub_runtime() -> Runtime<App> {
+    let mut a = app();
+    crate::hub::made_up_feed(&mut a, crate::launches::now());
+    a.apply(&Action::Screen {
+        screen: layout::Screen::Hub,
+    })
+    .unwrap();
+    let mut rt = Runtime::new(a, ui::view, (1440.0, 1600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn row_key(rt: &Runtime<App>, id: &str) -> String {
+    assert!(rt.state.hub.items.iter().any(|i| i.id == id), "{id} kept");
+    format!("hub-row-{}", ui::hub::hash(id))
+}
+
+fn hub_unread(rt: &Runtime<App>, id: &str) -> bool {
+    let hub = &rt.state.hub;
+    hub.is_unread(hub.items.iter().find(|i| i.id == id).unwrap())
+}
+
+#[test]
+fn hub_show_more_opens_the_whole_note_and_reads_it() {
+    let mut rt = hub_runtime();
+    let row = row_key(&rt, "steam:1:1");
+    let before = rect(&rt, &row);
+    assert!(hub_unread(&rt, "steam:1:1"));
+    rt.click(&format!("{row}-more"));
+    rt.frame(2.0 / 60.0);
+    rt.frame(3.0 / 60.0);
+    rt.settle_all();
+    assert!(rt.state.hub.view.open.contains("steam:1:1"));
+    assert!(!hub_unread(&rt, "steam:1:1"));
+    let after = rect(&rt, &row);
+    assert!(after[3] > before[3], "{before:?} then {after:?}");
+    // The whole note is inside its row: nothing spills into the next one.
+    let body = rect(&rt, &format!("{row}-body"));
+    assert!(body[1] + body[3] <= after[1] + after[3] + 0.5);
+    rt.click(&format!("{row}-more"));
+    rt.frame(3.0 / 60.0);
+    assert!(rt.state.hub.view.open.is_empty());
+}
+
+#[test]
+fn hub_mark_all_read_marks_only_what_the_filters_show() {
+    let mut rt = hub_runtime();
+    assert_eq!(rt.state.hub.unread(), 3);
+    rt.click("hub-filter-source-steam");
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.hub.view.sources, vec![crate::hub::Source::Steam]);
+    rt.click("hub-mark-all");
+    rt.frame(3.0 / 60.0);
+    // The Steam note is read; the commit one, which the filter hid, is not, and neither is the
+    // inactive mod's, which the scope hid.
+    assert!(!hub_unread(&rt, "steam:1:1"));
+    assert!(hub_unread(&rt, "git:made:1"));
+    assert!(hub_unread(&rt, "about:made:2"));
+    assert_eq!(rt.state.hub.unread(), 2);
+}
+
+#[test]
+fn hub_filter_pills_change_scope_kinds_and_unread() {
+    let mut rt = hub_runtime();
+    let inactive = row_key(&rt, "about:made:2");
+    assert!(
+        rt.find(&inactive).is_none(),
+        "an inactive mod's news is out of the active list"
+    );
+    rt.click("hub-filter-scope-installed");
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.hub.view.scope, crate::hub::view::Scope::Installed);
+    assert!(rt.find(&inactive).is_some());
+    rt.click("hub-filter-source-about");
+    rt.frame(3.0 / 60.0);
+    assert!(rt.find(&row_key(&rt, "steam:1:1")).is_none());
+    rt.click("hub-filter-source-all");
+    rt.click("hub-filter-since-7");
+    rt.frame(4.0 / 60.0);
+    assert!(rt.find(&row_key(&rt, "steam:2:2")).is_none(), "40 days old");
+    rt.click("hub-filter-since-all");
+    rt.click("hub-filter-unread");
+    rt.frame(5.0 / 60.0);
+    assert!(rt.state.hub.view.unread_only);
+    assert!(rt.find(&row_key(&rt, "release:made:1")).is_none(), "read");
+    assert!(rt.find(&row_key(&rt, "git:made:1")).is_some());
+}
+
+#[test]
+fn hub_rail_counts_the_active_list_only_and_every_row_has_its_keys() {
+    let mut rt = hub_runtime();
+    // Two unread in the load order and one in an inactive mod, which doesn't nag.
+    assert_eq!(rt.state.hub.unread(), 3);
+    assert_eq!(crate::hub::view::feed(&rt.state).rail, 2);
+    assert!(rt.find("tab-hub-mark").is_some(), "the pill is on the rail");
+    rt.click("hub-filter-scope-installed");
+    rt.frame(2.0 / 60.0);
+    let feed = crate::hub::view::feed(&rt.state);
+    assert_eq!((feed.rail, feed.unread), (2, 3));
+    for line in &feed.lines {
+        if let crate::hub::view::Line::Item(i) = line {
+            let row = row_key(&rt, &rt.state.hub.items[*i].id);
+            for part in ["", "-source", "-title", "-when", "-dot", "-menu"] {
+                assert!(rt.find(&format!("{row}{part}")).is_some(), "{row}{part}");
+            }
+        }
+    }
+    // Reading everything clears the pill.
+    rt.click("hub-mark-all");
+    rt.frame(3.0 / 60.0);
+    assert!(rt.find("tab-hub-mark").is_none());
+}
+
+#[test]
+fn hub_open_marks_read_and_asks_the_opener() {
+    let mut rt = hub_runtime();
+    rt.state
+        .apply(&Action::HubOpen {
+            id: "steam:1:1".into(),
+        })
+        .unwrap();
+    assert!(!hub_unread(&rt, "steam:1:1"));
+    assert!(matches!(
+        rt.state.opening.last(),
+        Some(crate::info::Opening::Page(p)) if p.starts_with("https://")
+    ));
+    let no_page = rt.state.apply(&Action::HubOpen {
+        id: "about:made:1".into(),
+    });
+    assert!(no_page.is_err());
+}

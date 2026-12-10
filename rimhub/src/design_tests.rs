@@ -739,3 +739,104 @@ fn only_the_write_path_touches_config() {
         found.join("\n")
     );
 }
+
+fn hub_app() -> App {
+    let mut a = App::demo();
+    crate::hub::made_up_feed(&mut a, crate::launches::now());
+    a.apply(&Action::Screen {
+        screen: Screen::Hub,
+    })
+    .unwrap();
+    a.apply(&Action::HubScope {
+        scope: crate::hub::view::Scope::Installed,
+    })
+    .unwrap();
+    a
+}
+
+/// A row is a few lines, not a card: closed, it is at most about 120 points tall, and one with
+/// no note is shorter than 60, so a screenful holds many.
+#[test]
+fn hub_rows_stay_dense() {
+    let rt = runtime(hub_app(), (1440.0, 1600.0));
+    let feed = crate::hub::view::feed(&rt.state);
+    let mut rows = 0;
+    for line in &feed.lines {
+        let crate::hub::view::Line::Item(i) = line else {
+            continue;
+        };
+        let item = &rt.state.hub.items[*i];
+        let r = rect(&rt, &format!("hub-row-{}", ui::hub::hash(&item.id)));
+        let limit = if item.body().is_empty() { 60.0 } else { 120.0 };
+        assert!(r[3] <= limit, "{} is {} tall", item.id, r[3]);
+        rows += 1;
+    }
+    assert!(rows >= 6, "{rows} rows laid out");
+}
+
+/// Nothing in the Hub is clipped or overlapping at 900 points wide, closed or with a note open.
+#[test]
+fn hub_fits_at_900_wide_and_beside_details() {
+    for details in [false, true] {
+        let mut a = hub_app();
+        a.apply(&Action::HubMore {
+            id: "steam:1:1".into(),
+            open: true,
+        })
+        .unwrap();
+        if details {
+            a.apply(&Action::Open {
+                panel: crate::layout::Panel::Details,
+            })
+            .unwrap();
+        }
+        let rt = runtime(a, (900.0, 1200.0));
+        let list = rect(&rt, "hub-list");
+        let win = [0.0, 0.0, 900.0, 1200.0];
+        assert!(inside(list, win), "{list:?}");
+        let feed = crate::hub::view::feed(&rt.state);
+        for line in &feed.lines {
+            let crate::hub::view::Line::Item(i) = line else {
+                continue;
+            };
+            let key = format!("hub-row-{}", ui::hub::hash(&rt.state.hub.items[*i].id));
+            let row = rect(&rt, &key);
+            assert!(inside(row, list), "{key} {row:?} outside {list:?}");
+            for part in ["source", "when", "title", "menu"] {
+                let r = rect(&rt, &format!("{key}-{part}"));
+                assert!(inside(r, row), "{key}-{part} {r:?} outside {row:?}");
+            }
+        }
+        let header = rect(&rt, "hub-header");
+        for key in ["hub-mark-all", "hub-filters", "hub-summary"] {
+            assert!(inside(rect(&rt, key), header), "{key} outside the header");
+        }
+    }
+}
+
+/// The source badges and the unread dot read in every built-in theme.
+#[test]
+fn hub_badges_and_the_unread_dot_keep_contrast_in_every_theme() {
+    for name in ThemeName::BUILT_IN {
+        let theme = Theme::built_in(name);
+        crate::theme::install(&theme, 1.0);
+        let k = theme.kit();
+        let sf = theme.surfaces();
+        for source in ui::hub::SOURCES {
+            let hue = ui::hub::source_hue(source);
+            let fill = over(hue.alpha(ui::hub::BADGE_TINT), sf.win);
+            let ink = k.c.text_strong;
+            let ratio = contrast(ink, over(fill, sf.win));
+            assert!(
+                ratio >= 4.5,
+                "{name:?} {source:?} badge contrast {ratio:.2}:1 < 4.5:1"
+            );
+        }
+        let dot = contrast(k.c.bg_accent, sf.win);
+        assert!(dot >= 3.0, "{name:?} unread dot {dot:.2}:1 < 3:1");
+        for (label, ink) in [("muted", k.c.text_muted), ("base", k.c.text_base)] {
+            let ratio = contrast(ink, sf.win);
+            assert!(ratio >= 4.5, "{name:?} {label} text {ratio:.2}:1 < 4.5:1");
+        }
+    }
+}

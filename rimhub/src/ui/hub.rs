@@ -1,0 +1,771 @@
+//! The Hub screen: what changed in the player's mods, newest first, grouped by day.
+//!
+//! The logic (filters, grouping, the rail's count) is `crate::hub::view`; this draws it and
+//! builds actions. Rows are `virtual_rows` of known heights: a row is a few fixed lines, plus
+//! the full note when it is opened, whose height is worked out from its length rather than
+//! measured, so a row that hasn't been shown is never laid out.
+
+use std::borrow::Cow;
+
+use rune::{El, GrowthSpec, ScrollSpec, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, Switch};
+
+use super::chrome::{Mark, Tone};
+use super::{act, empty, lucide, surfaces};
+use crate::app::{Action, App};
+use crate::hub::view::{self, Feed, Group, Line, Notice, Scope, Since};
+use crate::hub::{Act, Item, Source};
+use crate::language::tr;
+use crate::tr;
+
+/// A day's heading.
+pub const GROUP: f32 = 30.0;
+const PAD: f32 = 8.0;
+const LINE: f32 = 22.0;
+const TITLE: f32 = 20.0;
+const BODY_LINE: f32 = 17.0;
+const MORE: f32 = 22.0;
+/// How much of a note a closed row shows, in lines.
+const CLOSED_LINES: usize = 2;
+/// A note longer than this needs Show more.
+const SHORT: usize = 110;
+/// Characters a line of an opened note is reckoned to hold. Low on purpose: a row taller than
+/// its text leaves a gap, one shorter would clip.
+const WIDTH: usize = 70;
+
+/// A short stable stand-in for an item's id in element keys (ids hold colons and paths).
+pub fn hash(id: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in id.bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    format!("{h:08x}")
+}
+
+/// The rail's mark: how many unread items the load order's mods have.
+pub(super) fn mark(s: &App) -> Option<Mark> {
+    let n = view::feed(s).rail;
+    if n == 0 {
+        return s.hub.view.fetching.then(|| Mark {
+            text: "…".into(),
+            tone: Tone::Accent,
+            pill: false,
+            said: None,
+        });
+    }
+    Some(Mark {
+        text: if n > 99 { "99+".into() } else { n.to_string() },
+        tone: Tone::Accent,
+        pill: true,
+        said: Some(tr!("Hub · {} unread in your load order", n)),
+    })
+}
+
+/// The panel header's count (only shown when the Hub shares a screen with other panels).
+pub fn count(s: &App) -> Option<String> {
+    let f = view::feed(s);
+    Some(tr!("{} unread", f.unread))
+}
+
+fn source_label(source: Source) -> &'static str {
+    match source {
+        Source::Steam => tr("Steam"),
+        Source::Commit => tr("Git"),
+        Source::Release => tr("Release"),
+        Source::About => tr("About"),
+        Source::RimWorld => tr("RimWorld"),
+        Source::You => tr("You"),
+    }
+}
+
+/// A kind's colour: one of the theme's category hues, so it reads on every surface.
+pub(crate) fn source_hue(source: Source) -> rune::Color {
+    crate::theme::hue(match source {
+        Source::Steam => 2,
+        Source::Commit => 3,
+        Source::Release => 6,
+        Source::About => 0,
+        Source::RimWorld => 5,
+        Source::You => 7,
+    })
+}
+
+/// How much of the hue tints a badge's fill.
+pub(crate) const BADGE_TINT: f32 = 0.18;
+
+/// The kind's badge: its name in the strong text colour on a tint of its hue, which keeps the
+/// text readable whatever the hue is.
+fn badge(source: Source, key: String, k: &Kit) -> El {
+    let c = source_hue(source);
+    row()
+        .key(key)
+        .h(16.0)
+        .px(5.0)
+        .center()
+        .radius(3.0)
+        .fill(c.alpha(BADGE_TINT))
+        .border(1.0, c.alpha(0.5))
+        .child(
+            text(source_label(source))
+                .font(k.ty.small_medium)
+                .color(k.c.text_strong),
+        )
+}
+
+pub(crate) const SOURCES: [Source; 6] = [
+    Source::Steam,
+    Source::Commit,
+    Source::Release,
+    Source::About,
+    Source::RimWorld,
+    Source::You,
+];
+
+fn source_key(source: Source) -> &'static str {
+    match source {
+        Source::Steam => "steam",
+        Source::Commit => "commit",
+        Source::Release => "release",
+        Source::About => "about",
+        Source::RimWorld => "rimworld",
+        Source::You => "you",
+    }
+}
+
+/// A body that needs Show more to be read whole.
+fn long(body: &str) -> bool {
+    body.chars().count() > SHORT || body.lines().count() > CLOSED_LINES
+}
+
+fn open_lines(body: &str) -> usize {
+    body.lines()
+        .map(|l| l.chars().count().div_ceil(WIDTH).max(1))
+        .sum()
+}
+
+/// A row's height: the fixed lines, then the note closed to two lines or open in full.
+fn row_height(s: &App, line: Line) -> f32 {
+    let Line::Item(i) = line else {
+        return GROUP;
+    };
+    let Some(item) = s.hub.items.get(i) else {
+        return LINE;
+    };
+    let body = item.body();
+    let mut h = PAD * 2.0 + LINE + TITLE;
+    if !body.is_empty() {
+        let open = s.hub.view.open.contains(&item.id);
+        let lines = if open {
+            open_lines(&body)
+        } else {
+            open_lines(&body).min(CLOSED_LINES)
+        };
+        h += 2.0 + lines as f32 * BODY_LINE;
+        if long(&body) {
+            h += MORE;
+        }
+    }
+    h
+}
+
+pub fn body(s: &App, k: &Kit) -> El {
+    let feed = view::feed(s);
+    let mut c = col()
+        .key("hub")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(header(s, &feed, k));
+    if let Some(chip) = notice(s, k) {
+        c = c.child(chip);
+    }
+    c.child(if feed.lines.is_empty() {
+        none(s, &feed, k)
+    } else {
+        feed_list(s, k)
+    })
+}
+
+fn pill(key: String, label: String, on: bool, press: Action, k: &Kit) -> El {
+    let sf = surfaces();
+    let tab = row()
+        .key(key)
+        .role("tab")
+        .label(label.clone())
+        .a11y_selected(on)
+        .focusable(true)
+        .h(22.0)
+        .px(8.0)
+        .radius(4.0)
+        .center_y()
+        .child(text(label).font(k.ty.small_medium).color(if on {
+            k.c.text_strong
+        } else {
+            k.c.text_muted
+        }))
+        .on_press(move |s: &mut App| act(s, press.clone()));
+    if on {
+        tab.fill(sf.ctl_hi)
+    } else {
+        tab.hover(k.c.hover)
+    }
+}
+
+fn segmented(key: &str, label: &str, pills: Vec<El>) -> El {
+    row()
+        .key(key.to_owned())
+        .role("tablist")
+        .label(label.to_owned())
+        .padding(2.0)
+        .gap(2.0)
+        .radius(6.0)
+        .fill(surfaces().seg)
+        .center_y()
+        .children(pills)
+}
+
+fn header(s: &App, feed: &Feed, k: &Kit) -> El {
+    let v = &s.hub.view;
+    let scope_pills = {
+        let mut p = vec![
+            pill(
+                "hub-filter-scope-active".into(),
+                tr("Active list").into(),
+                v.scope == Scope::Active,
+                Action::HubScope {
+                    scope: Scope::Active,
+                },
+                k,
+            ),
+            pill(
+                "hub-filter-scope-installed".into(),
+                tr("All installed").into(),
+                v.scope == Scope::Installed,
+                Action::HubScope {
+                    scope: Scope::Installed,
+                },
+                k,
+            ),
+        ];
+        if let Scope::Mod { name } = &v.scope {
+            p.push(pill(
+                "hub-filter-scope-mod".into(),
+                name.clone(),
+                true,
+                Action::HubScope {
+                    scope: Scope::Mod { name: name.clone() },
+                },
+                k,
+            ));
+        }
+        segmented("hub-filter-scope", tr("Whose news"), p)
+    };
+    let since_pills = {
+        let choices = [
+            ("last", tr("Since last launch"), Since::LastLaunch),
+            ("7", tr("7 days"), Since::Days(7)),
+            ("30", tr("30 days"), Since::Days(30)),
+            ("all", tr("All kept"), Since::All),
+        ];
+        segmented(
+            "hub-filter-since",
+            tr("How far back"),
+            choices
+                .into_iter()
+                .map(|(key, label, since)| {
+                    pill(
+                        format!("hub-filter-since-{key}"),
+                        label.into(),
+                        v.since == since,
+                        Action::HubSince { since },
+                        k,
+                    )
+                })
+                .collect(),
+        )
+    };
+    let source_pills = {
+        let mut p = vec![pill(
+            "hub-filter-source-all".into(),
+            tr("All sources").into(),
+            v.sources.is_empty(),
+            Action::HubSources { only: Vec::new() },
+            k,
+        )];
+        for source in SOURCES {
+            let on = v.sources.contains(&source);
+            let mut only = v.sources.clone();
+            if on {
+                only.retain(|x| *x != source);
+            } else {
+                only.push(source);
+            }
+            p.push(pill(
+                format!("hub-filter-source-{}", source_key(source)),
+                source_label(source).into(),
+                on,
+                Action::HubSources { only },
+                k,
+            ));
+        }
+        segmented("hub-filter-source", tr("Kinds of news"), p)
+    };
+    let unread = row()
+        .key("hub-filter-unread-row")
+        .gap(6.0)
+        .center_y()
+        .child(
+            Switch::new(v.unread_only)
+                .label(tr("Unread only"))
+                .hide_label()
+                .on_toggle(|s: &mut App| {
+                    let on = !s.hub.view.unread_only;
+                    act(s, Action::HubUnreadOnly { on })
+                })
+                .build(k)
+                .key("hub-filter-unread"),
+        )
+        .child(
+            text(tr("Unread only"))
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        );
+    let mut summary = vec![tr!("{} unread", feed.unread)];
+    if let Some(at) = v.checked {
+        let ago = crate::launches::relative(at, crate::launches::now());
+        summary.insert(0, tr!("Checked {}", ago));
+    }
+    col()
+        .key("hub-header")
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    text(tr("What's new in your mods"))
+                        .key("hub-title")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_strong)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    Button::new(tr("Mark all read"))
+                        .icon(&lucide::CHECK)
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .disabled(feed.unread == 0)
+                        .on_press(|s: &mut App| act(s, Action::HubReadAll))
+                        .build(k)
+                        .key("hub-mark-all")
+                        .help(tr("Mark what's shown here as read")),
+                ),
+        )
+        .child(
+            row()
+                .key("hub-filters")
+                .w_full()
+                .gap(8.0)
+                .flex_wrap()
+                .center_y()
+                .child(scope_pills)
+                .child(source_pills)
+                .child(since_pills)
+                .child(unread),
+        )
+        .child(
+            text(summary.join(" · "))
+                .key("hub-summary")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .truncate(),
+        )
+}
+
+/// One calm line for the feed as a whole: offline, backing off, or a source that failed.
+fn notice(s: &App, k: &Kit) -> Option<El> {
+    let v = &s.hub.view;
+    let said = match v.notice.as_ref()? {
+        Notice::Offline => match v.checked {
+            Some(at) => tr!(
+                "Offline · showing what was fetched {}",
+                crate::launches::relative(at, crate::launches::now())
+            ),
+            None => tr("Offline · showing what was fetched earlier").into(),
+        },
+        Notice::Refused { until } => tr!(
+            "Steam asked RimHub to slow down; trying again at {}",
+            crate::launches::moment(*until)
+                .split(' ')
+                .next_back()
+                .unwrap_or_default()
+        ),
+        Notice::Failed(why) => why.clone(),
+    };
+    let danger = matches!(v.notice, Some(Notice::Failed(_)));
+    let tone = if danger { &k.c.danger } else { &k.c.warning };
+    Some(
+        row()
+            .key("hub-notice")
+            .role("status")
+            .label(said.clone())
+            .w_full()
+            .px(12.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .fill(tone.bg)
+            .border_sides([0.0, 0.0, 1.0, 0.0], tone.border)
+            .child(icon(&lucide::ALERT, 14.0).color(tone.fg))
+            .child(
+                text(said)
+                    .font(k.ty.small)
+                    .color(tone.fg)
+                    .wrap()
+                    .shrink()
+                    .min_w(0.0),
+            ),
+    )
+}
+
+/// No rows: nothing yet, or the filters hide it all.
+fn none(s: &App, feed: &Feed, k: &Kit) -> El {
+    let v = &s.hub.view;
+    if s.hub.items.is_empty() {
+        return empty::state(
+            "hub-empty",
+            &lucide::NEWSPAPER,
+            "Nothing new yet",
+            Some(
+                "RimHub notices changes to your mods' About files by itself; turn on update checks to also read Workshop change notes.",
+            ),
+            k,
+        );
+    }
+    let says = if v.unread_only && feed.matching > 0 {
+        match v.scope {
+            Scope::Active => "Nothing unread in your active list",
+            _ => "Nothing unread here",
+        }
+    } else {
+        "Nothing matches these filters"
+    };
+    empty::state("hub-none", &lucide::NEWSPAPER, says, None, k).child(
+        Button::new(tr("Show all"))
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut App| {
+                for a in [
+                    Action::HubUnreadOnly { on: false },
+                    Action::HubSources { only: Vec::new() },
+                    Action::HubSince { since: Since::All },
+                    Action::HubScope {
+                        scope: Scope::Installed,
+                    },
+                ] {
+                    act(s, a);
+                }
+            })
+            .build(k)
+            .key("hub-show-all"),
+    )
+}
+
+fn feed_list(s: &App, k: &Kit) -> El {
+    let feed = view::feed(s);
+    let kit = k.clone();
+    let version = (
+        s.hub.revision(),
+        s.mods.revision(),
+        s.settings.prefs.language.as_deref(),
+    );
+    let rows = col()
+        .key("hub-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(version)
+        .virtual_row_heights(|s: &App, i| {
+            view::feed(s)
+                .lines
+                .get(i)
+                .map_or(LINE, |&l| row_height(s, l))
+        })
+        .virtual_row_heights_version(version)
+        .virtual_rows(
+            feed.lines.len(),
+            76.0,
+            |s: &App, i| {
+                Cow::Owned(match view::feed(s).lines.get(i) {
+                    Some(Line::Group(g)) => format!("hub-group-{g:?}"),
+                    Some(&Line::Item(at)) => {
+                        s.hub.items.get(at).map_or(format!("hub-gone-{i}"), |it| {
+                            format!("hub-row-{}", hash(&it.id))
+                        })
+                    }
+                    None => format!("hub-gone-{i}"),
+                })
+            },
+            move |s: &App, i| match view::feed(s).lines.get(i) {
+                Some(&Line::Group(g)) => group(g, &kit),
+                Some(&Line::Item(at)) => match s.hub.items.get(at) {
+                    Some(item) => item_row(s, at, item, &kit),
+                    None => el().h(LINE),
+                },
+                None => el().h(LINE),
+            },
+        );
+    col()
+        .key("hub-list")
+        .role("list")
+        .label(tr("What's new in your mods"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(rows)
+        .scroll_bar(k)
+}
+
+fn group(g: Group, k: &Kit) -> El {
+    row().w_full().h(GROUP).px(12.0).items_end().pb(4.0).child(
+        text(crate::language::upper(&view::group_title(g)))
+            .font(k.ty.small_medium)
+            .color(k.c.text_faint),
+    )
+}
+
+fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
+    let feed = view::feed(s);
+    let key = hash(&item.id);
+    let unread = s.hub.is_unread(item);
+    let mod_named = item
+        .mod_key
+        .as_deref()
+        .and_then(|key| feed.names.get(key).map(|n| (n.uid, n.name.clone())));
+    let who = match (&mod_named, &item.mod_key) {
+        (Some((_, name)), _) => name.clone(),
+        (None, Some(key)) => key.clone(),
+        (None, None) => tr(source_label(item.source)).to_owned(),
+    };
+    // The mod's category glyph in its hue, as a row without a picture draws it; news that isn't
+    // about a mod gets the hub's own.
+    let glyph = el()
+        .key(format!("hub-row-{key}-icon"))
+        .size(24.0, 24.0)
+        .radius(4.0)
+        .center();
+    let glyph = match mod_named.as_ref().and_then(|(uid, _)| s.mods.get(*uid)) {
+        Some(m) => {
+            let c = super::panels::hue(m.category);
+            glyph
+                .fill(c.alpha(0.15))
+                .border(1.0, c.alpha(0.32))
+                .child(icon(super::icons::category(m.category), 14.0).color(c))
+        }
+        None => glyph
+            .fill(surfaces().ctl)
+            .child(icon(&lucide::NEWSPAPER, 14.0).color(k.c.icon_faint)),
+    };
+    let name = match &mod_named {
+        Some((uid, _)) => {
+            let uid = *uid;
+            text(who.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong)
+                .truncate()
+                .shrink()
+                .max_w(220.0)
+                .min_w(0.0)
+                .key(format!("hub-row-{key}-mod"))
+                .role("button")
+                .label(who.clone())
+                .focusable(true)
+                .help(tr("Show this mod's details"))
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::Select {
+                            name: format!("#{uid}"),
+                        },
+                    );
+                    act(
+                        s,
+                        Action::Screen {
+                            screen: crate::layout::Screen::Mods,
+                        },
+                    );
+                })
+        }
+        None => text(who.clone())
+            .font(k.ty.ui_medium)
+            .color(k.c.text_strong)
+            .truncate()
+            .shrink()
+            .max_w(220.0)
+            .min_w(0.0),
+    };
+    let when = text(crate::launches::relative(item.time, crate::launches::now()))
+        .key(format!("hub-row-{key}-when"))
+        .font(k.ty.small)
+        .color(k.c.text_muted)
+        .help(crate::launches::moment(item.time));
+    let id = item.id.clone();
+    let link = item.link.is_some() || item.acts.iter().any(|a| matches!(a, Act::Open(_)));
+    let show = item.acts.contains(&Act::ShowInList) && mod_named.is_some();
+    let mut actions = row().gap(4.0).center_y();
+    if link {
+        let id = id.clone();
+        actions = actions.child(
+            Button::new(tr("Open"))
+                .icon(&lucide::EXTERNAL)
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| act(s, Action::HubOpen { id: id.clone() }))
+                .build(k)
+                .key(format!("hub-row-{key}-open")),
+        );
+    }
+    if let (true, Some((uid, _))) = (show, &mod_named) {
+        let uid = *uid;
+        actions = actions.child(
+            Button::new(tr("Show in list"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::Screen {
+                            screen: crate::layout::Screen::Mods,
+                        },
+                    );
+                    act(
+                        s,
+                        Action::Select {
+                            name: format!("#{uid}"),
+                        },
+                    );
+                })
+                .build(k)
+                .key(format!("hub-row-{key}-show")),
+        );
+    }
+    {
+        let id = id.clone();
+        actions = actions.child(
+            Button::new(if unread {
+                tr("Mark read")
+            } else {
+                tr("Mark unread")
+            })
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| {
+                act(
+                    s,
+                    Action::HubRead {
+                        id: id.clone(),
+                        read: unread,
+                    },
+                )
+            })
+            .build(k)
+            .key(format!("hub-row-{key}-menu")),
+        );
+    }
+    let dot = el()
+        .key(format!("hub-row-{key}-dot"))
+        .size(8.0, 8.0)
+        .radius(4.0)
+        .fill(if unread {
+            k.c.bg_accent
+        } else {
+            rune::Color {
+                a: 0.0,
+                ..k.c.bg_accent
+            }
+        });
+    let top = row()
+        .w_full()
+        .h(LINE)
+        .gap(8.0)
+        .center_y()
+        .child(name)
+        .child(badge(item.source, format!("hub-row-{key}-source"), k))
+        .child(when)
+        .child(el().grow(1.0))
+        .child(actions);
+    let title = text(item.title())
+        .key(format!("hub-row-{key}-title"))
+        .font(if unread { k.ty.ui_medium } else { k.ty.ui })
+        .color(if unread {
+            k.c.text_strong
+        } else {
+            k.c.text_base
+        })
+        .h(TITLE)
+        .truncate();
+    let note = item.body();
+    let open = s.hub.view.open.contains(&item.id);
+    let mut lines = col().grow(1.0).min_w(0.0).gap(0.0).child(top).child(title);
+    if !note.is_empty() {
+        let body = text(note.clone())
+            .key(format!("hub-row-{key}-body"))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .w_full()
+            .pt(2.0)
+            .wrap();
+        lines = lines.child(if open {
+            body.selectable(true)
+        } else {
+            body.max_lines(CLOSED_LINES)
+        });
+        if long(&note) {
+            let id = id.clone();
+            lines = lines.child(
+                row().h(MORE).items_end().child(
+                    Button::new(if open {
+                        tr("Show less")
+                    } else {
+                        tr("Show more")
+                    })
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::HubMore {
+                                id: id.clone(),
+                                open: !open,
+                            },
+                        )
+                    })
+                    .build(k)
+                    .key(format!("hub-row-{key}-more")),
+                ),
+            );
+        }
+    }
+    row()
+        .key(format!("hub-row-{key}"))
+        .role("listitem")
+        .label(format!("{who}: {}", item.title()))
+        .w_full()
+        .h(row_height(s, Line::Item(at)))
+        .px(12.0)
+        .py(PAD)
+        .gap(10.0)
+        .items_start()
+        .hover(k.c.hover)
+        .child(el().h(LINE).center_y().child(dot))
+        .child(el().h(LINE).center_y().child(glyph))
+        .child(lines)
+}

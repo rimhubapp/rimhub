@@ -168,6 +168,35 @@ fn play_in_the_way(s: &mut App) {
     );
 }
 
+enum HubScene {
+    Feed,
+    Empty,
+    Offline,
+    Narrow,
+}
+
+/// The Hub with made-up news about made-up mods: some unread, one read, and old news.
+fn hub_scene(s: &mut App, which: HubScene) {
+    let now = launches::now();
+    if !matches!(which, HubScene::Empty) {
+        hub::made_up_feed(s, now);
+    }
+    if matches!(which, HubScene::Offline) {
+        s.hub.view.notice = Some(hub::view::Notice::Offline);
+        s.hub.view.checked = Some(now.saturating_sub(3 * 3600));
+    }
+    s.hub.touch();
+    let mut acts = vec![Action::Screen {
+        screen: layout::Screen::Hub,
+    }];
+    if matches!(which, HubScene::Narrow) {
+        acts.push(Action::Open {
+            panel: layout::Panel::Details,
+        });
+    }
+    act_all(s, &acts);
+}
+
 fn act_all(s: &mut App, actions: &[Action]) {
     for a in actions {
         let _ = s.apply(a);
@@ -1111,6 +1140,11 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("hub", |s| hub_scene(s, HubScene::Feed)),
+    ("hub-empty", |s| hub_scene(s, HubScene::Empty)),
+    ("hub-offline", |s| hub_scene(s, HubScene::Offline)),
+    // The feed in half the width, beside Details.
+    ("hub-narrow", |s| hub_scene(s, HubScene::Narrow)),
     ("find", |s| {
         act_all(
             s,

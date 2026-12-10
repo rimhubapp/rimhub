@@ -320,8 +320,35 @@ pub enum Action {
         id: String,
         read: bool,
     },
-    /// The hub: marks every shown item read.
+    /// The hub: marks every item the filters show read (not the ones they hide).
     HubReadAll,
+    /// The hub: whose news to show: `"active"` (the load order), `"installed"`, or
+    /// `{"mod": {"name": "Example Tools"}}`.
+    HubScope {
+        scope: crate::hub::view::Scope,
+    },
+    /// The hub: shows only these kinds of item (`steam`, `commit`, `release`, `about`,
+    /// `rim_world`, `you`); an empty list shows all.
+    HubSources {
+        only: Vec<crate::hub::Source>,
+    },
+    /// The hub: shows only what's unread.
+    HubUnreadOnly {
+        on: bool,
+    },
+    /// The hub: how far back to look: `"last_launch"`, `"all"` or `{"days": 7}`.
+    HubSince {
+        since: crate::hub::view::Since,
+    },
+    /// The hub: shows a row in full (opening it marks it read) or folds it again.
+    HubMore {
+        id: String,
+        open: bool,
+    },
+    /// The hub: opens the item's page in the browser and marks it read.
+    HubOpen {
+        id: String,
+    },
     /// The hub: hides (or shows again) a mod's news and leaves it out of the unread count.
     HubMute {
         name: String,
@@ -2309,6 +2336,12 @@ impl App {
             }
             Action::HubRead { .. }
             | Action::HubReadAll
+            | Action::HubScope { .. }
+            | Action::HubSources { .. }
+            | Action::HubUnreadOnly { .. }
+            | Action::HubSince { .. }
+            | Action::HubMore { .. }
+            | Action::HubOpen { .. }
             | Action::HubMute { .. }
             | Action::HubForget => return crate::hub::run(self, action),
             Action::UseOutsideOrder => return crate::live::resolve(self, true),

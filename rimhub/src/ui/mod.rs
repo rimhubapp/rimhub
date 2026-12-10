@@ -13,6 +13,7 @@ mod empty;
 pub mod find;
 mod first_run;
 mod gallery;
+pub mod hub;
 mod hunt;
 mod icons;
 pub mod inactive;
@@ -409,7 +410,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.find.focus = true;
         return true;
     }
-    for (n, screen) in Screen::TABS.into_iter().enumerate() {
+    for (n, screen) in Screen::TABS.into_iter().enumerate().take(9) {
         if ev.is_command(char::from(b'1' + n as u8)) {
             act(s, Action::Screen { screen });
             return true;

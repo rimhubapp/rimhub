@@ -12,13 +12,14 @@
 //! **Files.** Read on a thread when the window opens and written on a thread of its own after
 //! each change; nothing is written until the read has landed, so a quick first change can't
 //! replace the file with less. Headless runs and made-up mods keep the feed for the run only.
-#![allow(dead_code)]
-
 pub mod about;
 pub mod store;
+pub mod view;
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 
 use rune::Waker;
@@ -177,6 +178,11 @@ pub struct Hub {
     /// A library scan waits for the fingerprints to be read.
     rescan: bool,
     writer: Option<store::Writer>,
+    /// What the screen shows: filters and open rows. Survives `attach`.
+    pub view: view::View,
+    /// Bumped by every change to what the feed is made of, so it is worked out again only then.
+    rev: Cell<u64>,
+    feed: RefCell<Option<(view::Key, Rc<view::Feed>)>>,
 }
 
 /// `<data>/RimHub/hub/`, beside the lists folder.
@@ -195,8 +201,10 @@ impl Hub {
             waiting: dir.is_some(),
             dir,
             rescan: true,
+            view: std::mem::take(&mut self.view),
             ..Hub::default()
         };
+        self.touch();
         self.start_week();
     }
 
@@ -234,6 +242,16 @@ impl Hub {
         self.save(true, true, false);
     }
 
+    /// Which version of the items and read state this is.
+    pub fn revision(&self) -> u64 {
+        self.rev.get()
+    }
+
+    /// Tells the screen and the rail that the items or the read state changed.
+    pub fn touch(&self) {
+        self.rev.set(self.rev.get() + 1);
+    }
+
     pub fn is_unread(&self, item: &Item) -> bool {
         !self.seen.is_muted(item) && self.seen.unread_item(item)
     }
@@ -249,6 +267,7 @@ impl Hub {
 
     /// Writes the parts that changed, on the writer's thread.
     fn save(&mut self, feed: bool, seen: bool, about: bool) {
+        self.touch();
         let Some(dir) = self.dir.clone() else {
             return;
         };
@@ -466,12 +485,82 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             .into())
         }
         Action::HubReadAll => {
-            let count = hub.read_all(&|_| true);
+            // What the filters show, not what they hide.
+            let pass = view::pass(app);
+            let count = app.hub.read_all(&|i| pass.shows(i));
             Ok(crate::tr_n!(
                 count,
                 "Marked {} item as read",
                 "Marked {} items as read"
             ))
+        }
+        Action::HubScope { scope } => {
+            hub.view.scope = scope.clone();
+            hub.touch();
+            Ok(match scope {
+                view::Scope::Active => tr("Showing news of the load order").into(),
+                view::Scope::Installed => tr("Showing news of every installed mod").into(),
+                view::Scope::Mod { name } => tr!("Showing news of {}", name),
+            })
+        }
+        Action::HubSources { only } => {
+            hub.view.sources = only.clone();
+            hub.view.sources.dedup();
+            hub.touch();
+            Ok(match only.is_empty() {
+                true => tr("Showing every kind of news").into(),
+                false => tr("Showing only the kinds you picked").into(),
+            })
+        }
+        Action::HubUnreadOnly { on } => {
+            hub.view.unread_only = *on;
+            hub.touch();
+            Ok(match on {
+                true => tr("Showing only what's unread").into(),
+                false => tr("Showing read news too").into(),
+            })
+        }
+        Action::HubSince { since } => {
+            hub.view.since = *since;
+            hub.touch();
+            Ok(tr("Changed how far back the news goes").into())
+        }
+        Action::HubMore { id, open } => {
+            if !hub.items.iter().any(|i| &i.id == id) {
+                return Err(tr("That news item is no longer kept").into());
+            }
+            if *open {
+                hub.view.open.insert(id.clone());
+                // Reading it in full is reading it.
+                mark_read(hub, id);
+            } else {
+                hub.view.open.remove(id);
+            }
+            hub.touch();
+            Ok(match open {
+                true => tr("Showing the whole note").into(),
+                false => tr("Folded the note").into(),
+            })
+        }
+        Action::HubOpen { id } => {
+            let item = hub
+                .items
+                .iter()
+                .find(|i| &i.id == id)
+                .ok_or(tr("That news item is no longer kept"))?;
+            let link = item
+                .link
+                .clone()
+                .or_else(|| {
+                    item.acts.iter().find_map(|a| match a {
+                        Act::Open(l) => Some(l.clone()),
+                        _ => None,
+                    })
+                })
+                .ok_or(tr("That news item has no page to open"))?;
+            mark_read(hub, id);
+            app.opening.push(crate::info::Opening::Page(link));
+            Ok(tr("Opened the page").into())
         }
         Action::HubMute { name, muted } => {
             let key = key_of(app, name)?;
@@ -505,6 +594,20 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     }
 }
 
+/// Marks one item read, as `HubRead` does.
+fn mark_read(hub: &mut Hub, id: &str) {
+    let Some(item) = hub.items.iter().find(|i| i.id == id) else {
+        return;
+    };
+    let newer = item.added > hub.seen.read_before;
+    hub.seen.read.remove(id);
+    hub.seen.unread.remove(id);
+    if newer {
+        hub.seen.read.insert(id.to_owned());
+    }
+    hub.save(false, true, false);
+}
+
 /// The folded package id of the mod `name` names; a mod that's gone still counts if the hub
 /// holds its items or its mute.
 fn key_of(app: &App, name: &str) -> Result<String, String> {
@@ -525,7 +628,8 @@ fn key_of(app: &App, name: &str) -> Result<String, String> {
     }
 }
 
-/// Made-up items for tests and scenes: three mods, newest first. Times count back from `now`.
+/// Made-up items for tests: three mods, newest first. Times count back from `now`.
+#[cfg(test)]
 pub fn made_up(now: u64) -> Vec<Item> {
     let about = |key: &str, hours: u64, title: &str, body: &str, acts: Vec<Act>| Item {
         id: format!("about:{key}:{hours:016x}"),
@@ -569,6 +673,128 @@ pub fn made_up(now: u64) -> Vec<Item> {
             acts: vec![Act::Open("https://example.invalid/news".into())],
         },
     ]
+}
+
+/// Gives the made-up mods package ids (the demo's have none) and fills the hub with news about
+/// them: some unread, one read, old news. For the Hub scenes and the screen's tests.
+pub fn made_up_feed(app: &mut App, now: u64) {
+    use crate::model::Side;
+    let pick =
+        |app: &App, side| -> Vec<u32> { app.mods.list(side).iter().take(5).copied().collect() };
+    let (active, inactive) = (pick(app, Side::Active), pick(app, Side::Inactive));
+    app.mods.learn(|uid, m| {
+        let ours = active.contains(&uid) || inactive.contains(&uid);
+        if ours && m.id.is_empty() {
+            m.id = format!("example.hub{uid}");
+        }
+        ours
+    });
+    let ids = |list: &[u32]| -> Vec<String> {
+        list.iter()
+            .filter_map(|&u| app.mods.get(u))
+            .map(|m| m.id.clone())
+            .collect()
+    };
+    app.hub.items = made_up_for(now, &ids(&active), &ids(&inactive));
+    app.hub.seen.read_before = now.saturating_sub(40 * 3600);
+    app.hub.seen.read.insert("about:made:1".into());
+    app.hub.touch();
+}
+
+/// Made-up items about the made-up mods `active` and `inactive` (folded package ids), for the
+/// Hub scenes and the screen's tests: every kind of row, a long note, a read one, and old news.
+/// Newest first; times count back from `now`.
+pub fn made_up_for(now: u64, active: &[String], inactive: &[String]) -> Vec<Item> {
+    let at = |list: &[String], n: usize| list.get(n).map(|k| rimstack_core::rimworld::id::fold(k));
+    let hours = |h: u64| now.saturating_sub(h * 3600);
+    let item =
+        |id: &str, source, key: Option<String>, h: u64, title: &str, body: &str, acts: Vec<Act>| {
+            Item {
+                id: id.into(),
+                source,
+                mod_key: key,
+                time: hours(h),
+                added: hours(h),
+                changes: Vec::new(),
+                title: title.into(),
+                body: body.into(),
+                link: acts.iter().find_map(|a| match a {
+                    Act::Open(l) => Some(l.clone()),
+                    _ => None,
+                }),
+                state: State::Info,
+                acts,
+            }
+        };
+    let page = || vec![Act::Open("https://example.invalid/notes".into())];
+    let mut items = vec![
+        item(
+            "steam:1:1",
+            Source::Steam,
+            at(active, 0),
+            1,
+            "Fixed a crash when drafting animals",
+            "Fixed a crash when drafting animals. Added Korean. The settings page keeps its values after a restart, and the new tab remembers where it was left. Thanks to everyone who sent in logs.
+Known issue: the tooltip on the new gizmo is cut off at small text sizes.",
+            page(),
+        ),
+        item(
+            "about:made:1",
+            Source::About,
+            at(active, 1),
+            3,
+            "Now requires Example Core",
+            "Version 1.1 → 1.2",
+            vec![Act::ShowInList, Act::ShowDetails],
+        ),
+        item(
+            "about:made:2",
+            Source::About,
+            at(inactive, 0),
+            4,
+            "Now supports 1.6",
+            "",
+            vec![Act::ShowInList, Act::ShowDetails],
+        ),
+        item(
+            "git:made:1",
+            Source::Commit,
+            at(active, 2),
+            30,
+            "3 commits · pulled",
+            "Fix tooltip width · Update Polish · and 1 smaller commit",
+            vec![Act::ShowDetails],
+        ),
+        item(
+            "release:made:1",
+            Source::Release,
+            at(active, 3),
+            24 * 3,
+            "v2.3: \"Winter update\"",
+            "",
+            page(),
+        ),
+        item(
+            "news:made:1",
+            Source::RimWorld,
+            None,
+            24 * 5,
+            "Patch 1.6.4520 released",
+            "",
+            page(),
+        ),
+        item(
+            "steam:2:2",
+            Source::Steam,
+            at(active, 4),
+            24 * 40,
+            "Balance pass",
+            "Lowered the cost of the early research projects.",
+            page(),
+        ),
+    ];
+    items.retain(|i| i.mod_key.is_some() || i.source == Source::RimWorld);
+    items
 }
 
 #[cfg(test)]
