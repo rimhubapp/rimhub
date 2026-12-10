@@ -3591,6 +3591,7 @@ dependencies = [
  "tempfile",
  "trash",
  "ureq",
+ "url",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
  "zip",

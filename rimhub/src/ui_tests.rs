@@ -1753,6 +1753,11 @@ fn the_import_preview_lists_what_is_missing_and_what_would_change() {
         "modpack-import-missing",
         "modpack-import-missing-list",
         "modpack-import-missing-madeup.longbows",
+        "modpack-import-missing-madeup.castles",
+        "modpack-import-missing-madeup.hand",
+        "modpack-import-missing-madeup.siege",
+        "modpack-import-get-missing",
+        "modpack-import-copy-links",
         "modpack-import-files",
         "modpack-import-file-Mod_SteelWorks_Settings.xml",
         "modpack-import-file-Mod_TidyColony_Settings.xml",
@@ -1766,9 +1771,17 @@ fn the_import_preview_lists_what_is_missing_and_what_would_change() {
     rt.click("modpack-import-file-Mod_TidyColony_Settings.xml");
     rt.frame(4.0 / 60.0);
     assert!(same(&rt));
-    rt.click("modpack-import-cancel");
+    rt.click("modpack-import-missing-madeup.longbows");
     rt.frame(5.0 / 60.0);
+    assert!(!rt.state.modpack.import.as_ref().unwrap().missing[0].on);
+    rt.click("modpack-import-get-missing");
     rt.frame(6.0 / 60.0);
+    assert_eq!(rt.state.downloads.entries.len(), 1);
+    assert!(rt.find("modpack-import-queued").is_some());
+    assert!(rt.find("modpack-import-go").is_some());
+    rt.click("modpack-import-cancel");
+    rt.frame(7.0 / 60.0);
+    rt.frame(8.0 / 60.0);
     assert!(rt.state.modpack.import.is_none());
     assert!(rt.find("modpack-import-dialog").is_none());
 }

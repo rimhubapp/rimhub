@@ -4,16 +4,13 @@
 
 use crate::language::tr;
 use crate::modpack::Source;
-use crate::modpack::flow::{Draft, Preview, Status};
+use crate::modpack::flow::{Draft, Missing, Preview, Status, queued_message};
 use crate::{tr, tr_n};
-use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text};
+use rune::{El, FileDialogOptions, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit};
 
 use super::act;
 use crate::app::{Action, App};
-
-/// The most mods listed by name; the rest are counted.
-const LISTED: usize = 8;
 
 fn size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
@@ -38,11 +35,32 @@ fn scroller(key: &str, k: &Kit) -> El {
 }
 
 fn line(says: String, k: &Kit) -> El {
-    text(says).font(k.ty.ui).color(k.c.text_base).wrap()
+    text(says)
+        .font(k.ty.text_xsmall)
+        .color(k.c.text_base)
+        .wrap()
 }
 
 fn quiet(says: String, k: &Kit) -> El {
     text(says).font(k.ty.small).color(k.c.text_muted).wrap()
+}
+
+fn checkbox(check: Checkbox, label: String, k: &Kit) -> El {
+    check
+        .label(label.clone())
+        .hide_label()
+        .build(k)
+        .w_full()
+        .gap(0.0)
+        .child(
+            text(label.clone())
+                .font(k.ty.text_xsmall.lh(k.text_size(24.0)))
+                .color(k.c.text_base)
+                .ml(12.0)
+                .truncate()
+                .help_when_truncated(label)
+                .a11y_hidden(),
+        )
 }
 
 fn footer(cancel: (&str, Action), go: El, k: &Kit) -> El {
@@ -101,19 +119,14 @@ fn export_dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
             let file = f.file.clone();
             let off = if f.active { "" } else { " · off" };
             files = files.child(
-                Checkbox::new(f.on)
-                    .label(format!(
-                        "{} · {} · {}{}",
-                        f.mod_name,
-                        f.file,
-                        size(f.bytes),
-                        off
-                    ))
-                    .on_toggle(move |s: &mut App| {
+                checkbox(
+                    Checkbox::new(f.on).on_toggle(move |s: &mut App| {
                         act(s, Action::ModpackExportToggle { file: file.clone() })
-                    })
-                    .build(k)
-                    .key(format!("modpack-export-file-{}", f.file)),
+                    }),
+                    format!("{} · {} · {}{}", f.mod_name, f.file, size(f.bytes), off),
+                    k,
+                )
+                .key(format!("modpack-export-file-{}", f.file)),
             );
         }
         body = body.child(files);
@@ -158,15 +171,104 @@ fn export_dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-fn where_from(source: &Source) -> String {
-    match source {
+fn missing_row(m: &Missing, index: usize, height: f32, k: &Kit) -> El {
+    let source = match &m.source {
+        Source::Local => tr("Get it yourself").into(),
+        _ if !m.usable() => tr("This link can't be used").into(),
         Source::Workshop { id } => tr!("Steam Workshop, item {}", id),
         Source::Git { url } => tr!("Git: {}", url),
-        Source::Local => tr("Local: get it yourself").into(),
-    }
+    };
+    col()
+        .w_full()
+        .h(height)
+        .child(
+            checkbox(
+                Checkbox::new(m.on)
+                    .disabled(!m.usable())
+                    .on_toggle(move |s: &mut App| act(s, Action::ModpackMissingToggle { index })),
+                m.name.clone(),
+                k,
+            )
+            .key(format!("modpack-import-missing-{}", m.package_id)),
+        )
+        .child(
+            text(source)
+                .ml(28.0)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .truncate(),
+        )
 }
 
-fn import_dialog(shown: &Preview, running: bool, k: &Kit, layer: &mut Vec<El>) {
+fn missing_controls(s: &App, shown: &Preview, k: &Kit) -> El {
+    let height = k.text_size(42.0);
+    let n = shown.missing.len();
+    let kit = k.clone();
+    let list = col()
+        .key("modpack-import-missing-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version((s.modpack.revision, s.settings.prefs.language.as_deref()))
+        .virtual_rows(
+            n,
+            height,
+            |_: &App, i| i.to_string().into(),
+            move |s: &App, i| match s.modpack.import.as_ref().and_then(|p| p.missing.get(i)) {
+                Some(m) => missing_row(m, i, height, &kit),
+                None => el().h(height),
+            },
+        );
+    let checked = shown.missing.iter().filter(|m| m.on).count();
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            line(
+                tr_n!(
+                    n,
+                    "{} mod isn't installed: get it before using the list",
+                    "{} mods aren't installed: get them before using the list"
+                ),
+                k,
+            )
+            .key("modpack-import-missing"),
+        )
+        .child(
+            scroller("modpack-import-missing-list", k)
+                .h((height * n as f32 + 18.0).min(220.0))
+                .child(list),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .flex_wrap()
+                .child(
+                    Button::new(tr_n!(checked, "Get {} mod", "Get {} mods"))
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .disabled(checked == 0)
+                        .on_press(|s: &mut App| act(s, Action::ModpackGetMissing))
+                        .build(k)
+                        .key("modpack-import-get-missing"),
+                )
+                .child(
+                    Button::new(tr("Copy links"))
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .disabled(!shown.missing.iter().any(Missing::usable))
+                        .on_press(|s: &mut App| act(s, Action::ModpackCopyLinks))
+                        .build(k)
+                        .key("modpack-import-copy-links"),
+                ),
+        )
+        .children(
+            shown
+                .queued
+                .map(|n| quiet(queued_message(n), k).key("modpack-import-queued")),
+        )
+}
+
+fn import_dialog(s: &App, shown: &Preview, k: &Kit, layer: &mut Vec<El>) {
     let mut body = col()
         .key("modpack-import-body")
         .w_full()
@@ -198,37 +300,9 @@ fn import_dialog(shown: &Preview, running: bool, k: &Kit, layer: &mut Vec<El>) {
         );
     }
     if !shown.missing.is_empty() {
-        body = body.child(
-            line(
-                tr_n!(
-                    shown.missing.len(),
-                    "{} mod isn't installed: get it before using the list",
-                    "{} mods aren't installed: get them before using the list"
-                ),
-                k,
-            )
-            .key("modpack-import-missing"),
-        );
-        let mut missing = scroller("modpack-import-missing-list", k);
-        for m in shown.missing.iter().take(LISTED) {
-            missing = missing.child(
-                col()
-                    .key(format!("modpack-import-missing-{}", m.package_id))
-                    .w_full()
-                    .child(
-                        text(m.name.clone())
-                            .font(k.ty.ui)
-                            .color(k.c.text_strong)
-                            .truncate(),
-                    )
-                    .child(quiet(where_from(&m.source), k)),
-            );
-        }
-        if shown.missing.len() > LISTED {
-            missing = missing.child(quiet(tr!("…and {} more", shown.missing.len() - LISTED), k));
-        }
-        body = body.child(missing);
+        body = body.child(missing_controls(s, shown, k));
     }
+    let running = s.live.running;
     if shown.files.is_empty() {
         body = body.child(
             quiet(tr("This modpack has no settings files.").into(), k)
@@ -245,13 +319,14 @@ fn import_dialog(shown: &Preview, running: bool, k: &Kit, layer: &mut Vec<El>) {
                 Status::Same => tr("same as yours"),
             };
             files = files.child(
-                Checkbox::new(f.on)
-                    .label(format!("{} · {}", f.mod_name, status))
-                    .on_toggle(move |s: &mut App| {
+                checkbox(
+                    Checkbox::new(f.on).on_toggle(move |s: &mut App| {
                         act(s, Action::ModpackImportToggle { file: file.clone() })
-                    })
-                    .build(k)
-                    .key(format!("modpack-import-file-{}", f.file)),
+                    }),
+                    format!("{} · {}", f.mod_name, status),
+                    k,
+                )
+                .key(format!("modpack-import-file-{}", f.file)),
             );
         }
         body = body.child(files);
@@ -294,7 +369,7 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         export_dialog(draft, k, layer);
     }
     if let Some(shown) = &s.modpack.import {
-        import_dialog(shown, s.live.running, k, layer);
+        import_dialog(s, shown, k, layer);
     }
 }
 
