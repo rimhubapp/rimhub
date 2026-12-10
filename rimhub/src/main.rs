@@ -799,6 +799,18 @@ pub const SCENES: &[Scene] = &[
         let show = mod_settings::Filter::NotInstalled;
         act_all(s, &[Action::ModSettingsFilter { show }])
     }),
+    ("mod-settings-aside", |s| {
+        let show = mod_settings::Filter::NotInstalled;
+        act_all(
+            s,
+            &[
+                Action::ModSettingsFilter { show },
+                Action::ModSettingsSetAsideAsk {
+                    file: "Mod_RetiredTweaks_TweakSettings.xml".into(),
+                },
+            ],
+        )
+    }),
     ("overview", |s| {
         act_all(
             s,

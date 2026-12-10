@@ -130,10 +130,10 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let Some(ask) = &s.confirm else { return };
     dialog(
         Question {
-            key: if matches!(ask.go, Action::CopyToLocalConfirm { .. }) {
-                "copy-local"
-            } else {
-                "unsubscribe"
+            key: match ask.go {
+                Action::CopyToLocalConfirm { .. } => "copy-local",
+                Action::ModSettingsSetAside { .. } => "mod-settings-aside",
+                _ => "unsubscribe",
             },
             title: ask.title.clone(),
             lines: ask.lines.clone(),
