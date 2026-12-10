@@ -660,6 +660,16 @@ fn appearance(s: &App, k: &Kit) -> Vec<El> {
             k,
         ),
         block(
+            tr("Layout style"),
+            vec![
+                row()
+                    .w_full()
+                    .padding(12.0)
+                    .child(super::settings::layout_picker(s, "first-layouts", k)),
+            ],
+            k,
+        ),
+        block(
             tr("Size and screens"),
             vec![
                 pick(tr("Text size"), sizes),
