@@ -12,6 +12,7 @@
 
 pub mod scan;
 pub mod write;
+pub mod xml;
 
 use crate::language::tr;
 use crate::{tr, tr_n};
@@ -127,17 +128,91 @@ impl Failed {
 pub struct View {
     pub file: String,
     pub text: Result<Vec<String>, Problem>,
+    /// The same bytes as the editor's model; the reason when they don't read as settings.
+    pub doc: Result<xml::Doc, String>,
+}
+
+impl View {
+    pub fn of(file: String, read: Result<Vec<u8>, Problem>) -> View {
+        match read {
+            Ok(bytes) => View {
+                file,
+                text: Ok(scan::lines(&String::from_utf8_lossy(&bytes))),
+                doc: xml::Doc::parse(&bytes),
+            },
+            Err(problem) => {
+                let says = match &problem {
+                    Problem::TooLarge => tr("Too large to show").to_owned(),
+                    Problem::Unreadable(why) => why.clone(),
+                };
+                View {
+                    file,
+                    text: Err(problem),
+                    doc: Err(says),
+                }
+            }
+        }
+    }
+}
+
+/// Changes to one file that aren't saved yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub file: String,
+    /// What was read, whose hash a save expects on disk.
+    pub base: xml::Doc,
+    pub current: xml::Doc,
+}
+
+/// A line of the editor, with whether it differs from what was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flat {
+    pub row: xml::Row,
+    pub changed: bool,
+}
+
+/// What the editor shows for one file: its rows and the raw text.
+pub struct Shown {
+    pub rows: Vec<Flat>,
+    pub lines: Vec<String>,
+}
+
+/// A file that was there at the last scan and isn't now, for a mod that is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reset {
+    pub file: String,
+    pub uid: u32,
+    pub name: String,
+    pub class: String,
+}
+
+/// A line of the screen's list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Heading(Status, usize),
+    /// Into [`Cache::all`].
+    File(usize),
+    /// Into [`Cache::reset`].
+    Reset(usize),
 }
 
 /// What `listed` worked out, for `(Mods::revision, ModSettings::revision)`.
 pub struct Cache {
     key: (u64, u64),
     pub all: Vec<Listed>,
-    /// Into `all`: what the filter lets through.
+    /// Into `all`: what the filter and the search let through.
     pub shown: Vec<usize>,
+    pub reset: Vec<Reset>,
+    /// The screen's list: files grouped by state, a heading to each group.
+    pub items: Vec<Item>,
 }
 
+/// What `shown` worked out, for `(file, edit_rev)`.
+type ShownCache = ((String, u64), std::rc::Rc<Shown>);
+
 type Listing = Result<Vec<File>, Failed>;
+/// What a scan found, and which files were there last time and aren't now.
+type Scanned = (Listing, Vec<String>);
 
 #[derive(Default)]
 pub struct ModSettings {
@@ -150,7 +225,7 @@ pub struct ModSettings {
     pub chosen: Option<String>,
     /// Only the file on show is kept, and it's at most [`scan::MOST_BYTES`].
     pub view: Option<View>,
-    scanning: Option<Receiver<Listing>>,
+    scanning: Option<Receiver<Scanned>>,
     loading: Option<(String, Receiver<View>)>,
     /// Say how many were read when the scan lands: only when it was asked for.
     announce: bool,
@@ -159,9 +234,30 @@ pub struct ModSettings {
     pub own: Option<PathBuf>,
     /// A change to a settings file on its thread: `write::poll` lands it.
     pub writing: Option<write::Writing>,
+    /// The file open on the Mod settings screen.
+    pub open: Option<String>,
+    pub search: rune::TextEdit,
+    /// Unsaved changes: at most one file at a time.
+    pub edit: Option<Edit>,
+    /// The editor shows the XML, read-only, instead of the rows.
+    pub raw: bool,
+    /// The one number or text field being typed in, and what's wrong with what it holds.
+    pub field: Option<String>,
+    pub input: rune::TextEdit,
+    pub field_error: Option<String>,
+    /// Names seen at an earlier scan and not there now (an active mod's means "Reset?").
+    pub gone: Vec<String>,
+    /// Bumped when the file on show or its edits change.
+    pub edit_rev: u64,
+    shown: RefCell<Option<ShownCache>>,
 }
 
 impl ModSettings {
+    pub fn set_view(&mut self, view: Option<View>) {
+        self.view = view;
+        self.edit_rev += 1;
+    }
+
     pub fn at(source: Source) -> ModSettings {
         ModSettings {
             source,
@@ -180,15 +276,16 @@ impl ModSettings {
         }
     }
 
-    fn landed(&mut self, listing: Listing) -> Option<String> {
+    fn landed(&mut self, listing: Listing, gone: Vec<String>) -> Option<String> {
         let said = match &listing {
             Ok(files) => tr_n!(files.len(), "{} file", "{} files"),
             Err(failed) => failed.said(),
         };
         self.read = Some(listing);
+        self.gone = gone;
         self.revision += 1;
         // What's on show may have changed on disk.
-        self.view = None;
+        self.set_view(None);
         self.loading = None;
         std::mem::take(&mut self.announce).then_some(said)
     }
@@ -211,7 +308,7 @@ pub fn attach(app: &mut App, headless: bool) {
 
 /// The folder changed under the lists: reads it again and drops the text on show.
 fn refresh(app: &mut App) {
-    app.mod_settings.view = None;
+    app.mod_settings.set_view(None);
     start_scan(app);
 }
 
@@ -280,7 +377,8 @@ fn listing_of(app: &App) -> Vec<Listed> {
         .collect()
 }
 
-/// The files with their mods, worked out when the files, the lists or the filter change.
+/// The files with their mods, worked out when the files, the lists, the filter or the search
+/// change.
 pub fn listed(app: &App) -> Ref<'_, Cache> {
     let key = (app.mods.revision(), app.mod_settings.revision);
     let stale = app
@@ -291,16 +389,85 @@ pub fn listed(app: &App) -> Ref<'_, Cache> {
         .is_none_or(|c| c.key != key);
     if stale {
         let all = listing_of(app);
+        let needle = app.mod_settings.search.text.trim().to_lowercase();
+        let matches = |name: &str, class: &str, file: &str| {
+            needle.is_empty()
+                || [name, class, file]
+                    .iter()
+                    .any(|t| t.to_lowercase().contains(&needle))
+        };
+        let files = app.mod_settings.files();
         let mut shown: Vec<usize> = (0..all.len())
             .filter(|&i| app.mod_settings.filter.takes(all[i].status))
+            .filter(|&i| matches(&all[i].name, &all[i].class, &files[all[i].at].name))
             .collect();
         // By name: on disk a Workshop mod's files sort by its number.
         shown.sort_by_cached_key(|&i| (all[i].name.to_lowercase(), all[i].class.to_lowercase()));
-        *app.mod_settings.cache.borrow_mut() = Some(Cache { key, all, shown });
+        let reset = resets(app);
+        let reset_shown: Vec<usize> = (0..reset.len())
+            .filter(|&i| {
+                matches!(app.mod_settings.filter, Filter::All)
+                    && matches(&reset[i].name, &reset[i].class, &reset[i].file)
+            })
+            .collect();
+        let mut items = Vec::new();
+        for status in [Status::Active, Status::Off, Status::NotInstalled] {
+            let of: Vec<usize> = shown
+                .iter()
+                .copied()
+                .filter(|&i| all[i].status == status)
+                .collect();
+            let gone: &[usize] = if status == Status::Active {
+                &reset_shown
+            } else {
+                &[]
+            };
+            if of.len() + gone.len() == 0 {
+                continue;
+            }
+            items.push(Item::Heading(status, of.len() + gone.len()));
+            items.extend(of.into_iter().map(Item::File));
+            items.extend(gone.iter().map(|&i| Item::Reset(i)));
+        }
+        *app.mod_settings.cache.borrow_mut() = Some(Cache {
+            key,
+            all,
+            shown,
+            reset,
+            items,
+        });
     }
     Ref::map(app.mod_settings.cache.borrow(), |c| {
         c.as_ref().expect("filled above")
     })
+}
+
+/// The files that were there and aren't, whose mod is still on.
+fn resets(app: &App) -> Vec<Reset> {
+    if app.mod_settings.gone.is_empty() {
+        return Vec::new();
+    }
+    let folders = folders(app);
+    let mut out: Vec<Reset> = app
+        .mod_settings
+        .gone
+        .iter()
+        .filter_map(|file| {
+            let (folder, row) = scan::folder_of(file, &folders)?;
+            let (uid, true) = (*row)? else {
+                return None;
+            };
+            let (_, class) = scan::parts(file, Some(folder));
+            Some(Reset {
+                file: file.clone(),
+                uid,
+                name: app.mods.get(uid)?.name.clone(),
+                class: class.to_owned(),
+            })
+        })
+        .collect();
+    out.sort_by_cached_key(|r| (r.name.to_lowercase(), r.class.to_lowercase()));
+    out
 }
 
 /// The selected mod's files.
@@ -332,19 +499,30 @@ fn tab_on_show(app: &App) -> bool {
         && app.layout.contains(&Panel::Details)
 }
 
-/// Starts what's on screen and not read yet: the listing, then the Settings tab's file.
+/// The screen showing the editor: its panel is on it, and it's the one in front.
+fn screen_on_show(app: &App) -> bool {
+    app.screen == Screen::ModSettings && app.layout.contains(&Panel::ModSettings)
+}
+
+/// The file whose text is wanted: the one open on the screen, else the Settings tab's.
+fn wanted_file(app: &App) -> Option<File> {
+    let files = app.mod_settings.files();
+    if screen_on_show(app) {
+        let open = app.mod_settings.open.as_ref()?;
+        return files.iter().find(|f| &f.name == open).cloned();
+    }
+    tab_on_show(app).then(|| on_show(app).map(|at| files[at].clone()))?
+}
+
+/// Starts what's on screen and not read yet: the listing, then the file on show.
 pub fn sync(app: &mut App) -> bool {
-    let tab = tab_on_show(app);
-    let wanted = tab || app.layout.contains(&Panel::ModSettings);
+    let wanted = tab_on_show(app) || app.layout.contains(&Panel::ModSettings);
     let mut changed = false;
     if wanted && app.mod_settings.read.is_none() && !app.mod_settings.is_scanning() {
         start_scan(app);
         changed = true;
     }
-    if !tab {
-        return changed;
-    }
-    let Some(file) = on_show(app).map(|at| app.mod_settings.files()[at].clone()) else {
+    let Some(file) = wanted_file(app) else {
         return changed;
     };
     let settings = &app.mod_settings;
@@ -365,13 +543,15 @@ pub fn poll(app: &mut App) -> bool {
     let mut changed = false;
     if let Some(rx) = &app.mod_settings.scanning {
         let landed = match rx.try_recv() {
-            Ok(listing) => Some(listing),
+            Ok(scanned) => Some(scanned),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err(Failed::Unreadable(String::new()))),
+            Err(TryRecvError::Disconnected) => {
+                Some((Err(Failed::Unreadable(String::new())), Vec::new()))
+            }
         };
-        if let Some(listing) = landed {
+        if let Some((listing, gone)) = landed {
             app.mod_settings.scanning = None;
-            if let Some(said) = app.mod_settings.landed(listing) {
+            if let Some(said) = app.mod_settings.landed(listing, gone) {
                 app.notice = said;
             }
             changed = true;
@@ -381,7 +561,7 @@ pub fn poll(app: &mut App) -> bool {
         && let Ok(view) = rx.try_recv()
     {
         app.mod_settings.loading = None;
-        app.mod_settings.view = Some(view);
+        app.mod_settings.set_view(Some(view));
         changed = true;
     }
     changed |= write::poll(app);
@@ -393,12 +573,28 @@ fn start_scan(app: &mut App) -> Option<String> {
     let dir = match &app.mod_settings.source {
         Source::MadeUp => {
             let made_up = made_up(app);
-            return app.mod_settings.landed(Ok(made_up));
+            let gone = made_up_gone(app);
+            return app.mod_settings.landed(Ok(made_up), gone);
         }
-        Source::Off => return app.mod_settings.landed(Err(Failed::Off)),
+        Source::Off => return app.mod_settings.landed(Err(Failed::Off), Vec::new()),
         Source::Folder(dir) => dir.clone(),
     };
-    let list = move || scan::list(&dir).map_err(Failed::Unreadable);
+    // The names seen last time are read and the new ones written with the listing, off the
+    // window's thread.
+    let own = app.mod_settings.own.clone();
+    let before = app.mod_settings.gone.clone();
+    let list = move || -> Scanned {
+        match scan::list(&dir) {
+            Ok(files) => {
+                let gone = own
+                    .as_deref()
+                    .map(|own| scan::note_seen(own, &files, &before))
+                    .unwrap_or_default();
+                (Ok(files), gone)
+            }
+            Err(why) => (Err(Failed::Unreadable(why)), before),
+        }
+    };
     match app.waker.clone() {
         Some(wake) => {
             let (tx, rx) = channel();
@@ -409,7 +605,10 @@ fn start_scan(app: &mut App) -> Option<String> {
             app.mod_settings.scanning = Some(rx);
             None
         }
-        None => app.mod_settings.landed(list()),
+        None => {
+            let (listing, gone) = list();
+            app.mod_settings.landed(listing, gone)
+        }
     }
 }
 
@@ -419,11 +618,11 @@ fn load(app: &mut App, file: File) {
     let known = if file.bytes > scan::MOST_BYTES {
         Some(Err(Problem::TooLarge))
     } else {
-        file.made_up.as_deref().map(|text| Ok(scan::lines(text)))
+        file.made_up.clone().map(|text| Ok(text.into_bytes()))
     };
     let path = match (&app.mod_settings.source, known) {
-        (_, Some(text)) => {
-            app.mod_settings.view = Some(View { file: name, text });
+        (_, Some(read)) => {
+            app.mod_settings.set_view(Some(View::of(name, read)));
             return;
         }
         (Source::Folder(dir), None) => dir.join(&name),
@@ -431,10 +630,7 @@ fn load(app: &mut App, file: File) {
     };
     let read = {
         let name = name.clone();
-        move || View {
-            file: name,
-            text: scan::text(&path),
-        }
+        move || View::of(name, scan::read(&path))
     };
     match app.waker.clone() {
         Some(wake) => {
@@ -443,19 +639,18 @@ fn load(app: &mut App, file: File) {
                 let _ = tx.send(read());
                 wake();
             });
-            app.mod_settings.view = None;
+            app.mod_settings.set_view(None);
             app.mod_settings.loading = Some((name, rx));
         }
-        None => app.mod_settings.view = Some(read()),
+        None => app.mod_settings.set_view(Some(read())),
     }
 }
 
-/// The panel on the Mods screen, opened if it was closed.
+/// The Mod settings screen, with its panel back if it was closed.
 fn show_panel(app: &mut App) {
-    app.show(Screen::Mods);
+    app.show(Screen::ModSettings);
     if !app.layout.contains(&Panel::ModSettings) {
-        app.layout
-            .dock_at_root(Panel::ModSettings, DockEdge::Right, 0.3);
+        app.layout = Screen::ModSettings.default_layout();
         app.layout_changed();
     }
 }
@@ -575,8 +770,188 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             let (name, sha) = orphan(app, file)?;
             return write::set_aside(app, &name, sha);
         }
+        Action::ModSettingsSearch { text } => {
+            show_panel(app);
+            app.mod_settings.search = rune::TextEdit::new(text.as_str());
+            app.mod_settings.revision += 1;
+            if text.trim().is_empty() {
+                tr("Showing every settings file").into()
+            } else {
+                tr!(
+                    "Searching mod settings for {}",
+                    format!("{:?}", text.trim())
+                )
+            }
+        }
+        Action::ModSettingsOpen { file } => {
+            let at = find(app, file)?;
+            let name = app.mod_settings.files()[at].name.clone();
+            if let Some(edit) = &app.mod_settings.edit
+                && edit.file != name
+            {
+                return Err(tr!("Save or discard the changes to {} first", edit.file));
+            }
+            show_panel(app);
+            app.mod_settings.open = Some(name.clone());
+            app.mod_settings.chosen = Some(name.clone());
+            app.mod_settings.field = None;
+            app.mod_settings.field_error = None;
+            sync(app);
+            tr!("Opened {}", name)
+        }
+        Action::ModSettingsEdit { file, path, value } => {
+            let at = find(app, file)?;
+            let name = app.mod_settings.files()[at].name.clone();
+            editable(app, at)?;
+            let said = edit(app, &name, path, value);
+            app.mod_settings.field_error = said.as_ref().err().cloned();
+            said?;
+            tr("Changed, not saved yet").into()
+        }
+        Action::ModSettingsField { file, path } => {
+            let at = find(app, file)?;
+            let name = app.mod_settings.files()[at].name.clone();
+            editable(app, at)?;
+            let doc = shown_doc(app, &name)?;
+            let node = doc
+                .find(path)
+                .filter(|n| n.kind.is_leaf())
+                .ok_or_else(|| tr!("No setting is at {}", path))?;
+            let value = node.value.clone();
+            app.mod_settings.input = rune::TextEdit::new(value.as_str());
+            app.mod_settings.field = Some(path.clone());
+            app.mod_settings.field_error = None;
+            tr("Typing in a setting").into()
+        }
+        Action::ModSettingsRawToggle => {
+            app.mod_settings.raw = !app.mod_settings.raw;
+            match app.mod_settings.raw {
+                true => tr("Showing the XML").into(),
+                false => tr("Showing the settings").into(),
+            }
+        }
+        Action::ModSettingsDiscard => {
+            if app.mod_settings.edit.take().is_none() {
+                return Err(tr("There are no unsaved changes").into());
+            }
+            app.mod_settings.field = None;
+            app.mod_settings.field_error = None;
+            app.mod_settings.edit_rev += 1;
+            tr("Discarded the changes").into()
+        }
+        Action::ModSettingsSave => {
+            let Some(changes) = &app.mod_settings.edit else {
+                return Err(tr("There are no unsaved changes").into());
+            };
+            let name = changes.file.clone();
+            let (bytes, hash) = (changes.current.render(), changes.base.hash().to_owned());
+            let at = find(app, &name)?;
+            editable(app, at)?;
+            let mod_name = listed(app).all[at].name.clone();
+            return write::save(app, &name, hash, bytes, mod_name);
+        }
         _ => unreachable!("only mod settings actions come here"),
     })
+}
+
+/// Why the file at `at` can't be changed, if it can't: only a mod that's on is edited, and
+/// never while the game runs.
+pub fn editable(app: &App, at: usize) -> Result<(), String> {
+    match listed(app).all.get(at).map(|l| l.status) {
+        Some(Status::Active) => {}
+        Some(Status::Off) => {
+            return Err(
+                tr("This mod is off. Its settings can be read, and changed once it's on").into(),
+            );
+        }
+        _ => return Err(tr("This mod isn't installed, so its settings can only be read").into()),
+    }
+    if app.live.running {
+        return Err(write::running_says());
+    }
+    Ok(())
+}
+
+/// The file's document as it stands now: with its unsaved changes, if it has any.
+pub fn shown_doc<'a>(app: &'a App, file: &str) -> Result<&'a xml::Doc, String> {
+    if let Some(edit) = app.mod_settings.edit.as_ref().filter(|e| e.file == file) {
+        return Ok(&edit.current);
+    }
+    match &app.mod_settings.view {
+        Some(v) if v.file == file => v.doc.as_ref().map_err(Clone::clone),
+        _ => Err(tr("That file hasn't been read yet").into()),
+    }
+}
+
+/// Sets one value; `edit` keeps what was read so a save can prove the file hasn't moved and the
+/// editor can tell what changed.
+fn edit(app: &mut App, file: &str, path: &str, value: &str) -> Result<(), String> {
+    if let Some(edit) = &app.mod_settings.edit
+        && edit.file != file
+    {
+        return Err(tr!("Save or discard the changes to {} first", edit.file));
+    }
+    let next = shown_doc(app, file)?.set(path, value)?;
+    let settings = &mut app.mod_settings;
+    match settings.edit.as_mut() {
+        Some(edit) => edit.current = next,
+        None => {
+            let base = settings
+                .view
+                .as_ref()
+                .and_then(|v| v.doc.as_ref().ok())
+                .cloned()
+                .ok_or_else(|| tr("That file hasn't been read yet"))?;
+            settings.edit = Some(Edit {
+                file: file.to_owned(),
+                base,
+                current: next,
+            });
+        }
+    }
+    // Back to what was read: nothing left to save.
+    if settings
+        .edit
+        .as_ref()
+        .is_some_and(|e| e.current.changes_from(&e.base) == 0)
+    {
+        settings.edit = None;
+    }
+    settings.edit_rev += 1;
+    Ok(())
+}
+
+/// What the editor shows for `file`, worked out when it or its changes do.
+pub fn shown(app: &App, file: &str) -> Option<std::rc::Rc<Shown>> {
+    let key = (file.to_owned(), app.mod_settings.edit_rev);
+    if let Some((k, shown)) = &*app.mod_settings.shown.borrow()
+        && *k == key
+    {
+        return Some(shown.clone());
+    }
+    let doc = shown_doc(app, file).ok()?;
+    let base = app.mod_settings.edit.as_ref().filter(|e| e.file == file);
+    let was: HashMap<&str, &str> = base
+        .map(|e| {
+            e.base
+                .leaves()
+                .into_iter()
+                .map(|n| (n.path.as_str(), n.value.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let rows: Vec<Flat> = doc
+        .rows()
+        .into_iter()
+        .map(|row| Flat {
+            changed: !row.heading && was.get(row.path.as_str()).is_some_and(|v| *v != row.value),
+            row,
+        })
+        .collect();
+    let lines = scan::lines(&String::from_utf8_lossy(&doc.render()));
+    let shown = std::rc::Rc::new(Shown { rows, lines });
+    *app.mod_settings.shown.borrow_mut() = Some((key, shown.clone()));
+    Some(shown)
 }
 
 /// For `--describe`.
@@ -619,8 +994,16 @@ pub fn describe(app: &App) -> Value {
         "count": files.len(),
         "bytes": files.iter().map(|f| f.bytes).sum::<u64>(),
         "shown": cache.shown.len(),
+        "search": settings.search.text,
         "files": all,
         "viewing": viewing,
+        "reset": cache.reset.iter().map(|r| json!({"file": r.file, "mod": r.name})).collect::<Vec<_>>(),
+        "open": settings.open,
+        "raw": settings.raw,
+        "editing": settings.edit.as_ref().map(|e| json!({
+            "file": e.file,
+            "changes": e.current.changes_from(&e.base),
+        })),
     })
 }
 
@@ -688,6 +1071,19 @@ fn made_up(app: &App) -> Vec<File> {
     files.push(file("RetiredTweaks", "TweakSettings", 0, 9000));
     files.sort_by_cached_key(|f| f.name.to_lowercase());
     files
+}
+
+/// A made-up file an active mod had and doesn't now, so the made-up screen shows "Reset?".
+fn made_up_gone(app: &App) -> Vec<String> {
+    let folder = app
+        .mods
+        .list(Side::Active)
+        .get(2)
+        .and_then(|&uid| app.mods.get(uid))
+        .map(|m| made_up_folder(&m.name));
+    folder
+        .map(|f| vec![format!("Mod_{f}_Settings.xml")])
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -759,10 +1155,10 @@ mod tests {
 
         let big = dir.path().join("Mod_big_B.xml");
         std::fs::write(&big, vec![b'x'; scan::MOST_BYTES as usize + 1]).unwrap();
-        assert_eq!(scan::text(&big), Err(Problem::TooLarge));
+        assert_eq!(scan::read(&big), Err(Problem::TooLarge));
         assert_eq!(
-            scan::text(&dir.path().join("Mod_a_B.xml")),
-            Ok(vec!["<x/>".to_owned()])
+            scan::read(&dir.path().join("Mod_a_B.xml")),
+            Ok(b"<x/>".to_vec())
         );
     }
 
@@ -955,5 +1351,296 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join(&gone)).unwrap(), bytes);
         assert!(app.mod_settings.files().iter().any(|f| f.name == gone));
         assert!(app.history.entry(entry.id).unwrap().taken_back);
+    }
+
+    const BEFORE: &str = "<SettingsBlock>\n\t<a>1</a>\n\t<on>True</on>\n</SettingsBlock>";
+    const A: &str = "SettingsBlock/a";
+
+    /// The app of `app()` with its own folder and a game that isn't running, and the two files
+    /// holding `BEFORE`.
+    fn editing() -> (App, tempfile::TempDir, tempfile::TempDir, [String; 2]) {
+        let (mut app, dir, names) = app();
+        let own = tempfile::tempdir().unwrap();
+        app.mod_settings.own = Some(own.path().to_path_buf());
+        app.options.running = |_, _| false;
+        for name in &names {
+            std::fs::write(dir.path().join(name), BEFORE).unwrap();
+        }
+        app.apply(&Action::ModSettingsScan).unwrap();
+        (app, dir, own, names)
+    }
+
+    fn edit_of(app: &mut App, file: &str, path: &str, value: &str) -> Result<(), String> {
+        app.apply(&Action::ModSettingsEdit {
+            file: file.into(),
+            path: path.into(),
+            value: value.into(),
+        })
+    }
+
+    fn open(app: &mut App, file: &str) {
+        app.apply(&Action::ModSettingsOpen { file: file.into() })
+            .unwrap();
+    }
+
+    #[test]
+    fn editing_is_unsaved_until_save_and_discard_puts_it_back() {
+        let (mut app, dir, _own, [on, _]) = editing();
+        // Nothing is read until the file is opened.
+        assert!(edit_of(&mut app, &on, A, "5").is_err());
+        open(&mut app, &on);
+        assert_eq!(app.screen, Screen::ModSettings);
+        assert!(app.apply(&Action::ModSettingsDiscard).is_err());
+        assert!(app.apply(&Action::ModSettingsSave).is_err());
+
+        // A value that isn't a whole number is refused and the file is left alone.
+        let why = edit_of(&mut app, &on, A, "five").unwrap_err();
+        assert!(why.contains("whole number"), "{why}");
+        assert_eq!(app.mod_settings.field_error.as_deref(), Some(why.as_str()));
+        assert!(app.mod_settings.edit.is_none());
+
+        edit_of(&mut app, &on, A, "5").unwrap();
+        edit_of(&mut app, &on, "SettingsBlock/on", "false").unwrap();
+        let edit = app.mod_settings.edit.as_ref().unwrap();
+        assert_eq!(edit.current.changes_from(&edit.base), 2);
+        // Nothing is written until Save.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&on)).unwrap(),
+            BEFORE
+        );
+        let rows = shown(&app, &on).unwrap();
+        assert_eq!(rows.rows.iter().filter(|r| r.changed).count(), 2);
+        assert!(rows.lines.iter().any(|l| l.contains("<a>5</a>")));
+
+        // Back to what was read: nothing left to save.
+        edit_of(&mut app, &on, A, "1").unwrap();
+        edit_of(&mut app, &on, "SettingsBlock/on", "True").unwrap();
+        assert!(app.mod_settings.edit.is_none());
+        edit_of(&mut app, &on, A, "9").unwrap();
+        app.apply(&Action::ModSettingsDiscard).unwrap();
+        assert!(app.mod_settings.edit.is_none());
+        assert_eq!(
+            shown(&app, &on)
+                .unwrap()
+                .rows
+                .iter()
+                .filter(|r| r.changed)
+                .count(),
+            0
+        );
+        // The typed field starts from the setting's value.
+        app.apply(&Action::ModSettingsField {
+            file: on.clone(),
+            path: A.into(),
+        })
+        .unwrap();
+        assert_eq!(app.mod_settings.input.text, "1");
+        assert!(!app.mod_settings.raw);
+        app.apply(&Action::ModSettingsRawToggle).unwrap();
+        assert!(app.mod_settings.raw);
+    }
+
+    #[test]
+    fn save_goes_through_the_write_path_backed_up_and_journalled() {
+        let (mut app, dir, own, [on, _]) = editing();
+        open(&mut app, &on);
+        edit_of(&mut app, &on, A, "5").unwrap();
+        app.apply(&Action::ModSettingsSave).unwrap();
+        let after = BEFORE.replace("<a>1</a>", "<a>5</a>");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&on)).unwrap(),
+            after
+        );
+        assert!(app.mod_settings.edit.is_none());
+        let entry = app.history.kept.journal.last().cloned().unwrap();
+        assert_eq!(entry.kind, write::JOURNAL);
+        let undo: write::Undo = serde_json::from_value(entry.undo.clone()).unwrap();
+        let kept = write::backups_in(own.path())
+            .join(&undo.backup_id)
+            .join(&on);
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), BEFORE);
+        assert!(app.notice.contains("Saved"), "{}", app.notice);
+        // The editor shows what's on disk now, and History takes it back.
+        assert!(
+            shown(&app, &on)
+                .unwrap()
+                .lines
+                .iter()
+                .any(|l| l.contains("<a>5</a>"))
+        );
+        app.apply(&Action::HistoryTakeBack { id: entry.id })
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&on)).unwrap(),
+            BEFORE
+        );
+    }
+
+    #[test]
+    fn a_file_that_changed_since_it_was_read_is_not_overwritten() {
+        let (mut app, dir, own, [on, _]) = editing();
+        open(&mut app, &on);
+        edit_of(&mut app, &on, A, "5").unwrap();
+        std::fs::write(
+            dir.path().join(&on),
+            "<SettingsBlock><a>2</a></SettingsBlock>",
+        )
+        .unwrap();
+        let why = app.apply(&Action::ModSettingsSave).unwrap_err();
+        assert!(why.contains("changed outside RimHub"), "{why}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&on)).unwrap(),
+            "<SettingsBlock><a>2</a></SettingsBlock>"
+        );
+        assert!(app.mod_settings.edit.is_some(), "the edits are kept");
+        assert!(!write::backups_in(own.path()).join("index.json").exists());
+    }
+
+    #[test]
+    fn only_a_mod_that_is_on_is_edited_and_never_while_the_game_runs() {
+        let (mut app, dir, _own, [on, off]) = editing();
+        // Off: readable, not editable, with a reason.
+        open(&mut app, &off);
+        let why = edit_of(&mut app, &off, A, "5").unwrap_err();
+        assert!(why.contains("off"), "{why}");
+        assert!(shown(&app, &off).is_some());
+        let at = app
+            .mod_settings
+            .files()
+            .iter()
+            .position(|f| f.name == off)
+            .unwrap();
+        assert!(editable(&app, at).is_err());
+        assert!(
+            app.apply(&Action::ModSettingsField {
+                file: off.clone(),
+                path: A.into()
+            })
+            .is_err()
+        );
+        // Not installed: the same.
+        let gone = "Mod_GoneModForGood_Settings.xml".to_owned();
+        std::fs::write(dir.path().join(&gone), BEFORE).unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        open(&mut app, &gone);
+        let why = edit_of(&mut app, &gone, A, "5").unwrap_err();
+        assert!(why.contains("installed"), "{why}");
+
+        // Running: no edit, and a save asked for before it started is refused too.
+        open(&mut app, &on);
+        app.live.running = true;
+        let why = edit_of(&mut app, &on, A, "5").unwrap_err();
+        assert!(why.contains("Close RimWorld"), "{why}");
+        app.live.running = false;
+        edit_of(&mut app, &on, A, "5").unwrap();
+        app.live.running = true;
+        let why = app.apply(&Action::ModSettingsSave).unwrap_err();
+        assert!(why.contains("Close RimWorld"), "{why}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&on)).unwrap(),
+            BEFORE
+        );
+        assert!(app.mod_settings.edit.is_some());
+    }
+
+    #[test]
+    fn unsaved_changes_to_one_file_keep_another_from_being_opened() {
+        let (mut app, dir, _own, [on, _]) = editing();
+        let uid = of_selected_uid(&app, &on);
+        let folder = made_up_folder(&app.mods.get(uid).unwrap().name);
+        let other = format!("Mod_{folder}_Other.xml");
+        std::fs::write(dir.path().join(&other), BEFORE).unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        open(&mut app, &on);
+        edit_of(&mut app, &on, A, "5").unwrap();
+        let why = app
+            .apply(&Action::ModSettingsOpen {
+                file: other.clone(),
+            })
+            .unwrap_err();
+        assert!(why.contains(&on), "{why}");
+        assert!(edit_of(&mut app, &other, A, "5").is_err());
+        app.apply(&Action::ModSettingsDiscard).unwrap();
+        open(&mut app, &other);
+    }
+
+    fn of_selected_uid(app: &App, file: &str) -> u32 {
+        let cache = listed(app);
+        let files = app.mod_settings.files();
+        cache
+            .all
+            .iter()
+            .find(|l| files[l.at].name == file)
+            .and_then(|l| l.uid)
+            .unwrap()
+    }
+
+    #[test]
+    fn an_active_mods_file_that_vanished_since_the_last_scan_is_flagged_reset() {
+        let (mut app, dir, own, [on, off]) = editing();
+        // The first scan wrote what it saw, and flagged nothing.
+        let seen = scan::seen_in(own.path());
+        let names: Vec<String> = serde_json::from_slice(&std::fs::read(&seen).unwrap()).unwrap();
+        assert!(names.contains(&on) && names.contains(&off));
+        assert!(listed(&app).reset.is_empty());
+
+        // A file shrinking is not a file going.
+        std::fs::write(dir.path().join(&on), "<a/>").unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        assert!(listed(&app).reset.is_empty());
+
+        // An off mod's file and a file whose mod is gone: not flagged.
+        let gone = "Mod_GoneModForGood_Settings.xml".to_owned();
+        std::fs::write(dir.path().join(&gone), "<a/>").unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        std::fs::remove_file(dir.path().join(&off)).unwrap();
+        std::fs::remove_file(dir.path().join(&gone)).unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        assert!(listed(&app).reset.is_empty());
+
+        // An active mod's file that was seen and is gone now.
+        std::fs::remove_file(dir.path().join(&on)).unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        let cache = listed(&app);
+        assert_eq!(cache.reset.len(), 1);
+        assert_eq!(cache.reset[0].file, on);
+        assert!(cache.items.contains(&Item::Reset(0)));
+        drop(cache);
+        // It stays flagged on the next scan, until the file is back.
+        app.apply(&Action::ModSettingsScan).unwrap();
+        assert_eq!(listed(&app).reset.len(), 1);
+        std::fs::write(dir.path().join(&on), "<a/>").unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        assert!(listed(&app).reset.is_empty());
+        assert_eq!(describe(&app)["reset"], json!([]));
+    }
+
+    #[test]
+    fn the_search_narrows_the_list_by_mod_class_and_file() {
+        let (mut app, _dir, _own, [on, _]) = editing();
+        let all = listed(&app).items.len();
+        app.apply(&Action::ModSettingsSearch {
+            text: "nothing like it".into(),
+        })
+        .unwrap();
+        assert!(listed(&app).items.is_empty());
+        let name = listed(&app).all[0].name.clone();
+        app.apply(&Action::ModSettingsSearch {
+            text: name.to_uppercase(),
+        })
+        .unwrap();
+        assert!(!listed(&app).items.is_empty());
+        app.apply(&Action::ModSettingsSearch {
+            text: String::new(),
+        })
+        .unwrap();
+        assert_eq!(listed(&app).items.len(), all);
+        assert!(
+            listed(&app)
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Heading(Status::Active, _)))
+        );
+        let _ = on;
     }
 }

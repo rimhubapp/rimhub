@@ -1,25 +1,36 @@
-//! The Mod settings panel (every settings file on one line, filtered to the ones whose mod is
-//! off or gone) and the Details view's Settings tab (the selected mod's files, one shown as
-//! XML). Both read; the one change is "Set aside…" on a file whose mod isn't installed (`write`).
+//! The Mod settings screen: the list of settings files grouped by state with the editor beside
+//! it, and the Details view's Settings tab, which shows the same editor for the selected mod's
+//! file. Rows are typed controls; a change is unsaved until Save, which goes through `write`.
 
 use std::borrow::Cow;
 
-use rune::{El, GrowthSpec, ScrollSpec, col, el, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    ScrollBar,
+    ScrollBar, Switch, TextInput,
 };
 
 use crate::app::{Action, App};
 use crate::language::tr;
 use crate::mod_settings::scan::{MOST_BYTES, Problem};
-use crate::mod_settings::{Filter, Listed, Source, Status, listed, of_selected, on_show};
+use crate::mod_settings::xml::Kind;
+use crate::mod_settings::{
+    Filter, Flat, Item, Listed, Source, Status, editable, listed, of_selected, on_show, shown,
+    shown_doc,
+};
 use crate::{tr, tr_n};
 
 use super::{act, empty, lucide};
 
 /// A file's row in the panel.
-const ROW: f32 = 32.0;
+const ROW: f32 = 40.0;
+/// A line of the editor.
+const SETTING: f32 = 56.0;
+/// The editor column's widest, and a value field's width.
+const COLUMN: f32 = 760.0;
+const FIELD: f32 = 180.0;
+/// The list beside the editor.
+const LIST: f32 = 320.0;
 /// A line of XML, and the height of the box it scrolls in.
 const LINE: f32 = 18.0;
 const XML: f32 = 360.0;
@@ -37,16 +48,7 @@ fn when(modified: u64) -> String {
     }
 }
 
-fn chip(status: Status, k: &Kit) -> Option<El> {
-    let says = match status {
-        Status::Active => return None,
-        Status::Off => tr("Off"),
-        Status::NotInstalled => tr("Not installed"),
-    };
-    Some(row().child(Badge::new(says).variant(BadgeVariant::Subtle).build(k)))
-}
-
-fn note(key: &'static str, says: String, k: &Kit) -> El {
+fn note(key: &str, says: String, k: &Kit) -> El {
     text(says)
         .key(key)
         .font(k.ty.small)
@@ -147,14 +149,26 @@ pub fn body(s: &App, k: &Kit) -> El {
         tr_n!(files.len(), "{} file", "{} files"),
         size(total)
     );
+    // Export and Import are 7d's.
+    let soon = |label: &str, key: &'static str, glyph: &'static rune::Icon| {
+        Button::new(tr(label))
+            .icon(glyph)
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .disabled(true)
+            .build(k)
+            .key(key)
+            .help(tr("Coming soon"))
+    };
     let header = row()
         .key("mod-settings-header")
         .w_full()
-        .h(36.0)
+        .h(40.0)
         .pl(12.0)
         .pr(6.0)
         .gap(6.0)
         .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
         .child(
             text(summary)
                 .key("mod-settings-summary")
@@ -164,13 +178,88 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .min_w(0.0)
                 .truncate(),
         )
+        .child(soon("Export", "mod-settings-export", &lucide::DOWNLOAD))
+        .child(soon("Import", "mod-settings-import", &lucide::UPLOAD))
         .child(folder_button(s, "mod-settings-folder", k))
         .child(read_button(s, k));
+    let banner = s.live.running.then(|| {
+        row()
+            .key("mod-settings-running")
+            .w_full()
+            .px(12.0)
+            .py(6.0)
+            .fill(k.c.warning.bg)
+            .child(
+                text(tr(
+                    "RimWorld is running: settings are read-only until it closes",
+                ))
+                .font(k.ty.small)
+                .color(k.c.warning.fg)
+                .wrap(),
+            )
+    });
+    let side = col()
+        .key("mod-settings-side")
+        .w(LIST)
+        .shrink()
+        .min_w(0.0)
+        .h_full()
+        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)
+        .child(search(s, k))
+        .child(filters(s, k))
+        .child(list(s, k));
+    col()
+        .key("mod-settings")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(header)
+        .children(banner)
+        .child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(side)
+                .child(pane(s, k)),
+        )
+}
+
+fn search(s: &App, k: &Kit) -> El {
+    let mut input = TextInput::new(&s.mod_settings.search)
+        .placeholder(tr("Search mod settings"))
+        .label(tr("Search mod settings"))
+        .leading_icon(&lucide::SEARCH)
+        .width(None)
+        .on_edit(|s: &mut App| &mut s.mod_settings.search)
+        .on_change(|s: &mut App, _: &mut Tx| {
+            let text = s.mod_settings.search.text.clone();
+            act(s, Action::ModSettingsSearch { text });
+        });
+    if !s.mod_settings.search.text.is_empty() {
+        // Rune only draws the ×; emptying the box is ours to do.
+        input = input.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+            act(
+                s,
+                Action::ModSettingsSearch {
+                    text: String::new(),
+                },
+            )
+        });
+    }
+    row()
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .child(input.build(k).key("mod-settings-search"))
+}
+
+fn filters(s: &App, k: &Kit) -> El {
     let counts = {
         let all = &listed(s).all;
         Filter::ALL.map(|f| all.iter().filter(|l| f.takes(l.status)).count())
     };
-    let pills = Filter::ALL.into_iter().zip(counts).fold(
+    Filter::ALL.into_iter().zip(counts).fold(
         row()
             .key("mod-settings-filters")
             .role("tablist")
@@ -182,15 +271,7 @@ pub fn body(s: &App, k: &Kit) -> El {
             .flex_wrap()
             .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak),
         |pills, (f, n)| pills.child(pill(s, f, n, k)),
-    );
-    col()
-        .key("mod-settings")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .child(header)
-        .child(pills)
-        .child(list(s, k))
+    )
 }
 
 fn pill(s: &App, f: Filter, n: usize, k: &Kit) -> El {
@@ -218,12 +299,21 @@ fn pill(s: &App, f: Filter, n: usize, k: &Kit) -> El {
     }
 }
 
+fn group_name(status: Status) -> String {
+    match status {
+        Status::Active => tr("Active"),
+        Status::Off => tr("Off"),
+        Status::NotInstalled => tr("Not installed"),
+    }
+    .into()
+}
+
 fn list(s: &App, k: &Kit) -> El {
-    let n = listed(s).shown.len();
+    let n = listed(s).items.len();
     if n == 0 {
-        let says = match s.mod_settings.filter {
-            Filter::NotInstalled => tr("Every file's mod is installed"),
-            _ => tr("Every installed mod with settings is on"),
+        let says = match s.mod_settings.search.text.trim().is_empty() {
+            true => tr("Nothing to list here"),
+            false => tr("No settings file matches that"),
         };
         return col()
             .key("mod-settings-none")
@@ -234,10 +324,7 @@ fn list(s: &App, k: &Kit) -> El {
             .child(text(says).font(k.ty.ui).color(k.c.text_muted).wrap());
     }
     let kit = k.clone();
-    let at = |s: &App, i: usize| {
-        let cache = listed(s);
-        cache.shown.get(i).map(|&at| cache.all[at].clone())
-    };
+    let item = |s: &App, i: usize| listed(s).items.get(i).copied();
     let rows = col()
         .key("mod-settings-rows")
         .w_full()
@@ -245,18 +332,36 @@ fn list(s: &App, k: &Kit) -> El {
         .virtual_rows_version((
             s.mod_settings.revision,
             s.mods.revision(),
-            s.selected,
+            s.mod_settings.open.clone(),
             s.settings.prefs.language.as_deref(),
         ))
         .virtual_rows(
             n,
             ROW,
             move |s: &App, i| {
-                let name = at(s, i).map(|l| s.mod_settings.files()[l.at].name.clone());
-                Cow::Owned(format!("mod-settings-file-{}", name.unwrap_or_default()))
+                Cow::Owned(match item(s, i) {
+                    Some(Item::Heading(status, _)) => format!("mod-settings-group-{status:?}"),
+                    Some(Item::File(at)) => {
+                        let cache = listed(s);
+                        let name = &s.mod_settings.files()[cache.all[at].at].name;
+                        format!("mod-settings-file-{name}")
+                    }
+                    Some(Item::Reset(at)) => {
+                        format!("mod-settings-reset-{}", listed(s).reset[at].file)
+                    }
+                    None => format!("mod-settings-item-{i}"),
+                })
             },
-            move |s: &App, i| match at(s, i) {
-                Some(listed) => file_row(s, &listed, &kit),
+            move |s: &App, i| match item(s, i) {
+                Some(Item::Heading(status, n)) => heading_row(status, n, &kit),
+                Some(Item::File(at)) => {
+                    let l = listed(s).all[at].clone();
+                    file_row(s, &l, &kit)
+                }
+                Some(Item::Reset(at)) => {
+                    let r = listed(s).reset[at].clone();
+                    reset_row(&r, &kit)
+                }
                 None => el().h(ROW),
             },
         );
@@ -272,12 +377,63 @@ fn list(s: &App, k: &Kit) -> El {
         .scroll_bar(k)
 }
 
+fn heading_row(status: Status, n: usize, k: &Kit) -> El {
+    row()
+        .key(format!("mod-settings-group-{status:?}"))
+        .w_full()
+        .h(ROW)
+        .px(12.0)
+        .pb(6.0)
+        .gap(6.0)
+        .items_end()
+        .child(
+            text(group_name(status))
+                .font(k.ty.small_medium)
+                .color(k.c.text_strong),
+        )
+        .child(text(n.to_string()).font(k.ty.small).color(k.c.text_faint))
+}
+
+/// A line of two parts: the mod, then what to know about its file.
+fn two_lines(name: String, known: bool, second: El, badge: Option<El>, k: &Kit) -> El {
+    row()
+        .w_full()
+        .h_full()
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text(name)
+                        .font(k.ty.small_medium)
+                        .color(if known { k.c.text_base } else { k.c.text_muted })
+                        .w_full()
+                        .truncate(),
+                )
+                .child(second),
+        )
+        .children(badge)
+}
+
 fn file_row(s: &App, l: &Listed, k: &Kit) -> El {
     let file = &s.mod_settings.files()[l.at];
     let name = file.name.clone();
-    let known = l.uid.is_some();
-    let selected = known && l.uid == s.selected;
-    let mut r = row()
+    let open = s.mod_settings.open.as_deref() == Some(name.as_str());
+    let second = text(format!(
+        "{} · {} · {}",
+        l.class,
+        size(file.bytes),
+        when(file.modified)
+    ))
+    .font(k.ty.small)
+    .color(k.c.text_faint)
+    .w_full()
+    .truncate();
+    let r = row()
         .key(format!("mod-settings-file-{name}"))
         .role("listitem")
         .label(match l.status {
@@ -285,74 +441,519 @@ fn file_row(s: &App, l: &Listed, k: &Kit) -> El {
             Status::Off => tr!("{}: {}, off", l.name, l.class),
             Status::NotInstalled => tr!("{}: {}, not installed", l.name, l.class),
         })
-        .a11y_selected(selected)
+        .a11y_selected(open)
         .w_full()
         .h(ROW)
-        .pl(12.0)
-        .pr(6.0)
+        .child(two_lines(l.name.clone(), l.uid.is_some(), second, None, k))
+        .focusable(true)
+        .on_press(move |s: &mut App| act(s, Action::ModSettingsOpen { file: name.clone() }));
+    match open {
+        true => r.fill(k.c.layer_02),
+        false => r.hover(k.c.hover),
+    }
+}
+
+/// An active mod's file that was there at the last scan and isn't now.
+fn reset_row(r: &crate::mod_settings::Reset, k: &Kit) -> El {
+    let says = tr("Settings file gone: may have been reset");
+    let second = text(says)
+        .font(k.ty.small)
+        .color(k.c.warning.fg)
+        .w_full()
+        .truncate();
+    let badge = Badge::new(tr("Reset?"))
+        .variant(BadgeVariant::Warning)
+        .build(k);
+    row()
+        .key(format!("mod-settings-reset-{}", r.file))
+        .role("listitem")
+        .label(tr!("{}: {}. {}", r.name, r.class, says))
+        .w_full()
+        .h(ROW)
+        .child(two_lines(r.name.clone(), true, second, Some(badge), k))
+        .help(says)
+}
+
+/// The right side: the open file's editor.
+fn pane(s: &App, k: &Kit) -> El {
+    let wrap = col().key("mod-settings-pane").grow(1.0).min_w(0.0).h_full();
+    let named = s
+        .mod_settings
+        .open
+        .as_ref()
+        .filter(|open| s.mod_settings.files().iter().any(|f| &f.name == *open));
+    match named {
+        Some(file) => wrap.child(editor(s, file, "mod-settings-editor", None, k)),
+        None => wrap.child(empty::state(
+            "mod-settings-pick",
+            &lucide::WRENCH,
+            "Pick a settings file",
+            Some("Its settings show here, one to a line. A mod that's on can be changed."),
+            k,
+        )),
+    }
+}
+
+/// One file's settings with their controls: a header with Save and Discard, then a line to
+/// each setting. `p` names the keys, `height` is a fixed height when it isn't in a panel.
+fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
+    let Some(at) = s.mod_settings.files().iter().position(|f| f.name == file) else {
+        return note(
+            "mod-settings-editor-note",
+            tr("That settings file is gone").into(),
+            k,
+        );
+    };
+    let l = listed(s).all[at].clone();
+    let f = &s.mod_settings.files()[at];
+    let can = editable(s, at);
+    let changes = s
+        .mod_settings
+        .edit
+        .as_ref()
+        .filter(|e| e.file == file)
+        .map_or(0, |e| e.current.changes_from(&e.base));
+    let title = row()
+        .w_full()
         .gap(8.0)
         .center_y()
         .child(
-            row()
+            text(l.name.clone())
+                .key(format!("{p}-title"))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(
+            text(l.class.clone())
+                .font(k.ty.small)
+                .color(k.c.text_faint)
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(8.0)
-                .center_y()
-                .clip_rounded(0.0)
-                .child(
-                    text(l.name.clone())
-                        .font(k.ty.small_medium)
-                        .color(if known { k.c.text_base } else { k.c.text_muted })
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(
-                    text(l.class.clone())
-                        .font(k.ty.small)
-                        .color(k.c.text_faint)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
-                ),
-        )
-        .children(chip(l.status, k))
-        .child(
-            row().w(58.0).justify_end().child(
-                text(size(file.bytes))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            ),
+                .truncate(),
         )
         .child(
-            row().w(84.0).justify_end().child(
-                text(when(file.modified))
-                    .font(k.ty.small)
-                    .color(k.c.text_faint)
-                    .truncate(),
-            ),
-        )
-        .children(
-            (l.status == Status::NotInstalled)
-                .then(|| aside_button(s, format!("mod-settings-aside-{name}"), name.clone(), k)),
+            Button::new(match s.mod_settings.raw {
+                true => tr("Settings"),
+                false => tr("XML"),
+            })
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut App| act(s, Action::ModSettingsRawToggle))
+            .build(k)
+            .key(format!("{p}-raw"))
+            .help(tr("Show the file's XML, read-only, or the settings again")),
+        );
+    let name = f.name.clone();
+    let meta = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .child(
+            text(format!(
+                "{} · {} · {}",
+                f.name,
+                size(f.bytes),
+                when(f.modified)
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .shrink()
+            .min_w(0.0)
+            .truncate(),
         )
         .child(copy_button(
             s,
             format!("mod-settings-copy-{name}"),
             name.clone(),
             k,
-        ));
-    if selected {
-        r = r.fill(k.c.layer_02);
+        ))
+        .children(
+            (l.status == Status::NotInstalled)
+                .then(|| aside_button(s, format!("mod-settings-aside-{name}"), name.clone(), k)),
+        );
+    let saving = s.mod_settings.writing.is_some();
+    let dirty = (changes > 0).then(|| {
+        row()
+            .key(format!("{p}-dirty"))
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .px(10.0)
+            .py(6.0)
+            .radius(6.0)
+            .fill(k.c.layer_02)
+            .child(
+                text(tr_n!(changes, "{} unsaved change", "{} unsaved changes"))
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                Button::new(tr("Discard"))
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .disabled(saving)
+                    .on_press(|s: &mut App| act(s, Action::ModSettingsDiscard))
+                    .build(k)
+                    .key(format!("{p}-discard")),
+            )
+            .child(
+                Button::new(tr("Save"))
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Small)
+                    .disabled(saving || can.is_err())
+                    .on_press(|s: &mut App| act(s, Action::ModSettingsSave))
+                    .build(k)
+                    .key(format!("{p}-save")),
+            )
+    });
+    let reason = can
+        .as_ref()
+        .err()
+        .filter(|_| !s.live.running)
+        .map(|why| note(&format!("{p}-reason"), why.clone(), k));
+    let head = col()
+        .w_full()
+        .gap(6.0)
+        .px(12.0)
+        .py(8.0)
+        .child(title)
+        .child(meta)
+        .children(dirty)
+        .children(reason);
+    let out = col()
+        .key(p.to_owned())
+        .w_full()
+        .max_w(COLUMN)
+        .min_h(0.0)
+        .child(head)
+        .child(editor_body(s, file, p, can.is_ok(), k));
+    match height {
+        Some(h) => out.h(h),
+        None => out.h_full(),
     }
-    // A file whose mod isn't listed has no Details to show it in.
-    if known {
-        r = r
-            .hover(k.c.hover)
-            .focusable(true)
-            .on_press(move |s: &mut App| act(s, Action::ModSettingsShow { file: name.clone() }));
+}
+
+fn editor_body(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
+    let says = |text: String| note(&format!("{p}-problem"), text, k);
+    // A file that can't be read or isn't XML the editor can follow: its text, with the reason.
+    let doc = shown_doc(s, file);
+    let view = s.mod_settings.view.as_ref().filter(|v| v.file == file);
+    if view.is_none() && doc.is_err() {
+        return col().w_full().px(12.0).child(says(tr("Reading…").into()));
     }
-    r
+    let problem = doc.as_ref().err().map(|why| match view.map(|v| &v.text) {
+        Some(Err(Problem::TooLarge)) => tr!("Too large to show (over {})", size(MOST_BYTES)),
+        Some(Err(Problem::Unreadable(why))) => tr!("This file can't be read: {}", why),
+        _ => tr!("Shown as XML only: {}", why),
+    });
+    if let Some(problem) = problem {
+        let lines = view.is_some_and(|v| v.text.is_ok());
+        return col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(6.0)
+            .px(12.0)
+            .child(says(problem))
+            .children(lines.then(|| raw_lines(s, file, p, k)));
+    }
+    match s.mod_settings.raw {
+        true => raw_lines(s, file, p, k),
+        false => setting_rows(s, file, p, can, k),
+    }
+}
+
+/// The file's text, a line to a row, read-only.
+fn raw_lines(s: &App, file: &str, p: &str, k: &Kit) -> El {
+    let count = shown(s, file)
+        .map(|sh| sh.lines.len())
+        .or_else(|| {
+            s.mod_settings
+                .view
+                .as_ref()
+                .and_then(|v| v.text.as_ref().ok().map(Vec::len))
+        })
+        .unwrap_or(0);
+    let name = file.to_owned();
+    let kit = k.clone();
+    let rows = col()
+        .key(format!("{p}-lines"))
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version((s.mod_settings.edit_rev, file.to_owned()))
+        .virtual_rows(
+            count,
+            LINE,
+            {
+                let p = p.to_owned();
+                move |_: &App, i| Cow::Owned(format!("{p}-line-{i}"))
+            },
+            move |s: &App, i| {
+                let line = shown(s, &name)
+                    .and_then(|sh| sh.lines.get(i).cloned())
+                    .or_else(|| {
+                        s.mod_settings
+                            .view
+                            .as_ref()
+                            .and_then(|v| v.text.as_ref().ok()?.get(i).cloned())
+                    })
+                    .map_or(String::new(), |l| l.chars().take(LINE_CHARS).collect());
+                row().w_full().h(LINE).px(8.0).center_y().child(
+                    text(line)
+                        .font(kit.ty.mono)
+                        .color(kit.c.text_base)
+                        .shrink()
+                        .truncate(),
+                )
+            },
+        );
+    col()
+        .key(format!("{p}-xml"))
+        .role("document")
+        .label(tr("Settings file, read-only"))
+        .focusable(true)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .py(6.0)
+        .radius(6.0)
+        .fill(k.c.bg_deep)
+        .border(1.0, k.c.border_weak)
+        .scroll(ScrollSpec::default())
+        .child(rows)
+        .scroll_bar(k)
+}
+
+fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
+    let Some(sh) = shown(s, file) else {
+        return note(&format!("{p}-problem"), tr("Reading…").into(), k);
+    };
+    if sh.rows.is_empty() {
+        return note(
+            &format!("{p}-problem"),
+            tr("This file holds no settings").into(),
+            k,
+        );
+    }
+    let (name, key, kit) = (file.to_owned(), p.to_owned(), k.clone());
+    let rows = col()
+        .key(format!("{p}-rows"))
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version((
+            s.mod_settings.edit_rev,
+            file.to_owned(),
+            can,
+            s.mod_settings.field.clone(),
+            s.mod_settings.field_error.clone(),
+            s.settings.prefs.language.as_deref(),
+        ))
+        .virtual_rows(
+            sh.rows.len(),
+            SETTING,
+            {
+                let key = key.clone();
+                let name = name.clone();
+                move |s: &App, i| {
+                    let path = shown(s, &name)
+                        .and_then(|sh| sh.rows.get(i).map(|f| f.row.path.clone()))
+                        .unwrap_or_default();
+                    Cow::Owned(format!("{key}-row-{path}"))
+                }
+            },
+            move |s: &App, i| match shown(s, &name).and_then(|sh| sh.rows.get(i).cloned()) {
+                Some(flat) => setting_row(s, &name, &key, &flat, can, &kit),
+                None => el().h(SETTING),
+            },
+        );
+    col()
+        .key(format!("{p}-settings"))
+        .role("list")
+        .label(tr("Settings"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(rows)
+        .scroll_bar(k)
+}
+
+fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, can: bool, k: &Kit) -> El {
+    let r = &flat.row;
+    let dot = match flat.changed {
+        true => el()
+            .key(format!("{p}-changed-{}", r.path))
+            .size(6.0, 6.0)
+            .radius(3.0)
+            .fill(k.c.text_accent),
+        false => el().size(6.0, 6.0),
+    };
+    let wrong = s
+        .mod_settings
+        .field
+        .as_deref()
+        .filter(|f| *f == r.path)
+        .and(s.mod_settings.field_error.clone());
+    let second = match &wrong {
+        Some(why) => text(why.clone())
+            .key(format!("{p}-error-{}", r.path))
+            .font(k.ty.small)
+            .color(k.c.danger.fg)
+            .w_full()
+            .truncate(),
+        None => text(r.raw.clone())
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .w_full()
+            .truncate(),
+    };
+    let names = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .child(
+            text(r.label.clone())
+                .font(k.ty.small_medium)
+                .color(if r.heading {
+                    k.c.text_strong
+                } else {
+                    k.c.text_base
+                })
+                .w_full()
+                .truncate(),
+        )
+        .child(second)
+        // Room for the mod's own wording of the setting, when something fills it.
+        .child(
+            text(String::new())
+                .key(format!("{p}-explain-{}", r.path))
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        );
+    let line = row()
+        .key(format!("{p}-row-{}", r.path))
+        .role("listitem")
+        .label(r.label.clone())
+        .w_full()
+        .h(SETTING)
+        .pl(12.0 + 16.0 * r.depth as f32)
+        .pr(12.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+        .child(dot)
+        .child(names);
+    if r.heading {
+        let says = match r.kind {
+            Kind::Group => String::new(),
+            _ => tr_n!(r.count, "{} item", "{} items"),
+        };
+        return line.child(text(says).font(k.ty.small).color(k.c.text_faint));
+    }
+    line.child(control(s, file, p, flat, can, wrong.is_some(), k))
+}
+
+fn control(s: &App, file: &str, p: &str, flat: &Flat, can: bool, bad: bool, k: &Kit) -> El {
+    let r = &flat.row;
+    let (file, path) = (file.to_owned(), r.path.clone());
+    let key = format!("{p}-set-{}", r.path);
+    let editable = can && r.editable;
+    match r.kind {
+        Kind::Bool if editable => {
+            let on = r.value.eq_ignore_ascii_case("true");
+            Switch::new(on)
+                .label(r.label.clone())
+                .hide_label()
+                .on_toggle(move |s: &mut App| {
+                    let value = if on { "False" } else { "True" }.to_owned();
+                    act(
+                        s,
+                        Action::ModSettingsEdit {
+                            file: file.clone(),
+                            path: path.clone(),
+                            value,
+                        },
+                    )
+                })
+                .build(k)
+                .key(key)
+        }
+        _ if s.mod_settings.field.as_deref() == Some(r.path.as_str()) && editable => {
+            let (f, pa) = (file.clone(), path.clone());
+            TextInput::new(&s.mod_settings.input)
+                .label(r.label.clone())
+                .width(Some(FIELD))
+                .text_style(k.ty.ui)
+                .height(28.0)
+                .invalid(bad)
+                .autofocus()
+                .on_edit(|s: &mut App| &mut s.mod_settings.input)
+                .on_change(move |s: &mut App, _: &mut Tx| {
+                    let value = s.mod_settings.input.text.clone();
+                    act(
+                        s,
+                        Action::ModSettingsEdit {
+                            file: f.clone(),
+                            path: pa.clone(),
+                            value,
+                        },
+                    );
+                })
+                .build(k)
+                .key(key)
+        }
+        _ => {
+            let shown = match (r.kind, r.value.as_str()) {
+                (_, "") => tr("(empty)").to_string(),
+                (Kind::Bool, v) if v.eq_ignore_ascii_case("true") => tr("On").to_string(),
+                (Kind::Bool, _) => tr("Off").to_string(),
+                (_, v) => v.chars().take(80).collect(),
+            };
+            let value = row()
+                .key(key)
+                .role("textbox")
+                .label(format!("{}: {}", r.label, r.value))
+                .w(FIELD)
+                .h(28.0)
+                .px(8.0)
+                .center_y()
+                .radius(5.0)
+                .border(1.0, k.c.border_weak)
+                .child(
+                    text(shown)
+                        .font(k.ty.ui)
+                        .color(if editable {
+                            k.c.text_base
+                        } else {
+                            k.c.text_muted
+                        })
+                        .w_full()
+                        .truncate(),
+                );
+            match editable {
+                true => value
+                    .focusable(true)
+                    .hover(k.c.hover)
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::ModSettingsField {
+                                file: file.clone(),
+                                path: path.clone(),
+                            },
+                        )
+                    }),
+                false => value,
+            }
+        }
+    }
 }
 
 /// The Details view's Settings tab, for the selected mod.
@@ -383,13 +984,6 @@ pub fn tab(s: &App, k: &Kit) -> El {
     };
     let files = s.mod_settings.files();
     let file = &files[at];
-    let off = of.iter().any(|l| l.status == Status::Off).then(|| {
-        note(
-            "details-settings-off",
-            tr("This mod is off; its settings are kept for when it's on").into(),
-            k,
-        )
-    });
     let several = (of.len() > 1).then(|| {
         of.iter().fold(
             col()
@@ -436,92 +1030,13 @@ pub fn tab(s: &App, k: &Kit) -> El {
             },
         )
     });
-    let meta = col()
-        .w_full()
-        .gap(2.0)
-        .child(
-            text(file.name.clone())
-                .key("details-settings-name")
-                .font(k.ty.small_medium)
-                .color(k.c.text_base)
-                .w_full()
-                .truncate(),
-        )
-        .child(
-            text(format!("{} · {}", size(file.bytes), when(file.modified)))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        );
-    let buttons = row()
-        .w_full()
-        .gap(6.0)
-        .center_y()
-        .flex_wrap()
-        .child(folder_button(s, "details-settings-folder", k))
-        .child(copy_button(
+    tab.children(several)
+        .child(editor(
             s,
-            "details-settings-copy".into(),
-            file.name.clone(),
+            &file.name,
+            "details-settings-editor",
+            Some(XML),
             k,
-        ));
-    tab.children(off)
-        .children(several)
-        .child(meta)
-        .child(buttons)
-        .child(xml(s, &file.name, k))
-}
-
-fn xml(s: &App, file: &str, k: &Kit) -> El {
-    let says = |says: String| note("details-settings-problem", says, k);
-    let view = s.mod_settings.view.as_ref().filter(|v| v.file == file);
-    let lines = match view.map(|v| &v.text) {
-        None => return says(tr("Reading…").into()),
-        Some(Err(Problem::TooLarge)) => {
-            return says(tr!("Too large to show (over {})", size(MOST_BYTES)));
-        }
-        Some(Err(Problem::Unreadable(why))) => {
-            return says(tr!("This file can't be read: {}", why));
-        }
-        Some(Ok(lines)) => lines,
-    };
-    let kit = k.clone();
-    let rows = col()
-        .key("details-settings-lines")
-        .w_full()
-        .growth(GrowthSpec::default())
-        .virtual_rows_version((s.mod_settings.revision, file))
-        .virtual_rows(
-            lines.len(),
-            LINE,
-            |_: &App, i| Cow::Owned(format!("details-settings-line-{i}")),
-            move |s: &App, i| {
-                let line = s
-                    .mod_settings
-                    .view
-                    .as_ref()
-                    .and_then(|v| v.text.as_ref().ok()?.get(i))
-                    .map_or(String::new(), |l| l.chars().take(LINE_CHARS).collect());
-                row().w_full().h(LINE).px(8.0).center_y().child(
-                    text(line)
-                        .font(kit.ty.mono)
-                        .color(kit.c.text_base)
-                        .shrink()
-                        .truncate(),
-                )
-            },
-        );
-    col()
-        .key("details-settings-xml")
-        .role("document")
-        .label(tr("Settings file, read-only"))
-        .focusable(true)
-        .w_full()
-        .h((lines.len() as f32 * LINE + 12.0).min(XML))
-        .py(6.0)
-        .radius(6.0)
-        .fill(k.c.bg_deep)
-        .border(1.0, k.c.border_weak)
-        .scroll(ScrollSpec::default())
-        .child(rows)
-        .scroll_bar(k)
+        ))
+        .child(row().child(folder_button(s, "details-settings-folder", k)))
 }

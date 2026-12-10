@@ -591,6 +591,13 @@ pub fn describe(app: &App) -> Value {
         {"do": "mod_settings_copy_path", "file": "Mod_<folder>_<Class>.xml"},
         {"do": "mod_settings_set_aside_ask", "file": "Mod_<folder>_<Class>.xml"},
         {"do": "mod_settings_set_aside", "file": "Mod_<folder>_<Class>.xml"},
+        {"do": "mod_settings_search", "text": "cooking"},
+        {"do": "mod_settings_open", "file": "Mod_<folder>_<Class>.xml"},
+        {"do": "mod_settings_edit", "file": "Mod_<folder>_<Class>.xml", "path": "SettingsBlock/ModSettings/maxPawnsPerRaid", "value": "12"},
+        {"do": "mod_settings_field", "file": "Mod_<folder>_<Class>.xml", "path": "SettingsBlock/ModSettings/maxPawnsPerRaid"},
+        {"do": "mod_settings_raw_toggle"},
+        {"do": "mod_settings_discard"},
+        {"do": "mod_settings_save"},
         {"do": "details_tab", "tab": "settings"},
     ]);
     if let (Some(all), Value::Array(more)) = (actions.as_array_mut(), settings_files) {

@@ -3567,6 +3567,7 @@ dependencies = [
  "minisign-verify 0.3.0",
  "proc-macro2",
  "rimstack-core",
+ "roxmltree",
  "rune",
  "rune-kit",
  "semver",

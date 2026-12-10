@@ -112,8 +112,8 @@ pub enum Problem {
     Unreadable(String),
 }
 
-/// A file's text as lines, never reading more than [`MOST_BYTES`].
-pub fn text(path: &Path) -> Result<Vec<String>, Problem> {
+/// A file's bytes, never reading more than [`MOST_BYTES`].
+pub fn read(path: &Path) -> Result<Vec<u8>, Problem> {
     let unreadable = |e: std::io::Error| Problem::Unreadable(e.to_string());
     let mut bytes = Vec::new();
     // One past the limit, so a file that grew since it was listed is still caught.
@@ -125,7 +125,36 @@ pub fn text(path: &Path) -> Result<Vec<String>, Problem> {
     if bytes.len() as u64 > MOST_BYTES {
         return Err(Problem::TooLarge);
     }
-    Ok(lines(&String::from_utf8_lossy(&bytes)))
+    Ok(bytes)
+}
+
+/// `seen.json`: the names the last scan found, in RimHub's own folder.
+pub fn seen_in(own: &Path) -> std::path::PathBuf {
+    own.join("mod-settings").join("seen.json")
+}
+
+/// Compares the names `files` has with the ones the last scan saw (`own`'s `seen.json`), writes
+/// the new set, and gives back the names that were seen and are gone now, along with the ones
+/// that were already gone (`before`) and still are. Call it off the window's thread. A name that
+/// shrank is not a name that went: this only looks at files that vanished.
+pub fn note_seen(own: &Path, files: &[File], before: &[String]) -> Vec<String> {
+    use rimstack_core::base::atomic_file;
+    let now: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    let present = |name: &str| now.iter().any(|n| n.eq_ignore_ascii_case(name));
+    let seen: Vec<String> = atomic_file::read_json(&seen_in(own))
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let mut gone: Vec<String> = Vec::new();
+    for name in before.iter().chain(&seen) {
+        if !present(name) && !gone.iter().any(|g| g.eq_ignore_ascii_case(name)) {
+            gone.push(name.clone());
+        }
+    }
+    if seen.len() != now.len() || seen.iter().zip(&now).any(|(a, b)| a != b) {
+        // Housekeeping: a failure to write leaves the next scan to try again.
+        let _ = atomic_file::write_json(&seen_in(own), &now);
+    }
+    gone
 }
 
 /// `text` as it's listed: no byte-order mark, tabs as two spaces.

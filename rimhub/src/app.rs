@@ -770,6 +770,32 @@ pub enum Action {
     ModSettingsSetAside {
         file: String,
     },
+    /// Types into the Mod settings screen's search box.
+    ModSettingsSearch {
+        text: String,
+    },
+    /// Opens a settings file in the Mod settings screen's editor.
+    ModSettingsOpen {
+        file: String,
+    },
+    /// Sets one setting of a file (an unsaved change); `path` is from the editor's rows. Only a
+    /// mod that's on can be changed, and not while the game runs.
+    ModSettingsEdit {
+        file: String,
+        path: String,
+        value: String,
+    },
+    /// Starts typing into one number or text setting.
+    ModSettingsField {
+        file: String,
+        path: String,
+    },
+    /// Shows the file's XML instead of its settings, or back.
+    ModSettingsRawToggle,
+    /// Throws away the unsaved changes.
+    ModSettingsDiscard,
+    /// Writes the unsaved changes through the backed-up, journalled write path.
+    ModSettingsSave,
     /// Opens the folder RimHub copies saves into.
     SavesOpenBackups,
     /// Types into Find in files' box and checks the pattern; Return (or `find_start`) searches.
@@ -2503,6 +2529,13 @@ impl App {
             | Action::ModSettingsOpenFolder
             | Action::ModSettingsCopyPath { .. }
             | Action::ModSettingsSetAsideAsk { .. }
+            | Action::ModSettingsSearch { .. }
+            | Action::ModSettingsOpen { .. }
+            | Action::ModSettingsEdit { .. }
+            | Action::ModSettingsField { .. }
+            | Action::ModSettingsRawToggle
+            | Action::ModSettingsDiscard
+            | Action::ModSettingsSave
             | Action::ModSettingsSetAside { .. } => {
                 return crate::mod_settings::run(self, action);
             }
@@ -3085,7 +3118,7 @@ mod tests {
         assert!(a.layout.contains(&Panel::Details));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Swipe, Panel::Overview, Panel::ModSettings]
+            vec![Panel::Swipe, Panel::Overview]
         );
         assert!(
             a.apply(&Action::Select {
@@ -3106,7 +3139,7 @@ mod tests {
         assert!(a.layout.contains(&Panel::Swipe));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Details, Panel::Overview, Panel::ModSettings]
+            vec![Panel::Details, Panel::Overview]
         );
     }
 

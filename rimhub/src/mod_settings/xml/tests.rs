@@ -1,0 +1,279 @@
+use super::*;
+
+/// Made-up files shaped like the game's `Scribe` output. Kept here, not on disk, so the byte
+/// order mark and the line endings survive however git converts checked-out files.
+fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
+    let lf = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<SettingsBlock>\n\t<ModSettings Class=\"MadeUp.Settings\">\n\t\t<maxPawnsPerRaid>12</maxPawnsPerRaid>\n\t\t<steelCostFactor>1.250</steelCostFactor>\n\t\t<showLetters>True</showLetters>\n\t\t<quiet>false</quiet>\n\t\t<alertSound>Quiet</alertSound>\n\t\t<note>Fish &amp; chips &lt;3 &gt;</note>\n\t\t<empty />\n\t\t<blank></blank>\n\t\t<wrapped><![CDATA[raw <b>text</b>]]></wrapped>\n\t\t<!-- a comment -->\n\t\t<disabledDefs>\n\t\t\t<li>Gun</li>\n\t\t\t<!-- inside the list -->\n\t\t\t<li>Axe</li>\n\t\t</disabledDefs>\n\t\t<limits>\n\t\t\t<keys><li>Wood</li><li>Steel</li></keys>\n\t\t\t<values><li>10</li><li>2.5</li></values>\n\t\t</limits>\n\t\t<perDef>\n\t\t\t<li>\n\t\t\t\t<defName>Thing0</defName>\n\t\t\t\t<allowed>True</allowed>\n\t\t\t</li>\n\t\t\t<li>\n\t\t\t\t<defName>Thing1</defName>\n\t\t\t\t<allowed>False</allowed>\n\t\t\t</li>\n\t\t</perDef>\n\t</ModSettings>\n</SettingsBlock>\n";
+    let crlf = "<SettingsBlock>\r\n  <ModSettings Class=\"MadeUp.Other\" extra='1'>\r\n    <level>-3</level>\r\n    <ratio>0.5</ratio>\r\n    <name>Made up</name>\r\n    <on>TRUE</on>\r\n    <c d=\"1\"/>\r\n  </ModSettings>\r\n</SettingsBlock>";
+    let mut bom = b"\xEF\xBB\xBF".to_vec();
+    bom.extend_from_slice(crlf.as_bytes());
+    vec![
+        ("lf", lf.as_bytes().to_vec()),
+        ("bom-crlf", bom),
+        ("crlf-plain", crlf.as_bytes().to_vec()),
+        (
+            "odd",
+            "<S><a>1</a>\n   <b>Größe ☃ 日本</b><c   >x</c  >\n\n\n<d>\n  7\n</d></S>\n\n"
+                .as_bytes()
+                .to_vec(),
+        ),
+        ("single-leaf", b"<only>5</only>".to_vec()),
+    ]
+}
+
+#[test]
+fn parse_and_render_unchanged_is_the_same_bytes() {
+    for (name, bytes) in fixtures() {
+        let doc = Doc::parse(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(doc.render(), bytes, "{name}");
+        assert_eq!(doc.hash(), sha256(&bytes), "{name}");
+    }
+}
+
+#[test]
+fn types_come_from_the_value_alone() {
+    let kinds = |s: &str| infer(s);
+    assert_eq!(kinds("True"), Kind::Bool);
+    assert_eq!(kinds("false"), Kind::Bool);
+    assert_eq!(kinds("-12"), Kind::Int);
+    assert_eq!(kinds("12"), Kind::Int);
+    assert_eq!(kinds("1.250"), Kind::Float);
+    assert_eq!(kinds("1e5"), Kind::Float);
+    for text in [
+        "", "-", "inf", "NaN", "infinity", "1.2.3", " 1", "1 ", "0x10", "Quiet", "+", ".",
+    ] {
+        assert_eq!(kinds(text), Kind::Text, "{text:?}");
+    }
+    assert_eq!(kinds(&"9".repeat(60)), Kind::Float);
+}
+
+#[test]
+fn fields_are_read_as_groups_lists_and_dictionaries() {
+    let doc = Doc::parse(&fixtures()[0].1).unwrap();
+    let top = doc.top();
+    assert_eq!(top.name, "ModSettings");
+    let kind = |p: &str| doc.find(p).unwrap().kind;
+    let base = "SettingsBlock/ModSettings";
+    assert_eq!(kind(&format!("{base}/maxPawnsPerRaid")), Kind::Int);
+    assert_eq!(kind(&format!("{base}/steelCostFactor")), Kind::Float);
+    assert_eq!(kind(&format!("{base}/showLetters")), Kind::Bool);
+    assert_eq!(kind(&format!("{base}/alertSound")), Kind::Text);
+    assert_eq!(kind(&format!("{base}/disabledDefs")), Kind::List);
+    assert_eq!(kind(&format!("{base}/limits")), Kind::Dict);
+    assert_eq!(kind(&format!("{base}/perDef/li[1]")), Kind::Group);
+    let note = doc.find(&format!("{base}/note")).unwrap();
+    assert_eq!(note.value, "Fish & chips <3 >");
+    let wrapped = doc.find(&format!("{base}/wrapped")).unwrap();
+    assert_eq!(wrapped.value, "raw <b>text</b>");
+    let steel = doc.find(&format!("{base}/limits/values/li[1]")).unwrap();
+    assert_eq!(steel.key.as_deref(), Some("Steel"));
+    assert_eq!(steel.kind, Kind::Float);
+    let rows = doc.rows();
+    assert_eq!(rows[0].label, "Max pawns per raid");
+    assert_eq!(rows[0].raw, "maxPawnsPerRaid");
+    assert!(rows.iter().any(|r| r.label == "Steel" && r.raw == "key"));
+    assert!(rows.iter().any(|r| r.label == "Item 2" && r.heading));
+}
+
+#[test]
+fn field_names_become_words() {
+    for (raw, said) in [
+        ("maxPawnsPerRaid", "Max pawns per raid"),
+        ("steelCostFactor", "Steel cost factor"),
+        ("showLetters", "Show letters"),
+        ("HTTPServerPort", "HTTP server port"),
+        ("some_snake_name", "Some snake name"),
+        ("x2Speed", "X2 speed"),
+        ("a", "A"),
+        ("", ""),
+    ] {
+        assert_eq!(readable(raw), said, "{raw}");
+    }
+}
+
+/// A new value of the same type as `n`'s.
+fn other(n: &Node) -> String {
+    match n.kind {
+        Kind::Bool => {
+            if n.value.eq_ignore_ascii_case("true") {
+                "false".into()
+            } else {
+                "true".into()
+            }
+        }
+        Kind::Int => "7".into(),
+        Kind::Float => "3.75".into(),
+        _ => "zz & <q> \"x\"".into(),
+    }
+}
+
+fn editable(doc: &Doc) -> Vec<Node> {
+    doc.leaves()
+        .into_iter()
+        .filter(|n| n.text.is_some() || n.empty_tag)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn one_edit_changes_only_its_range() {
+    for (name, bytes) in fixtures() {
+        let doc = Doc::parse(&bytes).unwrap();
+        for leaf in editable(&doc) {
+            let new = other(&leaf);
+            let out = doc.set(&leaf.path, &new).unwrap_or_else(|e| {
+                panic!("{name} {}: {e}", leaf.path);
+            });
+            let range = leaf.text.clone().unwrap_or(leaf.range.clone());
+            let tail = doc.text.len() - range.end;
+            assert_eq!(
+                out.text[..range.start],
+                doc.text[..range.start],
+                "{name} {}",
+                leaf.path
+            );
+            assert_eq!(
+                out.text[out.text.len() - tail..],
+                doc.text[range.end..],
+                "{name} {}",
+                leaf.path
+            );
+            // The same tree, but for that one value.
+            assert_eq!(out.bom, doc.bom);
+            assert_eq!(out.changes_from(&doc), 1, "{name} {}", leaf.path);
+            let got = &out.find(&leaf.path).unwrap().value;
+            assert!(got.eq_ignore_ascii_case(&new), "{name} {}", leaf.path);
+        }
+    }
+}
+
+#[test]
+fn every_leaf_set_and_set_back_is_the_same_bytes() {
+    let mut walked = 0;
+    for (name, bytes) in fixtures() {
+        let doc = Doc::parse(&bytes).unwrap();
+        for leaf in editable(&doc) {
+            // `<x/>` comes back as `<x></x>`: the same meaning, not the same bytes.
+            if leaf.empty_tag {
+                continue;
+            }
+            let there = doc.set(&leaf.path, &other(&leaf)).unwrap();
+            let back = there.set(&leaf.path, &leaf.value).unwrap();
+            assert_eq!(back.render(), bytes, "{name} {}", leaf.path);
+            walked += 1;
+        }
+    }
+    assert!(walked > 25, "{walked}");
+}
+
+#[test]
+fn setting_the_value_it_has_changes_nothing() {
+    let doc = Doc::parse(&fixtures()[0].1).unwrap();
+    for leaf in editable(&doc) {
+        let same = doc.set(&leaf.path, &leaf.value).unwrap();
+        assert_eq!(same.render(), doc.render(), "{}", leaf.path);
+    }
+}
+
+#[test]
+fn a_boolean_keeps_the_case_it_was_written_in() {
+    let doc = Doc::parse(&fixtures()[1].1).unwrap();
+    let on = doc
+        .find("SettingsBlock/ModSettings/on")
+        .unwrap()
+        .path
+        .clone();
+    let out = doc.set(&on, "false").unwrap();
+    assert!(out.text.contains("<on>FALSE</on>"));
+    let doc = Doc::parse(&fixtures()[0].1).unwrap();
+    let out = doc.set("SettingsBlock/ModSettings/quiet", "True").unwrap();
+    assert!(out.text.contains("<quiet>true</quiet>"));
+    let out = doc
+        .set("SettingsBlock/ModSettings/showLetters", "FALSE")
+        .unwrap();
+    assert!(out.text.contains("<showLetters>False</showLetters>"));
+}
+
+#[test]
+fn a_cdata_section_stays_one_and_an_empty_tag_gets_content() {
+    let doc = Doc::parse(&fixtures()[0].1).unwrap();
+    let out = doc
+        .set("SettingsBlock/ModSettings/wrapped", "a & b")
+        .unwrap();
+    assert!(out.text.contains("<wrapped><![CDATA[a & b]]></wrapped>"));
+    let out = doc
+        .set("SettingsBlock/ModSettings/empty", "hi & bye")
+        .unwrap();
+    assert!(out.text.contains("\t\t<empty>hi &amp; bye</empty>\n"));
+    assert_eq!(
+        doc.find("SettingsBlock/ModSettings/empty").unwrap().value,
+        ""
+    );
+    let out = doc.set("SettingsBlock/ModSettings/blank", "x").unwrap();
+    assert!(out.text.contains("<blank>x</blank>"));
+    // Attributes on a self-closing leaf stay.
+    let doc = Doc::parse(&fixtures()[2].1).unwrap();
+    let out = doc.set("SettingsBlock/ModSettings/c", "9").unwrap();
+    assert!(out.text.contains("<c d=\"1\">9</c>"));
+}
+
+#[test]
+fn a_value_that_doesnt_fit_its_type_is_refused_never_coerced() {
+    let doc = Doc::parse(&fixtures()[0].1).unwrap();
+    let base = "SettingsBlock/ModSettings/";
+    for (field, bad) in [
+        ("maxPawnsPerRaid", "twelve"),
+        ("maxPawnsPerRaid", "1.5"),
+        ("maxPawnsPerRaid", ""),
+        ("steelCostFactor", "NaN"),
+        ("steelCostFactor", "1,5"),
+        ("showLetters", "yes"),
+        ("showLetters", "1"),
+        ("alertSound", "bad \u{1}"),
+        ("alertSound", "a\rb"),
+    ] {
+        let why = doc.set(&format!("{base}{field}"), bad);
+        assert!(why.is_err(), "{field} = {bad:?}");
+    }
+    // A float field takes a whole number as typed.
+    let out = doc.set(&format!("{base}steelCostFactor"), "2").unwrap();
+    assert!(out.text.contains("<steelCostFactor>2</steelCostFactor>"));
+    // A list isn't a value, and a path that isn't there isn't one either.
+    assert!(doc.set(&format!("{base}disabledDefs"), "x").is_err());
+    assert!(doc.set("Nope/here", "x").is_err());
+    // A leaf with a comment inside can be read and not changed.
+    let commented = Doc::parse(b"<S><a>1<!-- x -->2</a></S>").unwrap();
+    assert!(commented.set("S/a", "5").is_err());
+}
+
+#[test]
+fn text_that_isnt_utf8_or_xml_is_refused() {
+    assert!(Doc::parse(b"<a>\xff</a>").is_err());
+    assert!(Doc::parse(b"<a>1</b>").is_err());
+    assert!(Doc::parse(b"").is_err());
+    assert!(Doc::parse(b"<?xml version=\"1.0\" encoding=\"utf-16\"?><a>1</a>").is_err());
+    assert!(Doc::parse(b"<?xml version='1.0' encoding='UTF-8'?><a>1</a>").is_ok());
+}
+
+#[test]
+fn dictionary_and_list_entries_are_edited_by_path() {
+    let doc = Doc::parse(&fixtures()[0].1).unwrap();
+    let out = doc
+        .set("SettingsBlock/ModSettings/limits/values/li[0]", "11")
+        .unwrap();
+    assert!(
+        out.text
+            .contains("<values><li>11</li><li>2.5</li></values>")
+    );
+    let out = doc
+        .set("SettingsBlock/ModSettings/disabledDefs/li[1]", "Bow")
+        .unwrap();
+    assert!(
+        out.text
+            .contains("<!-- inside the list -->\n\t\t\t<li>Bow</li>")
+    );
+    let out = doc
+        .set("SettingsBlock/ModSettings/perDef/li[1]/allowed", "True")
+        .unwrap();
+    assert_eq!(out.changes_from(&doc), 1);
+}

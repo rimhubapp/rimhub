@@ -170,7 +170,7 @@ fn outside() -> String {
     tr("That file is outside the game's Config folder").into()
 }
 
-fn running_says() -> String {
+pub fn running_says() -> String {
     tr("Close RimWorld first: it writes mod settings when it quits").into()
 }
 
@@ -448,6 +448,8 @@ pub struct Landed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Job {
     SetAside,
+    /// The editor's save, for this mod.
+    Edit(String),
     /// Taking back this journal entry.
     Back(u64),
 }
@@ -499,6 +501,25 @@ pub fn set_aside(app: &mut App, name: &str, hash: Option<String>) -> Result<Stri
     start(app, change, Job::SetAside, tr!("Setting {} aside…", name))
 }
 
+/// Saves the editor's changes to `name`: `bytes` replace what `hash` names, through the same
+/// backup and journal as any other change.
+pub fn save(
+    app: &mut App,
+    name: &str,
+    hash: String,
+    bytes: Vec<u8>,
+    mod_name: String,
+) -> Result<String, String> {
+    if app.live.running {
+        return Err(running_says());
+    }
+    let mut change = change_for(app, name, tr!("Changed the settings of {}", mod_name))?;
+    change.expected = Before::Bytes(hash);
+    change.after = After::Bytes(bytes);
+    let working = tr!("Saving the settings of {}…", mod_name);
+    start(app, change, Job::Edit(mod_name), working)
+}
+
 fn start(app: &mut App, change: Change, job: Job, working: String) -> Result<String, String> {
     if app.mod_settings.writing.is_some() {
         return Err(tr("Still changing a settings file").into());
@@ -546,6 +567,14 @@ fn land(app: &mut App, landed: Landed) -> Result<String, String> {
         Job::SetAside => {
             let said = tr!("Set aside {}; History can put it back", done.undo.name);
             app.history.note(JOURNAL, "sliders", done.what, undo);
+            said
+        }
+        Job::Edit(mod_name) => {
+            let said = tr!("Saved the settings of {}. Take back in History", mod_name);
+            app.history.note(JOURNAL, "sliders", done.what, undo);
+            app.mod_settings.edit = None;
+            app.mod_settings.field = None;
+            app.mod_settings.field_error = None;
             said
         }
         Job::Back(id) => {

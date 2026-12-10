@@ -27,6 +27,7 @@ fn screen_glyph(screen: Screen) -> &'static Icon {
         Screen::Find => &lucide::TYPE,
         Screen::Workshop => &lucide::LIBRARY,
         Screen::Textures => &lucide::IMAGE,
+        Screen::ModSettings => &lucide::WRENCH,
         Screen::Settings => &lucide::SETTINGS,
     }
 }
@@ -134,6 +135,7 @@ pub(crate) fn note(s: &App, screen: Screen, compact: bool) -> Option<Mark> {
         Screen::Workshop => s.workshop.searching.then(|| Mark::hint("…")),
         Screen::Textures => s.textures.is_running().then(|| Mark::hint("…")),
         Screen::Lists | Screen::Saves | Screen::Settings => None,
+        Screen::ModSettings => (s.mod_settings.edit.is_some()).then(|| Mark::hint("•")),
     }
 }
 
@@ -286,7 +288,10 @@ pub fn rail(s: &App, k: &Kit) -> El {
                     .font(k.ty.text_xsmall)
                     .color(tone)
                     .max_w(RAIL - 10.0)
-                    .truncate(),
+                    .align(rune::Align::Center)
+                    // Two short lines beat a cut-off name: "Mod settings" is wider than the rail.
+                    .wrap()
+                    .max_lines(2),
             )
             .help(help)
             .on_press(move |s: &mut App| act(s, Action::Screen { screen }));
