@@ -38,6 +38,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         Panel::Saves => super::saves::body(s, k),
         Panel::Find => super::find::body(s, k),
         Panel::Workshop => super::workshop::body(s, k),
+        Panel::Hub => super::hub::body(s, k),
         Panel::Textures => super::textures::body(s, k),
         Panel::ModSettings => super::mod_settings::body(s, k),
         Panel::Survey => super::survey::body(s, k),
@@ -52,6 +53,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         | Panel::Saves
         | Panel::Find
         | Panel::Survey
+        | Panel::Hub
         | Panel::Workshop => sf.win,
         Panel::Textures => sf.win,
         Panel::Inactive | Panel::Details | Panel::Overview | Panel::Sort | Panel::Lists => sf.panel,
@@ -132,6 +134,7 @@ fn header(s: &App, p: Panel, k: &Kit) -> El {
                 Panel::Survey => super::survey::count(s),
                 Panel::Find => super::find::count(s),
                 Panel::Workshop => super::workshop::count(s),
+                Panel::Hub => super::hub::count(s),
                 Panel::Textures => super::textures::count(s),
                 _ => None,
             };
@@ -484,6 +487,20 @@ fn grip_bar(s: &App, p: Panel, k: &Kit) -> El {
         .drag_payload(PanelDrag(p))
         .drag_preview_label(tr(p.title()))
         .on_double_press(move |s: &mut App| act(s, Action::Maximize { panel: p }))
+}
+
+/// A kind of hub news's colour: one of the category hues, so it reads on every surface the
+/// categories do.
+pub fn source_hue(source: crate::hub::Source) -> Color {
+    use crate::hub::Source;
+    crate::theme::hue(match source {
+        Source::Steam => 2,
+        Source::Commit => 3,
+        Source::Release => 6,
+        Source::About => 0,
+        Source::RimWorld => 5,
+        Source::You => 7,
+    })
 }
 
 /// A category's colour: the same hue wherever the category shows, at the lightness the theme

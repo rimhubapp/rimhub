@@ -26,6 +26,7 @@ fn screen_glyph(screen: Screen) -> &'static Icon {
         Screen::Saves => &lucide::SAVE,
         Screen::Find => &lucide::TYPE,
         Screen::Workshop => &lucide::LIBRARY,
+        Screen::Hub => &lucide::NEWSPAPER,
         Screen::Textures => &lucide::IMAGE,
         Screen::ModSettings => &lucide::WRENCH,
         Screen::Settings => &lucide::SETTINGS,
@@ -134,6 +135,7 @@ pub(crate) fn note(s: &App, screen: Screen, compact: bool) -> Option<Mark> {
         Screen::Find => s.find.is_running().then(|| Mark::hint("…")),
         Screen::Workshop => s.workshop.searching.then(|| Mark::hint("…")),
         Screen::Textures => s.textures.is_running().then(|| Mark::hint("…")),
+        Screen::Hub => super::hub::mark(s),
         Screen::Lists | Screen::Saves | Screen::Settings => None,
         Screen::ModSettings => (s.mod_settings.edit.is_some()).then(|| Mark::hint("•")),
     }
@@ -277,7 +279,8 @@ pub fn rail(s: &App, k: &Kit) -> El {
             .a11y_selected(on)
             .focusable(true)
             .w(RAIL - 8.0)
-            .h(50.0)
+            // Eleven screens fit the shortest window (900x560) only at this height.
+            .h(42.0)
             .gap(3.0)
             .items_center()
             .justify_center()
@@ -315,8 +318,8 @@ pub fn rail(s: &App, k: &Kit) -> El {
         .label(tr("Screens"))
         .w(RAIL)
         .h_full()
-        .py(8.0)
-        .gap(4.0)
+        .py(4.0)
+        .gap(2.0)
         .items_center()
         .fill(sf.bar)
         .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)

@@ -73,7 +73,7 @@ pub(crate) fn selected_command(wording: Sentence, action: Action) -> Entry {
 }
 
 /// Ctrl+1..9 by tab position; enough for every tab there is or will be.
-const SCREEN_KEYS: [&[&str]; 9] = [
+const SCREEN_KEYS: [&[&str]; 10] = [
     &["Mod", "1"],
     &["Mod", "2"],
     &["Mod", "3"],
@@ -83,6 +83,7 @@ const SCREEN_KEYS: [&[&str]; 9] = [
     &["Mod", "7"],
     &["Mod", "8"],
     &["Mod", "9"],
+    &["Mod", "0"],
 ];
 
 /// The commands that make sense now, in the order an empty palette lists them.

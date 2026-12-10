@@ -13,6 +13,7 @@ mod empty;
 pub mod find;
 mod first_run;
 mod gallery;
+pub mod hub;
 mod hunt;
 mod icons;
 pub mod inactive;
@@ -291,7 +292,7 @@ fn empty_dock(k: &Kit) -> El {
     )
 }
 
-/// Keys nothing focused claimed. Ctrl+K finds anything; Ctrl+1–5 go to a screen; Ctrl+Shift+F finds in files; Ctrl+F filters
+/// Keys nothing focused claimed. Ctrl+K finds anything; Ctrl+1–9 and Ctrl+0 go to a screen; Ctrl+Shift+F finds in files; Ctrl+F filters
 /// the mods; F8 steps through the load order's issues; Escape leaves customizing. Keys that edit
 /// the load order (arrows, Enter, Alt+arrows to move a mod) work only on the Mods screen with a
 /// mod list showing, never from Logs, Settings or a text field.
@@ -410,8 +411,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.find.focus = true;
         return true;
     }
-    for (n, screen) in Screen::TABS.into_iter().enumerate() {
-        if ev.is_command(char::from(b'1' + n as u8)) {
+    // Ctrl+1..9 are the first nine tabs, Ctrl+0 the tenth.
+    for (n, screen) in Screen::TABS.into_iter().enumerate().take(10) {
+        let digit = if n < 9 { b'1' + n as u8 } else { b'0' };
+        if ev.is_command(char::from(digit)) {
             act(s, Action::Screen { screen });
             return true;
         }
