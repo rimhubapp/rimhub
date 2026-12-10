@@ -36,6 +36,7 @@ mod selection;
 mod settings;
 mod shell;
 mod shortcuts;
+mod survey;
 pub mod textures;
 pub mod update;
 mod updates;

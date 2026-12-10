@@ -91,6 +91,7 @@ pub fn panel(p: crate::layout::Panel) -> &'static Icon {
         Panel::Logs => &lucide::SCROLL,
         Panel::Saves => &lucide::SAVE,
         Panel::ModSettings => &lucide::WRENCH,
+        Panel::Survey => &lucide::CHECK,
         // A panel added without a glyph of its own still gets one.
         _ => &lucide::LAYERS,
     }

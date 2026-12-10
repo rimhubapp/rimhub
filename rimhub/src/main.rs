@@ -1520,7 +1520,52 @@ pub const SCENES: &[Scene] = &[
             ids: vec!["ann.roads".into()],
             ended: 1_100,
             game: "1.6".into(),
+            ..Default::default()
         });
+    }),
+    // The survey after a game: twenty made-up mods, a few new, updated or not listing the game,
+    // with a couple answered and one with an earlier answer as a hint.
+    ("survey", |s| {
+        use crate::session::Session;
+        let uids: Vec<u32> = s.mods.list(model::Side::Active)[..20].to_vec();
+        let keys: Vec<String> = uids
+            .iter()
+            .filter_map(|&u| s.mods.get(u).map(model::rule_key))
+            .collect();
+        let now = launches::now();
+        s.mods.learn(|uid, m| {
+            let Some(at) = uids.iter().position(|&u| u == uid) else {
+                return false;
+            };
+            m.updated = (at % 7 == 3).then(|| now - 36_000);
+            m.latest_game = if at % 9 == 4 { "1.4" } else { "1.6" }.into();
+            true
+        });
+        let _ = s.apply(&Action::ReportsAsk { on: true });
+        s.sessions.prompt = Some(Session {
+            time: now - 8_000,
+            ids: keys.clone(),
+            ended: now - 7_200,
+            game: "1.6".into(),
+            before_time: now - 90_000,
+            // The first twenty minus the two nearest the end are what the game before ran.
+            before: keys[..18].to_vec(),
+            ..Default::default()
+        });
+        s.sessions
+            .said
+            .insert((keys[5].clone(), "1.6".into()), true);
+        let _ = s.apply(&Action::SurveyOpen);
+        for (uid, answer) in [
+            (uids[0], session::Answer::Worked),
+            (uids[1], session::Answer::Didnt),
+            (uids[2], session::Answer::Worked),
+        ] {
+            let _ = s.apply(&Action::SurveyAnswer {
+                target: format!("#{uid}"),
+                answer,
+            });
+        }
     }),
     // Made-up community data downloaded, the works-on list switched off again.
     ("settings-community", |s| {

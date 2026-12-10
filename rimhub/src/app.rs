@@ -971,6 +971,18 @@ pub enum Action {
     },
     /// Closes the open survey without sending anything.
     SurveyCancel,
+    /// Sets one mod's answer in the open survey: `worked`, `didnt` or `unknown` (the default).
+    SurveyAnswer {
+        #[serde(rename = "mod")]
+        target: String,
+        answer: crate::session::Answer,
+    },
+    /// Lists every mod of the survey's game, not just the first 15.
+    SurveyShowAll,
+    /// Searches the survey's mods by name or package ID; empty clears it.
+    SurveySearch {
+        text: String,
+    },
     /// A rule of your own: `first` loads before `then`. Outranks the community's and the mods'.
     UserRuleAdd {
         first: String,
@@ -2247,6 +2259,10 @@ impl App {
                 self.layout_changed();
                 tr!("Opened {}", tr(panel.title()))
             }
+            // The survey isn't kept in the tray: closing it is cancelling it.
+            Action::Close {
+                panel: Panel::Survey,
+            } => return crate::session::run(self, &Action::SurveyCancel),
             Action::Close { panel } => {
                 if !self.layout.remove(panel) {
                     return Err(tr!("{} is not open", tr(panel.title())));
@@ -2665,7 +2681,10 @@ impl App {
             Action::ReportsAsk { .. }
             | Action::SurveyOpen
             | Action::SurveyDismiss { .. }
-            | Action::SurveyCancel => {
+            | Action::SurveyCancel
+            | Action::SurveyAnswer { .. }
+            | Action::SurveyShowAll
+            | Action::SurveySearch { .. } => {
                 return crate::session::run(self, action);
             }
             Action::CommunityFetch
@@ -3194,6 +3213,10 @@ impl App {
     pub fn workspace(&self) -> layout::Workspace {
         let mut screens = self.stashed.clone();
         screens.insert(self.screen, self.layout.clone());
+        // The survey belongs to a game just played: never kept for the next start.
+        for kept in screens.values_mut() {
+            kept.remove(&Panel::Survey);
+        }
         layout::Workspace {
             screen: self.screen,
             screens,
@@ -3202,6 +3225,9 @@ impl App {
 
     /// Starts from a kept workspace: its tab showing, the rest stashed.
     pub fn restore_workspace(&mut self, mut w: layout::Workspace) {
+        for kept in w.screens.values_mut() {
+            kept.remove(&Panel::Survey);
+        }
         self.screen = w.screen;
         self.layout = w
             .screens

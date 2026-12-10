@@ -494,7 +494,9 @@ pub fn describe(app: &App) -> Value {
                 {"do": "reports_ask", "on": true},
                 {"do": "survey_open"},
                 {"do": "survey_dismiss", "never": false},
-                {"do": "survey_cancel"}
+                {"do": "survey_cancel"},
+                {"do": "survey_answer", "mod": "Better Pawns", "answer": "worked"},
+                {"do": "survey_show_all"}, {"do": "survey_search", "text": "pawns"}
         ]),
     ) {
         all.extend(more);
@@ -735,6 +737,8 @@ pub fn describe(app: &App) -> Value {
                 "details-down", "details-more-trigger", "details-folder", "details-workshop", "details-unsubscribe", "details-need-<n>", "details-description"],
             "thumbnails": "mod-<uid>-thumb",
             "swipe": ["swipe-skip", "swipe-add", "swipe-restart"],
+            "survey": ["survey-search", "survey-show-all", "survey-review", "survey-cancel",
+                "survey-row-<uid>", "survey-row-<uid>-worked", "survey-row-<uid>-didnt", "survey-row-<uid>-unknown"],
             "lists_panel": ["lists-name", "lists-save", "lists-rename", "lists-copy-order", "lists-item-<name>",
                       "lists-load-<name>", "lists-copy-<name>", "lists-delete-<name>", "lists-paste",
                       "lists-paste-clipboard", "lists-import", "lists-missing"],

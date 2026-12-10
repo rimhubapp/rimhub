@@ -42,10 +42,12 @@ pub enum Panel {
     /// The game's mod settings files, and the editor: the Mod settings screen.
     #[serde(rename = "mod_settings")]
     ModSettings,
+    /// The questions after a game: did these mods work? Opens with "Yes" on the banner.
+    Survey,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 15] = [
+    pub const ALL: [Panel; 16] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -61,6 +63,7 @@ impl Panel {
         Panel::Workshop,
         Panel::Textures,
         Panel::ModSettings,
+        Panel::Survey,
     ];
 
     pub fn title(self) -> &'static str {
@@ -80,6 +83,7 @@ impl Panel {
             Panel::Find => named("Find in files"),
             Panel::Textures => named("Textures"),
             Panel::ModSettings => named("Mod settings"),
+            Panel::Survey => named("Did it work?"),
         }
     }
 
@@ -101,6 +105,7 @@ impl Panel {
             Panel::Workshop => "workshop",
             Panel::Textures => "textures",
             Panel::ModSettings => "mod-settings",
+            Panel::Survey => "survey",
         }
     }
 
@@ -145,6 +150,9 @@ impl Panel {
             Panel::ModSettings => named(
                 "Every mod's saved settings file, and the editor for the ones of mods that are on.",
             ),
+            Panel::Survey => {
+                named("Say which mods worked in your last game. Nothing is sent from here.")
+            }
         }
     }
 }
@@ -417,7 +425,9 @@ pub fn closed_on(layout: &DockLayout<Panel>, screen: Screen) -> Vec<Panel> {
     Panel::ALL
         .into_iter()
         .filter(|p| {
-            !matches!(p, Panel::Sort | Panel::Settings) && p.home() == screen && !layout.contains(p)
+            !matches!(p, Panel::Sort | Panel::Survey | Panel::Settings)
+                && p.home() == screen
+                && !layout.contains(p)
         })
         .collect()
 }
@@ -576,7 +586,9 @@ mod tests {
                 open + closed(&layout).len(),
                 Panel::ALL
                     .iter()
-                    .filter(|p| p.home() == Screen::Mods && **p != Panel::Sort)
+                    .filter(
+                        |p| p.home() == Screen::Mods && !matches!(**p, Panel::Sort | Panel::Survey)
+                    )
                     .count(),
                 "all but Sort's preview, Settings and the other tabs' panels"
             );
