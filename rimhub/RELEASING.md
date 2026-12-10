@@ -38,6 +38,8 @@ install a build with the new public key manually.
    test machine. If you edit the release notes, update the `notes` field in
    `latest.json` too. Publish it as a stable release and mark it as latest.
    RimHub reads `latest.json` from the latest published release.
+   Players on the Beta channel also take a published pre-release that has one (tag
+   `v<version>`, such as `v1.2.0-beta.1`).
 
 The minisign signature authenticates the updater download. Windows Authenticode
 signing is separate and is currently unconfigured.
