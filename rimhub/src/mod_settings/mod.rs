@@ -10,6 +10,7 @@
 //! Which mod a file belongs to, and whether that mod is on, is worked out from the lists as they
 //! stand, so it follows every edit of the load order without reading anything again.
 
+pub mod dll;
 pub mod scan;
 pub mod write;
 pub mod xml;
