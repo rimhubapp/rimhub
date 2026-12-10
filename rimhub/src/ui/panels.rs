@@ -39,6 +39,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         Panel::Find => super::find::body(s, k),
         Panel::Workshop => super::workshop::body(s, k),
         Panel::Textures => super::textures::body(s, k),
+        Panel::ModSettings => super::mod_settings::body(s, k),
     };
     // Three-tier depth from RimStack: focal work areas sit on `win`, side panels sit on `panel`.
     let surface = match p {
@@ -52,6 +53,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         | Panel::Workshop => sf.win,
         Panel::Textures => sf.win,
         Panel::Inactive | Panel::Details | Panel::Overview | Panel::Sort | Panel::Lists => sf.panel,
+        Panel::ModSettings => sf.panel,
     };
     // A screen of one panel (Downloads, Logs, Settings) needs no header naming it: the tab does.
     let alone = s.layout.panes().len() == 1 && !matches!(p, Panel::Active | Panel::Inactive);

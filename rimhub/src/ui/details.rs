@@ -89,6 +89,7 @@ pub fn details(s: &App, k: &Kit) -> El {
         DetailsTab::About => about(s, uid, m, &info, k),
         DetailsTab::Order => order(s, uid, m, &info, &dep_snap, k),
         DetailsTab::Files => files(s, uid, m, &info, k).children(super::marks::files(s, uid, k)),
+        DetailsTab::Settings => super::mod_settings::tab(s, k),
     };
     col()
         .key("details")

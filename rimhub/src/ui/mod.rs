@@ -23,6 +23,7 @@ pub mod logs;
 mod lucide;
 mod marks;
 mod menus;
+mod mod_settings;
 mod overview;
 mod palette;
 pub mod panels;

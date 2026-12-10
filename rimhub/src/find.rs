@@ -870,18 +870,6 @@ pub fn search(
     summary
 }
 
-/// The mod a settings file `Mod_<folder>_<Class>.xml` belongs to: the longest folder name that
-/// starts what follows `Mod_` (RimStack's rule).
-fn mod_of_settings(name: &str, folders: &HashMap<String, u32>) -> Option<u32> {
-    let lower = name.to_lowercase();
-    let rest = lower.strip_prefix("mod_")?.strip_suffix(".xml")?;
-    rest.match_indices('_')
-        .map(|(at, _)| at)
-        .rev()
-        .find_map(|end| folders.get(&rest[..end]))
-        .copied()
-}
-
 /// The mods `place` names, by `uid`, in list order.
 fn uids_of(s: &App, place: Place) -> Result<Vec<u32>, String> {
     let all = || {
@@ -937,7 +925,9 @@ fn corpus(s: &App, place: Place) -> Result<(Corpus, HashMap<u32, PathBuf>), Stri
             .to_path_buf();
         let target = Target::Settings {
             folder: config,
-            key_of: Box::new(move |name| mod_of_settings(name, &folders)),
+            key_of: Box::new(move |name| {
+                crate::mod_settings::scan::folder_of(name, &folders).map(|(_, &uid)| uid)
+            }),
         };
         return Ok((Corpus::Disk(vec![target]), HashMap::new()));
     }
@@ -2523,18 +2513,5 @@ mod tests {
                 || a.find.progress.done == a.find.progress.total
         );
         assert!(a.apply(&Action::FindCancel).is_err());
-    }
-
-    #[test]
-    fn a_settings_file_finds_its_mod_by_the_longest_folder() {
-        let folders: HashMap<String, u32> =
-            [("hugs".to_string(), 1), ("hugs_lib".to_string(), 2)].into();
-        assert_eq!(mod_of_settings("Mod_HugsLib_Settings.xml", &folders), None);
-        assert_eq!(
-            mod_of_settings("Mod_hugs_lib_Settings.xml", &folders),
-            Some(2)
-        );
-        assert_eq!(mod_of_settings("Mod_hugs_X.xml", &folders), Some(1));
-        assert_eq!(mod_of_settings("Other.xml", &folders), None);
     }
 }

@@ -137,7 +137,12 @@ fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
     rt.frame(3.0 / 60.0);
     assert_eq!(
         layout::closed(&rt.state.layout),
-        vec![Panel::Details, Panel::Swipe, Panel::Overview]
+        vec![
+            Panel::Details,
+            Panel::Swipe,
+            Panel::Overview,
+            Panel::ModSettings
+        ]
     );
 
     let chip = rect(&rt, "tray-swipe");
@@ -154,8 +159,43 @@ fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
     );
     assert_eq!(
         layout::closed(&rt.state.layout),
-        vec![Panel::Details, Panel::Overview]
+        vec![Panel::Details, Panel::Overview, Panel::ModSettings]
     );
+}
+
+#[test]
+fn mod_settings_pills_filter_and_a_row_opens_its_file_in_details() {
+    use crate::mod_settings::{Filter, made_up_folder};
+
+    // The made-up files hang off the full set of made-up mods.
+    let mut rt = runtime(App::demo());
+    rt.state
+        .apply(&crate::app::Action::ModSettingsScan)
+        .unwrap();
+    rt.frame(2.0 / 60.0);
+    rt.click("mod-settings-filter-not-installed");
+    rt.frame(3.0 / 60.0);
+    assert_eq!(rt.state.mod_settings.filter, Filter::NotInstalled);
+    let orphan = "mod-settings-file-Mod_RetiredTweaks_TweakSettings.xml";
+    assert!(rt.find(orphan).is_some());
+
+    rt.click("mod-settings-filter-all");
+    rt.frame(4.0 / 60.0);
+    let uid = rt.state.mods.list(Side::Active)[1];
+    let folder = made_up_folder(&rt.state.mods.get(uid).unwrap().name);
+    rt.click(&format!("mod-settings-file-Mod_{folder}_Settings.xml"));
+    rt.frame(5.0 / 60.0);
+    rt.frame(6.0 / 60.0);
+    assert_eq!(rt.state.selected, Some(uid));
+    for key in [
+        "details-tab-settings",
+        "details-settings-xml",
+        "details-settings-line-0",
+        "details-settings-copy",
+        "details-settings-folder",
+    ] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
 }
 
 #[test]

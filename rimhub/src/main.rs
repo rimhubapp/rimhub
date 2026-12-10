@@ -47,6 +47,7 @@ mod live;
 mod local_copy;
 mod logs;
 mod mod_menu;
+mod mod_settings;
 mod mod_updates;
 mod model;
 mod notes;
@@ -699,6 +700,30 @@ pub const SCENES: &[Scene] = &[
     }),
     ("details-files", |s| {
         details_scene(s, workbench::DetailsTab::Files)
+    }),
+    // A made-up mod with two settings files, on the Settings tab.
+    ("details-settings", |s| {
+        let uid = s.mods.list(model::Side::Active)[1];
+        act_all(
+            s,
+            &[
+                Action::Select {
+                    name: format!("#{uid}"),
+                },
+                Action::DetailsTab {
+                    tab: workbench::DetailsTab::Settings,
+                },
+            ],
+        )
+    }),
+    ("mod-settings", |s| act_all(s, &[Action::ModSettingsScan])),
+    ("mod-settings-off", |s| {
+        let show = mod_settings::Filter::Off;
+        act_all(s, &[Action::ModSettingsFilter { show }])
+    }),
+    ("mod-settings-gone", |s| {
+        let show = mod_settings::Filter::NotInstalled;
+        act_all(s, &[Action::ModSettingsFilter { show }])
     }),
     ("overview", |s| {
         act_all(

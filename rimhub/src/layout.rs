@@ -37,10 +37,13 @@ pub enum Panel {
     Workshop,
     /// Textures: conflicts between mods side by side, and DDS files.
     Textures,
+    /// The game's mod settings files, read-only: waits in the Mods screen's tray.
+    #[serde(rename = "mod_settings")]
+    ModSettings,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 14] = [
+    pub const ALL: [Panel; 15] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -55,6 +58,7 @@ impl Panel {
         Panel::Find,
         Panel::Workshop,
         Panel::Textures,
+        Panel::ModSettings,
     ];
 
     pub fn title(self) -> &'static str {
@@ -73,6 +77,7 @@ impl Panel {
             Panel::Saves => named("Saves"),
             Panel::Find => named("Find in files"),
             Panel::Textures => named("Textures"),
+            Panel::ModSettings => named("Mod settings"),
         }
     }
 
@@ -93,6 +98,7 @@ impl Panel {
             Panel::Find => "find",
             Panel::Workshop => "workshop",
             Panel::Textures => "textures",
+            Panel::ModSettings => "mod-settings",
         }
     }
 
@@ -133,6 +139,9 @@ impl Panel {
             ),
             Panel::Textures => {
                 named("Textures two mods both ship, side by side, and each mod's DDS files.")
+            }
+            Panel::ModSettings => {
+                named("Every mod's saved settings file, with the ones whose mod is off or gone.")
             }
         }
     }
@@ -495,7 +504,7 @@ mod tests {
         }
         assert_eq!(
             closed(&Preset::Workbench.layout()),
-            vec![Panel::Swipe, Panel::Overview]
+            vec![Panel::Swipe, Panel::Overview, Panel::ModSettings]
         );
     }
 

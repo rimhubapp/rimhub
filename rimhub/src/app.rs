@@ -692,6 +692,24 @@ pub enum Action {
     },
     /// Opens the game's saves folder (a window only; headless runs queue it).
     SavesOpenFolder,
+    /// Lists the game's mod settings files again and shows the Mod settings panel (made-up mods
+    /// get made-up files).
+    ModSettingsScan,
+    /// Which files the Mod settings panel lists.
+    ModSettingsFilter {
+        show: crate::mod_settings::Filter,
+    },
+    /// Selects the mod a settings file belongs to and shows the file on the Details view's
+    /// Settings tab.
+    ModSettingsShow {
+        file: String,
+    },
+    /// Opens the game's `Config` folder (a window only; headless runs queue it).
+    ModSettingsOpenFolder,
+    /// Puts a settings file's path on the clipboard.
+    ModSettingsCopyPath {
+        file: String,
+    },
     /// Types into Find in files' box and checks the pattern; Return (or `find_start`) searches.
     FindQuery {
         text: String,
@@ -1239,6 +1257,8 @@ pub struct App {
     pub wants_game: bool,
     /// The Saves screen: the game's saves read off the window's thread, compared with the list.
     pub saves: crate::saves::Saves,
+    /// The game's mod settings files, listed and read off the window's thread; never written.
+    pub mod_settings: crate::mod_settings::ModSettings,
     /// Find in files: a search of mods' files off the window's thread, and its results.
     pub find: crate::find::Find,
     /// The Textures screen: conflicts between mods and DDS files, read off the window's thread.
@@ -1408,6 +1428,7 @@ impl App {
             first_run: None,
             wants_game: false,
             saves: Default::default(),
+            mod_settings: Default::default(),
             find: Default::default(),
             textures: Default::default(),
             updates: Default::default(),
@@ -1450,6 +1471,8 @@ impl App {
         mods.set_game(&library.game_version);
         let mut app = App::with(mods, source);
         app.game = Some(game);
+        // Nor made-up settings files; `mod_settings::attach` gives a window the real folder.
+        app.mod_settings = crate::mod_settings::ModSettings::at(crate::mod_settings::Source::Off);
         // Real mods never get made-up community data; `community::attach` picks the source.
         app.community = Default::default();
         // Nor made-up Workshop items; `workshop::attach` gives a window the real sources.
@@ -1517,6 +1540,8 @@ impl App {
         // The filter's words and marks that need the rest of the app follow every change.
         crate::inactive::sync(self);
         crate::selection::tidy(self);
+        // The panel or the Settings tab may have just come into view, or the selection moved.
+        crate::mod_settings::sync(self);
         self.notice = said?;
         Ok(())
     }
@@ -2299,6 +2324,13 @@ impl App {
             | Action::SavesUseList { .. }
             | Action::SavesKeepList { .. }
             | Action::SavesOpenFolder => return crate::saves::run(self, action),
+            Action::ModSettingsScan
+            | Action::ModSettingsFilter { .. }
+            | Action::ModSettingsShow { .. }
+            | Action::ModSettingsOpenFolder
+            | Action::ModSettingsCopyPath { .. } => {
+                return crate::mod_settings::run(self, action);
+            }
             Action::CommunityFetch
             | Action::DatabaseToggle { .. }
             | Action::ReplacementOpen { .. }
@@ -2596,6 +2628,7 @@ impl App {
             };
         let changed = changed | crate::mod_menu::poll(self);
         let changed = changed | crate::settings_screen::poll(self);
+        let changed = changed | crate::mod_settings::poll(self);
         let changed = changed | crate::workshop::poll(self);
         let changed = changed | crate::gallery::poll(self) | self.poll_sort();
         let Some(rx) = &self.saving else {
@@ -2864,7 +2897,7 @@ mod tests {
         assert!(a.layout.contains(&Panel::Details));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Swipe, Panel::Overview]
+            vec![Panel::Swipe, Panel::Overview, Panel::ModSettings]
         );
         assert!(
             a.apply(&Action::Select {
@@ -2885,7 +2918,7 @@ mod tests {
         assert!(a.layout.contains(&Panel::Swipe));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Details, Panel::Overview]
+            vec![Panel::Details, Panel::Overview, Panel::ModSettings]
         );
     }
 
