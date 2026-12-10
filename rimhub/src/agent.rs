@@ -132,6 +132,11 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
         .then(crate::history::default_file)
         .flatten();
     app.history.attach(history);
+    // The news feed too: on disk only for an installed game in a window.
+    let hub = (app.game.is_some() && !headless)
+        .then(crate::hub::default_dir)
+        .flatten();
+    app.hub.attach(hub);
     crate::downloads::attach(app, headless);
     crate::mod_updates::attach(app, headless);
     crate::rentry::attach(app, headless);
@@ -319,6 +324,9 @@ pub fn describe(app: &App) -> Value {
             {"do": "list_rename", "name": "Medieval run", "to": "Tribal run"},
             {"do": "list_delete", "name": "Tribal run"},
             {"do": "earlier_restore", "id": 1}, {"do": "history_take_back", "id": 2},
+            {"do": "hub_read", "id": "about:example.tools:0000000000000001", "read": true},
+            {"do": "hub_read_all"}, {"do": "hub_mute", "name": "Example Tools", "muted": true},
+            {"do": "hub_forget"},
             {"do": "list_export", "name": "Medieval run"}, {"do": "list_export"},
             {"do": "list_import", "name": "From a friend", "text": "Harmony [brrainz.harmony][No url specified]"},
             {"do": "list_compare", "name": "Medieval run"}, {"do": "list_compare", "name": "Medieval run", "with": "Vanilla plus"},
@@ -668,6 +676,7 @@ pub fn describe(app: &App) -> Value {
         "lists_missing": app.lists.missing,
         "settings_screen": crate::settings_screen::describe(app),
         "history": crate::history::describe(app),
+        "hub": crate::hub::describe(app),
         "exported": app.lists.exported,
         "palette": palette,
         "downloads": crate::downloads::describe(app),

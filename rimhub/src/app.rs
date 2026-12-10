@@ -315,6 +315,20 @@ pub enum Action {
     ListDelete {
         name: String,
     },
+    /// The hub: marks one news item read or unread; `id` is its id in `--describe`'s hub.
+    HubRead {
+        id: String,
+        read: bool,
+    },
+    /// The hub: marks every shown item read.
+    HubReadAll,
+    /// The hub: hides (or shows again) a mod's news and leaves it out of the unread count.
+    HubMute {
+        name: String,
+        muted: bool,
+    },
+    /// The hub: clears the kept items, not what's read or muted.
+    HubForget,
     /// Settings: shows a section (and clears the search).
     SettingsPage {
         page: crate::settings_screen::Page,
@@ -1407,6 +1421,8 @@ pub struct App {
     pub lists: crate::lists::Lists,
     /// Earlier load orders and the journal of what RimHub changed.
     pub history: crate::history::History,
+    /// What changed in the mods: the news feed and what's been read.
+    pub hub: crate::hub::Hub,
     pub palette: crate::palette::State,
     /// Previews decoded at the size shown, bounded by count and bytes.
     pub images: crate::images::Images,
@@ -1595,6 +1611,7 @@ impl App {
             saving: None,
             lists: Default::default(),
             history: journal_writers(),
+            hub: Default::default(),
             palette: Default::default(),
             images: Default::default(),
             opening: Vec::new(),
@@ -2273,6 +2290,10 @@ impl App {
             Action::EarlierRestore { .. } | Action::HistoryTakeBack { .. } => {
                 return crate::history::run(self, action);
             }
+            Action::HubRead { .. }
+            | Action::HubReadAll
+            | Action::HubMute { .. }
+            | Action::HubForget => return crate::hub::run(self, action),
             Action::UseOutsideOrder => return crate::live::resolve(self, true),
             Action::KeepMyOrder => return crate::live::resolve(self, false),
             Action::Revert => {
@@ -2947,7 +2968,7 @@ impl App {
         if let Some(said) = said {
             self.notice = said;
         }
-        let lists = lists | history | shared;
+        let lists = lists | history | shared | crate::hub::poll(self);
         let changed = crate::downloads::poll(self) | lists | self.poll_logs();
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves() | crate::live::poll(self);

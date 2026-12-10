@@ -337,6 +337,7 @@ pub fn take_library(app: &mut App, fresh: Library, stamp: u64) {
         .collect();
     app.downloads.set_paste(&app.downloads.paste.text.clone());
     crate::downloads::relink(app);
+    crate::hub::scanned(app);
     app.source = rimstack_core::base::sentence::Sentence::named("Installed mods");
 }
 

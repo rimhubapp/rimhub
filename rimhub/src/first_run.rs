@@ -472,6 +472,7 @@ fn adopt(s: &mut App, game: Game) -> String {
         s.find.keep_recent_in_background();
         s.lists.read(Some(&waker));
         s.history.read(Some(&waker));
+        s.hub.read(Some(&waker));
         let version = s.mods.current_game();
         s.community.read(&version, Some(&waker));
     }
