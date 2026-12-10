@@ -5,7 +5,7 @@ use rimstack_core::mods::demo;
 use rune::{Env, Runtime};
 use rune_kit::shell::{DockAxis, DockNode};
 
-use crate::app::App;
+use crate::app::{Action, App};
 use crate::layout::{self, Panel, Preset};
 use crate::model::{Mods, Side};
 use crate::ui;
@@ -1288,9 +1288,64 @@ fn every_updates_section_is_laid_out_in_full_and_the_screen_scrolls_to_them() {
         "no fixed box around the sections: {list:?}"
     );
     assert!(last[1] + last[3] <= list[1] + list[3] + 1.0);
-    let add = rect(&rt, "downloads-top");
-    assert!(add[1] >= list[1] + list[3], "adding comes after them");
-    assert!(add[3] >= 400.0, "and keeps its height: {add:?}");
+    let view = rect(&rt, "downloads-updates-scroll");
+    assert!(view[1] + view[3] > 540.0, "down to the bottom: {view:?}");
+    assert!(
+        rt.find("downloads-top").is_none(),
+        "adding is a section of its own"
+    );
+}
+
+#[test]
+fn a_replacements_row_has_one_button_and_the_rest_in_its_menu() {
+    fn many() -> App {
+        let mut app = App::demo();
+        app.apply(&Action::CommunityFetch).unwrap();
+        app.apply(&Action::Screen {
+            screen: crate::layout::Screen::Downloads,
+        })
+        .unwrap();
+        app.apply(&Action::DownloadsSection {
+            section: crate::downloads::Section::Replacements,
+        })
+        .unwrap();
+        crate::community::made_up_many(&mut app);
+        app
+    }
+    let size = (900.0, 600.0);
+    let mut rt = rune::App::new(rune::AppSpec::new("test", size, many, ui::view))
+        .on_popup_menu(|s, request, _| s.row_popup = Some(request))
+        .in_window_popup_menus(true)
+        .headless_runtime(size, Env::new(true, 1.0));
+    let frames = |rt: &mut Runtime<App>| {
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+    };
+    frames(&mut rt);
+    let old = rt
+        .state
+        .mods
+        .list(Side::Active)
+        .iter()
+        .copied()
+        .find(|&u| crate::community::replacement(&rt.state, u).is_some())
+        .unwrap();
+    let list = rect(&rt, "downloads-replacements-list");
+    assert!(list[1] + list[3] > 540.0, "down to the bottom: {list:?}");
+    for gone in ["ignore", "page", "unsubscribe"] {
+        let key = format!("downloads-replacement-{old}-{gone}");
+        assert!(rt.find(&key).is_none(), "{key}");
+    }
+    assert!(
+        rt.find(&format!("downloads-replacement-{old}-add"))
+            .is_some()
+    );
+    rt.click(&format!("downloads-replacement-{old}-more"));
+    frames(&mut rt);
+    rt.click("mod-context-item-ignore");
+    frames(&mut rt);
+    assert!(crate::community::replacement(&rt.state, old).is_none());
 }
 
 #[test]

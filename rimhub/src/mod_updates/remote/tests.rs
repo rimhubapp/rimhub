@@ -630,6 +630,7 @@ fn checks_by_themselves_are_opt_in_and_keep_to_the_chosen_minutes() {
 fn the_downloads_card_checks_and_updates_with_pointer_controls() {
     let mut app = App::demo();
     app.show(crate::layout::Screen::Downloads);
+    app.downloads.section = crate::downloads::Section::Updates;
     let mut rt = rune::Runtime::new(
         app,
         crate::ui::view,

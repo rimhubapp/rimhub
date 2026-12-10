@@ -505,6 +505,10 @@ pub enum Action {
         id: u32,
     },
     DownloadsClearFinished,
+    /// Shows one part of the Downloads screen.
+    DownloadsSection {
+        section: crate::downloads::Section,
+    },
     ChangedOpen,
     ChangedFilter {
         only: crate::mod_updates::Only,
@@ -1959,6 +1963,7 @@ impl App {
                 self.clipboard = Some(package_id.clone());
                 self.downloads.paste = TextEdit::new(package_id.as_str());
                 self.show(Screen::Downloads);
+                self.downloads.section = crate::downloads::Section::Queue;
                 tr!("Copied {} and opened Downloads", package_id)
             }
             Action::SelectRelated { by } => {
@@ -2298,7 +2303,8 @@ impl App {
             | Action::DownloadsStart
             | Action::DownloadsRetry { .. }
             | Action::DownloadsCancel { .. }
-            | Action::DownloadsClearFinished => return crate::downloads::run(self, action),
+            | Action::DownloadsClearFinished
+            | Action::DownloadsSection { .. } => return crate::downloads::run(self, action),
             Action::LanguageSet { locale } => {
                 let language = crate::language::find(locale).ok_or_else(|| {
                     tr!(

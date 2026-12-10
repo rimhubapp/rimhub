@@ -307,6 +307,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::ChangedOpen => {
             app.show(Screen::Downloads);
+            app.downloads.section = crate::downloads::Section::Updates;
             app.run(&Action::Open {
                 panel: crate::layout::Panel::Downloads,
             })?;
@@ -447,6 +448,7 @@ pub fn scene(app: &mut App) {
         });
     }
     app.show(Screen::Downloads);
+    app.downloads.section = crate::downloads::Section::Updates;
 }
 
 #[cfg(test)]
