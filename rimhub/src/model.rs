@@ -324,6 +324,16 @@ impl Mods {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_name(&mut self, uid: u32, name: &str) {
+        self.all[uid as usize].name = name.into();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_id(&mut self, uid: u32, id: &str) {
+        self.all[uid as usize].id = id.into();
+    }
+
     pub fn get(&self, uid: u32) -> Option<&Mod> {
         self.all
             .get(uid as usize)

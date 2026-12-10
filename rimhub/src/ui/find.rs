@@ -13,7 +13,7 @@ use std::borrow::Cow;
 
 use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, Span, Tx, col, el, icon, rich, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Kit, RadioItem, ScrollBar, TextInput,
+    Badge, Button, ButtonVariant, Checkbox, ControlSize, Kit, RadioItem, ScrollBar, TextInput,
 };
 
 use super::{act, empty, icons, lucide};
@@ -61,7 +61,7 @@ pub fn reveal(s: &mut App, tx: &mut Tx) -> bool {
     }
     if std::mem::take(&mut s.find.reveal_preview)
         && let Some(p) = &s.find.preview
-        && let Some(at) = p.marked()
+        && let Some(at) = s.find.preview_line()
     {
         // A new file's preview always centres its line, so the lines after it show too.
         tx.scroll_center_in_instant(
@@ -208,6 +208,14 @@ fn header(s: &App, k: &Kit) -> El {
                 .shrink()
                 .truncate(),
         )
+        .children(s.find.results.capped().then(|| {
+            Badge::new(tr("Results capped"))
+                .build(k)
+                .key("find-capped")
+                .help(tr(
+                    "There are more matches than are kept: narrow the search to see them",
+                ))
+        }))
 }
 
 /// A hairline under the header that fills as mods are searched.
@@ -780,6 +788,14 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
             ));
     }
     actions = actions.child(small(
+        tr("Copy path"),
+        &lucide::COPY,
+        Action::FindCopyPath,
+        "find-copy-path",
+        tr("Copy the file's path"),
+        true,
+    ));
+    actions = actions.child(small(
         tr("Copy line"),
         &lucide::COPY,
         Action::FindCopyLine,
@@ -828,7 +844,7 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
             Some(why) => col().child(text(why.clone()).font(k.ty.small).color(k.c.danger.fg)),
             None => {
                 ready = true;
-                let marked_at = p.marked();
+                let marked_at = f.preview_line();
                 p.lines
                     .iter()
                     .enumerate()
@@ -843,6 +859,8 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
                         }
                         let display = match marks.first() {
                             None => text(cut(line, LISTED_CHARS).replace('\t', "    ")),
+                            // Wrapped lines show whole, so nothing is trimmed to reach a match.
+                            Some(_) if f.preview_wrap => marked(line, &marks, k),
                             Some(first) => {
                                 // Keep a little context when a match falls far into a long line.
                                 let start = line[..first.start]
@@ -861,7 +879,7 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
                         let mut r = row()
                             .key(format!("find-preview-line-{number}"))
                             .w_full()
-                            .h(LINE)
+                            .min_h(LINE)
                             .gap(10.0)
                             .center_y()
                             .child(
@@ -871,17 +889,21 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
                                         .color(k.c.text_faint),
                                 ),
                             )
-                            .child(
-                                display
+                            .child({
+                                let line = display
                                     .font(k.ty.mono)
                                     .color(if here {
                                         k.c.text_strong
                                     } else {
                                         k.c.text_muted
                                     })
-                                    .shrink()
-                                    .truncate(),
-                            );
+                                    .shrink();
+                                if f.preview_wrap {
+                                    line.min_w(0.0).wrap()
+                                } else {
+                                    line.truncate()
+                                }
+                            });
                         if here {
                             r = r.fill(k.c.bg_accent.alpha(0.28));
                         }
@@ -904,6 +926,33 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
                 .color(k.c.text_muted),
         );
     }
+    let step = |key: &str, says: &str, name: &str, by: isize| {
+        Button::new(says.to_owned())
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .disabled(!ready || f.preview_matches().is_empty())
+            .on_press(move |s: &mut App| act(s, Action::FindPreviewStep { by }))
+            .build(k)
+            .key(key.to_owned())
+            .label(name.to_owned())
+            .help(name.to_owned())
+    };
+    let wrap = f.preview_wrap;
+    search = search
+        .child(step("find-preview-previous", "‹", tr("Previous match"), -1))
+        .child(step("find-preview-next", "›", tr("Next match"), 1))
+        .child(
+            Button::new(tr("Wrap lines"))
+                .variant(if wrap {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::GhostMuted
+                })
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| act(s, Action::FindPreviewWrap { on: !wrap }))
+                .build(k)
+                .key("find-preview-wrap"),
+        );
     Some(
         col()
             .key("find-preview")

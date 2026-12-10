@@ -134,6 +134,8 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
     app.history.attach(history);
     crate::downloads::attach(app, headless);
     crate::mod_updates::attach(app, headless);
+    crate::rentry::attach(app, headless);
+    crate::steamcmd::attach(app, headless);
     crate::community::attach(app, headless);
     crate::workshop::attach(app, headless);
     // Your rules are the player's too: read and kept only for the installed game in a window.
@@ -540,6 +542,17 @@ pub fn describe(app: &App) -> Value {
     }
     // Play's popup and the launch settings, and what the game's emptied list offers.
     let playing = json!([
+            {"do": "saves_open_backups"}, {"do": "find_preview_step", "by": 1},
+            {"do": "find_preview_wrap", "on": true},
+            {"do": "swipe_photo", "by": 1},
+            {"do": "add_requirements", "name": inactive}, {"do": "replacement_add", "name": active},
+            {"do": "replacement_show", "name": active}, {"do": "steam_cmd_ask"}, {"do": "steam_cmd_cancel"},
+            {"do": "steam_cmd_install"}, {"do": "steam_cmd_help"},
+            {"do": "list_new", "expansions": true}, {"do": "rentry_ask"}, {"do": "rentry_cancel"},
+            {"do": "rentry_publish"}, {"do": "rentry_copy", "code": false}, {"do": "rentry_dismiss"},
+            {"do": "notices_open"}, {"do": "notices_close"}, {"do": "notices_clear"},
+            {"do": "report_problem"}, {"do": "last_start_open"},
+            {"do": "show_filtered", "text": "is:error"}, {"do": "mods_reread"}, {"do": "save_back_up"},
             {"do": "play_close"}, {"do": "play_save"}, {"do": "play_sort"}, {"do": "play_problems"},
             {"do": "launch_directly", "on": false},
             {"do": "launch_arguments", "text": "-popupwindow"},

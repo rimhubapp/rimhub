@@ -88,6 +88,9 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let by = match ev.key {
         Key::Up => -1,
         Key::Down => 1,
+        // Further than any list is long: both ways of stepping stop at the ends.
+        Key::Home => i32::MIN as isize,
+        Key::End => i32::MAX as isize,
         Key::Text(ref t) if s.textures.part == Part::Conflicts && (t == "1" || t == "2") => {
             let from = if t == "1" { Keep::Earlier } else { Keep::Later };
             act(s, Action::TexturesKeep { from, all: false });
@@ -1545,6 +1548,15 @@ fn dds_summary(s: &App, k: &Kit) -> El {
         }))
         .children(progress)
         .child(actions)
+        .children(converts.then(|| {
+            text(tr("BC7 with transparency, DXT1 without; with mipmaps"))
+                .key("textures-quality")
+                .help(tr("A .dds file is written beside each .png and the game loads it instead: quicker, and less memory. The .png is not changed. Steam may delete the .dds files when it updates a mod; they then show as not converted."))
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .w_full()
+                .wrap()
+        }))
 }
 
 fn cell(t: &str, w: f32, k: &Kit) -> El {

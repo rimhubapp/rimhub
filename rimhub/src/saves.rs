@@ -250,6 +250,10 @@ pub struct Saves {
     /// Mods the last used save names that aren't installed.
     pub left_out: Vec<String>,
     reading: Option<Receiver<Read>>,
+    /// The newest save being copied aside.
+    pub backing: Option<Receiver<Result<String, String>>>,
+    /// Where save backups go when not the data folder's (tests).
+    pub backups_at: Option<std::path::PathBuf>,
     /// Each save compared with the load order, for `(Mods::revision, Saves::revision)`.
     compared: RefCell<Option<(Revisions, Vec<Option<Compared>>)>>,
 }
@@ -581,6 +585,16 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             let dir = app.saves.read.as_ref().and_then(|r| r.dir.clone()).ok_or_else(|| tr("These are made-up saves: there's no folder to open (start with --installed)"))?;
             app.opening.push(crate::info::Opening::Folder(dir));
             tr("Opened the saves folder").into()
+        }
+        Action::SavesOpenBackups => {
+            let made_up = || tr("Made-up saves have no backups folder").to_owned();
+            let game = app.game.as_ref().ok_or_else(made_up)?;
+            let dir = match &app.saves.backups_at {
+                Some(at) => at.clone(),
+                None => crate::play::save_backups(&game.home)?,
+            };
+            app.opening.push(crate::info::Opening::Folder(dir));
+            tr("Opened the save backups folder").into()
         }
         _ => return Err(tr("Not a saves action").into()),
     })
@@ -1107,5 +1121,10 @@ mod tests {
             matches!(&a.opening[..], [crate::info::Opening::Folder(f)] if *f == saves),
             "the folder is queued for the window, never opened by a test"
         );
+        let backups = dir.path().join("backups");
+        a.saves.backups_at = Some(backups.clone());
+        a.opening.clear();
+        a.apply(&Action::SavesOpenBackups).unwrap();
+        assert_eq!(a.opening, [crate::info::Opening::Folder(backups)]);
     }
 }

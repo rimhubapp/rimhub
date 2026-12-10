@@ -40,6 +40,21 @@ fn showing_the_screen_reads_made_up_conflicts_and_picks_the_first() {
     assert_eq!((t.pair, t.texture), (Some(0), Some(0)));
     assert!(t.lines.len() > t.pairs().len(), "the picked pair is open");
     let first = t.chosen().unwrap().name.clone();
+    // Home and End step further than any list is long, and stop at the ends.
+    on(
+        &mut a,
+        Action::TexturesStep {
+            by: i32::MAX as isize,
+        },
+    );
+    assert_eq!(a.textures.pair, Some(a.textures.pairs().len() - 1));
+    on(
+        &mut a,
+        Action::TexturesStep {
+            by: i32::MIN as isize,
+        },
+    );
+    assert_eq!((a.textures.pair, a.textures.texture), (Some(0), Some(0)));
     let said = on(&mut a, Action::TexturesStep { by: 1 });
     assert_ne!(a.textures.chosen().unwrap().name, first);
     assert!(said.contains("is used"), "{said}");

@@ -128,6 +128,14 @@ pub enum Action {
     Filter {
         text: String,
     },
+    /// Goes to the mod lists showing only what `text` filters to.
+    ShowFiltered {
+        text: String,
+    },
+    /// Looks through the mod folders again, without waiting to notice a change.
+    ModsReread,
+    /// Copies the newest save into RimHub's save backups, as Play does.
+    SaveBackUp,
     Undo,
     Redo,
     Preset {
@@ -157,6 +165,10 @@ pub enum Action {
     SwipeSkip,
     SwipeAdd,
     SwipeRestart,
+    /// Leafs through the pictures of the mod Mod Swipe offers.
+    SwipePhoto {
+        by: isize,
+    },
     /// Shows the layout's editing chrome (grips, close and maximize, the closed panels, the
     /// presets). Nothing else changes; Done keeps what's arranged, Cancel puts it back.
     Customize,
@@ -375,6 +387,20 @@ pub enum Action {
         name: String,
         text: String,
     },
+    /// Makes the load order the game alone, or the game and its expansions.
+    ListNew {
+        expansions: bool,
+    },
+    /// Says a Rentry.co page is public and waits for Publish.
+    RentryAsk,
+    RentryCancel,
+    RentryPublish,
+    /// Copies the published page's link, or the code that edits it.
+    RentryCopy {
+        #[serde(default)]
+        code: bool,
+    },
+    RentryDismiss,
     /// Compares the list `name` with the list `with`, or with the load order without one: what's
     /// only in each, in both, and loads in another place.
     ListCompare {
@@ -447,6 +473,22 @@ pub enum Action {
     DownloadsSubscribe {
         id: String,
     },
+    /// Queues what a mod needs and doesn't have.
+    AddRequirements {
+        name: String,
+    },
+    /// Queues the replacement suggested for a mod.
+    ReplacementAdd {
+        name: String,
+    },
+    ReplacementShow {
+        name: String,
+    },
+    SteamCmdAsk,
+    SteamCmdCancel,
+    SteamCmdInstall,
+    /// Opens Valve's page on SteamCMD.
+    SteamCmdHelp,
     /// Queues what the paste understood as new, and starts (or resumes) the queue.
     DownloadsStart,
     /// Queues a failed or cancelled download again, by its queue id.
@@ -710,6 +752,8 @@ pub enum Action {
     ModSettingsCopyPath {
         file: String,
     },
+    /// Opens the folder RimHub copies saves into.
+    SavesOpenBackups,
     /// Types into Find in files' box and checks the pattern; Return (or `find_start`) searches.
     FindQuery {
         text: String,
@@ -770,6 +814,13 @@ pub enum Action {
     FindShowInMods,
     FindCopyLine,
     FindCopyPath,
+    /// Goes to the previous or next matching line of the preview, round the ends.
+    FindPreviewStep {
+        by: isize,
+    },
+    FindPreviewWrap {
+        on: bool,
+    },
     /// Runs a recent search again (0 = the newest), with the options it had.
     FindRecent {
         at: usize,
@@ -1182,6 +1233,13 @@ pub enum Action {
     /// Shows or closes the Keyboard page (F1, `?`).
     ShortcutsOpen,
     ShortcutsClose,
+    NoticesOpen,
+    NoticesClose,
+    NoticesClear,
+    /// Opens RimHub's issues page in the browser; nothing is sent by itself.
+    ReportProblem,
+    /// Shows the log of the game's last start.
+    LastStartOpen,
     /// Moves a column of the load order (Ctrl+Left, Ctrl+Right on its heading) `by` places.
     ModColumnMove {
         column: crate::prefs::ModColumn,
@@ -1223,6 +1281,10 @@ pub struct App {
     pub row_popup: Option<rune::PopupMenuRequest>,
     /// Menus asked for by key or action, the Keyboard page, repository pages being read.
     pub mod_menu: crate::mod_menu::State,
+    pub shell: crate::shell::State,
+    pub swipe: crate::swipe::State,
+    pub rentry: crate::rentry::State,
+    pub steamcmd: crate::steamcmd::State,
     pub local_copy: Option<crate::local_copy::Pending>,
     /// Text waiting for the window to put on the clipboard.
     pub clipboard: Option<String>,
@@ -1406,6 +1468,10 @@ impl App {
             menu: None,
             row_popup: None,
             mod_menu: Default::default(),
+            shell: Default::default(),
+            swipe: Default::default(),
+            rentry: Default::default(),
+            steamcmd: Default::default(),
             local_copy: None,
             clipboard: None,
             game: None,
@@ -1536,12 +1602,27 @@ impl App {
     pub fn apply(&mut self, action: &Action) -> Result<(), String> {
         // Messages are worded as they're made, in the language the player chose.
         crate::language::install(self.settings.prefs.language.as_deref());
+        let order = self.mods.list(Side::Active).to_vec();
         let said = self.run(action);
+        let moved = order != self.mods.list(Side::Active);
         // The filter's words and marks that need the rest of the app follow every change.
         crate::inactive::sync(self);
         crate::selection::tidy(self);
         // The panel or the Settings tab may have just come into view, or the selection moved.
         crate::mod_settings::sync(self);
+        crate::swipe::sync(self);
+        // Looking at the messages doesn't add to them.
+        if !matches!(action, Action::NoticesOpen | Action::NoticesClose) {
+            match &said {
+                Ok(said) => crate::shell::record(self, said, false, moved),
+                Err(why) => crate::shell::record(self, why, true, moved),
+            }
+            if matches!(action, Action::Undo | Action::Redo)
+                && let Some(newest) = self.shell.history.front_mut()
+            {
+                newest.offer = None;
+            }
+        }
         self.notice = said?;
         Ok(())
     }
@@ -1914,6 +1995,12 @@ impl App {
                     tr!("Moved {} down", name)
                 }
             }
+            Action::ShowFiltered { text } => {
+                self.show(Screen::Mods);
+                return self.run(&Action::Filter { text: text.clone() });
+            }
+            Action::ModsReread => return crate::live::reread(self),
+            Action::SaveBackUp => return crate::play::back_up_newest(self),
             Action::Filter { text } => {
                 crate::filter::set(self, text);
                 tr!(
@@ -2011,6 +2098,7 @@ impl App {
             Action::SwipeAdd => {
                 let uid = self.swipe_next().ok_or(tr("Nothing left to swipe"))?;
                 self.mods.move_to(uid, Side::Active, None);
+                self.swipe.added += 1;
                 self.selected = self.swipe_next().or(Some(uid));
                 tr!(
                     "Added {} to the load order",
@@ -2123,6 +2211,7 @@ impl App {
             | Action::GameResetUseFile => return crate::before_play::run(self, action),
             Action::SwipeRestart => {
                 self.skipped.clear();
+                self.swipe.added = 0;
                 tr("Mod Swipe starts over").into()
             }
             Action::ListSave { .. }
@@ -2131,7 +2220,18 @@ impl App {
             | Action::ListRename { .. }
             | Action::ListExport { .. }
             | Action::ListAdd { .. }
-            | Action::ListImport { .. } => return crate::lists::run(self, action),
+            | Action::ListImport { .. }
+            | Action::ListNew { .. } => return crate::lists::run(self, action),
+            Action::SwipePhoto { .. } => return crate::swipe::run(self, action),
+            Action::SteamCmdAsk
+            | Action::SteamCmdCancel
+            | Action::SteamCmdInstall
+            | Action::SteamCmdHelp => return crate::steamcmd::run(self, action),
+            Action::RentryAsk
+            | Action::RentryCancel
+            | Action::RentryPublish
+            | Action::RentryCopy { .. }
+            | Action::RentryDismiss => return crate::rentry::run(self, action),
             Action::ListCompare { .. }
             | Action::ListCompareClose
             | Action::ListCompareShowAll { .. }
@@ -2174,6 +2274,9 @@ impl App {
             }
             Action::DownloadsPaste { .. }
             | Action::DownloadsSubscribe { .. }
+            | Action::AddRequirements { .. }
+            | Action::ReplacementAdd { .. }
+            | Action::ReplacementShow { .. }
             | Action::DownloadsStart
             | Action::DownloadsRetry { .. }
             | Action::DownloadsCancel { .. }
@@ -2308,6 +2411,8 @@ impl App {
             | Action::FindShowInMods
             | Action::FindCopyLine
             | Action::FindCopyPath
+            | Action::FindPreviewStep { .. }
+            | Action::FindPreviewWrap { .. }
             | Action::FindRecent { .. }
             | Action::FindShowMods => return crate::find::run(self, action),
             Action::UpdateChannel { .. }
@@ -2323,7 +2428,8 @@ impl App {
             | Action::SavesShowAll { .. }
             | Action::SavesUseList { .. }
             | Action::SavesKeepList { .. }
-            | Action::SavesOpenFolder => return crate::saves::run(self, action),
+            | Action::SavesOpenFolder
+            | Action::SavesOpenBackups => return crate::saves::run(self, action),
             Action::ModSettingsScan
             | Action::ModSettingsFilter { .. }
             | Action::ModSettingsShow { .. }
@@ -2375,6 +2481,11 @@ impl App {
             | Action::ShortcutsOpen
             | Action::ShortcutsClose
             | Action::ModColumnMove { .. } => return crate::mod_menu::run(self, action),
+            Action::NoticesOpen
+            | Action::NoticesClose
+            | Action::NoticesClear
+            | Action::ReportProblem
+            | Action::LastStartOpen => return crate::shell::run(self, action),
             Action::HideFile { .. } | Action::UnhideFile { .. } | Action::UnhideAll { .. } => {
                 return crate::hidden::run(self, action);
             }
@@ -2595,7 +2706,15 @@ impl App {
 
     /// Lands finished background work and reports whether the screen changed.
     pub fn poll(&mut self) -> bool {
+        let changed = self.poll_jobs();
+        crate::shell::record_new(self);
+        changed | crate::shell::poll(self)
+    }
+
+    fn poll_jobs(&mut self) -> bool {
         crate::language::install(self.settings.prefs.language.as_deref());
+        let shared =
+            crate::rentry::poll(self) | crate::steamcmd::poll(self) | crate::swipe::poll(self);
         let (lists, said) = self.lists.poll(self.waker.as_ref());
         if let Some(said) = said {
             self.notice = said;
@@ -2604,14 +2723,14 @@ impl App {
         if let Some(said) = said {
             self.notice = said;
         }
-        let lists = lists | history;
+        let lists = lists | history | shared;
         let changed = crate::downloads::poll(self) | lists | self.poll_logs();
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves() | crate::live::poll(self);
         let changed = changed | crate::mod_updates::poll(self);
         let changed = changed | crate::facts::poll(self) | crate::latest::poll(self);
         let changed = changed | crate::columns::poll(self);
-        let changed = changed | crate::local_copy::poll(self);
+        let changed = changed | crate::local_copy::poll(self) | crate::play::poll_backup(self);
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::textures::poll(self);
         let changed = changed | crate::community::poll(self);

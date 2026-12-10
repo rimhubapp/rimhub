@@ -737,6 +737,7 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
         )
         .child(changed)
         .children(super::play::running(s, k))
+        .children(super::shell::tasks_chip(s, k))
         .child(
             text(tr_n!(s.saves.len(), "{} save", "{} saves"))
                 .key("status-saves")
@@ -764,34 +765,38 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
             .grow(1.0)
             .truncate(),
         )
-        .children(s.live.outside.is_none().then(|| {
-            let source = if s.game.is_none() {
-                tr("Demo mode · --installed loads yours").to_owned()
-            } else {
-                crate::language::put(&s.source)
-            };
-            let started = s
-                .mod_updates
-                .last_start
-                .and_then(|seconds| i64::try_from(seconds).ok())
-                .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0));
-            let label = started.map_or_else(
-                || source.clone(),
-                |time| {
-                    tr!(
-                        "Last game start: {}",
-                        time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
-                    )
-                },
-            );
-            text(label)
-                .key("status-source")
-                .help(source)
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .shrink()
-                .truncate()
-        }))
+        .children(super::shell::last_start(s, k).filter(|_| s.live.outside.is_none()))
+        .children(
+            (s.live.outside.is_none() && s.shell.last_start.is_none()).then(|| {
+                let source = if s.game.is_none() {
+                    tr("Demo mode · --installed loads yours").to_owned()
+                } else {
+                    crate::language::put(&s.source)
+                };
+                let started = s
+                    .mod_updates
+                    .last_start
+                    .and_then(|seconds| i64::try_from(seconds).ok())
+                    .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0));
+                let label = started.map_or_else(
+                    || source.clone(),
+                    |time| {
+                        tr!(
+                            "Last game start: {}",
+                            time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+                        )
+                    },
+                );
+                text(label)
+                    .key("status-source")
+                    .help(source)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .shrink()
+                    .truncate()
+            }),
+        )
+        .child(super::shell::history_button(s, k))
         .children(s.live.outside.is_some().then(|| {
             row().gap(4.0).children(
                 [

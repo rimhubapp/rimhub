@@ -577,9 +577,78 @@ pub fn can_subscribe(s: &App, id: &str) -> bool {
         })
 }
 
+/// What `uid` needs and doesn't have: those the Workshop names database can point to, as
+/// `(id, title)`, and the package IDs of the rest.
+pub fn missing_requirements(s: &App, uid: u32) -> (Vec<(String, String)>, Vec<String>) {
+    let graph = s.deps();
+    let (mut known, mut unknown) = (Vec::new(), Vec::new());
+    for req in &graph.of(uid).requires {
+        if req.status != crate::deps::ReqStatus::NotInstalled {
+            continue;
+        }
+        match s.mods.workshop_name(&req.package_id) {
+            Some(item) => known.push((item.workshop_id.clone(), item.name.clone())),
+            None => unknown.push(req.package_id.clone()),
+        }
+    }
+    (known, unknown)
+}
+
+/// `Action::AddRequirements`: queues them, to be fetched when the player presses Download.
+fn add_requirements(s: &mut App, name: &str) -> Result<String, String> {
+    use crate::language::tr;
+    let uid = s
+        .find(name)
+        .ok_or_else(|| crate::tr!("no mod is named {}", format!("{name:?}")))?;
+    let (known, unknown) = missing_requirements(s, uid);
+    if known.is_empty() {
+        return Err(match unknown.first() {
+            Some(id) => crate::tr!(
+                "RimHub doesn't know where to get {}: download the Workshop names, or search for it",
+                id
+            ),
+            None => tr("Nothing it needs is missing").into(),
+        });
+    }
+    let n = s.downloads.queue_workshop(&known, false);
+    if n == 0 {
+        return Err(tr("Already queued").into());
+    }
+    s.show(crate::layout::Screen::Downloads);
+    Ok(crate::tr_n!(
+        n,
+        "Added {} missing mod to Downloads",
+        "Added {} missing mods to Downloads"
+    ))
+}
+
 /// Handles the downloads actions. `App::run` hands them over.
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     match action {
+        Action::AddRequirements { name } => add_requirements(s, name),
+        Action::ReplacementAdd { name } => {
+            use crate::language::tr;
+            let uid = s
+                .find(name)
+                .ok_or_else(|| crate::tr!("no mod is named {}", format!("{name:?}")))?;
+            let new = crate::community::replacement(s, uid)
+                .ok_or_else(|| crate::tr!("No replacement is suggested for {}", name))?;
+            let item = (new.workshop_id.clone(), new.name.clone());
+            if s.downloads
+                .queue_workshop(std::slice::from_ref(&item), false)
+                == 0
+            {
+                return Err(tr("It's installed or queued already").into());
+            }
+            Ok(crate::tr!("Queued {} on Downloads", item.1))
+        }
+        Action::ReplacementShow { name } => {
+            let uid = s
+                .find(name)
+                .ok_or_else(|| crate::tr!("no mod is named {}", format!("{name:?}")))?;
+            s.show(crate::layout::Screen::Mods);
+            crate::palette::go_to(s, uid)
+        }
         Action::DownloadsSubscribe { id } => {
             use crate::language::tr;
             if !rimstack_core::rimworld::workshop::is_id(id) {

@@ -966,6 +966,40 @@ mod tests {
     }
 
     #[test]
+    fn replacements_and_missing_requirements_join_the_download_queue() {
+        let mut s = App::demo();
+        let needy = Side::ALL
+            .into_iter()
+            .flat_map(|side| s.mods.list(side).to_vec())
+            .find(|&u| s.deps().of(u).missing_count > 0)
+            .unwrap();
+        let name = format!("#{needy}");
+        let add = Action::AddRequirements { name: name.clone() };
+        let err = s.apply(&add).unwrap_err();
+        assert!(err.contains("doesn't know"), "{err}");
+        s.apply(&Action::CommunityFetch).unwrap();
+        let queued = s.downloads.entries.len();
+        s.apply(&add).unwrap();
+        assert_eq!(s.screen, crate::layout::Screen::Downloads);
+        assert!(s.downloads.entries.len() > queued);
+        assert!(s.apply(&add).is_err(), "queued already");
+
+        let old = Side::ALL
+            .into_iter()
+            .flat_map(|side| s.mods.list(side).to_vec())
+            .find(|&u| replacement(&s, u).is_some())
+            .unwrap();
+        let name = format!("#{old}");
+        let queued = s.downloads.entries.len();
+        s.apply(&Action::ReplacementAdd { name: name.clone() })
+            .unwrap();
+        assert_eq!(s.downloads.entries.len(), queued + 1);
+        s.apply(&Action::ReplacementShow { name }).unwrap();
+        assert_eq!(s.selected, Some(old));
+        assert_eq!(s.screen, crate::layout::Screen::Mods);
+    }
+
+    #[test]
     fn replacements_are_suggested_once_fetched_until_ignored_or_off() {
         let mut s = App::demo();
         assert!(replaced(&s).is_empty(), "nothing before a fetch");

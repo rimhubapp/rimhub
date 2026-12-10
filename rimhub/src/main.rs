@@ -55,11 +55,15 @@ mod palette;
 mod play;
 mod prefs;
 mod reference;
+mod rentry;
 mod saves;
 mod selection;
 mod settings_screen;
 mod setups;
+mod shell;
 mod sorting;
+mod steamcmd;
+mod swipe;
 mod textures;
 mod theme;
 mod ui;
@@ -674,6 +678,42 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("keyboard", |s| act_all(s, &[Action::ShortcutsOpen])),
+    // Downloads with replacements suggested and SteamCMD not yet there.
+    ("replacements", |s| {
+        let screen = layout::Screen::Downloads;
+        act_all(s, &[Action::CommunityFetch, Action::Screen { screen }]);
+        s.steamcmd.found = Some(false);
+        // Never written to: it only makes the button show.
+        s.steamcmd.dir = Some("made-up".into());
+    }),
+    // A page just published, with the Lists screen's ways to start fresh and share.
+    ("rentry", |s| {
+        let screen = layout::Screen::Lists;
+        act_all(s, &[Action::Screen { screen }]);
+        s.rentry.published = Some(rimstack_core::sources::rentry::Published {
+            url: "https://rentry.co/made-up-list".into(),
+            edit_code: "made-up-code".into(),
+        });
+        s.rentry.asking = true;
+    }),
+    // The messages kept, after a few things happened; the status bar tells how the last start
+    // went.
+    ("messages", |s| {
+        s.shell.last_start = Some(shell::LastStart {
+            time: 1_796_652_000,
+            errors: 3,
+        });
+        let uid = s.mods.list(model::Side::Inactive)[0];
+        let name = format!("#{uid}");
+        act_all(
+            s,
+            &[
+                Action::ModsReread,
+                Action::Activate { name },
+                Action::NoticesOpen,
+            ],
+        );
+    }),
     // Details of a made-up Workshop mod, a tab each, and the overview when nothing is selected.
     ("details-about", |s| {
         details_scene(s, workbench::DetailsTab::About);
