@@ -140,10 +140,15 @@ fn usable_git_link(link: &str) -> bool {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     // The Git downloader uses the final slash-delimited part as a folder name.
     // A colon there can address a drive or an alternate data stream on Windows.
-    let windows_path = link
-        .rsplit('/')
-        .next()
-        .is_some_and(|leaf| leaf.contains(':'));
+    // It must be a plain name too: `..`, `.` or nothing would put the clone outside Mods
+    // (or into Mods itself).
+    let windows_path = link.rsplit('/').next().is_none_or(|leaf| {
+        leaf.is_empty()
+            || leaf.starts_with('.')
+            || !leaf
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    });
     !authority.is_empty()
         && !authority.contains('@')
         && !windows_path
@@ -1506,6 +1511,20 @@ mod tests {
         assert!(app.downloads.entries.is_empty());
         assert!(usable_git_link(
             &("https://example.com/".to_owned() + &"x".repeat(480))
+        ));
+        // The last part becomes the clone's folder in Mods, so it must be a plain name.
+        for bad in [
+            "https://example.com/madeup/..",
+            "https://example.com/madeup/.",
+            "https://example.com/madeup/",
+            "https://example.com/madeup/.hidden",
+            "https://example.com/madeup/a%2F..",
+            "https://example.com/madeup/c:x",
+        ] {
+            assert!(!usable_git_link(bad), "{bad}");
+        }
+        assert!(usable_git_link(
+            "https://example.com/madeup/castle-walls_2.git"
         ));
     }
 
