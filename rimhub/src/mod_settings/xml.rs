@@ -1,0 +1,547 @@
+//! The XML model of a mod settings file, for the editor: a view tree over roxmltree whose every
+//! node knows its byte range in the original text. **An edit is a byte-range replacement in that
+//! text**, so everything outside the range (comments, unknown elements, attributes, whitespace,
+//! `\r\n`, the byte-order mark, the declaration) stays as it was by construction.
+//!
+//! Types are a guess from the value alone (the game writes none): `True`/`False`, whole numbers,
+//! decimals; anything else is text. A value that doesn't parse as its field's type is refused,
+//! never coerced. After every edit the whole file is parsed again, and an edit that leaves it
+//! unparsable, or reads back as something else, is refused.
+//!
+//! No I/O here: callers read and write bytes.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use super::write::sha256;
+use crate::language::tr;
+use crate::tr;
+
+const BOM: &[u8] = b"\xEF\xBB\xBF";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Bool,
+    Int,
+    Float,
+    Text,
+    /// Elements with names of their own.
+    Group,
+    /// Every child is an `<li>`.
+    List,
+    /// `<keys>` and `<values>`, each a list, as many of one as the other.
+    Dict,
+}
+
+impl Kind {
+    pub fn is_leaf(self) -> bool {
+        matches!(self, Kind::Bool | Kind::Int | Kind::Float | Kind::Text)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node {
+    /// The element's name (`li` for a list entry).
+    pub name: String,
+    /// A dictionary entry's key.
+    pub key: Option<String>,
+    /// `Root/child/list/li[2]`: stable across edits of values.
+    pub path: String,
+    pub kind: Kind,
+    /// A leaf's text, entities decoded.
+    pub value: String,
+    /// The whole element.
+    pub range: Range<usize>,
+    /// Where a leaf's content is, for a leaf that can be changed (only text inside it).
+    pub text: Option<Range<usize>>,
+    /// `<x/>`: the element is replaced, not its content.
+    pub empty_tag: bool,
+    pub children: Vec<Node>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Doc {
+    bom: bool,
+    text: String,
+    hash: String,
+    root: Node,
+}
+
+/// What `kind` a value reads as.
+pub fn infer(value: &str) -> Kind {
+    if value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false") {
+        return Kind::Bool;
+    }
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    if !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && value.parse::<i128>().is_ok()
+    {
+        return Kind::Int;
+    }
+    if is_float(value) {
+        return Kind::Float;
+    }
+    Kind::Text
+}
+
+fn is_float(value: &str) -> bool {
+    // Rust's parser also takes `inf` and `NaN`, which are words here.
+    value.bytes().any(|b| b.is_ascii_digit())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+' | b'e' | b'E'))
+        && value.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
+/// "maxPawnsPerRaid" as "Max pawns per raid": words split at lower-to-upper changes and
+/// underscores, acronyms kept.
+pub fn readable(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '_' || c == '-' || c == ' ' || c == '.' {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            continue;
+        }
+        let prev = i.checked_sub(1).map(|p| chars[p]);
+        let next = chars.get(i + 1).copied();
+        let boundary = c.is_uppercase()
+            && prev.is_some_and(|p| {
+                p.is_lowercase()
+                    || p.is_ascii_digit()
+                    || (p.is_uppercase() && next.is_some_and(char::is_lowercase))
+            });
+        if boundary && !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        word.push(c);
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    let mut out = String::new();
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let acronym =
+            w.chars().count() > 1 && w.chars().all(|c| c.is_uppercase() || c.is_ascii_digit());
+        if acronym {
+            out.push_str(w);
+        } else if i == 0 {
+            let mut cs = w.chars();
+            if let Some(first) = cs.next() {
+                out.extend(first.to_uppercase());
+                out.push_str(&cs.as_str().to_lowercase());
+            }
+        } else {
+            out.push_str(&w.to_lowercase());
+        }
+    }
+    if out.is_empty() { name.to_owned() } else { out }
+}
+
+fn escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A character XML 1.0 allows, other than a carriage return (which a parser turns into a line
+/// feed, so it wouldn't read back).
+fn valid_char(c: char) -> bool {
+    matches!(c, '\t' | '\n') || (c >= ' ' && c != '\u{fffe}' && c != '\u{ffff}')
+}
+
+/// The sentence for a value that doesn't fit `kind`; `None` when it does.
+pub fn refuse(kind: Kind, value: &str) -> Option<String> {
+    match kind {
+        Kind::Bool if infer(value) != Kind::Bool => Some(tr("Not True or False").into()),
+        Kind::Int if infer(value) != Kind::Int => Some(tr("Not a whole number").into()),
+        Kind::Float if !is_float(value) && infer(value) != Kind::Int => {
+            Some(tr("Not a number").into())
+        }
+        Kind::Group | Kind::List | Kind::Dict => Some(tr("This isn't a single value").into()),
+        _ if !value.chars().all(valid_char) => {
+            Some(tr("That text has a character an XML file can't hold").into())
+        }
+        _ => None,
+    }
+}
+
+impl Doc {
+    /// Reads `bytes` as UTF-8 XML, with or without a byte-order mark.
+    pub fn parse(bytes: &[u8]) -> Result<Doc, String> {
+        let (bom, body) = match bytes.strip_prefix(BOM) {
+            Some(rest) => (true, rest),
+            None => (false, bytes),
+        };
+        let text = std::str::from_utf8(body)
+            .map_err(|_| tr("The file isn't UTF-8 text"))?
+            .to_owned();
+        Doc::build(bom, text, sha256(bytes))
+    }
+
+    fn build(bom: bool, text: String, hash: String) -> Result<Doc, String> {
+        if let Some(declared) = declared_encoding(&text)
+            && !declared.eq_ignore_ascii_case("utf-8")
+            && !declared.eq_ignore_ascii_case("utf8")
+        {
+            return Err(tr!("The file says it is {}, not UTF-8", declared));
+        }
+        let parsed = roxmltree::Document::parse(&text)
+            .map_err(|e| tr!("The file isn't valid XML: {}", e))?;
+        let root = node(parsed.root_element(), String::new(), None, &text);
+        Ok(Doc {
+            bom,
+            text,
+            hash,
+            root,
+        })
+    }
+
+    /// The SHA-256 of the bytes this was read from: what a save expects to find on disk.
+    pub fn hash(&self) -> &str {
+        &self.hash
+    }
+
+    /// The file as it goes to disk.
+    pub fn render(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.text.len() + 3);
+        if self.bom {
+            out.extend_from_slice(BOM);
+        }
+        out.extend_from_slice(self.text.as_bytes());
+        out
+    }
+
+    /// The settings themselves: below the wrappers (`SettingsBlock/ModSettings`) that hold
+    /// nothing else.
+    pub fn top(&self) -> &Node {
+        let mut at = &self.root;
+        while at.kind == Kind::Group && at.children.len() == 1 && !at.children[0].kind.is_leaf() {
+            at = &at.children[0];
+        }
+        at
+    }
+
+    pub fn find(&self, path: &str) -> Option<&Node> {
+        fn go<'a>(n: &'a Node, path: &str) -> Option<&'a Node> {
+            if n.path == path {
+                return Some(n);
+            }
+            // Only the branch whose path leads there.
+            n.children
+                .iter()
+                .filter(|c| {
+                    path.strip_prefix(c.path.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
+                .find_map(|c| go(c, path))
+        }
+        go(&self.root, path)
+    }
+
+    /// Every leaf, by path.
+    pub fn leaves(&self) -> Vec<&Node> {
+        fn go<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+            if n.kind.is_leaf() {
+                out.push(n);
+            }
+            n.children.iter().for_each(|c| go(c, out));
+        }
+        let mut out = Vec::new();
+        go(&self.root, &mut out);
+        out
+    }
+
+    /// How many leaves hold something other than `other`'s.
+    pub fn changes_from(&self, other: &Doc) -> usize {
+        let before: HashMap<&str, &str> = other
+            .leaves()
+            .into_iter()
+            .map(|n| (n.path.as_str(), n.value.as_str()))
+            .collect();
+        self.leaves()
+            .into_iter()
+            .filter(|n| before.get(n.path.as_str()) != Some(&n.value.as_str()))
+            .count()
+    }
+
+    /// `value` as the leaf at `path`'s new text, and nothing else changed.
+    pub fn set(&self, path: &str, value: &str) -> Result<Doc, String> {
+        let at = self
+            .find(path)
+            .ok_or_else(|| tr!("No setting is at {}", path))?;
+        if !at.kind.is_leaf() {
+            return Err(tr("This isn't a single value").into());
+        }
+        let Some(content) = at
+            .text
+            .clone()
+            .or_else(|| at.empty_tag.then(|| at.range.clone()))
+        else {
+            return Err(tr("This setting has a comment inside it, so it can only be read").into());
+        };
+        if let Some(why) = refuse(at.kind, value) {
+            return Err(why);
+        }
+        // What the file will say: a boolean keeps the case it was written in.
+        let value = match at.kind {
+            Kind::Bool => bool_like(&at.value, value),
+            _ => value.to_owned(),
+        };
+        if value == at.value {
+            return Ok(self.clone());
+        }
+        let old = &self.text[content.clone()];
+        let new = if at.empty_tag {
+            let open = old[..old.len() - 2].trim_end();
+            format!("{open}>{}</{}>", escape(&value), at.name)
+        } else if let Some(inner) = old
+            .strip_prefix("<![CDATA[")
+            .and_then(|o| o.strip_suffix("]]>"))
+            && !inner.contains("]]>")
+            && !value.contains("]]>")
+        {
+            // Text that was a CDATA section stays one.
+            format!("<![CDATA[{value}]]>")
+        } else {
+            escape(&value)
+        };
+        let mut text = String::with_capacity(self.text.len() + new.len());
+        text.push_str(&self.text[..content.start]);
+        text.push_str(&new);
+        text.push_str(&self.text[content.end..]);
+        let mut out = Doc::build(self.bom, text, String::new())
+            .map_err(|_| tr("That change would leave the file unreadable, so it was refused"))?;
+        out.hash = self.hash.clone();
+        match out.find(path) {
+            Some(n) if n.value == value => Ok(out),
+            _ => Err(tr("That value wouldn't read back as typed, so it was refused").into()),
+        }
+    }
+}
+
+/// `new` (some spelling of true or false) in the style `old` was written in.
+fn bool_like(old: &str, new: &str) -> String {
+    let truth = new.eq_ignore_ascii_case("true");
+    let word = if truth { "true" } else { "false" };
+    if old.chars().all(|c| c.is_lowercase()) {
+        word.to_owned()
+    } else if old.chars().all(|c| c.is_uppercase()) {
+        word.to_uppercase()
+    } else {
+        let mut cs = word.chars();
+        cs.next()
+            .map(|f| f.to_uppercase().chain(cs).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// `encoding="…"` in the XML declaration.
+fn declared_encoding(text: &str) -> Option<&str> {
+    let head = text.trim_start().strip_prefix("<?xml")?;
+    let decl = &head[..head.find("?>")?];
+    let at = decl.find("encoding")?;
+    let rest = decl[at + 8..].trim_start().strip_prefix('=')?.trim_start();
+    let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let rest = &rest[1..];
+    Some(&rest[..rest.find(quote)?])
+}
+
+fn segment(name: &str, at: usize, same: usize) -> String {
+    if same > 1 {
+        format!("{name}[{at}]")
+    } else {
+        name.to_owned()
+    }
+}
+
+fn join(parent: &str, segment: &str) -> String {
+    if parent.is_empty() {
+        segment.to_owned()
+    } else {
+        format!("{parent}/{segment}")
+    }
+}
+
+fn node(n: roxmltree::Node, path: String, key: Option<String>, src: &str) -> Node {
+    let name = n.tag_name().name().to_owned();
+    let path = if path.is_empty() { name.clone() } else { path };
+    let range = n.range();
+    let elems: Vec<roxmltree::Node> = n.children().filter(roxmltree::Node::is_element).collect();
+    let base = Node {
+        name,
+        key,
+        path: path.clone(),
+        kind: Kind::Group,
+        value: String::new(),
+        range: range.clone(),
+        text: None,
+        empty_tag: false,
+        children: Vec::new(),
+    };
+    if elems.is_empty() {
+        return leaf(n, base, src);
+    }
+    let all_li = elems.iter().all(|e| e.tag_name().name() == "li");
+    if all_li {
+        let children = elems
+            .iter()
+            .enumerate()
+            .map(|(i, e)| node(*e, join(&path, &format!("li[{i}]")), None, src))
+            .collect();
+        return Node {
+            kind: Kind::List,
+            children,
+            ..base
+        };
+    }
+    if let [keys, values] = elems.as_slice()
+        && keys.tag_name().name() == "keys"
+        && values.tag_name().name() == "values"
+    {
+        let ks: Vec<_> = keys
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .collect();
+        let vs: Vec<_> = values
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .collect();
+        let li = |l: &[roxmltree::Node]| l.iter().all(|e| e.tag_name().name() == "li");
+        if ks.len() == vs.len() && li(&ks) && li(&vs) {
+            let children = ks
+                .iter()
+                .zip(&vs)
+                .enumerate()
+                .map(|(i, (k, v))| {
+                    let key: String = k.children().filter_map(|c| c.text()).collect();
+                    node(*v, join(&path, &format!("values/li[{i}]")), Some(key), src)
+                })
+                .collect();
+            return Node {
+                kind: Kind::Dict,
+                children,
+                ..base
+            };
+        }
+    }
+    let children = elems
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let name = e.tag_name().name();
+            let same = elems.iter().filter(|o| o.tag_name().name() == name).count();
+            let nth = elems[..i]
+                .iter()
+                .filter(|o| o.tag_name().name() == name)
+                .count();
+            node(*e, join(&path, &segment(name, nth, same)), None, src)
+        })
+        .collect();
+    Node { children, ..base }
+}
+
+fn leaf(n: roxmltree::Node, base: Node, src: &str) -> Node {
+    let range = n.range();
+    let kids: Vec<roxmltree::Node> = n.children().collect();
+    let value: String = kids.iter().filter_map(|c| c.text()).collect();
+    let only_text = kids.iter().all(roxmltree::Node::is_text);
+    let slice = &src[range.clone()];
+    let (text, empty_tag) = match (kids.first(), kids.last()) {
+        (Some(first), Some(last)) if only_text => {
+            (Some(first.range().start..last.range().end), false)
+        }
+        (Some(_), _) => (None, false),
+        _ if slice.ends_with("/>") => (None, true),
+        // `<x></x>`: the content is the empty place before the end tag.
+        _ => match slice.rfind("</") {
+            Some(at) => (Some(range.start + at..range.start + at), false),
+            None => (None, false),
+        },
+    };
+    let kind = if only_text { infer(&value) } else { Kind::Text };
+    Node {
+        kind,
+        value,
+        text,
+        empty_tag,
+        ..base
+    }
+}
+
+/// One line of the editor: what to show for a node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub depth: usize,
+    pub path: String,
+    pub kind: Kind,
+    /// What the row is called: the field's name made readable, "Item 3", or a dictionary key.
+    pub label: String,
+    /// The name as the file has it.
+    pub raw: String,
+    pub value: String,
+    pub editable: bool,
+    /// A group, list or dictionary's own line; its entries follow it.
+    pub heading: bool,
+    pub count: usize,
+}
+
+impl Doc {
+    /// The rows of the editor, in file order.
+    pub fn rows(&self) -> Vec<Row> {
+        fn go(n: &Node, depth: usize, label: String, raw: String, out: &mut Vec<Row>) {
+            let heading = !n.kind.is_leaf();
+            out.push(Row {
+                depth,
+                path: n.path.clone(),
+                kind: n.kind,
+                label,
+                raw,
+                value: n.value.clone(),
+                editable: n.text.is_some() || n.empty_tag,
+                heading,
+                count: n.children.len(),
+            });
+            for (i, c) in n.children.iter().enumerate() {
+                let (label, raw) = match (&n.kind, &c.key) {
+                    (Kind::List, _) => (tr!("Item {}", i + 1), "li".to_owned()),
+                    (_, Some(key)) => (key.clone(), "key".to_owned()),
+                    _ => (readable(&c.name), c.name.clone()),
+                };
+                go(c, depth + 1, label, raw, out);
+            }
+        }
+        let top = self.top();
+        let mut out = Vec::new();
+        if top.kind.is_leaf() {
+            go(top, 0, readable(&top.name), top.name.clone(), &mut out);
+        } else {
+            for (i, c) in top.children.iter().enumerate() {
+                let (label, raw) = match (&top.kind, &c.key) {
+                    (Kind::List, _) => (tr!("Item {}", i + 1), "li".to_owned()),
+                    (_, Some(key)) => (key.clone(), "key".to_owned()),
+                    _ => (readable(&c.name), c.name.clone()),
+                };
+                go(c, 0, label, raw, &mut out);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests;

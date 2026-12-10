@@ -137,12 +137,7 @@ fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
     rt.frame(3.0 / 60.0);
     assert_eq!(
         layout::closed(&rt.state.layout),
-        vec![
-            Panel::Details,
-            Panel::Swipe,
-            Panel::Overview,
-            Panel::ModSettings
-        ]
+        vec![Panel::Details, Panel::Swipe, Panel::Overview]
     );
 
     let chip = rect(&rt, "tray-swipe");
@@ -159,20 +154,32 @@ fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
     );
     assert_eq!(
         layout::closed(&rt.state.layout),
-        vec![Panel::Details, Panel::Overview, Panel::ModSettings]
+        vec![Panel::Details, Panel::Overview]
     );
 }
 
 #[test]
-fn mod_settings_pills_filter_and_a_row_opens_its_file_in_details() {
+fn mod_settings_screen_lists_by_state_and_a_row_opens_the_editor() {
     use crate::mod_settings::{Filter, made_up_folder};
 
     // The made-up files hang off the full set of made-up mods.
-    let mut rt = runtime(App::demo());
-    rt.state
-        .apply(&crate::app::Action::ModSettingsScan)
-        .unwrap();
+    let mut app = App::demo();
+    app.apply(&crate::app::Action::ModSettingsScan).unwrap();
+    let mut rt = runtime(app);
     rt.frame(2.0 / 60.0);
+    rt.frame(3.0 / 60.0);
+    rt.frame(4.0 / 60.0);
+    assert_eq!(rt.state.screen, layout::Screen::ModSettings);
+    for key in [
+        "mod-settings-header",
+        "mod-settings-export",
+        "mod-settings-import",
+        "mod-settings-search",
+        "mod-settings-group-Active",
+        "mod-settings-pick",
+    ] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
     rt.click("mod-settings-filter-not-installed");
     rt.frame(3.0 / 60.0);
     assert_eq!(rt.state.mod_settings.filter, Filter::NotInstalled);
@@ -183,15 +190,107 @@ fn mod_settings_pills_filter_and_a_row_opens_its_file_in_details() {
     rt.frame(4.0 / 60.0);
     let uid = rt.state.mods.list(Side::Active)[1];
     let folder = made_up_folder(&rt.state.mods.get(uid).unwrap().name);
+    let file = format!("Mod_{folder}_Settings.xml");
+    rt.click(&format!("mod-settings-file-{file}"));
+    rt.frame(5.0 / 60.0);
+    rt.frame(6.0 / 60.0);
+    assert_eq!(rt.state.mod_settings.open.as_deref(), Some(file.as_str()));
+    let path = "SettingsBlock/ModSettings/showLetters";
+    let steel = "SettingsBlock/ModSettings/steelCostFactor";
+    for key in [
+        "mod-settings-editor".to_owned(),
+        "mod-settings-editor-raw".to_owned(),
+        format!("mod-settings-editor-row-{steel}"),
+        format!("mod-settings-editor-explain-{steel}"),
+        format!("mod-settings-editor-set-{path}"),
+    ] {
+        assert!(rt.find(&key).is_some(), "{key}");
+    }
+    assert!(
+        rt.find("mod-settings-editor-save").is_none(),
+        "nothing to save yet"
+    );
+
+    // A switch makes an unsaved change; Discard puts it back.
+    rt.click(&format!("mod-settings-editor-set-{path}"));
+    rt.frame(7.0 / 60.0);
+    rt.frame(8.0 / 60.0);
+    assert!(rt.state.mod_settings.edit.is_some());
+    for key in [
+        "mod-settings-editor-save".to_owned(),
+        "mod-settings-editor-discard".to_owned(),
+        "mod-settings-editor-dirty".to_owned(),
+        format!("mod-settings-editor-changed-{path}"),
+    ] {
+        assert!(rt.find(&key).is_some(), "{key}");
+    }
+    // A number is typed into one field at a time.
+    rt.click(&format!("mod-settings-editor-set-{steel}"));
+    rt.frame(9.0 / 60.0);
+    rt.frame(10.0 / 60.0);
+    assert_eq!(rt.state.mod_settings.field.as_deref(), Some(steel));
+    assert!(
+        rt.find(&format!("mod-settings-editor-set-{steel}"))
+            .is_some()
+    );
+    rt.click("mod-settings-editor-discard");
+    rt.frame(11.0 / 60.0);
+    assert!(rt.state.mod_settings.edit.is_none());
+    assert!(rt.find("mod-settings-editor-save").is_none());
+
+    // The raw XML is a toggle away.
+    rt.click("mod-settings-editor-raw");
+    rt.frame(12.0 / 60.0);
+    rt.frame(13.0 / 60.0);
+    assert!(rt.state.mod_settings.raw);
+    assert!(rt.find("mod-settings-editor-line-0").is_some());
+}
+
+#[test]
+fn a_mod_that_is_off_is_read_only_with_a_reason_and_a_gone_file_says_reset() {
+    use crate::mod_settings::made_up_folder;
+
+    let mut app = App::demo();
+    app.apply(&crate::app::Action::ModSettingsScan).unwrap();
+    let mut rt = runtime(app);
+    rt.frame(2.0 / 60.0);
+    let uid = rt.state.mods.list(Side::Inactive)[0];
+    let folder = made_up_folder(&rt.state.mods.get(uid).unwrap().name);
     rt.click(&format!("mod-settings-file-Mod_{folder}_Settings.xml"));
+    rt.frame(3.0 / 60.0);
+    rt.frame(4.0 / 60.0);
+    assert!(rt.find("mod-settings-editor-reason").is_some());
+    assert!(rt.find("mod-settings-editor-save").is_none());
+    // An active mod's file that was seen and is gone says so on its row.
+    let active = rt.state.mods.list(Side::Active)[2];
+    let folder = made_up_folder(&rt.state.mods.get(active).unwrap().name);
+    assert!(
+        rt.find(&format!("mod-settings-reset-Mod_{folder}_Settings.xml"))
+            .is_some()
+    );
+}
+
+#[test]
+fn the_details_tab_shows_the_same_editor() {
+    use crate::mod_settings::made_up_folder;
+
+    let mut app = App::demo();
+    app.apply(&crate::app::Action::ModSettingsScan).unwrap();
+    let uid = app.mods.list(Side::Active)[1];
+    let folder = made_up_folder(&app.mods.get(uid).unwrap().name);
+    app.apply(&crate::app::Action::ModSettingsShow {
+        file: format!("Mod_{folder}_Settings.xml"),
+    })
+    .unwrap();
+    let mut rt = runtime(app);
     rt.frame(5.0 / 60.0);
     rt.frame(6.0 / 60.0);
     assert_eq!(rt.state.selected, Some(uid));
     for key in [
         "details-tab-settings",
-        "details-settings-xml",
-        "details-settings-line-0",
-        "details-settings-copy",
+        "details-settings-editor",
+        "details-settings-editor-raw",
+        "details-settings-editor-rows",
         "details-settings-folder",
     ] {
         assert!(rt.find(key).is_some(), "{key}");

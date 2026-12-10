@@ -791,6 +791,34 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("mod-settings", |s| act_all(s, &[Action::ModSettingsScan])),
+    // An active mod's file open in the editor, with two unsaved changes.
+    ("mod-settings-editor", |s| {
+        let uid = s.mods.list(model::Side::Active)[1];
+        let folder = mod_settings::made_up_folder(&s.mods.get(uid).unwrap().name);
+        let file = format!("Mod_{folder}_Settings.xml");
+        let base = "SettingsBlock/ModSettings";
+        act_all(
+            s,
+            &[
+                Action::ModSettingsScan,
+                Action::ModSettingsOpen { file: file.clone() },
+                Action::ModSettingsEdit {
+                    file: file.clone(),
+                    path: format!("{base}/showLetters"),
+                    value: "False".into(),
+                },
+                Action::ModSettingsEdit {
+                    file: file.clone(),
+                    path: format!("{base}/steelCostFactor"),
+                    value: "2.5".into(),
+                },
+                Action::ModSettingsField {
+                    file,
+                    path: format!("{base}/alertSound"),
+                },
+            ],
+        )
+    }),
     ("mod-settings-off", |s| {
         let show = mod_settings::Filter::Off;
         act_all(s, &[Action::ModSettingsFilter { show }])

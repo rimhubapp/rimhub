@@ -39,7 +39,7 @@ pub enum Panel {
     Workshop,
     /// Textures: conflicts between mods side by side, and DDS files.
     Textures,
-    /// The game's mod settings files, read-only: waits in the Mods screen's tray.
+    /// The game's mod settings files, and the editor: the Mod settings screen.
     #[serde(rename = "mod_settings")]
     ModSettings,
 }
@@ -142,9 +142,9 @@ impl Panel {
             Panel::Textures => {
                 named("Textures two mods both ship, side by side, and each mod's DDS files.")
             }
-            Panel::ModSettings => {
-                named("Every mod's saved settings file, with the ones whose mod is off or gone.")
-            }
+            Panel::ModSettings => named(
+                "Every mod's saved settings file, and the editor for the ones of mods that are on.",
+            ),
         }
     }
 }
@@ -296,12 +296,15 @@ pub enum Screen {
     Workshop,
     /// Conflicting textures side by side, and DDS files.
     Textures,
+    /// Every mod's saved settings file, and the editor for the ones of mods that are on.
+    #[serde(rename = "mod_settings")]
+    ModSettings,
     /// Opened by the toolbar's gear rather than a tab of its own.
     Settings,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 9] = [
+    pub const ALL: [Screen; 10] = [
         Screen::Mods,
         Screen::Downloads,
         Screen::Lists,
@@ -310,10 +313,11 @@ impl Screen {
         Screen::Find,
         Screen::Workshop,
         Screen::Textures,
+        Screen::ModSettings,
         Screen::Settings,
     ];
     /// The tabs drawn in the toolbar, in order; Ctrl+Tab steps through these.
-    pub const TABS: [Screen; 8] = [
+    pub const TABS: [Screen; 9] = [
         Screen::Mods,
         Screen::Downloads,
         Screen::Lists,
@@ -322,6 +326,7 @@ impl Screen {
         Screen::Find,
         Screen::Workshop,
         Screen::Textures,
+        Screen::ModSettings,
     ];
 
     pub fn title(self) -> &'static str {
@@ -334,6 +339,7 @@ impl Screen {
             Screen::Saves => named("Saves"),
             Screen::Find => named("Find in files"),
             Screen::Textures => named("Textures"),
+            Screen::ModSettings => named("Mod settings"),
             Screen::Settings => named("Settings"),
         }
     }
@@ -349,6 +355,7 @@ impl Screen {
             Screen::Find => "find",
             Screen::Workshop => "workshop",
             Screen::Textures => "textures",
+            Screen::ModSettings => "mod-settings",
             Screen::Settings => "settings",
         }
     }
@@ -369,6 +376,7 @@ impl Screen {
             Screen::Find => return DockLayout::single(Find),
             Screen::Workshop => return DockLayout::single(Workshop),
             Screen::Textures => return DockLayout::single(Textures),
+            Screen::ModSettings => return DockLayout::single(ModSettings),
             Screen::Settings => return DockLayout::single(Settings),
         };
         DockLayout::from_root(Some(root))
@@ -388,6 +396,7 @@ impl Panel {
             Panel::Find => Screen::Find,
             Panel::Workshop => Screen::Workshop,
             Panel::Textures => Screen::Textures,
+            Panel::ModSettings => Screen::ModSettings,
             _ => Screen::Mods,
         }
     }
@@ -565,7 +574,7 @@ mod tests {
         }
         assert_eq!(
             closed(&Preset::Workbench.layout()),
-            vec![Panel::Swipe, Panel::Overview, Panel::ModSettings]
+            vec![Panel::Swipe, Panel::Overview]
         );
     }
 
