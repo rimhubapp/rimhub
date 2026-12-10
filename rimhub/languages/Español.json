@@ -2079,5 +2079,14 @@
  "Too large to show (over {})": "Demasiado grande para mostrarlo (más de {})",
  "This file can't be read: {}": "No se puede leer este archivo: {}",
  "Settings file, read-only": "Archivo de ajustes, solo lectura",
- "Every mod's saved settings file, with the ones whose mod is off or gone.": "El archivo de ajustes guardado de cada mod, incluidos los de mods desactivados o eliminados."
+ "Every mod's saved settings file, with the ones whose mod is off or gone.": "El archivo de ajustes guardado de cada mod, incluidos los de mods desactivados o eliminados.",
+  "RimPy-style": "Estilo RimPy",
+  "RimSort-style": "Estilo RimSort",
+  "Layout style": "Estilo de diseño",
+  "{} look": "Aspecto «{}»",
+  "The inspector on the left, the load order, then Inactive": "El inspector a la izquierda, el orden de carga y después Inactivos",
+  "Mod info on the left; Inactive and Active side by side": "Info del mod a la izquierda; Inactivos y Activos lado a lado",
+  "Mod info on the left, then Inactive and Active, with actions down the side": "Info del mod a la izquierda, luego Inactivos y Activos, con las acciones al costado",
+  "Each style moves the panels and sets the screens, row height and columns to match; Customize still tunes it.": "Cada estilo mueve los paneles y ajusta pantallas, altura de filas y columnas; Personalizar sigue afinando.",
+  "RimStack": "RimStack"
 }

@@ -2079,5 +2079,14 @@
  "Too large to show (over {})": "너무 커서 표시할 수 없습니다 ({} 초과)",
  "This file can't be read: {}": "이 파일을 읽을 수 없습니다: {}",
  "Settings file, read-only": "설정 파일, 읽기 전용",
- "Every mod's saved settings file, with the ones whose mod is off or gone.": "모든 모드의 설정 파일. 꺼졌거나 사라진 모드의 것도 포함합니다."
+ "Every mod's saved settings file, with the ones whose mod is off or gone.": "모든 모드의 설정 파일. 꺼졌거나 사라진 모드의 것도 포함합니다.",
+  "RimPy-style": "RimPy 스타일",
+  "RimSort-style": "RimSort 스타일",
+  "Layout style": "레이아웃 스타일",
+  "{} look": "‘{}’ 구성",
+  "The inspector on the left, the load order, then Inactive": "왼쪽에 인스펙터, 로드 순서, 그다음 비활성",
+  "Mod info on the left; Inactive and Active side by side": "왼쪽에 모드 정보, 비활성과 활성을 나란히",
+  "Mod info on the left, then Inactive and Active, with actions down the side": "왼쪽에 모드 정보, 그다음 비활성과 활성, 옆에 작업 메뉴",
+  "Each style moves the panels and sets the screens, row height and columns to match; Customize still tunes it.": "각 스타일은 패널을 옮기고 화면, 행 높이, 열을 맞춰 설정합니다. 사용자 지정으로 더 다듬을 수 있습니다.",
+  "RimStack": "RimStack"
 }

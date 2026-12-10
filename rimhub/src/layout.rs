@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use rune_kit::shell::{DockAxis, DockLayout, DockNode};
 use serde::{Deserialize, Serialize};
 
+use crate::prefs::{ModColumn, ModRows, Nav};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Panel {
@@ -160,16 +162,32 @@ pub enum Preset {
     Workbench,
     /// Just the load order and the inspector, for small windows and long reorder sessions.
     Focus,
-    /// The inspector on the left, the two mod lists side by side on the right.
+    /// The inspector on the left, the load order beside it and Inactive on the far right: the
+    /// Workbench seen in a mirror.
     Mirrored,
+    /// A RimPy-style arrangement: mod info on the left, Inactive and Active side by side.
+    #[serde(rename = "rimpy")]
+    RimPy,
+    /// A RimSort-style arrangement: mod info on the left, Inactive, Active, and the actions
+    /// (Overview) down the right-hand side.
+    #[serde(rename = "rimsort")]
+    RimSort,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 3] = [Preset::Workbench, Preset::Focus, Preset::Mirrored];
+    pub const ALL: [Preset; 5] = [
+        Preset::Workbench,
+        Preset::RimPy,
+        Preset::RimSort,
+        Preset::Focus,
+        Preset::Mirrored,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Preset::Workbench => named("Workbench"),
+            Preset::Workbench => named("RimStack"),
+            Preset::RimPy => named("RimPy-style"),
+            Preset::RimSort => named("RimSort-style"),
             Preset::Focus => named("Focus"),
             Preset::Mirrored => named("Mirrored"),
         }
@@ -180,6 +198,8 @@ impl Preset {
             Preset::Workbench => "workbench",
             Preset::Focus => "focus",
             Preset::Mirrored => "mirrored",
+            Preset::RimPy => "rimpy",
+            Preset::RimSort => "rimsort",
         }
     }
 
@@ -189,7 +209,11 @@ impl Preset {
                 named("Inactive mods, the load order and the inspector side by side")
             }
             Preset::Focus => named("The load order and the inspector, nothing else"),
-            Preset::Mirrored => named("The inspector on the left, both mod lists on the right"),
+            Preset::Mirrored => named("The inspector on the left, the load order, then Inactive"),
+            Preset::RimPy => named("Mod info on the left; Inactive and Active side by side"),
+            Preset::RimSort => {
+                named("Mod info on the left, then Inactive and Active, with actions down the side")
+            }
         }
     }
 
@@ -200,9 +224,46 @@ impl Preset {
             // keeps enough for a description to read as prose.
             Preset::Workbench => h(0.26, leaf(Inactive), h(0.6, leaf(Active), leaf(Details))),
             Preset::Focus => h(0.64, leaf(Active), leaf(Details)),
-            Preset::Mirrored => h(0.28, leaf(Details), h(0.4, leaf(Inactive), leaf(Active))),
+            Preset::Mirrored => h(0.28, leaf(Details), h(0.6, leaf(Active), leaf(Inactive))),
+            Preset::RimPy => h(0.3, leaf(Details), h(0.5, leaf(Inactive), leaf(Active))),
+            Preset::RimSort => h(
+                0.26,
+                leaf(Details),
+                h(0.8, h(0.42, leaf(Inactive), leaf(Active)), leaf(Overview)),
+            ),
         };
         DockLayout::from_root(Some(root))
+    }
+
+    /// Where the screens are listed with this arrangement.
+    pub fn nav(self) -> Nav {
+        match self {
+            Preset::Workbench | Preset::Mirrored => Nav::Rail,
+            // Tabs keep the most width for the panels.
+            Preset::RimPy | Preset::RimSort | Preset::Focus => Nav::Tabs,
+        }
+    }
+
+    /// How tall the mod rows are with this arrangement.
+    pub fn rows(self) -> ModRows {
+        match self {
+            Preset::RimPy | Preset::Mirrored => ModRows::Comfortable,
+            Preset::Workbench | Preset::RimSort | Preset::Focus => ModRows::Compact,
+        }
+    }
+
+    /// The load order's optional columns shown with this arrangement.
+    pub fn columns(self) -> Vec<ModColumn> {
+        use ModColumn::*;
+        match self {
+            Preset::Workbench | Preset::Mirrored => ModColumn::ALL
+                .into_iter()
+                .filter(|c| !c.starts_hidden())
+                .collect(),
+            Preset::RimPy => vec![Author, Version, Dependencies],
+            Preset::RimSort => vec![Author, Version, Load, Updated, Size],
+            Preset::Focus => vec![Load],
+        }
     }
 }
 
