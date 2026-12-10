@@ -173,6 +173,8 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
     crate::inactive::attach(app, headless);
     // What the load order's columns remember and measure.
     crate::columns::attach(app, headless);
+    // The game's Config folder: listed and read only for the installed game in a window.
+    crate::mod_settings::attach(app, headless);
 }
 
 pub fn wants_describe() -> bool {
@@ -539,6 +541,17 @@ pub fn describe(app: &App) -> Value {
     if let (Some(all), serde_json::Value::Array(logs)) = (actions.as_array_mut(), logs) {
         all.extend(logs);
     }
+    let settings_files = json!([
+        {"do": "mod_settings_scan"},
+        {"do": "mod_settings_filter", "show": "not_installed"},
+        {"do": "mod_settings_show", "file": "Mod_<folder>_<Class>.xml"},
+        {"do": "mod_settings_open_folder"},
+        {"do": "mod_settings_copy_path", "file": "Mod_<folder>_<Class>.xml"},
+        {"do": "details_tab", "tab": "settings"},
+    ]);
+    if let (Some(all), Value::Array(more)) = (actions.as_array_mut(), settings_files) {
+        all.extend(more);
+    }
     json!({
         "app": crate::brand::NAME,
         "source": crate::language::put(&app.source),
@@ -600,6 +613,7 @@ pub fn describe(app: &App) -> Value {
         })),
         "first_run": crate::first_run::describe(app),
         "saves": crate::saves::describe(app),
+        "mod_settings": crate::mod_settings::describe(app),
         "mods_config": { "outside_order": app.live.outside.is_some(), "unavailable": app.live.unavailable },
         "play": {
             "before_play_open": app.play.open,
@@ -654,6 +668,10 @@ pub fn describe(app: &App) -> Value {
             "first_run": ["first-run", "first-step-<n>", "first-title", "first-content", "first-back", "first-skip", "first-next",
                           "first-start", "first-found-<folder>", "first-folder-<folder>", "first-folder-<folder>-auto",
                           "first-db-<database>", "first-sort-community", "first-themes", "first-text-size", "first-ui-scale", "first-nav"],
+            "mod_settings": ["mod-settings-summary", "mod-settings-folder", "mod-settings-read", "mod-settings-filter-<all|off|not-installed>",
+                             "mod-settings-list", "mod-settings-file-<file>", "mod-settings-copy-<file>", "details-tab-settings",
+                             "details-settings", "details-settings-file-<file>", "details-settings-folder", "details-settings-copy",
+                             "details-settings-xml", "details-settings-problem"],
             "saves": ["saves-summary", "saves-filter", "saves-read", "saves-open-folder", "saves-folder-all", "saves-folder-<folder>",
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],

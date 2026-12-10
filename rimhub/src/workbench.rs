@@ -39,16 +39,23 @@ pub enum DetailsTab {
     About,
     Order,
     Files,
+    Settings,
 }
 
 impl DetailsTab {
-    pub const ALL: [DetailsTab; 3] = [DetailsTab::About, DetailsTab::Order, DetailsTab::Files];
+    pub const ALL: [DetailsTab; 4] = [
+        DetailsTab::About,
+        DetailsTab::Order,
+        DetailsTab::Files,
+        DetailsTab::Settings,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             DetailsTab::About => named("About"),
             DetailsTab::Order => named("Load order"),
             DetailsTab::Files => named("Files"),
+            DetailsTab::Settings => named("Settings"),
         }
     }
 
@@ -57,6 +64,7 @@ impl DetailsTab {
             DetailsTab::About => "about",
             DetailsTab::Order => "order",
             DetailsTab::Files => "files",
+            DetailsTab::Settings => "settings",
         }
     }
 }
