@@ -56,6 +56,7 @@ mod prefs;
 mod reference;
 mod saves;
 mod selection;
+mod settings_screen;
 mod setups;
 mod sorting;
 mod textures;
@@ -747,6 +748,9 @@ pub const SCENES: &[Scene] = &[
         mod_updates::remote::made_up(s);
         let _ = s.apply(&Action::ModUpdatesAuto { on: true });
         let _ = s.apply(&Action::SettingsOpen);
+        let _ = s.apply(&Action::SettingsPage {
+            page: settings_screen::Page::Workshop,
+        });
     }),
     // Made-up Workshop mods unsubscribed: done, held at each step, and one Steam refused.
     ("unsubscribe-queue", unsubscribe::scene),
@@ -1185,6 +1189,26 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("settings", |s| act_all(s, &[Action::SettingsOpen])),
+    ("settings-search", |s| {
+        act_all(
+            s,
+            &[
+                Action::SettingsOpen,
+                Action::SettingsFind { text: "mod".into() },
+            ],
+        )
+    }),
+    ("settings-misbehaves", |s| {
+        act_all(
+            s,
+            &[
+                Action::SettingsOpen,
+                Action::SettingsPage {
+                    page: settings_screen::Page::Troubleshooting,
+                },
+            ],
+        )
+    }),
     // Translations run longer than English: German and Russian are the widest, so these are
     // where clipped text shows first.
     ("settings-german", |s| {
@@ -1320,7 +1344,10 @@ pub const SCENES: &[Scene] = &[
                 },
                 Action::SettingsOpen,
             ],
-        )
+        );
+        let _ = s.apply(&Action::SettingsPage {
+            page: settings_screen::Page::LoadOrder,
+        });
     }),
     // Two rules of your own on the selected mod, one broken, and a third waiting for its mod.
     ("your-rules", |s| {
@@ -1692,7 +1719,10 @@ pub const SCENES: &[Scene] = &[
                 },
                 Action::SettingsOpen,
             ],
-        )
+        );
+        let _ = s.apply(&Action::SettingsPage {
+            page: settings_screen::Page::Workshop,
+        });
     }),
     ("settings-workshop-nokey", |s| {
         act_all(s, &[Action::SettingsOpen])
@@ -1944,6 +1974,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
                 | workshop::window_effects(s, tx)
                 | update_actions::window_effects(s, tx)
                 | mod_updates::remote::window_effects(s, tx)
+                | settings_screen::window_effects(s, tx)
         }),
         ..AppSpec::new(brand::NAME, size, agent::startup, ui::view)
     }

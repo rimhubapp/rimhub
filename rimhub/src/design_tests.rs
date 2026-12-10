@@ -417,6 +417,10 @@ fn downloads_two_column_fit_and_slider_and_issues_reveal() {
     let mut a = App::demo();
     a.apply(&Action::SettingsOpen).unwrap();
     a.apply(&Action::TextSize { scale: 0.75 }).unwrap();
+    a.apply(&Action::SettingsPage {
+        page: crate::settings_screen::Page::Appearance,
+    })
+    .unwrap();
     let rt = runtime(a, (1440.0, 880.0));
     assert!(rt.find("settings-text-slider").is_some());
     assert!(rt.find("settings-text-reset").is_some());

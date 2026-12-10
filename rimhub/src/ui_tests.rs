@@ -1232,3 +1232,32 @@ fn the_columns_menu_adds_a_column_that_a_narrow_list_leaves_out_unclipped() {
             .shows_column(crate::prefs::ModColumn::Size)
     );
 }
+
+#[test]
+fn the_settings_sidebar_picks_a_section_and_the_search_goes_over_them_all() {
+    let mut a = app();
+    a.apply(&crate::app::Action::SettingsOpen).unwrap();
+    let mut rt = runtime(a);
+    let shows = |rt: &Runtime<App>, key: &str| rt.find(key).is_some();
+    assert!(shows(&rt, "settings-sidebar") && shows(&rt, "settings-find"));
+    assert!(!shows(&rt, "settings-verify"));
+    rt.click("settings-page-troubleshooting");
+    assert!(shows(&rt, "settings-verify") && shows(&rt, "settings-logs-kept"));
+    rt.update(|s, _| {
+        s.apply(&crate::app::Action::SettingsFind {
+            text: "contrast".into(),
+        })
+        .unwrap();
+    });
+    rt.frame(1.0);
+    assert!(shows(&rt, "settings-contrast"));
+    assert!(!shows(&rt, "settings-verify"));
+    rt.update(|s, _| {
+        s.apply(&crate::app::Action::SettingsFind {
+            text: "zzzz".into(),
+        })
+        .unwrap();
+    });
+    rt.frame(2.0);
+    assert!(shows(&rt, "settings-none"));
+}

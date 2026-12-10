@@ -296,6 +296,66 @@ pub enum Action {
     ListDelete {
         name: String,
     },
+    /// Settings: shows a section (and clears the search).
+    SettingsPage {
+        page: crate::settings_screen::Page,
+    },
+    /// Settings: "Find a setting", over every section; `""` shows the section again.
+    SettingsFind {
+        text: String,
+    },
+    /// Settings: everything on a section that differs from its default goes back.
+    SettingsReset {
+        page: crate::settings_screen::Page,
+    },
+    /// Settings: Play guesses again how to start the game.
+    LaunchWayReset,
+    /// What mods not listing the installed game do: `warn`, `this_version` or `never`.
+    VersionWarnings {
+        mode: crate::prefs::VersionMode,
+    },
+    /// The high-contrast theme, or the theme used before it.
+    HighContrast {
+        on: bool,
+    },
+    /// Opens or closes the list of installed fonts.
+    FontPicker {
+        open: bool,
+    },
+    /// The family the window is written in; `null` for RimHub's own.
+    FontSet {
+        family: Option<String>,
+    },
+    /// A list the filter matches nothing in: all its mods faded, or none.
+    FilteredOut {
+        dimmed: bool,
+    },
+    /// How many copies of the game's logs RimHub keeps (0, 5, 10, 25 or 50).
+    LogsKept {
+        count: usize,
+    },
+    /// Opens RimHub's data folder, settings folder or theme.json.
+    SettingsFolderOpen {
+        place: crate::settings_screen::Place,
+    },
+    /// Steam checks RimWorld's files against its own copy.
+    GameVerify,
+    /// Asks before moving the mods' settings out of the game's Config folder.
+    ModSettingsAsideAsk,
+    /// Moves every `Mod_*.xml` to a folder of RimHub's (History moves them back); refused while
+    /// the game runs.
+    ModSettingsAside,
+    ModSettingsAsideCancel,
+    /// Puts the list from before RimHub or RimStack first saved in the editor, unsaved.
+    OriginalListUse,
+    /// Which releases RimHub's own update check looks for.
+    UpdateChannel {
+        beta: bool,
+    },
+    /// Hours between RimHub's own update checks: 1, 6, 24 or 168.
+    UpdateEvery {
+        hours: u32,
+    },
     ListRename {
         name: String,
         to: String,
@@ -1225,6 +1285,8 @@ pub struct App {
     pub reference: crate::reference::Reference,
     /// "Before you play" and the launch settings' box.
     pub play: crate::before_play::State,
+    /// The Settings screen's section, search, font list and troubleshooting.
+    pub options: crate::settings_screen::State,
 }
 
 /// The journal, knowing each writer's take-back: a writer that notes its changes registers here.
@@ -1232,6 +1294,10 @@ fn journal_writers() -> crate::history::History {
     let mut history = crate::history::History::default();
     history.register(crate::lists::ORDER, crate::lists::take_back_order);
     history.register(crate::textures::JOURNAL, crate::textures::take_back);
+    history.register(
+        crate::settings_screen::JOURNAL,
+        crate::settings_screen::take_back,
+    );
     history.register(
         crate::mod_updates::applied::JOURNAL,
         crate::mod_updates::applied::take_back,
@@ -1299,6 +1365,7 @@ impl App {
             inactive: Default::default(),
             reference: Default::default(),
             play: Default::default(),
+            options: Default::default(),
             mods,
             selected,
             selection: Vec::new(),
@@ -2099,6 +2166,22 @@ impl App {
                 // Said in the language just picked, which the next frame shows.
                 format!("{}: {}", language.word("Language"), language.name)
             }
+            Action::SettingsPage { .. }
+            | Action::SettingsFind { .. }
+            | Action::SettingsReset { .. }
+            | Action::LaunchWayReset
+            | Action::VersionWarnings { .. }
+            | Action::HighContrast { .. }
+            | Action::FontPicker { .. }
+            | Action::FontSet { .. }
+            | Action::FilteredOut { .. }
+            | Action::LogsKept { .. }
+            | Action::SettingsFolderOpen { .. }
+            | Action::GameVerify
+            | Action::ModSettingsAsideAsk
+            | Action::ModSettingsAside
+            | Action::ModSettingsAsideCancel
+            | Action::OriginalListUse => return crate::settings_screen::run(self, action),
             Action::ThemeSet { theme } => self.settings.set_theme(*theme)?,
             Action::TextSize { scale } => self.settings.set_text_scale(*scale)?,
             Action::UiScale { scale } => self.settings.set_ui_scale(*scale)?,
@@ -2110,6 +2193,7 @@ impl App {
                     self.layout = Screen::Settings.default_layout();
                     self.layout_changed();
                 }
+                crate::settings_screen::probe(self);
                 tr("Settings: theme, text size and motion").into()
             }
             Action::LogsOpen { path } => match path {
@@ -2201,7 +2285,9 @@ impl App {
             | Action::FindCopyPath
             | Action::FindRecent { .. }
             | Action::FindShowMods => return crate::find::run(self, action),
-            Action::UpdateAuto { .. }
+            Action::UpdateChannel { .. }
+            | Action::UpdateEvery { .. }
+            | Action::UpdateAuto { .. }
             | Action::UpdateCheck
             | Action::UpdateInstall
             | Action::UpdateDismiss => return crate::update_actions::run(self, action),
@@ -2509,6 +2595,7 @@ impl App {
                 None => false,
             };
         let changed = changed | crate::mod_menu::poll(self);
+        let changed = changed | crate::settings_screen::poll(self);
         let changed = changed | crate::workshop::poll(self);
         let changed = changed | crate::gallery::poll(self) | self.poll_sort();
         let Some(rx) = &self.saving else {
@@ -2573,6 +2660,7 @@ impl App {
                 settings: game.settings_dir(),
                 previous: pick == Pick::Previous,
                 store: self.logs.store.clone(),
+                kept: self.settings.prefs.logs_kept,
                 active: self.mods.active_ids(),
             },
             (Pick::Last, None) => {

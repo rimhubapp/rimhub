@@ -118,6 +118,10 @@ pub struct Mods {
     rows: [Vec<Row>; 2],
     /// Mods on each side the filter lets through.
     matched: [usize; 2],
+    /// A list the filter matches nothing in shows nothing rather than all its mods faded.
+    hide_left_out: bool,
+    /// Which lists are showing all their mods because the filter matches none.
+    dimmed: [bool; 2],
     /// The load order as last saved, to say what changed.
     saved: Vec<u32>,
     undo: Vec<Snapshot>,
@@ -178,6 +182,8 @@ impl Mods {
             filter: String::new(),
             rows: Default::default(),
             matched: [0; 2],
+            hide_left_out: false,
+            dimmed: [false; 2],
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
@@ -334,6 +340,18 @@ impl Mods {
 
     pub fn matched(&self, side: Side) -> usize {
         self.matched[side.index()]
+    }
+
+    /// Whether `side` shows its mods faded: the filter matches none of them.
+    pub fn dimmed(&self, side: Side) -> bool {
+        self.dimmed[side.index()]
+    }
+
+    pub fn set_hide_left_out(&mut self, hide: bool) {
+        if hide != self.hide_left_out {
+            self.hide_left_out = hide;
+            self.refresh();
+        }
     }
 
     pub fn revision(&self) -> u64 {
@@ -1104,6 +1122,11 @@ impl Mods {
         {
             self.refresh();
         }
+        // A list shown faded holds mods the filter leaves out: not showing, as far as going to
+        // one is concerned.
+        if self.dimmed[side.index()] {
+            return None;
+        }
         let at = self.rows[side.index()]
             .iter()
             .position(|r| *r == Row::Mod(uid))?;
@@ -1186,13 +1209,14 @@ impl Mods {
         crate::inactive::arrange(&self.all, &mut self.lists[0], self.inactive_by);
         let filter = crate::filter::Filter::parse(&self.filter);
         let worked = crate::filter::Worked::of(&filter, self);
-        let admits = |side: Side, u: u32| {
+        let admits = |side: Side, u: u32, all: bool| {
             !self.is_pending(u)
-                && (filter.is_empty()
+                && (all
+                    || filter.is_empty()
                     || filter.admits(u, &self.all[u as usize], side, self, &worked))
         };
-        let mut built: [(Vec<Row>, usize); 2] = Default::default();
-        for side in Side::ALL {
+        // `all` takes no notice of the filter: what a list it matches nothing in shows, faded.
+        let build = |side: Side, all: bool| {
             let mut rows = Vec::new();
             let mut matched = 0;
             let list = &self.lists[side.index()];
@@ -1207,10 +1231,14 @@ impl Mods {
                 if side == Side::Active {
                     crate::inactive::arrange(&self.all, &mut shown, by);
                 }
-                rows.extend(shown.into_iter().filter(|&u| admits(side, u)).map(Row::Mod));
+                rows.extend(
+                    shown
+                        .into_iter()
+                        .filter(|&u| admits(side, u, all))
+                        .map(Row::Mod),
+                );
                 matched = rows.len();
-                built[side.index()] = (rows, matched);
-                continue;
+                return (rows, matched);
             }
             let mut at = 0;
             while at < list.len() {
@@ -1222,7 +1250,7 @@ impl Mods {
                 let shown: Vec<u32> = list[at..run_end]
                     .iter()
                     .copied()
-                    .filter(|&u| admits(side, u))
+                    .filter(|&u| admits(side, u, all))
                     .collect();
                 if !shown.is_empty() {
                     matched += shown.len();
@@ -1238,8 +1266,19 @@ impl Mods {
                 }
                 at = run_end;
             }
+            (rows, matched)
+        };
+        let mut built: [(Vec<Row>, usize); 2] = Default::default();
+        let mut dimmed = [false; 2];
+        for side in Side::ALL {
+            let (mut rows, matched) = build(side, false);
+            if matched == 0 && !filter.is_empty() && !self.hide_left_out {
+                rows = build(side, true).0;
+                dimmed[side.index()] = !rows.is_empty();
+            }
             built[side.index()] = (rows, matched);
         }
+        self.dimmed = dimmed;
         for side in Side::ALL {
             let (rows, matched) = std::mem::take(&mut built[side.index()]);
             self.rows[side.index()] = rows;

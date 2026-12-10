@@ -475,7 +475,10 @@ mod tests {
             m.code = i % 3 == 0;
         }
         let inactive = all.split_off(10);
-        Mods::new(all, inactive)
+        let mut built = Mods::new(all, inactive);
+        // These tests are about what the words match, not how a list with none looks.
+        built.set_hide_left_out(true);
+        built
     }
 
     fn shown(mods: &Mods, side: Side) -> Vec<String> {

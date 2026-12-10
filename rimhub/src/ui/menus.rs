@@ -325,7 +325,7 @@ fn more_menu(s: &App, mut m: Menu) -> Menu {
             .icon(&lucide::ALERT),
         );
     }
-    if s.settings.prefs.ignored_version.is_some() {
+    if s.settings.prefs.ignored_version.is_some() || s.settings.prefs.version_warnings_off {
         m = m.item(item(
             tr("Show version advisories again"),
             "advisories-unhide",

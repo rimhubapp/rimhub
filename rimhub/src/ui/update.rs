@@ -126,6 +126,57 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
     )
 }
 
+/// Which releases the check looks for, and how often.
+fn cadence(s: &App, k: &Kit) -> El {
+    use crate::prefs::UPDATE_HOURS;
+    let prefs = &s.settings.prefs;
+    let channel = rune_kit::SegmentedControl::new(
+        &[tr("Stable").to_owned(), tr("Beta").to_owned()],
+        Some(usize::from(prefs.update_beta)),
+    )
+    .label(tr("Versions to look for"))
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut rune::Tx| act(s, Action::UpdateChannel { beta: i == 1 }))
+    .build(k)
+    .key("settings-update-channel");
+    let every = rune_kit::SegmentedControl::new(
+        &[
+            tr("Hour").to_owned(),
+            tr("6 hours").to_owned(),
+            tr("Day").to_owned(),
+            tr("Week").to_owned(),
+        ],
+        UPDATE_HOURS.iter().position(|&h| h == prefs.update_hours),
+    )
+    .label(tr("Check for RimHub updates every"))
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut rune::Tx| {
+        act(
+            s,
+            Action::UpdateEvery {
+                hours: UPDATE_HOURS[i],
+            },
+        )
+    })
+    .build(k)
+    .key("settings-update-every");
+    let named = |label: &str, control: El| {
+        col()
+            .gap(4.0)
+            .child(
+                text(tr(label).to_owned())
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            )
+            .child(control)
+    };
+    row()
+        .gap(20.0)
+        .flex_wrap()
+        .child(named("Versions to look for", channel))
+        .child(named("Check for RimHub updates every", every))
+}
+
 pub fn settings(s: &App, k: &Kit) -> El {
     let updates = &s.updates;
     let supported = updates.supported();
@@ -183,6 +234,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
                     k,
                 )),
         );
+    section = section.child(cadence(s, k));
     if !status.is_empty() {
         section = section.child(
             text(status.to_owned())
