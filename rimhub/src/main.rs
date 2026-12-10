@@ -787,17 +787,12 @@ pub const SCENES: &[Scene] = &[
                 Action::CommunityFetch,
             ],
         );
-        let best = s
-            .mods
-            .list(model::Side::Active)
-            .iter()
-            .copied()
-            .find(|&u| {
-                s.mods.get(u).is_some_and(|m| {
-                    s.mods.figure(m).is_some_and(|f| f.percent() >= 70)
-                        && s.mods.is_outdated(&m.latest_game)
-                })
-            });
+        let best = s.mods.list(model::Side::Active).iter().copied().find(|&u| {
+            s.mods.get(u).is_some_and(|m| {
+                s.mods.figure(m).is_some_and(|f| f.percent() >= 70)
+                    && s.mods.is_outdated(&m.latest_game)
+            })
+        });
         if let Some(uid) = best {
             act_all(
                 s,
@@ -2357,7 +2352,8 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
             s.history.read(Some(&waker));
             s.hub.read(Some(&waker));
             let game = s.mods.current_game();
-            s.community.read(&game, s.mods.installed_keys(), Some(&waker));
+            s.community
+                .read(&game, s.mods.installed_keys(), Some(&waker));
             s.settings.watch(waker.clone());
             s.hunt_keeper.run_in_background(waker.clone());
             s.find.keep_recent_in_background();

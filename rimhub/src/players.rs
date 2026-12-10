@@ -109,7 +109,9 @@ pub fn parse(
     match value.get("schema").and_then(serde_json::Value::as_u64) {
         Some(n) if n == u64::from(SCHEMA) => {}
         Some(_) => {
-            return Err(tr("The player answers file is from a newer version of RimHub's server").into());
+            return Err(
+                tr("The player answers file is from a newer version of RimHub's server").into(),
+            );
         }
         None => return Err(garbled().into()),
     }
@@ -203,6 +205,7 @@ fn touch(path: &Path) {
 }
 
 /// What a fetch found.
+#[derive(Debug)]
 pub enum Reply {
     /// A new file, parsed (and kept when there was a place to keep it).
     Fresh(Aggregate),
@@ -212,7 +215,11 @@ pub enum Reply {
 
 /// The address of a game's aggregate under the server `base`.
 pub fn url(base: &str, game: &str) -> String {
-    format!("{}/v1/aggregates/{}", base.trim().trim_end_matches('/'), game)
+    format!(
+        "{}/v1/aggregates/{}",
+        base.trim().trim_end_matches('/'),
+        game
+    )
 }
 
 fn agent() -> ureq::Agent {
@@ -239,7 +246,9 @@ pub fn fetch(
     }
     // Only a kept file that reads says its ETag: a bad one is fetched over.
     let kept = to.and_then(|p| read_kept(p, game, keep));
-    let mut request = agent().get(url(base, game)).header("Accept-Encoding", "gzip");
+    let mut request = agent()
+        .get(url(base, game))
+        .header("Accept-Encoding", "gzip");
     if let Some(etag) = kept.as_ref().and_then(|(_, e)| e.as_deref()) {
         request = request.header("If-None-Match", etag);
     }
@@ -284,7 +293,6 @@ pub fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read as _;
     use std::net::TcpListener;
 
     const GOOD: &str = include_str!("../tests/fixtures/reports/aggregate-1.6.json");
@@ -298,9 +306,15 @@ mod tests {
         let a = parse(GOOD.as_bytes(), "1.6", None).unwrap();
         assert_eq!(a.min_answers, 3);
         assert_eq!(a.generated.as_deref(), Some("2026-12-10T14:03:00Z"));
-        assert_eq!(a.figure("madeup.roads"), Some(Figure { yes: 10, total: 12 }));
+        assert_eq!(
+            a.figure("madeup.roads"),
+            Some(Figure { yes: 10, total: 12 })
+        );
         assert_eq!(a.figure("madeup.roads").unwrap().percent(), 83);
-        assert_eq!(a.figure("madeup.lights"), Some(Figure { yes: 2, total: 10 }));
+        assert_eq!(
+            a.figure("madeup.lights"),
+            Some(Figure { yes: 2, total: 10 })
+        );
         // Under the file's threshold: the server doesn't send it, and a file that does is hidden.
         assert_eq!(a.figure("madeup.rare"), None);
         assert_eq!(a.len(), 4);
@@ -316,9 +330,7 @@ mod tests {
     #[test]
     fn the_files_threshold_beats_the_constant() {
         let file = |min: &str| {
-            format!(
-                r#"{{"schema":1,{min}"game":"1.6","mods":{{"a.b":[1,4],"c.d":[3,5]}}}}"#
-            )
+            format!(r#"{{"schema":1,{min}"game":"1.6","mods":{{"a.b":[1,4],"c.d":[3,5]}}}}"#)
         };
         let five = parse(file(r#""min_answers":5,"#).as_bytes(), "1.6", None).unwrap();
         assert_eq!((five.len(), five.min_answers), (1, 5));
@@ -337,8 +349,14 @@ mod tests {
         for (bytes, why) in [
             (&b"not json"[..], "isn't one RimHub can read"),
             (br#"{"schema":1,"game":"1.6"}"#, "isn't one RimHub can read"),
-            (br#"{"schema":1,"game":"1.6","mods":{"a.b":[5,2]}}"#, "isn't one"),
-            (br#"{"schema":1,"game":"1.6","mods":{"a.b":"x"}}"#, "isn't one"),
+            (
+                br#"{"schema":1,"game":"1.6","mods":{"a.b":[5,2]}}"#,
+                "isn't one",
+            ),
+            (
+                br#"{"schema":1,"game":"1.6","mods":{"a.b":"x"}}"#,
+                "isn't one",
+            ),
             (br#"{"game":"1.6","mods":{}}"#, "isn't one"),
             (br#"{"schema":2,"game":"1.6","mods":{}}"#, "newer version"),
             (br#"{"schema":1,"game":"1.7","mods":{}}"#, "not 1.6"),
@@ -392,7 +410,8 @@ mod tests {
     }
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rimhub-players-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rimhub-players-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -408,7 +427,11 @@ mod tests {
                 .to_owned(),
             gzip(GOOD),
         );
-        let unchanged = ("304 Not Modified", "ETag: \"abc-gzip\"\r\n".to_owned(), Vec::new());
+        let unchanged = (
+            "304 Not Modified",
+            "ETag: \"abc-gzip\"\r\n".to_owned(),
+            Vec::new(),
+        );
         let (base, thread) = stub(vec![ok, unchanged]);
 
         let Reply::Fresh(first) = fetch(&base, "1.6", Some(&file), None).unwrap() else {
@@ -417,7 +440,10 @@ mod tests {
         assert_eq!(first.len(), 4);
         // Kept with its ETag, and read back the same.
         let (kept, etag) = read_kept(&file, "1.6", None).unwrap();
-        assert_eq!((kept, etag.as_deref()), (first.clone(), Some("\"abc-gzip\"")));
+        assert_eq!(
+            (kept, etag.as_deref()),
+            (first.clone(), Some("\"abc-gzip\""))
+        );
 
         // The second ask carries the ETag; a 304 keeps what is stored.
         let Reply::Same(again) = fetch(&base, "1.6", Some(&file), None).unwrap() else {
@@ -431,7 +457,11 @@ mod tests {
         assert!(low(0).starts_with("get /v1/aggregates/1.6 "), "{}", seen[0]);
         assert!(low(0).contains("accept-encoding: gzip"), "{}", seen[0]);
         assert!(!low(0).contains("if-none-match"), "{}", seen[0]);
-        assert!(low(1).contains("if-none-match: \"abc-gzip\""), "{}", seen[1]);
+        assert!(
+            low(1).contains("if-none-match: \"abc-gzip\""),
+            "{}",
+            seen[1]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -444,14 +474,22 @@ mod tests {
         let replies = vec![
             ("404 Not Found", String::new(), b"{}".to_vec()),
             ("500 Internal Server Error", String::new(), b"oops".to_vec()),
-            ("503 Service Unavailable", "Retry-After: 30\r\n".to_owned(), Vec::new()),
+            (
+                "503 Service Unavailable",
+                "Retry-After: 30\r\n".to_owned(),
+                Vec::new(),
+            ),
             ("200 OK", String::new(), b"garbled".to_vec()),
             (
                 "200 OK",
                 String::new(),
                 br#"{"schema":9,"game":"1.6","mods":{}}"#.to_vec(),
             ),
-            ("200 OK", String::new(), br#"{"schema":1,"game":"1.7","mods":{}}"#.to_vec()),
+            (
+                "200 OK",
+                String::new(),
+                br#"{"schema":1,"game":"1.7","mods":{}}"#.to_vec(),
+            ),
         ];
         let n = replies.len();
         let (base, thread) = stub(replies);
@@ -463,7 +501,10 @@ mod tests {
         assert_eq!((kept.len(), etag.as_deref()), (4, Some("\"v1\"")));
         let seen = thread.join().unwrap();
         assert_eq!(seen.len(), n);
-        assert!(seen.iter().all(|s| s.to_lowercase().contains("if-none-match")));
+        assert!(
+            seen.iter()
+                .all(|s| s.to_lowercase().contains("if-none-match"))
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -481,8 +522,15 @@ mod tests {
             fetch(&base, "1.6", Some(&file), None),
             Ok(Reply::Fresh(_))
         ));
-        assert!(!thread.join().unwrap()[0].to_lowercase().contains("if-none-match"));
-        assert_eq!(read_kept(&file, "1.6", None).unwrap().1.as_deref(), Some("\"new\""));
+        assert!(
+            !thread.join().unwrap()[0]
+                .to_lowercase()
+                .contains("if-none-match")
+        );
+        assert_eq!(
+            read_kept(&file, "1.6", None).unwrap().1.as_deref(),
+            Some("\"new\"")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -493,13 +541,24 @@ mod tests {
             String::new(),
             vec![b' '; MAX_BYTES as usize + 8],
         )]);
-        assert!(fetch(&base, "1.6", None, None).unwrap_err().contains("too big"));
+        assert!(
+            fetch(&base, "1.6", None, None)
+                .unwrap_err()
+                .contains("too big")
+        );
         let _ = thread.join();
     }
 
     #[test]
     fn no_server_is_a_sentence() {
-        assert!(fetch("  ", "1.6", None, None).unwrap_err().contains("No reports server"));
-        assert_eq!(url("https://x.example/ ", "1.7"), "https://x.example/v1/aggregates/1.7");
+        assert!(
+            fetch("  ", "1.6", None, None)
+                .unwrap_err()
+                .contains("No reports server")
+        );
+        assert_eq!(
+            url("https://x.example/ ", "1.7"),
+            "https://x.example/v1/aggregates/1.7"
+        );
     }
 }

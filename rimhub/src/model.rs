@@ -1640,6 +1640,147 @@ mod tests {
         assert!(!m.works_anyway(m.get(outdated[1]).unwrap()), "still amber");
     }
 
+    fn players(
+        game: &str,
+        min: u32,
+        figures: &[(String, u32, u32)],
+    ) -> std::sync::Arc<crate::players::Aggregate> {
+        std::sync::Arc::new(crate::players::Aggregate {
+            game: game.into(),
+            generated: None,
+            min_answers: min,
+            figures: figures
+                .iter()
+                .map(|(k, yes, total)| {
+                    (
+                        k.clone(),
+                        Figure {
+                            yes: *yes,
+                            total: *total,
+                        },
+                    )
+                })
+                .collect(),
+        })
+    }
+
+    /// One mod listing the game and one that doesn't, to put every source on.
+    fn listed_and_old(m: &Mods) -> (u32, u32) {
+        let active = m.list(Side::Active).to_vec();
+        let old = active
+            .iter()
+            .copied()
+            .find(|&u| m.is_outdated(&m.get(u).unwrap().latest_game))
+            .unwrap();
+        let new = active
+            .iter()
+            .copied()
+            .find(|&u| !m.is_outdated(&m.get(u).unwrap().latest_game))
+            .unwrap();
+        (old, new)
+    }
+
+    #[test]
+    fn the_version_claim_follows_the_precedence_table() {
+        let mut m = mods();
+        let (old, new) = listed_and_old(&m);
+        let (old_key, new_key) = (rule_key(m.get(old).unwrap()), rule_key(m.get(new).unwrap()));
+        let claim = |m: &Mods, u: u32| m.version_claim(m.get(u).unwrap());
+        // Level 4: nothing says it works (amber, as before). Level 1: it lists the game.
+        assert_eq!(claim(&m, old).level, Level::Unconfirmed);
+        assert_eq!(claim(&m, new).level, Level::Lists);
+        assert_eq!(claim(&m, new).pill(), None);
+        // Level 3: the works-on list, and the player's own mark.
+        m.set_works_on(HashSet::from([old_key.clone()]));
+        assert_eq!(claim(&m, old).level, Level::WorksOn);
+        assert!(claim(&m, old).on_list);
+        m.set_works_on(HashSet::new());
+        m.set_version_ok(HashSet::from([old_key.clone()]));
+        assert_eq!(claim(&m, old).level, Level::WorksOn);
+        assert!(claim(&m, old).marked && !claim(&m, old).on_list);
+        m.set_version_ok(HashSet::new());
+
+        // Level 2: a player figure wins, with its colour by share: 70 green, 40 amber, below red.
+        let at = |yes, total| {
+            let f = Figure { yes, total };
+            (f, Verdict::of(f))
+        };
+        for (yes, total, verdict) in [
+            (10, 12, Verdict::Good),
+            (7, 10, Verdict::Good),
+            (69, 100, Verdict::Mixed),
+            (4, 10, Verdict::Mixed),
+            (39, 100, Verdict::Bad),
+            (1, 10, Verdict::Bad),
+        ] {
+            m.set_players(players("1.6", 3, &[(old_key.clone(), yes, total)]));
+            let c = claim(&m, old);
+            assert_eq!(
+                (c.level, c.pill()),
+                (Level::Players, Some((c.figure.unwrap(), verdict)))
+            );
+            assert_eq!(at(yes, total).1, verdict);
+        }
+        // List against figure: the figure's pill wins, and both sources stay known for Details.
+        m.set_works_on(HashSet::from([old_key.clone()]));
+        m.set_players(players("1.6", 3, &[(old_key.clone(), 1, 10)]));
+        let c = claim(&m, old);
+        assert_eq!(c.level, Level::Players);
+        assert!(c.on_list);
+        assert_eq!(c.pill().map(|p| p.1), Some(Verdict::Bad));
+
+        // Level 1 with a figure: no pill from 50% up, an amber one below it.
+        m.set_players(players("1.6", 3, &[(new_key.clone(), 5, 10)]));
+        assert_eq!(claim(&m, new).pill(), None);
+        m.set_players(players("1.6", 3, &[(new_key.clone(), 49, 100)]));
+        assert_eq!(claim(&m, new).pill().map(|p| p.1), Some(Verdict::Mixed));
+        assert_eq!(claim(&m, new).level, Level::Lists);
+    }
+
+    #[test]
+    fn a_figure_under_the_files_threshold_is_hidden() {
+        let mut m = mods();
+        let (old, _) = listed_and_old(&m);
+        let key = rule_key(m.get(old).unwrap());
+        let fig = |m: &Mods| m.figure(m.get(old).unwrap());
+        m.set_players(players("1.6", 3, &[(key.clone(), 2, 2)]));
+        assert_eq!(fig(&m), None, "N = 2 is under 3");
+        m.set_players(players("1.6", 3, &[(key.clone(), 2, 3)]));
+        assert_eq!(fig(&m).map(|f| f.percent()), Some(67));
+        // The file's threshold is the one that counts.
+        m.set_players(players("1.6", 5, &[(key.clone(), 3, 4)]));
+        assert_eq!(fig(&m), None);
+        assert_eq!(
+            m.version_claim(m.get(old).unwrap()).level,
+            Level::Unconfirmed
+        );
+    }
+
+    #[test]
+    fn the_players_ok_filter_keeps_figures_of_seventy_percent_or_more() {
+        let mut m = mods();
+        let (old, new) = listed_and_old(&m);
+        let (a, b) = (rule_key(m.get(old).unwrap()), rule_key(m.get(new).unwrap()));
+        m.set_players(players("1.6", 3, &[(a, 7, 10), (b, 6, 10)]));
+        m.set_filter(crate::filter::PLAYERS_OK);
+        let shown: Vec<u32> = m
+            .rows(Side::Active)
+            .iter()
+            .filter_map(|r| match r {
+                Row::Mod(u) => Some(*u),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            vec![old],
+            "70% passes, 60% doesn't, no figure doesn't"
+        );
+        // Off by default: with no word typed, every mod shows.
+        m.set_filter("");
+        assert!(m.matched(Side::Active) > 1);
+    }
+
     #[test]
     fn a_rule_key_is_the_folded_package_id_or_a_made_up_mod_s_name() {
         let mut one = rimstack_core::mods::demo::generate(1).pop().unwrap();

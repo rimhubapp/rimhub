@@ -1117,6 +1117,186 @@ mod tests {
         s.mods.problems().iter().filter(|p| p.is_advisory()).count()
     }
 
+    fn reports_on(s: &mut App) {
+        s.apply(&Action::DatabaseToggle {
+            database: Database::Reports,
+            on: true,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn player_answers_start_off_and_a_fetch_leaves_them_alone_until_switched_on() {
+        let mut s = App::demo();
+        assert_eq!(
+            s.settings.prefs.databases_off,
+            vec![Database::Reports],
+            "off by default"
+        );
+        s.apply(&Action::CommunityFetch).unwrap();
+        assert!(s.community.reports.is_none());
+        assert_eq!(s.mods.players_len(), 0);
+        assert_eq!(s.community.summary(Database::Reports), None);
+
+        reports_on(&mut s);
+        assert!(s.notice.contains("Player answers on"), "{}", s.notice);
+        // The made-up source needs no server address.
+        s.apply(&Action::CommunityFetch).unwrap();
+        assert!(s.community.problem.is_none(), "{:?}", s.community.problem);
+        let held = s.community.reports.as_ref().unwrap();
+        assert_eq!(held.data.len(), s.mods.players_len());
+        assert!(s.mods.players_len() >= 6, "{}", s.mods.players_len());
+        assert!(
+            s.community
+                .summary(Database::Reports)
+                .unwrap()
+                .starts_with("Answers for ")
+        );
+
+        // The canned figures cover every case: high, middle, low, below the threshold (hidden),
+        // listed-but-low, and a works-on mod that players say is broken.
+        let active: Vec<_> = s
+            .mods
+            .list(crate::model::Side::Active)
+            .iter()
+            .filter_map(|&u| s.mods.get(u))
+            .collect();
+        let verdicts: Vec<_> = active
+            .iter()
+            .filter_map(|m| s.mods.version_claim(m).pill())
+            .collect();
+        use crate::model::Verdict::*;
+        for want in [Good, Mixed, Bad] {
+            assert!(verdicts.iter().any(|(_, v)| *v == want), "{want:?}");
+        }
+        assert!(
+            active.iter().any(|m| {
+                let c = s.mods.version_claim(m);
+                c.level == crate::model::Level::Lists && c.pill().is_some()
+            }),
+            "a mod that lists the game but players say is under 50%"
+        );
+        assert!(
+            active.iter().any(|m| {
+                let c = s.mods.version_claim(m);
+                c.on_list && c.level == crate::model::Level::Players && c.pill().unwrap().1 == Bad
+            }),
+            "list against figure: the figure's pill"
+        );
+        let canned: serde_json::Value =
+            serde_json::from_str(&Fake::for_mods(&s.mods).reports).unwrap();
+        let under = canned["mods"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|v| v[1].as_u64().unwrap() < 3)
+            .count();
+        assert_eq!(under, 1, "one below-threshold entry is in the file");
+        assert_eq!(
+            held.data.len(),
+            canned["mods"].as_object().unwrap().len() - under
+        );
+
+        // Off again: the rows lose their figures at once, the kept ones stay for next time.
+        s.apply(&Action::DatabaseToggle {
+            database: Database::Reports,
+            on: false,
+        })
+        .unwrap();
+        assert_eq!(s.mods.players_len(), 0);
+        assert!(s.community.reports.is_some());
+        let d = describe(&s);
+        assert_eq!(d["player_figures"], 0);
+    }
+
+    #[test]
+    fn the_player_answers_are_checked_at_most_every_six_hours_unless_asked() {
+        let s = App::demo();
+        let mut data = CommunityData::made_up(&s.mods);
+        assert!(!data.reports_fresh(), "none yet: due");
+        let held = |at| Held {
+            data: Arc::new(Aggregate::default()),
+            at,
+            from: None,
+        };
+        data.reports = Some(held(now() - 3 * 3600));
+        assert!(data.reports_fresh());
+        data.reports = Some(held(now() - 7 * 3600));
+        assert!(!data.reports_fresh());
+        // Nothing runs on its own without a window (no waker), a game or a server.
+        let mut s = App::demo();
+        reports_on(&mut s);
+        refresh_reports(&mut s);
+        assert!(!s.community.is_fetching());
+    }
+
+    #[test]
+    fn the_web_source_keeps_the_answers_with_their_etag_and_a_304_keeps_them_shown() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let body = include_str!("../tests/fixtures/reports/aggregate-1.6.json");
+        let stub = std::thread::spawn(move || {
+            for first in [true, false] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut got = [0u8; 4096];
+                let _ = stream.read(&mut got);
+                let reply = match first {
+                    true => format!(
+                        "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                    false => "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".into(),
+                };
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = App::demo();
+        s.settings.prefs.reports_url = server;
+        s.settings.prefs.databases_off = Database::ALL
+            .into_iter()
+            .filter(|d| *d != Database::Reports)
+            .collect();
+        s.community = CommunityData::with(Arc::new(Web));
+        s.community.dir = Some(tmp.path().to_path_buf());
+        // Only the figures of mods installed here are held: the golden file's are not.
+        s.apply(&Action::CommunityFetch).unwrap();
+        assert!(s.community.problem.is_none(), "{:?}", s.community.problem);
+        assert_eq!(s.community.reports.as_ref().unwrap().data.len(), 0);
+        let file = players::file_in(tmp.path(), "1.6");
+        assert!(file.is_file(), "kept as reports-1.6.json.gz");
+        let kept = players::read_kept(&file, "1.6", None).unwrap();
+        assert_eq!((kept.0.len(), kept.1.as_deref()), (4, Some("\"v1\"")));
+        // Asked again: 304, the stored copy still stands.
+        s.apply(&Action::CommunityFetch).unwrap();
+        assert!(s.community.problem.is_none(), "{:?}", s.community.problem);
+        assert!(s.notice.contains("downloaded"), "{}", s.notice);
+        stub.join().unwrap();
+    }
+
+    #[test]
+    fn a_failed_player_answers_fetch_is_said_and_keeps_what_was_held() {
+        let mut s = App::demo();
+        reports_on(&mut s);
+        s.apply(&Action::CommunityFetch).unwrap();
+        let had = s.community.reports.clone().unwrap();
+        s.community = CommunityData::with(Arc::new(Unavailable("offline".into())));
+        s.community.reports = Some(had.clone());
+        s.apply(&Action::CommunityFetch).unwrap();
+        assert!(
+            s.community
+                .problem
+                .as_deref()
+                .unwrap()
+                .contains("player answers: offline"),
+            "{:?}",
+            s.community.problem
+        );
+        assert_eq!(s.community.reports, Some(had));
+        assert!(s.mods.players_len() > 0);
+    }
+
     #[test]
     fn nothing_is_fetched_until_asked_and_the_works_on_list_excuses_advisories() {
         let mut s = App::demo();
@@ -1384,7 +1564,7 @@ mod tests {
         assert!(workshopdb::file_in(&own).is_file());
         let mut again = CommunityData::with(Arc::new(Unavailable(String::new())));
         again.dir = Some(own);
-        again.read("1.6", None);
+        again.read("1.6", HashSet::new(), None);
         assert_eq!(again.names.map(|h| h.data.len()), Some(1));
         assert!(
             file.is_file() && !replacements::file_in(&tmp.path().join("RimHub")).exists(),
@@ -1443,7 +1623,7 @@ mod tests {
         let mut again = CommunityData::with(Arc::new(Unavailable(String::new())));
         again.dir = Some(own);
         again.rimstack = Some(theirs);
-        again.read("1.6", None);
+        again.read("1.6", HashSet::new(), None);
         assert!(again.rules.as_ref().is_some_and(|h| h.from.is_none()));
         assert_eq!(
             again.works_on.map(|h| h.data),

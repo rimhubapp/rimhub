@@ -6,9 +6,9 @@ use crate::app::{Action, App};
 use crate::facts::Read;
 use crate::info::{Info, date};
 use crate::language::{put, tr};
+use crate::model::{Claim, Level, Verdict};
 use crate::tr;
 use rimstack_core::mods::list::{Category, Mod};
-use crate::model::{Claim, Level, Verdict};
 use rune::{El, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 
@@ -252,13 +252,8 @@ pub fn players_card(s: &App, m: &Mod, k: &Kit) -> Option<El> {
     if claim.figure.is_none() && !heard && !claim.on_list && !claim.marked {
         return None;
     }
-    let line = |text_: String, tone: rune::Color| {
-        text(text_)
-            .font(k.ty.ui)
-            .color(tone)
-            .wrap()
-            .w_full()
-    };
+    let line =
+        |text_: String, tone: rune::Color| text(text_).font(k.ty.ui).color(tone).wrap().w_full();
     let mut body = col().w_full().gap(6.0);
     if heard || claim.figure.is_some() {
         body = body.child(match claim.figure {
