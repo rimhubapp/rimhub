@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "game": "1.6",
+  "generated": "2026-12-10T14:03:00Z",
+  "min_answers": 3,
+  "mods": {
+    "madeup.lights": [2, 10],
+    "madeup.rare": [1, 2],
+    "madeup.roads": [10, 12],
+    "madeup.walls": [5, 9],
+    "madeup.zoning": [3, 3]
+  }
+}

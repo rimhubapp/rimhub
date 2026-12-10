@@ -6,9 +6,10 @@ use crate::app::{Action, App};
 use crate::facts::Read;
 use crate::info::{Info, date};
 use crate::language::{put, tr};
+use crate::model::{Claim, Level, Verdict};
 use crate::tr;
 use rimstack_core::mods::list::{Category, Mod};
-use rune::{El, col, icon, row, text};
+use rune::{El, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 
 use super::panels::hue;
@@ -189,6 +190,101 @@ pub fn facts(s: &App, uid: u32, m: &Mod, read: Option<&Read>, k: &Kit) -> El {
         grid = grid.child(choices);
     }
     card("details-facts", tr("Facts"), None, grid, k)
+}
+
+/// The colour a player figure's verdict has.
+pub fn verdict_tone(v: Verdict, k: &Kit) -> rune::Color {
+    match v {
+        Verdict::Good => k.c.success.fg,
+        Verdict::Mixed => k.c.warning.fg,
+        Verdict::Bad => k.c.danger.fg,
+    }
+}
+
+/// "Considered working by 83% of players (10/12) on 1.7": the figure as help text, or, for a mod
+/// that lists the game yet is under 50%, the warning that a patch may have broken it.
+pub fn players_help(claim: &Claim, game: &str) -> Option<String> {
+    let (figure, _) = claim.pill()?;
+    let (percent, counts) = (figure.percent(), figure.counts());
+    Some(match claim.level {
+        Level::Lists => tr!(
+            "Only {}% of players ({}) say it works on {}",
+            percent,
+            counts,
+            game
+        ),
+        _ => tr!(
+            "Considered working by {}% of players ({}) on {}",
+            percent,
+            counts,
+            game
+        ),
+    })
+}
+
+/// The row's pill for what players say: the share, coloured by the figure, with the figure in
+/// its help text. Nothing when players have no say for this mod.
+pub fn players_pill(uid: u32, claim: &Claim, game: &str, k: &Kit) -> Option<El> {
+    let (figure, verdict) = claim.pill()?;
+    let tone = verdict_tone(verdict, k);
+    Some(
+        el().key(format!("mod-{uid}-players"))
+            .px(5.0)
+            .py(1.0)
+            .radius(4.0)
+            .fill(tone.alpha(0.15))
+            .border(1.0, tone.alpha(0.32))
+            .child(
+                text(format!("{}%", figure.percent()))
+                    .font(k.ty.text_xsmall_medium)
+                    .color(tone),
+            )
+            .help(players_help(claim, game)?),
+    )
+}
+
+/// Details' account of whether the mod works on this game version: one line per source, shown
+/// when any source has something to say.
+pub fn players_card(s: &App, m: &Mod, k: &Kit) -> Option<El> {
+    let game = s.mods.current_game();
+    let claim = s.mods.version_claim(m);
+    let heard = s.mods.has_players();
+    if claim.figure.is_none() && !heard && !claim.on_list && !claim.marked {
+        return None;
+    }
+    let line =
+        |text_: String, tone: rune::Color| text(text_).font(k.ty.ui).color(tone).wrap().w_full();
+    let mut body = col().w_full().gap(6.0);
+    if heard || claim.figure.is_some() {
+        body = body.child(match claim.figure {
+            Some(f) => line(
+                tr!(
+                    "Players: considered working by {}% ({}) on {}",
+                    f.percent(),
+                    f.counts(),
+                    game.clone()
+                ),
+                verdict_tone(Verdict::of(f), k),
+            ),
+            None => line(tr("Players: not enough answers yet").into(), k.c.text_muted),
+        });
+    }
+    if claim.on_list {
+        body = body.child(line(
+            tr("Works-on list: says it works").into(),
+            k.c.text_base,
+        ));
+    }
+    if claim.marked {
+        body = body.child(line(tr("You: marked as working").into(), k.c.text_base));
+    }
+    Some(card(
+        "details-players",
+        &tr!("Works on RimWorld {}?", game),
+        None,
+        body,
+        k,
+    ))
 }
 
 /// The game version warning of the mod, with what to do about it; nothing when it has none.

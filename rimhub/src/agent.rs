@@ -420,6 +420,7 @@ pub fn describe(app: &App) -> Value {
             {"do": "user_rules_import"},
             {"do": "database_toggle", "database": "replacements", "on": true},
             {"do": "database_toggle", "database": "names", "on": false},
+            {"do": "database_toggle", "database": "reports", "on": true},
             {"do": "replacement_open", "name": active},
             {"do": "replacement_ignore", "name": active},
             {"do": "replacement_ignore", "name": null},

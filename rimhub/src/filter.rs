@@ -37,6 +37,8 @@ pub const ERRORS: &str = "is:error";
 pub const WARNINGS: &str = "is:warning";
 pub const CONFLICT: &str = "is:conflict";
 pub const UPDATED: &str = "is:updated";
+/// Players consider it working on this game version (a figure of 70% or more).
+pub const PLAYERS_OK: &str = "is:players-ok";
 /// `in:list:<name>`: in that kept list, its name written with `-` for spaces, any case.
 pub const IN_LIST: &str = "in:list:";
 
@@ -94,6 +96,11 @@ pub const WORDS: &[Word] = &[
         UPDATED,
         named("Update waiting"),
         named("Steam or Git has a newer version"),
+    ),
+    word(
+        PLAYERS_OK,
+        named("Considered working by players"),
+        named("70% or more of the players who answered say it works on this game version"),
     ),
     word(
         "is:duplicate",
@@ -285,6 +292,7 @@ enum Term {
     Leftover,
     Code,
     Outdated,
+    PlayersOk,
     Recent,
     Changed,
     Duplicate,
@@ -364,6 +372,7 @@ fn term(word: &str) -> Term {
         "is:leftover" => Term::Leftover,
         "has:code" => Term::Code,
         "is:outdated" => Term::Outdated,
+        PLAYERS_OK => Term::PlayersOk,
         "is:recent" => Term::Recent,
         "is:changed" => Term::Changed,
         "is:duplicate" => Term::Duplicate,
@@ -398,6 +407,7 @@ fn holds(t: &Term, uid: u32, m: &Mod, side: Side, mods: &Mods, worked: &Worked) 
         Term::Leftover => m.leftover,
         Term::Code => m.code,
         Term::Outdated => mods.is_advisory(m),
+        Term::PlayersOk => mods.players_say_works(m),
         Term::Recent => m
             .updated
             .is_some_and(|at| at >= now_secs().saturating_sub(WEEK_SECS)),

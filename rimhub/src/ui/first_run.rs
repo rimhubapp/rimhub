@@ -440,8 +440,10 @@ fn folder_line(s: &App, found: &Found, folder: Folder, k: &Kit) -> El {
 fn community(s: &App, k: &Kit) -> Vec<El> {
     let off = &s.settings.prefs.databases_off;
     let game = s.mods.current_game();
+    // Player answers need a server address and are the player's own choice, in Settings.
     let ticks = Database::ALL
         .into_iter()
+        .filter(|db| *db != Database::Reports)
         .map(|db| {
             let what = match db {
                 Database::Rules => tr("load-order rules players wrote, for Sort").to_string(),
@@ -452,6 +454,7 @@ fn community(s: &App, k: &Kit) -> Vec<El> {
                     tr("newer mods that replace abandoned ones, in Issues").to_string()
                 }
                 Database::Names => tr("names for Workshop mods you don't have").to_string(),
+                Database::Reports => String::new(),
             };
             let on = !off.contains(&db);
             row()

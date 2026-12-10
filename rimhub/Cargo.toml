@@ -46,6 +46,8 @@ minisign-verify = "0.3"
 semver = "1"
 tempfile = "3"
 ureq = "3"
+# Player answers are kept gzipped, as the server sends them.
+flate2 = "1"
 url = "2"
 # The Steam Web API key lives in the system's credential store, as RimStack keeps it.
 keyring-core = "1"
@@ -61,8 +63,6 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 windows-native-keyring-store = { version = "1", default-features = false }
 
 [dev-dependencies]
-# Tests write a gzipped replacements list, as Use This Instead ships it (core reads it with flate2).
-flate2 = "1"
 proc-macro2 = "1"
 syn = { version = "2", features = ["full"] }
 

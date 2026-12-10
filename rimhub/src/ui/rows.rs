@@ -553,8 +553,12 @@ fn is_outdated_shown(s: &App, m: &Mod) -> bool {
 
 /// The game version a mod lists, when it's older than the game: amber (RimStack's outdated chip)
 /// when nothing says it works, green when the community's works-on list says it does.
-fn version_pill(s: &App, m: &Mod, k: &Kit) -> Option<El> {
+fn version_pill(s: &App, uid: u32, m: &Mod, k: &Kit) -> Option<El> {
     let game = s.mods.current_game();
+    // Players' figure outranks the lists (works-on.md section 7).
+    if let Some(pill) = super::cards::players_pill(uid, &s.mods.version_claim(m), &game, k) {
+        return Some(pill);
+    }
     let (tone, help) = if is_outdated_shown(s, m) {
         (
             k.c.warning.fg,
@@ -783,7 +787,7 @@ fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
                 .min_w(0.0)
                 .truncate(),
         )
-        .children(version_pill(s, m, k))
+        .children(version_pill(s, uid, m, k))
         .children(super::marks::marks(s, uid, k))
         .children(super::inactive::row_marks(s, uid, k))
         .child(el().grow(1.0).min_w(0.0))
@@ -984,7 +988,7 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
                 .min_w(0.0)
                 .truncate(),
         )
-        .children(version_pill(s, m, k))
+        .children(version_pill(s, uid, m, k))
         .children(super::marks::marks(s, uid, k))
         .children(move_chip);
     let pixels = s

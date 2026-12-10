@@ -474,7 +474,8 @@ fn adopt(s: &mut App, game: Game) -> String {
         s.history.read(Some(&waker));
         s.hub.read(Some(&waker));
         let version = s.mods.current_game();
-        s.community.read(&version, Some(&waker));
+        s.community
+            .read(&version, s.mods.installed_keys(), Some(&waker));
     }
     said
 }

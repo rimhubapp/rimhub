@@ -216,6 +216,7 @@ fn about(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
         .w_full()
         .gap(10.0)
         .children(cards::version_card(s, uid, m, k))
+        .children(cards::players_card(s, m, k))
         .child(cards::card(
             "details-description",
             tr("Description"),
