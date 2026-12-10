@@ -956,14 +956,7 @@ pub const SCENES: &[Scene] = &[
             s,
             &[
                 Action::LogsGenerate { lines: 400 },
-                Action::LogsSelectLine {
-                    line: 1,
-                    how: logs::LineSelection::Only,
-                },
-                Action::LogsSelectLine {
-                    line: 4,
-                    how: logs::LineSelection::Range,
-                },
+                Action::LogsSelectRange { from: 3, to: 7 },
             ],
         );
     }),

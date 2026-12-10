@@ -11,7 +11,10 @@ use crate::{tr, tr_count, tr_n};
 use std::borrow::Cow;
 
 use rimstack_core::rimworld::logs::Level;
-use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{
+    Color, Drag, DragAutoScroll, El, GrowthSpec, Key, KeyEvent, Phase, ScrollSpec, Tx, col, el,
+    icon, row, text,
+};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar,
     SegmentedControl, Switch, TextInput,
@@ -1028,6 +1031,7 @@ fn lines(s: &App, k: &Kit) -> El {
         .min_h(0.0)
         .fill(k.c.bg_deep)
         .scroll(ScrollSpec::default())
+        .scroll_drag_auto_scroll(DragAutoScroll::default().on_pointer_drag(true))
         .child(list)
         .scroll_bar(k);
     let none = (rows == 0).then(|| {
@@ -1091,6 +1095,50 @@ fn block(s: &App, b: usize, k: &Kit) -> El {
         .fold(col().w_full(), |c, line| c.child(line_row(s, line, k)))
 }
 
+fn drag_line(s: &mut App, from: usize, drag: &Drag, tx: &mut Tx) {
+    let mods = drag.press_mods();
+    // Modifier clicks and touch retain their usual press and scroll behavior.
+    if mods.shift || mods.ctrl || mods.cmd || drag.touch() || drag.cancelled() {
+        return;
+    }
+    if drag.phase == Phase::Down {
+        act(
+            s,
+            Action::LogsSelectRange {
+                from: from + 1,
+                to: from + 1,
+            },
+        );
+        return;
+    }
+    let [x, y] = drag.window_point();
+    tx.element_at_in_with(
+        "logs-lines-rows",
+        x,
+        y,
+        rune::Pick::default().interactive(true),
+        move |s: &mut App, hit, _| {
+            // Hit-test the drawn row so this also works with wrapped lines and virtual blocks.
+            let to = hit
+                .as_ref()
+                .and_then(|hit| hit.key())
+                .and_then(|key| key.strip_prefix("log-"))
+                .and_then(|line| line.parse::<usize>().ok());
+            if let Some(to) = to
+                && s.logs.line != Some(to)
+            {
+                act(
+                    s,
+                    Action::LogsSelectRange {
+                        from: from + 1,
+                        to: to + 1,
+                    },
+                );
+            }
+        },
+    );
+}
+
 fn line_row(s: &App, line: usize, k: &Kit) -> El {
     #[cfg(test)]
     work::built();
@@ -1134,6 +1182,7 @@ fn line_row(s: &App, line: usize, k: &Kit) -> El {
         )
         .child(marker(level, k))
         .child(said)
+        .on_drag(move |s: &mut App, drag, tx| drag_line(s, line, drag, tx))
         .on_press_tx(move |s: &mut App, tx: &mut Tx| {
             let held = tx.mods();
             let how = if held.shift {

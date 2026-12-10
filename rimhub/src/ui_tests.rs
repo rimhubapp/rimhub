@@ -543,6 +543,34 @@ fn arrows_move_through_the_log_lines_the_error_groups_and_the_launches() {
 }
 
 #[test]
+fn log_drag_updates_the_range_before_release_and_scrolls_at_the_edge() {
+    let mut rt = logs_runtime(400);
+    let (x, start) = rt.find("log-2").unwrap();
+    let (_, end) = rt.find("log-6").unwrap();
+    rt.pointer_down(x, start);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x, end);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.logs.selection_count(), 5);
+    assert!(rt.find("logs-copy-selection").is_some());
+
+    rt.pointer_move(x, start);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.logs.selection_count(), 1);
+    let [_, top, _, height] = rect(&rt, "logs-lines");
+    let edge = top + height - 4.0;
+    rt.pointer_move(x, edge);
+    for _ in 0..75 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(visible_lines(&rt)[0] > 32);
+    assert!(rt.state.logs.selection_count() > 32);
+    rt.pointer_up(x, edge);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.logs.selection_count() > 32);
+}
+
+#[test]
 fn escape_keeps_the_focused_log_line_and_hides_bulk_copy() {
     use crate::logs::LineSelection::{Only, Range};
 

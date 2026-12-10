@@ -569,6 +569,7 @@ pub fn describe(app: &App) -> Value {
     // The Logs screen's launches and its problem pane.
     let logs = json!([
             {"do": "logs_select_line", "line": 4, "how": "range"},
+            {"do": "logs_select_range", "from": 3, "to": 7},
             {"do": "logs_select_line", "line": 2, "how": "toggle"},
             {"do": "logs_copy_selection"}, {"do": "logs_clear_selection"},
             {"do": "mod_updates_open"},

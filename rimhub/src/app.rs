@@ -613,6 +613,11 @@ pub enum Action {
         #[serde(skip_serializing_if = "crate::logs::LineSelection::is_only")]
         how: crate::logs::LineSelection,
     },
+    /// Selects the visible range between two log line numbers (1-based).
+    LogsSelectRange {
+        from: usize,
+        to: usize,
+    },
     /// Keeps only the focused line selected.
     LogsClearSelection,
     /// Copies all selected log lines in log order.
@@ -2536,6 +2541,7 @@ impl App {
             Action::LogsFilter { text } => self.logs.filter_by(text, self.waker.as_ref()),
             Action::LogsSelectGroup { at } => self.logs.select_group(*at)?,
             Action::LogsSelectLine { line, how } => self.logs.select_line_with(*line, *how)?,
+            Action::LogsSelectRange { from, to } => self.logs.select_range(*from, *to)?,
             Action::LogsView { view } => self.logs.set_view(*view)?,
             Action::LogsOnlyMod { name } => self.logs.only_mod(name.clone())?,
             Action::LogsEveryMod => self.logs.every_mod(),
@@ -3841,6 +3847,25 @@ mod tests {
 
         a.apply(&Action::LogsWrapLines { on: true }).unwrap();
         assert!(a.logs.wrap_lines);
+    }
+
+    #[test]
+    fn log_drag_ranges_extend_and_shrink_in_both_directions() {
+        let mut a = app();
+        a.apply(&Action::LogsGenerate { lines: 50 }).unwrap();
+        for (from, to, count) in [(3, 7, 5), (3, 5, 3), (7, 3, 5), (7, 7, 1)] {
+            a.apply(&Action::LogsSelectRange { from, to }).unwrap();
+            assert_eq!(a.logs.line, Some(to - 1));
+            assert_eq!(a.logs.selection_count(), count);
+            assert!((from.min(to)..=from.max(to)).all(|line| a.logs.is_selected(line - 1)));
+            a.apply(&Action::LogsCopySelection).unwrap();
+            let loaded = a.logs.loaded.as_ref().unwrap();
+            let expected = (from.min(to)..=from.max(to))
+                .map(|line| loaded.line(line - 1))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(a.clipboard.take().as_deref(), Some(expected.as_str()));
+        }
     }
 
     #[test]

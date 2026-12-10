@@ -1070,7 +1070,7 @@ impl Logs {
         self.select_line_with(line, LineSelection::Only)
     }
 
-    pub fn select_line_with(&mut self, line: usize, how: LineSelection) -> Result<String, String> {
+    fn checked_line(&self, line: usize) -> Result<usize, String> {
         let lines = self
             .loaded
             .as_ref()
@@ -1079,21 +1079,39 @@ impl Logs {
         if line == 0 || line > lines {
             return Err(tr!("The log has lines 1 to {}", lines));
         }
-        let at = line - 1;
+        Ok(line - 1)
+    }
+
+    pub fn select_range(&mut self, from: usize, to: usize) -> Result<String, String> {
+        let from = self.checked_line(from)?;
+        let to = self.checked_line(to)?;
+        if !self.is_shown(from) {
+            self.reveal_line(from);
+        } else if !self.is_shown(to) {
+            self.reveal_line(to);
+        }
+        self.reveal = None;
+        self.set_range(Some(from), to);
+        Ok(tr!("Line {}", to + 1))
+    }
+
+    fn set_range(&mut self, from: Option<usize>, to: usize) {
+        let row = self.row_of(to).expect("visible line");
+        let anchor = from.and_then(|line| self.row_of(line)).unwrap_or(row);
+        self.selection = (anchor.min(row)..=anchor.max(row))
+            .filter_map(|row| self.line_at(row))
+            .collect();
+        self.anchor = self.line_at(anchor);
+        self.line = Some(to);
+    }
+
+    pub fn select_line_with(&mut self, line: usize, how: LineSelection) -> Result<String, String> {
+        let at = self.checked_line(line)?;
         match how {
             LineSelection::Only => self.show_line(at),
             LineSelection::Range => {
                 self.reveal_line(at);
-                let row = self.row_of(at).expect("revealed line");
-                let anchor = self
-                    .anchor
-                    .and_then(|line| self.row_of(line))
-                    .unwrap_or(row);
-                self.selection = (anchor.min(row)..=anchor.max(row))
-                    .filter_map(|row| self.line_at(row))
-                    .collect();
-                self.anchor = self.line_at(anchor);
-                self.line = Some(at);
+                self.set_range(self.anchor, at);
             }
             LineSelection::Toggle => {
                 if self.selection.remove(&at) {
