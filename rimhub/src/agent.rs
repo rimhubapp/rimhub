@@ -558,6 +558,10 @@ pub fn describe(app: &App) -> Value {
             {"do": "launch_arguments", "text": "-popupwindow"},
             {"do": "game_reset_use_last"}, {"do": "game_reset_use_file"},
     ]);
+    // Layout styles: the preset's panels and its matching options, in one action.
+    if let Some(all) = actions.as_array_mut() {
+        all.extend(Preset::ALL.map(|p| json!({"do": "layout_style", "preset": p})));
+    }
     if let (Some(all), serde_json::Value::Array(more)) = (actions.as_array_mut(), playing) {
         all.extend(more);
     }
@@ -679,6 +683,7 @@ pub fn describe(app: &App) -> Value {
         "element_keys": {
             "filter": "filter", "undo": "undo", "redo": "redo", "status": "notice", "outside_order": ["outside-use", "outside-keep"],
             "presets": Preset::ALL.map(|p| format!("preset-{}", p.key())),
+            "layout_styles": Preset::ALL.map(|p| format!("layout-{}", p.key())),
             "lists": ["list-inactive", "list-active"], "rows": "mod-<uid>", "headings": "<side>-h-<category>",
             "details": ["details-name", "details-hero", "details-badges", "details-toggle", "details-up",
                 "details-down", "details-more-trigger", "details-folder", "details-workshop", "details-unsubscribe", "details-need-<n>", "details-description"],
@@ -705,7 +710,7 @@ pub fn describe(app: &App) -> Value {
                      "logs-open-file", "logs-copy-path", "logs-wrap-lines", "logs-group-filter", "logs-more-<at>", "mod-context-item-copy-line"],
             "first_run": ["first-run", "first-step-<n>", "first-title", "first-content", "first-back", "first-skip", "first-next",
                           "first-start", "first-found-<folder>", "first-folder-<folder>", "first-folder-<folder>-auto",
-                          "first-db-<database>", "first-sort-community", "first-themes", "first-text-size", "first-ui-scale", "first-nav"],
+                          "first-db-<database>", "first-sort-community", "first-themes", "first-layouts", "layout-<preset>", "first-text-size", "first-ui-scale", "first-nav"],
             "mod_settings": ["mod-settings-summary", "mod-settings-folder", "mod-settings-read", "mod-settings-filter-<all|off|not-installed>",
                              "mod-settings-list", "mod-settings-file-<file>", "mod-settings-copy-<file>", "details-tab-settings",
                              "details-settings", "details-settings-file-<file>", "details-settings-folder", "details-settings-copy",

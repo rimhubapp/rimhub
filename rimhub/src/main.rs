@@ -204,6 +204,31 @@ pub const SCENES: &[Scene] = &[
             }],
         )
     }),
+    ("layout-rimpy", |s| {
+        act_all(
+            s,
+            &[Action::LayoutStyle {
+                preset: Preset::RimPy,
+            }],
+        )
+    }),
+    ("layout-rimsort", |s| {
+        act_all(
+            s,
+            &[Action::LayoutStyle {
+                preset: Preset::RimSort,
+            }],
+        )
+    }),
+    ("settings-layout", |s| {
+        let _ = s.apply(&Action::LayoutStyle {
+            preset: Preset::RimPy,
+        });
+        let _ = s.apply(&Action::SettingsOpen);
+        let _ = s.apply(&Action::SettingsPage {
+            page: settings_screen::Page::Appearance,
+        });
+    }),
     ("customize", |s| {
         act_all(
             s,

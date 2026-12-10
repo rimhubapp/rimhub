@@ -2184,5 +2184,14 @@
  "has a warning worth a look": "есть предупреждение, на которое стоит взглянуть",
  "ships a texture another active mod also ships": "содержит текстуру, которая есть и в другом активном моде",
  "{} task running": "Выполняется {} задача",
- "{} tasks running": "Выполняется {} задачи|Выполняется {} задач"
+ "{} tasks running": "Выполняется {} задачи|Выполняется {} задач",
+ "RimPy-style": "Стиль RimPy",
+ "RimSort-style": "Стиль RimSort",
+ "Layout style": "Стиль раскладки",
+ "{} look": "Вид «{}»",
+ "The inspector on the left, the load order, then Inactive": "Инспектор слева, порядок загрузки, затем неактивные",
+ "Mod info on the left; Inactive and Active side by side": "Сведения о моде слева; неактивные и активные рядом",
+ "Mod info on the left, then Inactive and Active, with actions down the side": "Сведения о моде слева, затем неактивные и активные, действия сбоку",
+ "Each style moves the panels and sets the screens, row height and columns to match; Customize still tunes it.": "Каждый стиль двигает панели и подбирает экраны, высоту строк и столбцы; «Настроить» позволяет доработать.",
+ "RimStack": "RimStack"
 }

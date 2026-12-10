@@ -2180,5 +2180,14 @@
  "has a warning worth a look": "hat eine Warnung, die einen Blick wert ist",
  "ships a texture another active mod also ships": "liefert eine Textur, die auch eine andere aktive Mod liefert",
  "{} task running": "{} Aufgabe läuft",
- "{} tasks running": "{} Aufgaben laufen"
+ "{} tasks running": "{} Aufgaben laufen",
+ "RimPy-style": "RimPy-Stil",
+ "RimSort-style": "RimSort-Stil",
+ "Layout style": "Layout-Stil",
+ "{} look": "Ansicht „{}“",
+ "The inspector on the left, the load order, then Inactive": "Der Inspektor links, die Ladereihenfolge, dann Inaktiv",
+ "Mod info on the left; Inactive and Active side by side": "Mod-Infos links; Inaktiv und Aktiv nebeneinander",
+ "Mod info on the left, then Inactive and Active, with actions down the side": "Mod-Infos links, dann Inaktiv und Aktiv, mit den Aktionen an der Seite",
+ "Each style moves the panels and sets the screens, row height and columns to match; Customize still tunes it.": "Jeder Stil verschiebt die Bereiche und stellt Bildschirme, Zeilenhöhe und Spalten passend ein; Anpassen feilt weiter.",
+ "RimStack": "RimStack"
 }

@@ -12,9 +12,11 @@ use rune_kit::{
 
 use super::{act, icons, lucide};
 use crate::app::{Action, App};
+use crate::layout::{Panel, Preset, Screen};
 use crate::prefs::{ModRows, Nav, UI_SCALES, VersionMode};
 use crate::settings_screen::{LOGS_KEPT, Page, Place};
 use crate::theme::Theme;
+use rune_kit::shell::DockNode;
 
 const LINKS: [(&str, &str, &str); 3] = [
     (
@@ -529,6 +531,13 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         );
     let layout = group(Page::Appearance, "Layout", &lucide::PANEL_LEFT)
         .row(
+            &["Layout style", "Layout", "RimPy-style", "RimSort-style", "Focus", "Mirrored"],
+            stacked(tr("Layout style"), layout_picker(s, "settings-layouts", k), k).child(hint(
+                tr("Each style moves the panels and sets the screens, row height and columns to match; Customize still tunes it.").into(),
+                k,
+            )),
+        )
+        .row(
             &["Screens", "Navigation", "Top tabs", "Left rail"],
             stacked(tr("Screens"), nav, k).child(hint(
                 tr("Top tabs keep the most room for mods; the left rail suits many screens.")
@@ -881,6 +890,130 @@ pub(super) fn workshop_destination(s: &App, key: &str, k: &Kit) -> El {
     .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::WorkshopDestination { steam: i == 1 }))
     .build(k)
     .key(key.to_owned())
+}
+
+/// The Mods tab's layout, whichever tab is showing.
+fn mods_layout(s: &App) -> Option<&rune_kit::shell::DockLayout<Panel>> {
+    if s.screen == Screen::Mods {
+        Some(&s.layout)
+    } else {
+        s.stashed.get(&Screen::Mods)
+    }
+}
+
+/// The layout styles as a row of small cards, each a wireframe of where its panels sit.
+pub(super) fn layout_picker(s: &App, key: &str, k: &Kit) -> El {
+    let now = mods_layout(s);
+    Preset::ALL.into_iter().fold(
+        row().key(key.to_owned()).w_full().gap(8.0).flex_wrap(),
+        |r, preset| {
+            let chosen = now == Some(&preset.layout());
+            r.child(layout_card(preset, chosen, k))
+        },
+    )
+}
+
+const WIRE_W: f32 = 112.0;
+const WIRE_H: f32 = 64.0;
+const WIRE_GAP: f32 = 2.0;
+
+/// One preset's panels drawn to scale in a box of `w` by `h`, with kit colours.
+fn wireframe(node: &DockNode<Panel>, w: f32, h: f32, k: &Kit) -> El {
+    match node {
+        DockNode::Leaf(panel) => {
+            let tint = match panel {
+                Panel::Active => k.c.bg_accent.alpha(0.5),
+                Panel::Details => k.c.info.fg.alpha(0.35),
+                Panel::Inactive => k.c.text_faint.alpha(0.35),
+                _ => k.c.success.fg.alpha(0.3),
+            };
+            col()
+                .size(w, h)
+                .padding(3.0)
+                .gap(2.0)
+                .radius(3.0)
+                .fill(tint)
+                .child(
+                    el().size((w - 6.0).max(2.0), 3.0)
+                        .radius(1.0)
+                        .fill(k.c.text_muted.alpha(0.6)),
+                )
+                .child(
+                    el().size(((w - 6.0) * 0.6).max(2.0), 2.0)
+                        .radius(1.0)
+                        .fill(k.c.text_muted.alpha(0.3)),
+                )
+        }
+        DockNode::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let side = *axis == rune_kit::shell::DockAxis::Horizontal;
+            let room = if side { w } else { h } - WIRE_GAP;
+            let a = (room * ratio).round();
+            let b = room - a;
+            let (a_wh, b_wh) = if side {
+                ((a, h), (b, h))
+            } else {
+                ((w, a), (w, b))
+            };
+            let one = wireframe(first, a_wh.0, a_wh.1, k);
+            let two = wireframe(second, b_wh.0, b_wh.1, k);
+            if side {
+                row().size(w, h).gap(WIRE_GAP).child(one).child(two)
+            } else {
+                col().size(w, h).gap(WIRE_GAP).child(one).child(two)
+            }
+        }
+    }
+}
+
+/// A preset's card: its wireframe and name; the chosen one is outlined.
+pub(super) fn layout_card(preset: Preset, chosen: bool, k: &Kit) -> El {
+    let layout = preset.layout();
+    let wire = match layout.root() {
+        Some(root) => wireframe(root, WIRE_W, WIRE_H, k),
+        None => el().size(WIRE_W, WIRE_H),
+    };
+    let label = tr(preset.label());
+    let mut card = col()
+        .key(format!("layout-{}", preset.key()))
+        .role("radio")
+        .label(label)
+        .checked(chosen)
+        .focusable(true)
+        .w(WIRE_W + 14.0)
+        .padding(6.0)
+        .gap(6.0)
+        .radius(10.0)
+        .border(
+            if chosen { 2.0 } else { 1.0 },
+            if chosen {
+                k.c.border_focus
+            } else {
+                k.c.border_weak
+            },
+        )
+        .hover(k.c.hover)
+        .child(el().padding(2.0).radius(6.0).fill(k.c.bg_deep).child(wire))
+        .child(
+            text(label.to_owned())
+                .font(k.ty.small_medium)
+                .color(if chosen {
+                    k.c.text_strong
+                } else {
+                    k.c.text_muted
+                })
+                .truncate(),
+        )
+        .on_press(move |s: &mut App| act(s, Action::LayoutStyle { preset }))
+        .help(tr(preset.blurb()));
+    if chosen {
+        card = card.fill(k.c.bg_accent.alpha(0.12));
+    }
+    card
 }
 
 /// A small window onto the theme: its background, text, accent and brand, and its name.

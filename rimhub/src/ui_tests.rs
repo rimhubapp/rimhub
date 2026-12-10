@@ -1359,3 +1359,30 @@ fn the_settings_sidebar_picks_a_section_and_the_search_goes_over_them_all() {
     rt.frame(2.0);
     assert!(shows(&rt, "settings-none"));
 }
+
+#[test]
+fn the_first_run_and_settings_pick_a_layout_style_by_card() {
+    let mut rt = runtime(app());
+    rt.state
+        .apply(&crate::app::Action::FirstRunShow { step: Some(3) })
+        .unwrap();
+    rt.frame(3.0 / 60.0);
+    rt.click("layout-rimsort");
+    rt.frame(3.0 / 60.0);
+    assert_eq!(rt.state.layout, Preset::RimSort.layout());
+    rt.state.apply(&crate::app::Action::FirstRunStart).unwrap();
+    rt.state
+        .apply(&crate::app::Action::SettingsPage {
+            page: crate::settings_screen::Page::Appearance,
+        })
+        .unwrap();
+    rt.state
+        .apply(&crate::app::Action::Screen {
+            screen: layout::Screen::Settings,
+        })
+        .unwrap();
+    rt.frame(3.0 / 60.0);
+    rt.click("layout-rimpy");
+    rt.frame(3.0 / 60.0);
+    assert_eq!(rt.state.layout, Preset::RimPy.layout());
+}

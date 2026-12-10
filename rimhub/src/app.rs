@@ -141,6 +141,11 @@ pub enum Action {
     Preset {
         preset: Preset,
     },
+    /// A whole look: the preset's panels on the Mods tab and its matching options (screens as a
+    /// rail or top tabs, row height, which columns show). The first run and Settings pick this.
+    LayoutStyle {
+        preset: Preset,
+    },
     /// Shows a tab: Mods, Downloads or Lists, each with its own layout.
     Screen {
         screen: Screen,
@@ -2028,6 +2033,19 @@ impl App {
                 self.set_layout(preset.layout());
                 tr!("{} layout", tr(preset.label()))
             }
+            Action::LayoutStyle { preset } => {
+                self.show(Screen::Mods);
+                let prefs = &mut self.settings.prefs;
+                prefs.nav = preset.nav();
+                prefs.mod_rows = preset.rows();
+                let shown = preset.columns();
+                for column in crate::prefs::ModColumn::ALL {
+                    prefs.set_column(column, shown.contains(&column));
+                }
+                self.settings.changed();
+                self.set_layout(preset.layout());
+                tr!("{} look", tr(preset.label()))
+            }
             Action::Screen { screen } => {
                 self.show(*screen);
                 if *screen == Screen::Saves {
@@ -3720,5 +3738,57 @@ mod tests {
         assert_eq!(a.logs.picked, Some(Pick::Recorded(0)));
         // The game's folder holds only what the game wrote.
         assert_eq!(std::fs::read_dir(settings.join("Logs")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_layout_style_moves_the_panels_and_sets_the_matching_options() {
+        use crate::prefs::{ModColumn, ModRows, Nav};
+        let mut a = App::demo();
+        for preset in Preset::ALL {
+            a.apply(&Action::LayoutStyle { preset }).unwrap();
+            assert_eq!(a.layout, preset.layout());
+            assert_eq!(a.settings.prefs.nav, preset.nav());
+            assert_eq!(a.settings.prefs.mod_rows, preset.rows());
+            for column in ModColumn::ALL {
+                assert_eq!(
+                    a.settings.prefs.shows_column(column),
+                    preset.columns().contains(&column),
+                    "{preset:?} {column:?}"
+                );
+            }
+        }
+        a.apply(&Action::LayoutStyle {
+            preset: Preset::RimSort,
+        })
+        .unwrap();
+        assert_eq!(a.settings.prefs.nav, Nav::Tabs);
+        assert!(a.layout.contains(&Panel::Overview));
+        // Customize still tunes it, and Cancel puts the style's layout back.
+        a.apply(&Action::Customize).unwrap();
+        a.apply(&Action::Close {
+            panel: Panel::Details,
+        })
+        .unwrap();
+        a.apply(&Action::CustomizeCancel).unwrap();
+        assert_eq!(a.layout, Preset::RimSort.layout());
+        // From another tab it shows the Mods tab, and the options can still be changed after.
+        a.apply(&Action::Screen {
+            screen: Screen::Downloads,
+        })
+        .unwrap();
+        a.apply(&Action::LayoutStyle {
+            preset: Preset::RimPy,
+        })
+        .unwrap();
+        assert_eq!(a.screen, Screen::Mods);
+        a.apply(&Action::ModRows {
+            density: ModRows::Large,
+        })
+        .unwrap();
+        assert_eq!(a.settings.prefs.mod_rows, ModRows::Large);
+        assert!(
+            a.settings.path.is_none(),
+            "nothing of the player's is touched"
+        );
     }
 }

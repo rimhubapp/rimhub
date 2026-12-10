@@ -2179,5 +2179,14 @@
  "has a warning worth a look": "확인해 볼 만한 경고가 있음",
  "ships a texture another active mod also ships": "다른 활성 모드에도 있는 텍스처를 포함함",
  "{} task running": "작업 {}개 실행 중",
- "{} tasks running": "작업 {}개 실행 중"
+ "{} tasks running": "작업 {}개 실행 중",
+ "RimPy-style": "RimPy 스타일",
+ "RimSort-style": "RimSort 스타일",
+ "Layout style": "레이아웃 스타일",
+ "{} look": "‘{}’ 구성",
+ "The inspector on the left, the load order, then Inactive": "왼쪽에 인스펙터, 로드 순서, 그다음 비활성",
+ "Mod info on the left; Inactive and Active side by side": "왼쪽에 모드 정보, 비활성과 활성을 나란히",
+ "Mod info on the left, then Inactive and Active, with actions down the side": "왼쪽에 모드 정보, 그다음 비활성과 활성, 옆에 작업 메뉴",
+ "Each style moves the panels and sets the screens, row height and columns to match; Customize still tunes it.": "각 스타일은 패널을 옮기고 화면, 행 높이, 열을 맞춰 설정합니다. 사용자 지정으로 더 다듬을 수 있습니다.",
+ "RimStack": "RimStack"
 }
