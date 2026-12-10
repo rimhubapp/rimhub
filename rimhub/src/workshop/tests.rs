@@ -159,10 +159,101 @@ fn results_come_a_page_at_a_time() {
     })
     .unwrap();
     assert_eq!((s.workshop.rows.len(), s.workshop.more), (3, true));
+    s.workshop.searching = true;
+    assert!(s.apply(&Action::WorkshopMore).is_err());
+    s.workshop.searching = false;
     s.apply(&Action::WorkshopMore).unwrap();
     s.apply(&Action::WorkshopMore).unwrap();
     assert_eq!((s.workshop.rows.len(), s.workshop.more), (7, false));
     assert!(s.apply(&Action::WorkshopMore).is_err());
+}
+
+#[test]
+fn a_failed_next_page_keeps_the_results_and_can_be_retried() {
+    let mut s = app();
+    s.workshop.page = 3;
+    s.apply(&Action::WorkshopSearch { text: None }).unwrap();
+    let first = ids(&s);
+    let generation = s.workshop.generation;
+    land(
+        &mut s,
+        Msg::Found {
+            generation,
+            append: true,
+            reached: 6,
+            answer: Err("Fixture request failed".into()),
+        },
+    );
+    assert_eq!(ids(&s), first);
+    assert_eq!(s.workshop.reached, 3);
+    assert!(s.workshop.can_load_more() && s.workshop.page_problem.is_some());
+    s.apply(&Action::WorkshopMore).unwrap();
+    assert_eq!(s.workshop.rows.len(), 6);
+    assert!(s.workshop.page_problem.is_none());
+}
+
+#[test]
+fn hide_installed_filters_loaded_rows_without_searching_again() {
+    let mut s = keyed();
+    let sort = s.workshop.sort_id();
+    let before = ids(&s);
+    let toggle = Action::WorkshopSwitch {
+        switch: Switch::HideInstalled,
+        on: None,
+    };
+    assert!(visible_rows(&s).any(|(_, row)| installed(&s, &row.id)));
+    s.apply(&toggle).unwrap();
+    assert!(s.settings.prefs.workshop_hide_installed);
+    assert!(!visible_rows(&s).any(|(_, row)| installed(&s, &row.id)));
+    assert_eq!(s.workshop.sort_id(), sort);
+    assert_eq!(ids(&s), before);
+    s.apply(&toggle).unwrap();
+    assert_eq!(visible_rows(&s).count(), before.len());
+}
+
+#[test]
+fn the_description_expands_collapses_and_resets_for_the_next_item() {
+    let mut s = keyed();
+    let select = |id: &str| Action::WorkshopSelect {
+        id: Some(id.into()),
+    };
+    s.apply(&select(EXTRAS)).unwrap();
+    let shown = s.workshop.shown.as_ref().unwrap();
+    assert!(
+        shown
+            .description_text
+            .contains("• Group supplies by purpose.")
+    );
+    assert!(shown.description_preview().is_some());
+    let toggle = Action::WorkshopDescription { expanded: None };
+    s.apply(&toggle).unwrap();
+    assert!(s.workshop.description_expanded);
+    s.apply(&toggle).unwrap();
+    assert!(!s.workshop.description_expanded);
+    s.apply(&Action::WorkshopDescription {
+        expanded: Some(true),
+    })
+    .unwrap();
+    s.apply(&select(BETTER)).unwrap();
+    assert!(!s.workshop.description_expanded);
+    assert!(s.apply(&toggle).is_err());
+}
+
+#[test]
+fn changing_sort_starts_from_the_first_page() {
+    let mut s = keyed();
+    assert_eq!(s.workshop.sort_id(), "trending7");
+    s.workshop.page = 2;
+    s.apply(&Action::WorkshopSearch { text: None }).unwrap();
+    s.apply(&Action::WorkshopMore).unwrap();
+    assert_eq!(s.workshop.reached, 4);
+    s.apply(&Action::WorkshopSort {
+        sort: "popular-all".into(),
+    })
+    .unwrap();
+    assert_eq!(s.workshop.sort_id(), "popular-all");
+    assert_eq!(s.workshop.reached, 2);
+    assert_eq!(s.workshop.rows.len(), 2);
 }
 
 #[test]
@@ -464,9 +555,13 @@ fn keyed() -> App {
 fn every_steam_sort_is_offered_for_items_and_collections() {
     let mut s = keyed();
     let all = [
-        "relevance",
         "trending1",
         "trending7",
+        "trending30",
+        "trending90",
+        "trending180",
+        "trending365",
+        "popular-all",
         "subscribed",
         "recent",
         "updated",
@@ -485,7 +580,7 @@ fn every_steam_sort_is_offered_for_items_and_collections() {
             assert_eq!(s.workshop.sort_id(), sort);
         }
     }
-    // Without words, relevance reads as the most popular; with them, the best match.
+    // Best match applies to text searches, which can also sort by all-time popularity.
     let label = |s: &App| {
         s.workshop
             .sort_offers()
@@ -493,7 +588,7 @@ fn every_steam_sort_is_offered_for_items_and_collections() {
             .find(|o| o.id == "relevance")
             .map(|o| o.label)
     };
-    assert_eq!(label(&s), Some("Most popular"));
+    assert_eq!(label(&s), None);
     s.apply(&Action::WorkshopSearch {
         text: Some("fixture".into()),
     })

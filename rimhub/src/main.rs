@@ -1769,6 +1769,36 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    ("workshop-sort-menu", |s| {
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Workshop,
+                },
+                Action::WorkshopKeyKeep {
+                    key: Some(workshop::Secret("made-up".into())),
+                },
+            ],
+        );
+        s.menu = Some("workshop-sort");
+    }),
+    ("workshop-description", |s| {
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Workshop,
+                },
+                Action::WorkshopKeyKeep {
+                    key: Some(workshop::Secret("made-up".into())),
+                },
+                Action::WorkshopSelect {
+                    id: Some("3100000002".into()),
+                },
+            ],
+        );
+    }),
     // A search with filters in use, with a made-up key: Steam's sorts, stars, collections.
     ("workshop-key", |s| {
         act_all(
@@ -2149,6 +2179,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
                 | ui::reveal_pending(s, tx)
                 | play::poll(s)
                 | first_run::poll(s)
+                | ui::workshop::reset_scroll(s, tx)
                 | workshop::window_effects(s, tx)
                 | update_actions::window_effects(s, tx)
                 | mod_updates::remote::window_effects(s, tx)

@@ -20,13 +20,14 @@
 //! runs do them in place (made-up only: an installed game headless gets no source at all, and the
 //! quiet jobs need a window, so a test or `--snap` never reaches Steam).
 
+mod description;
 mod facets;
 mod key;
 mod shown;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -94,6 +95,8 @@ pub enum Switch {
     Collections,
     /// Lets Steam answer with adult content (with the key only); off as in RimStack.
     Mature,
+    /// Hides installed items from the rows already loaded.
+    HideInstalled,
 }
 
 /// A key typed in: never printed, not even by `{:?}` of the action that carries it.
@@ -331,6 +334,8 @@ pub struct Workshop {
     /// A search has landed (or is running) since the screen opened.
     pub searched: bool,
     pub searching: bool,
+    pub page_problem: Option<String>,
+    pub scroll_reset: bool,
     pub notice: Option<String>,
     pub problem: Option<String>,
     /// `(which, id, the item's name)`: a related list in place of the search's results.
@@ -338,6 +343,7 @@ pub struct Workshop {
     search_rows: usize,
     pub selected: Option<String>,
     pub shown: Option<Shown>,
+    pub description_expanded: bool,
     pub opening: bool,
     pub hero: Option<Picture>,
     pub shots: Vec<Picture>,
@@ -346,6 +352,7 @@ pub struct Workshop {
     pub pictures: HashMap<String, Picture>,
     pub stars: HashMap<String, Vec<bool>>,
     asked_pictures: HashSet<String>,
+    picture_order: VecDeque<String>,
     /// Cards whose picture was asked for and has none (no preview, or it couldn't be fetched):
     /// drawn as "No preview" rather than as still loading.
     missing_pictures: HashSet<String>,
@@ -403,12 +410,15 @@ impl Workshop {
             sidebar: Sidebar::default(),
             searched: false,
             searching: false,
+            page_problem: None,
+            scroll_reset: false,
             notice: None,
             problem: None,
             related: None,
             search_rows: 0,
             selected: None,
             shown: None,
+            description_expanded: false,
             opening: false,
             hero: None,
             shots: Vec::new(),
@@ -416,6 +426,7 @@ impl Workshop {
             pictures: HashMap::new(),
             stars: HashMap::new(),
             asked_pictures: HashSet::new(),
+            picture_order: VecDeque::new(),
             missing_pictures: HashSet::new(),
             filters_open: false,
             database: None,
@@ -490,7 +501,7 @@ impl Workshop {
     /// The sorts the source in use offers, labelled for the words asked.
     pub fn sort_offers(&self) -> Vec<SortOffer> {
         let offered = self.source().map_or_else(Vec::new, |s| s.sorts());
-        facets::offers(&offered, self.words(), self.key_mode())
+        facets::offers(&offered, self.words())
     }
 
     fn words(&self) -> bool {
@@ -508,6 +519,10 @@ impl Workshop {
             .into_iter()
             .find(|o| o.id == id)
             .map_or("Sort", |o| o.label)
+    }
+
+    pub fn can_load_more(&self) -> bool {
+        self.more && !self.searching && self.related.is_none()
     }
 
     fn settle_sort(&mut self) {
@@ -837,11 +852,14 @@ fn search(s: &mut App, offset: usize, append: bool) -> Result<String, String> {
     w.settle_sort();
     if !append {
         w.related = None;
+        w.more = false;
+        w.scroll_reset = true;
     }
     w.generation += 1;
     w.searching = true;
     w.searched = true;
     w.problem = None;
+    w.page_problem = None;
     let generation = w.generation;
     let count = if append {
         w.page
@@ -961,6 +979,9 @@ fn related(s: &mut App, which: Related, id: String) -> Result<String, String> {
         .or_else(|| source.entry(&id).map(|e| e.title))
         .unwrap_or_else(|| id.clone());
     w.related = Some((which, id.clone(), name.clone()));
+    w.more = false;
+    w.page_problem = None;
+    w.scroll_reset = true;
     w.generation += 1;
     w.searching = true;
     w.problem = None;
@@ -1002,24 +1023,38 @@ fn painted(id: &str) -> Pixels {
 /// Each card's picture and stars: from Steam (or the database's source) for real, made up for
 /// made-up items. Only ids not asked before.
 fn fetch_pictures(s: &mut App) {
+    let start = s
+        .workshop
+        .rows
+        .len()
+        .saturating_sub(s.workshop.page.min(MOST_PICTURES));
+    fetch_pictures_for(s, start..s.workshop.rows.len());
+}
+
+pub fn fetch_pictures_for(s: &mut App, indices: impl IntoIterator<Item = usize>) {
     let w = &mut s.workshop;
     let Some(source) = w.source() else { return };
-    let ids: Vec<String> = w
-        .rows
-        .iter()
+    let ids: Vec<String> = indices
+        .into_iter()
+        .filter_map(|index| w.rows.get(index))
         .map(|r| r.id.clone())
         .filter(|id| !w.asked_pictures.contains(id))
         .collect();
     if ids.is_empty() {
         return;
     }
-    if w.pictures.len() > MOST_PICTURES {
-        let keep: HashSet<&String> = w.rows.iter().map(|r| &r.id).collect();
-        w.pictures.retain(|id, _| keep.contains(id));
-        w.asked_pictures.retain(|id| keep.contains(id));
-        w.missing_pictures.retain(|id| keep.contains(id));
+    for id in &ids {
+        w.asked_pictures.insert(id.clone());
+        w.picture_order.push_back(id.clone());
     }
-    w.asked_pictures.extend(ids.iter().cloned());
+    while w.picture_order.len() > MOST_PICTURES {
+        if let Some(id) = w.picture_order.pop_front() {
+            w.pictures.remove(&id);
+            w.asked_pictures.remove(&id);
+            w.missing_pictures.remove(&id);
+            w.stars.remove(&id);
+        }
+    }
     let made_up = w.is_made_up();
     let dir = w.previews_dir();
     run_job(s, move |tx| {
@@ -1057,6 +1092,7 @@ fn select(s: &mut App, id: String) -> Result<String, String> {
         .source()
         .ok_or(crate::language::tr("There's nothing to search yet"))?;
     if w.selected.as_deref() != Some(&id) {
+        w.description_expanded = false;
         w.hero = None;
         w.shots.clear();
         w.shot_urls.clear();
@@ -1140,6 +1176,14 @@ pub fn installed(s: &App, id: &str) -> bool {
             .entries
             .iter()
             .any(|e| e.source == id && e.state == crate::downloads::State::Done && e.uid.is_some())
+}
+
+pub fn visible_rows(s: &App) -> impl Iterator<Item = (usize, &Row)> {
+    s.workshop
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !s.settings.prefs.workshop_hide_installed || !installed(s, &r.id))
 }
 
 /// Is it waiting or running in the Downloads queue.
@@ -1375,6 +1419,8 @@ fn after_source_change(s: &mut App) {
     s.workshop.settle_sort();
     // Another source knows other pictures and votes: ask for them again.
     s.workshop.asked_pictures.clear();
+    s.workshop.picture_order.clear();
+    s.workshop.pictures.clear();
     s.workshop.missing_pictures.clear();
     s.workshop.stars.clear();
     if s.workshop.searched {
@@ -1425,6 +1471,11 @@ fn land(s: &mut App, msg: Msg) {
                     w.more = w.related.is_none() && reached < found.total;
                     w.problem = None;
                 }
+                Err(why) if append => {
+                    s.notice = why.clone();
+                    w.page_problem = Some(why);
+                    return;
+                }
                 Err(why) => {
                     w.rows.clear();
                     (w.total, w.more) = (0, false);
@@ -1436,6 +1487,9 @@ fn land(s: &mut App, msg: Msg) {
         }
         Msg::Picture { id, picture, stars } => {
             let w = &mut s.workshop;
+            if !w.asked_pictures.contains(&id) {
+                return;
+            }
             match picture {
                 Some(p) => {
                     w.missing_pictures.remove(&id);
@@ -1669,25 +1723,35 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             if s.workshop.selected.is_some() && text.is_some() {
                 s.workshop.selected = None;
                 s.workshop.shown = None;
+                s.workshop.description_expanded = false;
+                s.workshop.details_generation += 1;
+                s.workshop.opening = false;
             }
             search(s, 0, false)
         }
         Action::WorkshopSort { sort } => {
+            // Preserve the original action id for all-time popularity without search words.
+            let sort = if sort == "relevance" && !s.workshop.words() && s.workshop.key_mode() {
+                "popular-all"
+            } else {
+                sort.as_str()
+            };
             let offers = s.workshop.sort_offers();
-            let offer = offers
-                .iter()
-                .find(|o| o.id == sort.as_str())
-                .ok_or_else(|| match facets::sort_of(sort) {
-                    Some(_) => crate::tr!("This source can't sort by {}", sort),
-                    None => crate::tr!(
-                        "No sort is called {}: {}",
-                        format!("{sort:?}"),
-                        facets::sort_ids().join(", ")
-                    ),
+            let offer =
+                offers.iter().find(|o| o.id == sort).ok_or_else(|| {
+                    match facets::sort_of(sort) {
+                        Some(_) => crate::tr!("This source can't sort by {}", sort),
+                        None => crate::tr!(
+                            "No sort is called {}: {}",
+                            format!("{sort:?}"),
+                            facets::sort_ids().join(", ")
+                        ),
+                    }
                 })?;
             s.workshop.wanted_sort = offer.id.to_string();
+            s.workshop.search_rows = 0;
             let label = offer.label;
-            search(s, 0, false).map(|_| crate::tr!("Sorted by {}", label.to_lowercase()))
+            search(s, 0, false).map(|_| crate::tr!("Sorted by {}", crate::language::tr(label)))
         }
         Action::WorkshopTag { tag, include } => {
             s.workshop.asked.picked.tag(tag, *include);
@@ -1717,6 +1781,12 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             let w = &mut s.workshop;
             let flip = |now: bool| on.unwrap_or(!now);
             match switch {
+                Switch::HideInstalled => {
+                    s.settings.prefs.workshop_hide_installed =
+                        flip(s.settings.prefs.workshop_hide_installed);
+                    s.settings.changed();
+                    return Ok(String::new());
+                }
                 Switch::HideUnowned => {
                     w.asked.picked.hide_unowned = flip(w.asked.picked.hide_unowned)
                 }
@@ -1751,17 +1821,31 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::WorkshopMore => {
             let w = &s.workshop;
-            if !w.more || w.searching || w.related.is_some() {
+            if !w.can_load_more() {
                 return Err(crate::language::tr("There are no more results").into());
             }
             let at = w.reached;
             search(s, at, true)
+        }
+        Action::WorkshopDescription { expanded } => {
+            let w = &mut s.workshop;
+            if !w
+                .shown
+                .as_ref()
+                .is_some_and(|sh| sh.description_preview().is_some())
+            {
+                return Err(crate::language::tr("There is no longer description to show").into());
+            }
+            w.description_expanded = expanded.unwrap_or(!w.description_expanded);
+            Ok(String::new())
         }
         Action::WorkshopSelect { id } => match id.as_deref().map(str::trim) {
             None | Some("") => {
                 let w = &mut s.workshop;
                 w.selected = None;
                 w.shown = None;
+                w.description_expanded = false;
+                w.details_generation += 1;
                 w.hero = None;
                 w.shots.clear();
                 w.shot_urls.clear();
@@ -1859,16 +1943,19 @@ pub fn describe(s: &App) -> serde_json::Value {
         "searching": w.searching,
         "total": w.total,
         "more": w.more,
+        "page_problem": w.page_problem,
+        "hide_installed": s.settings.prefs.workshop_hide_installed,
         "problem": w.problem,
         "notice": w.notice,
         "watched": s.settings.prefs.workshop_watched,
         "related": w.related.as_ref().map(|(which, id, name)| serde_json::json!({"which": which, "id": id, "name": name})),
-        "rows": w.rows.iter().take(30).map(|r| serde_json::json!({
+        "rows": visible_rows(s).take(30).map(|(_, r)| serde_json::json!({
             "id": r.id, "title": r.title, "author": r.author, "standing": standing(s, &r.id),
         })).collect::<Vec<_>>(),
         "selected": w.selected,
         "shown": w.shown.as_ref().map(|sh| serde_json::json!({
             "id": sh.id, "title": sh.title, "loaded": sh.loaded, "requires": sh.requires.len(),
+            "description_expanded": w.description_expanded,
             "facts": sh.facts().collect::<Vec<_>>(), "problem": sh.problem, "standing": standing(s, &sh.id),
         })),
         "database": {

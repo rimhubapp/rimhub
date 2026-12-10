@@ -1,4 +1,12 @@
 {
+ "Hide installed": "Masquer les mods installés",
+ "All matching mods are installed": "Tous les mods correspondants sont installés",
+ "Couldn't load more results: {}": "Impossible de charger plus de résultats : {}",
+ "Load more": "Charger plus",
+ "Show less": "Afficher moins",
+ "There is no longer description to show": "Aucune description plus longue à afficher",
+ "Popular this week": "Populaires cette semaine",
+ "Popular all time": "Populaires depuis toujours",
  "Copy {} lines": "Copier {} lignes",
  "Copied {} lines": "{} lignes copiées",
  "Active incompatibilities: {}": "Incompatibilités actives : {}",
@@ -2388,5 +2396,9 @@
  "{}: {} mod in the load order. The pack lists it and where to get it; the mod itself isn't in it.": "{} : {} mod dans l'ordre de chargement. Le pack le liste avec où le trouver ; le mod lui-même n'y est pas.",
  "{}: {} mod, made with {}": "{} : {} mod, créé avec {}",
  "{}: {} mods in the load order. The pack lists them and where to get them; the mods themselves aren't in it.": "{} : {} mods dans l'ordre de chargement. Le pack les liste avec où les trouver ; les mods eux-mêmes n'y sont pas.",
- "{}: {} mods, made with {}": "{} : {} mods, créé avec {}"
+ "{}: {} mods, made with {}": "{} : {} mods, créé avec {}",
+ "Popular this month": "Populaire ce mois-ci",
+ "Popular for 3 months": "Populaire sur 3 mois",
+ "Popular for 6 months": "Populaire sur 6 mois",
+ "Popular this year": "Populaire cette année"
 }

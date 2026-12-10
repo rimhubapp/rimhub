@@ -18,9 +18,10 @@ use std::sync::Arc;
 pub enum Sort {
     #[default]
     Relevance,
-    /// Steam keeps a window of 1 to 7 days.
+    MostPopular,
+    /// The window in days: RimStack offers today and this week, RimHub up to a year.
     Trending {
-        days: u8,
+        days: u16,
     },
     MostSubscribed,
     MostRecent,
@@ -100,7 +101,7 @@ pub(super) fn order_of(sort: Sort) -> Order {
         Sort::MostSubscribed => Order::Subscribed,
         Sort::LastUpdated => Order::Updated,
         Sort::MostRecent => Order::Newest,
-        Sort::Relevance | Sort::Trending { .. } => Order::Relevance,
+        Sort::Relevance | Sort::MostPopular | Sort::Trending { .. } => Order::Relevance,
     }
 }
 

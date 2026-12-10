@@ -4,15 +4,15 @@
 //! results when there's no room beside them.
 //!
 //! The logic is in `crate::workshop`; this only builds actions. The results come a page at a
-//! time (Show more asks for the next), so the cards are a plain column of rows rather than
-//! `virtual_rows`: a few dozen cards, each a fixed size worked out from the window's width.
+//! time, grouped into virtual rows of cards sized to the window's width.
 
 use crate::language::{tr, upper};
 use crate::tr;
+use std::borrow::Cow;
 use std::cell::Cell;
+use std::rc::Rc;
 
-use rimstack_core::base::markup;
-use rune::{El, KeyEvent, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
     Menu, MenuItem, ScrollBar, Switch as Toggle, TextInput,
@@ -32,8 +32,6 @@ const DETAILS: f32 = 372.0;
 const CARD_LEAST: f32 = 212.0;
 /// From this width the filters stay at the side; below it they're behind a button.
 const WIDE: f32 = 1180.0;
-/// Description blocks shown at most.
-const MOST_BLOCKS: usize = 120;
 
 thread_local! {
     static WIDTH: Cell<f32> = const { Cell::new(1440.0) };
@@ -42,6 +40,13 @@ thread_local! {
 /// The window's width in view points, noted by `ui::view` each run.
 pub fn note_width(width: f32) {
     WIDTH.with(|w| w.set(width));
+}
+
+pub fn reset_scroll(s: &mut App, tx: &mut Tx) -> bool {
+    if s.screen == crate::layout::Screen::Workshop && std::mem::take(&mut s.workshop.scroll_reset) {
+        tx.scroll_to_instant("workshop-grid", 0.0, 0.0);
+    }
+    false
 }
 
 fn width(s: &App) -> f32 {
@@ -705,9 +710,12 @@ pub fn settings_key(s: &App, k: &Kit) -> El {
 
 fn results(s: &App, c: &Cut, k: &Kit) -> El {
     let w = &s.workshop;
-    let area = match empty_results(s, k) {
+    let visible: Vec<_> = crate::workshop::visible_rows(s)
+        .map(|(index, _)| index)
+        .collect();
+    let area = match empty_results(s, visible.is_empty(), k) {
         Some(state) => state,
-        None => grid(s, c, k),
+        None => grid(s, c, visible, k),
     };
     col()
         .key("workshop-results")
@@ -777,6 +785,14 @@ fn results_bar(s: &App, k: &Kit) -> El {
                 .color(k.c.text_accent)
         }))
         .child(el().grow(1.0))
+        .child(switch(
+            "workshop-hide-installed",
+            s.settings.prefs.workshop_hide_installed,
+            tr("Hide installed"),
+            None,
+            Switch::HideInstalled,
+            k,
+        ))
         .children(sort)
 }
 
@@ -890,7 +906,7 @@ fn chips(s: &App, k: &Kit) -> Option<El> {
 }
 
 /// What the results area says when it has no cards to show, with what to do next.
-fn empty_results(s: &App, k: &Kit) -> Option<El> {
+fn empty_results(s: &App, no_visible_rows: bool, k: &Kit) -> Option<El> {
     let w = &s.workshop;
     let button = |label: &str, key: &str, variant: ButtonVariant, action: Action| {
         Button::new(label.to_owned())
@@ -981,12 +997,21 @@ fn empty_results(s: &App, k: &Kit) -> Option<El> {
             )),
         );
     }
-    if w.rows.is_empty() {
+    if no_visible_rows && !w.more {
         if w.searching {
             return Some(empty::state(
                 "workshop-searching",
                 &lucide::SEARCH,
                 tr("Searching…"),
+                None,
+                k,
+            ));
+        }
+        if !w.rows.is_empty() {
+            return Some(empty::state(
+                "workshop-none-uninstalled",
+                &lucide::SEARCH,
+                tr("All matching mods are installed"),
                 None,
                 k,
             ));
@@ -1208,34 +1233,92 @@ fn card(s: &App, r: &Row, each: f32, k: &Kit) -> El {
     c
 }
 
-fn grid(s: &App, c: &Cut, k: &Kit) -> El {
+fn load_more(s: &App, k: &Kit) -> El {
     let w = &s.workshop;
-    let lines = w.rows.chunks(c.across).enumerate().map(|(n, line)| {
-        line.iter().fold(
-            row().key(format!("workshop-line-{n}")).gap(GAP),
-            |r, item| r.child(card(s, item, c.card, k)),
-        )
-    });
-    let more = w.more.then(|| {
-        row().w_full().center().py(8.0).child(
+    col()
+        .w_full()
+        .center()
+        .gap(4.0)
+        .children(w.page_problem.as_ref().map(|why| {
+            text(tr!("Couldn't load more results: {}", why))
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .truncate()
+        }))
+        .child(
             Button::new(if w.searching {
                 tr("Loading…")
             } else {
-                tr("Show more")
+                tr("Load more")
             })
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(w.searching)
             .on_press(|s: &mut App| act(s, Action::WorkshopMore))
             .build(k)
-            .key("workshop-more")
-            .help(tr!(
-                "{} of {} shown",
-                w.rows.len(),
-                super::logs::thousands(w.total)
-            )),
+            .key("workshop-more"),
         )
-    });
+}
+
+fn grid(s: &App, c: &Cut, visible: Vec<usize>, k: &Kit) -> El {
+    let w = &s.workshop;
+    let across = c.across;
+    let card_width = c.card;
+    let card_height =
+        ((card_width - 16.0) * 9.0 / 16.0).round() + 54.0 + 38.0 * s.settings.prefs.text_scale;
+    let line_height = card_height + GAP;
+    let lines = visible.len().div_ceil(across);
+    let has_more = w.more;
+    let kit = k.clone();
+    let visible: Rc<[usize]> = visible.into();
+    let rendered = visible.clone();
+    let list = col()
+        .key("workshop-lines")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version((
+            &rendered,
+            w.revision,
+            &w.selected,
+            w.searching,
+            has_more,
+            card_width.to_bits(),
+            s.downloads.revision,
+            s.mods.revision(),
+            s.settings.prefs.language.as_deref(),
+            s.settings.prefs.text_scale.to_bits(),
+        ))
+        .virtual_rows(
+            lines + usize::from(has_more),
+            line_height,
+            |_: &App, n| Cow::Owned(format!("workshop-line-{n}")),
+            move |s: &App, n| {
+                if n == lines {
+                    return load_more(s, &kit);
+                }
+                let start = n * across;
+                rendered[start..(start + across).min(rendered.len())]
+                    .iter()
+                    .fold(row().gap(GAP).h(line_height), |line, &index| {
+                        line.child(
+                            card(s, &s.workshop.rows[index], card_width, &kit).h(card_height),
+                        )
+                    })
+            },
+        )
+        .on_visible_rows(move |s: &mut App, range| {
+            let start = (range.start * across).min(visible.len());
+            let end = (range.end * across).min(visible.len());
+            crate::workshop::fetch_pictures_for(s, visible[start..end].iter().copied());
+            if s.workshop.can_load_more()
+                && s.workshop.page_problem.is_none()
+                && range.end.saturating_add(range.len()) >= lines
+            {
+                act(s, Action::WorkshopMore);
+                return true;
+            }
+            false
+        });
     col()
         .key("workshop-grid")
         .role("list")
@@ -1244,14 +1327,7 @@ fn grid(s: &App, c: &Cut, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(
-            col()
-                .w_full()
-                .gap(GAP)
-                .pr(12.0)
-                .children(lines)
-                .children(more),
-        )
+        .child(list)
         .scroll_bar(k)
 }
 
@@ -1575,19 +1651,37 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
             },
         )
     });
-    let description = (shown.loaded && !shown.description.trim().is_empty()).then(|| {
-        let blocks = markup::blocks(&shown.description);
+    let description = (!shown.description_text.is_empty()).then(|| {
+        let preview = shown.description_preview();
+        let expanded = w.description_expanded;
+        let content = match (expanded, preview) {
+            (false, Some(preview)) => format!("{preview}…"),
+            _ => shown.description_text.clone(),
+        };
         col()
             .key("workshop-description")
             .w_full()
             .gap(8.0)
             .child(section(&upper("Description"), k))
-            .children(
-                blocks
-                    .iter()
-                    .take(MOST_BLOCKS)
-                    .map(|b| super::details::block(b, k)),
+            .child(
+                text(content)
+                    .font(k.ty.small)
+                    .color(k.c.text_base)
+                    .w_full()
+                    .wrap(),
             )
+            .children(preview.map(|_| {
+                Button::new(if expanded {
+                    tr("Show less")
+                } else {
+                    tr("Show more")
+                })
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::WorkshopDescription { expanded: None }))
+                .build(k)
+                .key("workshop-description-toggle")
+            }))
     });
     let requires = needs.then(|| {
         col()

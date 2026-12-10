@@ -85,7 +85,7 @@ pub struct Search<'a> {
     pub required_tags: &'a [String],
     pub collections: bool,
     /// Only for the trend, 1 to 7.
-    pub days: Option<u8>,
+    pub days: Option<u16>,
     pub excluded_descriptors: &'a [u32],
 }
 

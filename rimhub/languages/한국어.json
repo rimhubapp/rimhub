@@ -1,4 +1,12 @@
 {
+ "Hide installed": "설치된 모드 숨기기",
+ "All matching mods are installed": "검색 조건에 맞는 모드가 모두 설치되어 있습니다",
+ "Couldn't load more results: {}": "결과를 더 불러올 수 없습니다: {}",
+ "Load more": "더 불러오기",
+ "Show less": "접기",
+ "There is no longer description to show": "더 표시할 설명이 없습니다",
+ "Popular this week": "이번 주 인기",
+ "Popular all time": "역대 인기",
  "Copy {} lines": "{}줄 복사",
  "Copied {} lines": "{}줄 복사됨",
  "Active incompatibilities: {}": "활성 모드 간 충돌: {}",
@@ -2387,5 +2395,9 @@
  "{}: {} mod in the load order. The pack lists it and where to get it; the mod itself isn't in it.": "{}: 로드 순서에 모드 {}개가 있습니다. 모드팩에는 목록과 구하는 곳만 들어가고 모드 자체는 들어가지 않습니다.",
  "{}: {} mod, made with {}": "{}: 모드 {}개, {}(으)로 만듦",
  "{}: {} mods in the load order. The pack lists them and where to get them; the mods themselves aren't in it.": "{}: 로드 순서에 모드 {}개가 있습니다. 모드팩에는 목록과 구하는 곳만 들어가고 모드 자체는 들어가지 않습니다.",
- "{}: {} mods, made with {}": "{}: 모드 {}개, {}(으)로 만듦"
+ "{}: {} mods, made with {}": "{}: 모드 {}개, {}(으)로 만듦",
+ "Popular this month": "이번 달 인기",
+ "Popular for 3 months": "3개월 인기",
+ "Popular for 6 months": "6개월 인기",
+ "Popular this year": "올해 인기"
 }
