@@ -2266,5 +2266,16 @@
  "Typing in a setting": "Wpisywanie w ustawieniu",
  "XML": "XML",
  "Settings file gone: may have been reset": "Brak pliku ustawień: mógł zostać zresetowany",
- "Labels from the mod's own text": "Etykiety z własnego tekstu moda"
+ "Labels from the mod's own text": "Etykiety z własnego tekstu moda",
+ "Default: {}": "Domyślnie: {}",
+ "Show only changed": "Pokaż tylko zmienione",
+ "{} setting changed from default": "{} ustawienie zmienione względem domyślnego",
+ "{} settings changed from default": "{} ustawienia zmienione względem domyślnego|{} ustawień zmienionych względem domyślnego",
+ "No setting differs from its default": "Żadne ustawienie nie różni się od domyślnego",
+ "Set this back to the mod's default; Save keeps it": "Przywróć domyślną wartość moda; Zapisz ją zachowa",
+ "Open a settings file first": "Najpierw otwórz plik ustawień",
+ "No default is known for {}": "Nie znam wartości domyślnej dla {}",
+ "Reset to the default, not saved yet": "Przywrócono wartość domyślną, jeszcze niezapisane",
+ "Showing only settings changed from their defaults": "Pokazano tylko ustawienia różne od domyślnych",
+ "Showing every setting": "Pokazano wszystkie ustawienia"
 }

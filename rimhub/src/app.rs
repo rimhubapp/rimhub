@@ -785,6 +785,15 @@ pub enum Action {
         path: String,
         value: String,
     },
+    /// Sets one setting of the file on show to the default its mod's DLL gives (an unsaved
+    /// change, like any edit).
+    ModSettingsResetField {
+        path: String,
+    },
+    /// Lists only the settings that differ from their defaults, or all of them.
+    ModSettingsOnlyChanged {
+        on: bool,
+    },
     /// Starts typing into one number or text setting.
     ModSettingsField {
         file: String,
@@ -2533,6 +2542,8 @@ impl App {
             | Action::ModSettingsOpen { .. }
             | Action::ModSettingsEdit { .. }
             | Action::ModSettingsField { .. }
+            | Action::ModSettingsResetField { .. }
+            | Action::ModSettingsOnlyChanged { .. }
             | Action::ModSettingsRawToggle
             | Action::ModSettingsDiscard
             | Action::ModSettingsSave

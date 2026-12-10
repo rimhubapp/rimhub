@@ -257,13 +257,13 @@ fn made_up(folder: &str, locale: &str) -> Labels {
 
 /// Where a file's mod keeps its text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Origin {
+pub(super) enum Origin {
     Folder(PathBuf, String),
     MadeUp(String),
 }
 
 impl Origin {
-    fn key(&self) -> String {
+    pub(super) fn key(&self) -> String {
         match self {
             Origin::Folder(dir, _) => dir.display().to_string(),
             Origin::MadeUp(name) => format!("made-up:{name}"),
@@ -278,7 +278,7 @@ impl Origin {
     }
 }
 
-fn origin(app: &App, file: &str) -> Option<Origin> {
+pub(super) fn origin(app: &App, file: &str) -> Option<Origin> {
     let at = app
         .mod_settings
         .files()

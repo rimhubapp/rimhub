@@ -2269,5 +2269,16 @@
  "Typing in a setting": "Ввод в настройке",
  "XML": "XML",
  "Settings file gone: may have been reset": "Файл настроек пропал: возможно, сброшен",
- "Labels from the mod's own text": "Названия из собственного текста мода"
+ "Labels from the mod's own text": "Названия из собственного текста мода",
+ "Default: {}": "По умолчанию: {}",
+ "Show only changed": "Показать только изменённые",
+ "{} setting changed from default": "{} настройка отличается от значения по умолчанию",
+ "{} settings changed from default": "{} настройки отличаются от значения по умолчанию|{} настроек отличаются от значения по умолчанию",
+ "No setting differs from its default": "Нет настроек, отличающихся от значения по умолчанию",
+ "Set this back to the mod's default; Save keeps it": "Вернуть значение мода по умолчанию; «Сохранить» сохранит его",
+ "Open a settings file first": "Сначала откройте файл настроек",
+ "No default is known for {}": "Для {} значение по умолчанию неизвестно",
+ "Reset to the default, not saved yet": "Возвращено значение по умолчанию, пока не сохранено",
+ "Showing only settings changed from their defaults": "Показаны только настройки, отличные от значений по умолчанию",
+ "Showing every setting": "Показаны все настройки"
 }
