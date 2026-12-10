@@ -1112,6 +1112,13 @@ pub enum Action {
     /// Shows or closes the Keyboard page (F1, `?`).
     ShortcutsOpen,
     ShortcutsClose,
+    NoticesOpen,
+    NoticesClose,
+    NoticesClear,
+    /// Opens RimHub's issues page in the browser; nothing is sent by itself.
+    ReportProblem,
+    /// Shows the log of the game's last start.
+    LastStartOpen,
     /// Moves a column of the load order (Ctrl+Left, Ctrl+Right on its heading) `by` places.
     ModColumnMove {
         column: crate::prefs::ModColumn,
@@ -1153,6 +1160,7 @@ pub struct App {
     pub row_popup: Option<rune::PopupMenuRequest>,
     /// Menus asked for by key or action, the Keyboard page, repository pages being read.
     pub mod_menu: crate::mod_menu::State,
+    pub shell: crate::shell::State,
     pub local_copy: Option<crate::local_copy::Pending>,
     /// Text waiting for the window to put on the clipboard.
     pub clipboard: Option<String>,
@@ -1327,6 +1335,7 @@ impl App {
             menu: None,
             row_popup: None,
             mod_menu: Default::default(),
+            shell: Default::default(),
             local_copy: None,
             clipboard: None,
             game: None,
@@ -1454,10 +1463,24 @@ impl App {
     pub fn apply(&mut self, action: &Action) -> Result<(), String> {
         // Messages are worded as they're made, in the language the player chose.
         crate::language::install(self.settings.prefs.language.as_deref());
+        let order = self.mods.list(Side::Active).to_vec();
         let said = self.run(action);
+        let moved = order != self.mods.list(Side::Active);
         // The filter's words and marks that need the rest of the app follow every change.
         crate::inactive::sync(self);
         crate::selection::tidy(self);
+        // Looking at the messages doesn't add to them.
+        if !matches!(action, Action::NoticesOpen | Action::NoticesClose) {
+            match &said {
+                Ok(said) => crate::shell::record(self, said, false, moved),
+                Err(why) => crate::shell::record(self, why, true, moved),
+            }
+            if matches!(action, Action::Undo | Action::Redo)
+                && let Some(newest) = self.shell.history.front_mut()
+            {
+                newest.offer = None;
+            }
+        }
         self.notice = said?;
         Ok(())
     }
@@ -2271,6 +2294,11 @@ impl App {
             | Action::ShortcutsOpen
             | Action::ShortcutsClose
             | Action::ModColumnMove { .. } => return crate::mod_menu::run(self, action),
+            Action::NoticesOpen
+            | Action::NoticesClose
+            | Action::NoticesClear
+            | Action::ReportProblem
+            | Action::LastStartOpen => return crate::shell::run(self, action),
             Action::HideFile { .. } | Action::UnhideFile { .. } | Action::UnhideAll { .. } => {
                 return crate::hidden::run(self, action);
             }
@@ -2491,6 +2519,12 @@ impl App {
 
     /// Lands finished background work and reports whether the screen changed.
     pub fn poll(&mut self) -> bool {
+        let changed = self.poll_jobs();
+        crate::shell::record_new(self);
+        changed | crate::shell::poll(self)
+    }
+
+    fn poll_jobs(&mut self) -> bool {
         crate::language::install(self.settings.prefs.language.as_deref());
         let (lists, said) = self.lists.poll(self.waker.as_ref());
         if let Some(said) = said {

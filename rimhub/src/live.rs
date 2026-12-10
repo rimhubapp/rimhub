@@ -272,6 +272,7 @@ pub fn poll(app: &mut App) -> bool {
     };
     if app.live.worker.is_none() {
         app.live.worker = Some(start(game, waker.clone(), app.logs.store.clone()));
+        app.shell.stale = true;
     }
     if app.is_saving() {
         return reread;
@@ -297,6 +298,7 @@ pub fn poll(app: &mut App) -> bool {
         app.live.saves_pending |= update.saves;
         if update.log {
             app.mod_updates.log_changed();
+            app.shell.stale = true;
         }
         if let Some(fresh) = update.mods
             && game.mod_stamp != update.stamp

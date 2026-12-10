@@ -435,6 +435,9 @@ pub fn commands(s: &App) -> Vec<Entry> {
         &[],
         Action::CommunityFetch,
     ));
+    out.push(entry("Go to", say!("Messages"), &[], Action::NoticesOpen));
+    let report = say!("Report a problem");
+    out.push(entry("Go to", report, &[], Action::ReportProblem));
     out.push(entry(
         "Go to",
         say!("Keyboard shortcuts"),

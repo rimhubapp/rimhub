@@ -32,6 +32,7 @@ pub mod rows;
 pub mod saves;
 mod selection;
 mod settings;
+mod shell;
 mod shortcuts;
 pub mod textures;
 pub mod update;
@@ -154,6 +155,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     confirm::overlay(s, &k, &mut overlays);
     play::overlay(s, &k, &mut overlays);
     shortcuts::overlay(s, &k, &mut overlays);
+    shell::overlay(s, &k, &mut overlays);
     marks::group_overlay(s, &k, &mut overlays);
     let work = col()
         .key("workspace")
@@ -341,6 +343,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
+        if s.shell.open {
+            act(s, Action::NoticesClose);
+            return true;
+        }
         if s.menu.take().is_some() {
             return true;
         }

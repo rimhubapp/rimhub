@@ -57,6 +57,7 @@ mod reference;
 mod saves;
 mod selection;
 mod setups;
+mod shell;
 mod sorting;
 mod textures;
 mod theme;
@@ -672,6 +673,24 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("keyboard", |s| act_all(s, &[Action::ShortcutsOpen])),
+    // The messages kept, after a few things happened; the status bar tells how the last start
+    // went.
+    ("messages", |s| {
+        s.shell.last_start = Some(shell::LastStart {
+            time: 1_796_652_000,
+            errors: 3,
+        });
+        let uid = s.mods.list(model::Side::Inactive)[0];
+        let name = format!("#{uid}");
+        act_all(
+            s,
+            &[
+                Action::ModsReread,
+                Action::Activate { name },
+                Action::NoticesOpen,
+            ],
+        );
+    }),
     // Details of a made-up Workshop mod, a tab each, and the overview when nothing is selected.
     ("details-about", |s| {
         details_scene(s, workbench::DetailsTab::About);
