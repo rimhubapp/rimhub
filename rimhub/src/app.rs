@@ -674,6 +674,8 @@ pub enum Action {
     },
     /// Opens the game's saves folder (a window only; headless runs queue it).
     SavesOpenFolder,
+    /// Opens the folder RimHub copies saves into.
+    SavesOpenBackups,
     /// Types into Find in files' box and checks the pattern; Return (or `find_start`) searches.
     FindQuery {
         text: String,
@@ -734,6 +736,13 @@ pub enum Action {
     FindShowInMods,
     FindCopyLine,
     FindCopyPath,
+    /// Goes to the previous or next matching line of the preview, round the ends.
+    FindPreviewStep {
+        by: isize,
+    },
+    FindPreviewWrap {
+        on: bool,
+    },
     /// Runs a recent search again (0 = the newest), with the options it had.
     FindRecent {
         at: usize,
@@ -2293,6 +2302,8 @@ impl App {
             | Action::FindShowInMods
             | Action::FindCopyLine
             | Action::FindCopyPath
+            | Action::FindPreviewStep { .. }
+            | Action::FindPreviewWrap { .. }
             | Action::FindRecent { .. }
             | Action::FindShowMods => return crate::find::run(self, action),
             Action::UpdateAuto { .. }
@@ -2306,7 +2317,8 @@ impl App {
             | Action::SavesShowAll { .. }
             | Action::SavesUseList { .. }
             | Action::SavesKeepList { .. }
-            | Action::SavesOpenFolder => return crate::saves::run(self, action),
+            | Action::SavesOpenFolder
+            | Action::SavesOpenBackups => return crate::saves::run(self, action),
             Action::CommunityFetch
             | Action::DatabaseToggle { .. }
             | Action::ReplacementOpen { .. }

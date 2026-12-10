@@ -1128,6 +1128,10 @@ pub struct Find {
     pub preview: Option<Preview>,
     pub preview_query: TextEdit,
     pub preview_pattern: Option<Pattern>,
+    /// The line of the preview stepped to, and the match whose preview it's in.
+    stepped: Option<(Located, usize)>,
+    /// Long lines of the preview run onto the next rather than being cut.
+    pub preview_wrap: bool,
     type_counts: TypeCounts,
     count_scope: Option<CountScope>,
     counting_types: Option<(CountScope, Receiver<TypeCounts>)>,
@@ -1190,6 +1194,8 @@ impl Default for Find {
             preview: None,
             preview_query: TextEdit::new(""),
             preview_pattern: None,
+            stepped: None,
+            preview_wrap: false,
             type_counts: Vec::new(),
             count_scope: None,
             counting_types: None,
@@ -1397,6 +1403,66 @@ impl Find {
         self.running = None;
         shown
     }
+}
+
+impl Find {
+    /// The preview's line on show as the current one: the one stepped to, else the match's.
+    pub fn preview_line(&self) -> Option<usize> {
+        let p = self.preview.as_ref()?;
+        match &self.stepped {
+            Some((at, line)) if *at == p.at => Some(*line),
+            _ => p.marked(),
+        }
+    }
+
+    /// The lines of the preview that match what's typed over it, else what was searched for.
+    pub fn preview_matches(&self) -> Vec<usize> {
+        let Some(p) = &self.preview else {
+            return Vec::new();
+        };
+        let searched;
+        let pattern = match &self.preview_pattern {
+            Some(pattern) => pattern,
+            None => {
+                let Some(text) = &self.searched else {
+                    return Vec::new();
+                };
+                let Ok(pattern) = Pattern::new(text, self.options.switches) else {
+                    return Vec::new();
+                };
+                searched = pattern;
+                &searched
+            }
+        };
+        p.lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| pattern.find_in(line).next().is_some())
+            .map(|(at, _)| at)
+            .collect()
+    }
+}
+
+fn step_preview(s: &mut App, by: isize) -> Result<String, String> {
+    let matches = s.find.preview_matches();
+    let (Some(p), false) = (&s.find.preview, matches.is_empty()) else {
+        return Err(tr("No matching lines").into());
+    };
+    let now = s.find.preview_line().unwrap_or(0);
+    let to = if by < 0 {
+        matches
+            .iter()
+            .rev()
+            .find(|&&at| at < now)
+            .or(matches.last())
+    } else {
+        matches.iter().find(|&&at| at > now).or(matches.first())
+    };
+    let to = *to.expect("there is a match");
+    let line = p.first_line + to;
+    s.find.stepped = Some((p.at.clone(), to));
+    s.find.reveal_preview = true;
+    Ok(tr!("Line {}", line))
 }
 
 /// The counts a finished search is summed up by.
@@ -1811,6 +1877,16 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.find.problem = None;
             rerun(s, tr!("Reading {} files", text))?
         }
+        Action::FindPreviewStep { by } => step_preview(s, *by)?,
+        Action::FindPreviewWrap { on } => {
+            s.find.preview_wrap = *on;
+            if *on {
+                tr("Long lines wrap")
+            } else {
+                tr("Long lines are cut")
+            }
+            .into()
+        }
         Action::FindPreviewQuery { text } => {
             if s.find.preview_query.text != *text {
                 s.find.preview_query = TextEdit::new(text.as_str());
@@ -2018,6 +2094,38 @@ mod tests {
         );
         assert!(poll(&mut a));
         assert!(count(&a, "cs") > 0);
+    }
+
+    #[test]
+    fn the_preview_steps_through_its_matches_round_the_ends() {
+        let mut a = App::demo();
+        assert!(a.apply(&Action::FindPreviewStep { by: 1 }).is_err());
+        a.apply(&Action::FindPreviewWrap { on: true }).unwrap();
+        assert!(a.find.preview_wrap);
+        let lines = ["alpha", "beta", "alpha again", "gamma"];
+        a.find.preview = Some(Preview {
+            at: Located {
+                uid: None,
+                name: "Made-up".into(),
+                shown: "Defs/A.xml".into(),
+                file: Default::default(),
+                line: 1,
+                text: String::new(),
+            },
+            first_line: 1,
+            lines: lines.map(String::from).to_vec(),
+            problem: None,
+        });
+        a.apply(&Action::FindPreviewQuery {
+            text: "alpha".into(),
+        })
+        .unwrap();
+        a.apply(&Action::FindPreviewStep { by: 1 }).unwrap();
+        assert_eq!(a.find.preview_line(), Some(2));
+        a.apply(&Action::FindPreviewStep { by: 1 }).unwrap();
+        assert_eq!(a.find.preview_line(), Some(0));
+        a.apply(&Action::FindPreviewStep { by: -1 }).unwrap();
+        assert_eq!(a.find.preview_line(), Some(2));
     }
 
     #[test]

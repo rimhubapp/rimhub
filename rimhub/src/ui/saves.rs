@@ -74,7 +74,7 @@ pub fn body(s: &App, k: &Kit) -> El {
             Some(tr("RimWorld keeps its saves in the Saves folder beside its settings. Save a game, then read them again.")),
             k,
         )
-        .child(row().gap(8.0).child(read_button(s, k)).child(folder_button(s, k)));
+        .child(row().gap(8.0).child(read_button(s, k)).child(folder_button(s, k)).child(backups_button(s, k)));
     }
     col()
         .key("saves")
@@ -118,6 +118,34 @@ fn folder_button(s: &App, k: &Kit) -> El {
             true => tr("Made-up saves have no folder: start with --installed"),
             false => tr("Open the game's saves folder"),
         })
+}
+
+fn backups_button(s: &App, k: &Kit) -> El {
+    Button::new(tr("Backups folder"))
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .disabled(s.game.is_none())
+        .on_press(|s: &mut App| act(s, Action::SavesOpenBackups))
+        .build(k)
+        .key("saves-open-backups")
+        .help(tr("The copies RimHub made of your saves"))
+}
+
+/// A row's picture. RimSaves keeps one beside a save; made-up saves are painted.
+fn thumbnail(s: &App, save: &crate::saves::Save) -> Option<El> {
+    let read = s.saves.read.as_ref()?;
+    let pixels = match &save.preview {
+        Some(path) => s.images.get(path, crate::images::THUMB)?,
+        None if read.dir.is_none() => crate::gallery::painted(&save.file),
+        None => return None,
+    };
+    Some(
+        el().w(52.0)
+            .h(30.0)
+            .radius(4.0)
+            .clip_rounded(4.0)
+            .pixels_fit(&pixels, rune::SurfaceFit::Fill),
+    )
 }
 
 /// The screen's own bar: how many, RimSaves' folders, the filter, and reading again.
@@ -183,6 +211,7 @@ fn header(s: &App, k: &Kit) -> El {
         .children(reading)
         .child(read_button(s, k))
         .child(folder_button(s, k))
+        .child(backups_button(s, k))
 }
 
 /// RimSaves' folders as a segmented control: All, then each, the one it saves into marked.
@@ -421,6 +450,7 @@ fn save_row(s: &App, at: usize, k: &Kit) -> El {
         .gap(10.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+        .children(thumbnail(s, save))
         .child(
             col()
                 .grow(1.0)

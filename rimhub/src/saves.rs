@@ -586,6 +586,16 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.opening.push(crate::info::Opening::Folder(dir));
             tr("Opened the saves folder").into()
         }
+        Action::SavesOpenBackups => {
+            let made_up = || tr("Made-up saves have no backups folder").to_owned();
+            let game = app.game.as_ref().ok_or_else(made_up)?;
+            let dir = match &app.saves.backups_at {
+                Some(at) => at.clone(),
+                None => crate::play::save_backups(&game.home)?,
+            };
+            app.opening.push(crate::info::Opening::Folder(dir));
+            tr("Opened the save backups folder").into()
+        }
         _ => return Err(tr("Not a saves action").into()),
     })
 }
@@ -1111,5 +1121,10 @@ mod tests {
             matches!(&a.opening[..], [crate::info::Opening::Folder(f)] if *f == saves),
             "the folder is queued for the window, never opened by a test"
         );
+        let backups = dir.path().join("backups");
+        a.saves.backups_at = Some(backups.clone());
+        a.opening.clear();
+        a.apply(&Action::SavesOpenBackups).unwrap();
+        assert_eq!(a.opening, [crate::info::Opening::Folder(backups)]);
     }
 }
