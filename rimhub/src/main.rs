@@ -60,6 +60,7 @@ mod selection;
 mod setups;
 mod shell;
 mod sorting;
+mod steamcmd;
 mod textures;
 mod theme;
 mod ui;
@@ -674,6 +675,14 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("keyboard", |s| act_all(s, &[Action::ShortcutsOpen])),
+    // Downloads with replacements suggested and SteamCMD not yet there.
+    ("replacements", |s| {
+        let screen = layout::Screen::Downloads;
+        act_all(s, &[Action::CommunityFetch, Action::Screen { screen }]);
+        s.steamcmd.found = Some(false);
+        // Never written to: it only makes the button show.
+        s.steamcmd.dir = Some("made-up".into());
+    }),
     // A page just published, with the Lists screen's ways to start fresh and share.
     ("rentry", |s| {
         let screen = layout::Screen::Lists;

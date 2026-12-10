@@ -108,7 +108,7 @@ fn glyph(id: &str) -> Option<&'static rune::Icon> {
         "open-page" | "git-page" => &lucide::LINK,
         "copy-name" | "copy-id" | "copy-link" | "copy-local" | "copy-line" => &lucide::COPY,
         "page-steam" | "page-browser" | "replacement" => &lucide::EXTERNAL,
-        "subscribe" | "git-update" => &lucide::DOWNLOAD,
+        "subscribe" | "git-update" | "requirements" => &lucide::DOWNLOAD,
         "warn-again" | "version-warn" => &lucide::ALERT,
         "version-ignore" => &lucide::CHECK,
         "textures" => &lucide::IMAGE,

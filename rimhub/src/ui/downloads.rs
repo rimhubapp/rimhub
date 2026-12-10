@@ -60,7 +60,8 @@ pub fn body(s: &App, k: &Kit) -> El {
         )
         .child(paste_box(s, k))
         .children(understood(s, k))
-        .child(start_row(s, k));
+        .child(start_row(s, k))
+        .child(steamcmd_card(s, k));
     let split = row()
         .w_full()
         .max_w(1280.0)
@@ -79,7 +80,217 @@ pub fn body(s: &App, k: &Kit) -> El {
         .fill(sf.win)
         .child(super::updates::card_of(s, k))
         .children(changed_card(s, k))
+        .children(replacements_card(s, k))
         .child(split)
+}
+
+fn quiet(key: String, label: &str, action: Action, k: &Kit) -> El {
+    Button::new(label)
+        .control_size(ControlSize::Small)
+        .variant(ButtonVariant::GhostMuted)
+        .on_press(move |s: &mut App| act(s, action.clone()))
+        .build(k)
+        .key(key)
+}
+
+/// Whether SteamCMD is here, and getting it.
+fn steamcmd_card(s: &App, k: &Kit) -> El {
+    let state = &s.steamcmd;
+    let installable = crate::steamcmd::State::installable() && state.found == Some(false);
+    let says = if state.asking {
+        tr("Downloads SteamCMD from Valve into RimHub's own folder, and nowhere else.")
+    } else if state.found == Some(true) {
+        tr("Installed. Mods can be fetched without subscribing.")
+    } else if state.busy() && state.found == Some(false) {
+        tr("Installing SteamCMD…")
+    } else {
+        tr("Fetches a mod without subscribing.")
+    };
+    let mut buttons = row().gap(8.0).flex_wrap();
+    if state.asking {
+        buttons = buttons
+            .child(
+                Button::new(tr("Install"))
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(|s: &mut App| act(s, Action::SteamCmdInstall))
+                    .build(k)
+                    .key("downloads-steamcmd-confirm"),
+            )
+            .child(quiet(
+                "downloads-steamcmd-cancel".into(),
+                tr("Cancel"),
+                Action::SteamCmdCancel,
+                k,
+            ));
+    } else {
+        if installable && !state.busy() && state.dir.is_some() {
+            buttons = buttons.child(quiet(
+                "downloads-steamcmd-install".into(),
+                tr("Install SteamCMD…"),
+                Action::SteamCmdAsk,
+                k,
+            ));
+        }
+        if state.found != Some(true) {
+            buttons = buttons.child(
+                quiet(
+                    "downloads-steamcmd-help".into(),
+                    tr("Instructions"),
+                    Action::SteamCmdHelp,
+                    k,
+                )
+                .help(crate::steamcmd::INSTRUCTIONS),
+            );
+        }
+    }
+    col()
+        .key("downloads-steamcmd")
+        .role("group")
+        .label("SteamCMD")
+        .w_full()
+        .gap(4.0)
+        .padding(10.0)
+        .radius(8.0)
+        .border(1.0, k.c.border_weak)
+        .child(
+            text("SteamCMD")
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
+        )
+        .child(
+            text(says)
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .w_full()
+                .wrap(),
+        )
+        .child(buttons)
+}
+
+/// Replacements listed at once; the rest wait their turn behind these.
+const REPLACEMENTS_SHOWN: usize = 20;
+
+/// Installed mods the community data names a newer mod for.
+fn replacements_card(s: &App, k: &Kit) -> Option<El> {
+    use crate::model::Side;
+    use crate::tr_n;
+
+    let old: Vec<u32> = Side::ALL
+        .into_iter()
+        .flat_map(|side| s.mods.list(side).iter().copied())
+        .filter(|&u| crate::community::replacement(s, u).is_some())
+        .collect();
+    let ignored = s.settings.prefs.replacements_ignored.len();
+    if old.is_empty() && ignored == 0 {
+        return None;
+    }
+    let rows = old.iter().take(REPLACEMENTS_SHOWN).filter_map(|&uid| {
+        let m = s.mods.get(uid)?;
+        let new = crate::community::replacement(s, uid)?;
+        let name = format!("#{uid}");
+        let have = s.downloads.installed.contains(&new.workshop_id);
+        let mut buttons = row().gap(4.0).flex_wrap();
+        if !have {
+            buttons = buttons
+                .child(quiet(
+                    format!("downloads-replacement-{uid}-add"),
+                    tr("Add"),
+                    Action::ReplacementAdd { name: name.clone() },
+                    k,
+                ))
+                .child(quiet(
+                    format!("downloads-replacement-{uid}-page"),
+                    tr("Workshop page"),
+                    Action::ReplacementOpen { name: name.clone() },
+                    k,
+                ));
+        }
+        buttons = buttons
+            .child(quiet(
+                format!("downloads-replacement-{uid}-show"),
+                tr("Show old mod"),
+                Action::ReplacementShow { name: name.clone() },
+                k,
+            ))
+            .child(quiet(
+                format!("downloads-replacement-{uid}-ignore"),
+                tr("Ignore"),
+                Action::ReplacementIgnore {
+                    name: Some(name.clone()),
+                },
+                k,
+            ));
+        if crate::unsubscribe::available(s, uid) {
+            buttons = buttons.child(quiet(
+                format!("downloads-replacement-{uid}-unsubscribe"),
+                tr("Unsubscribe…"),
+                Action::Unsubscribe { mods: vec![name] },
+                k,
+            ));
+        }
+        let mut says = format!("{} → {}", m.name, new.name);
+        if have {
+            says = format!("{says} · {}", tr("installed"));
+        }
+        Some(
+            row()
+                .key(format!("downloads-replacement-{uid}"))
+                .role("listitem")
+                .label(says.clone())
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(text(says).font(k.ty.small).grow(1.0).min_w(0.0).truncate())
+                .child(buttons),
+        )
+    });
+    let again = (ignored > 0).then(|| {
+        quiet(
+            "downloads-replacements-again".into(),
+            &tr_n!(ignored, "{} ignored", "{} ignored"),
+            Action::ReplacementIgnore { name: None },
+            k,
+        )
+        .help(tr("Suggest them again"))
+    });
+    Some(
+        col()
+            .key("downloads-replacements")
+            .role("region")
+            .label(tr("Replacements"))
+            .w_full()
+            .max_w(1280.0)
+            .padding(14.0)
+            .gap(6.0)
+            .fill(surfaces().panel)
+            .border_sides([0.0, 1.0, 1.0, 1.0], k.c.border_weak)
+            .child(
+                row()
+                    .center_y()
+                    .gap(8.0)
+                    .child(
+                        text(tr_n!(
+                            old.len(),
+                            "{} mod has a replacement",
+                            "{} mods have a replacement"
+                        ))
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_muted)
+                        .grow(1.0),
+                    )
+                    .children(again),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .max_h(120.0)
+                    .gap(2.0)
+                    .scroll(ScrollSpec::default())
+                    .children(rows),
+            ),
+    )
 }
 
 /// Settings' Mod updates section: checks by themselves, how often, and the last check.

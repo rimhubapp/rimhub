@@ -321,6 +321,27 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
         ));
     }
 
+    let (known, unknown) = crate::downloads::missing_requirements(s, uid);
+    if !many && !known.is_empty() {
+        workshop.push(item(
+            "requirements",
+            tr_n!(
+                known.len(),
+                "Add {} missing requirement to Downloads",
+                "Add {} missing requirements to Downloads"
+            ),
+            Action::AddRequirements { name: name.clone() },
+        ));
+    } else if !many && let Some(package_id) = unknown.first() {
+        workshop.push(item(
+            "requirements",
+            tr("Look for a missing requirement…"),
+            Action::FindDependency {
+                package_id: package_id.clone(),
+            },
+        ));
+    }
+
     // An update the last check found, for a mod of any source (Steam, SteamCMD or Git). It waits
     // until the player presses it. A Git checkout has its own entry below, which doesn't need a
     // check first.

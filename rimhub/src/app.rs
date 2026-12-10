@@ -409,6 +409,22 @@ pub enum Action {
     DownloadsSubscribe {
         id: String,
     },
+    /// Queues what a mod needs and doesn't have.
+    AddRequirements {
+        name: String,
+    },
+    /// Queues the replacement suggested for a mod.
+    ReplacementAdd {
+        name: String,
+    },
+    ReplacementShow {
+        name: String,
+    },
+    SteamCmdAsk,
+    SteamCmdCancel,
+    SteamCmdInstall,
+    /// Opens Valve's page on SteamCMD.
+    SteamCmdHelp,
     /// Queues what the paste understood as new, and starts (or resumes) the queue.
     DownloadsStart,
     /// Queues a failed or cancelled download again, by its queue id.
@@ -1176,6 +1192,7 @@ pub struct App {
     pub mod_menu: crate::mod_menu::State,
     pub shell: crate::shell::State,
     pub rentry: crate::rentry::State,
+    pub steamcmd: crate::steamcmd::State,
     pub local_copy: Option<crate::local_copy::Pending>,
     /// Text waiting for the window to put on the clipboard.
     pub clipboard: Option<String>,
@@ -1352,6 +1369,7 @@ impl App {
             mod_menu: Default::default(),
             shell: Default::default(),
             rentry: Default::default(),
+            steamcmd: Default::default(),
             local_copy: None,
             clipboard: None,
             game: None,
@@ -2094,6 +2112,10 @@ impl App {
             | Action::ListAdd { .. }
             | Action::ListImport { .. }
             | Action::ListNew { .. } => return crate::lists::run(self, action),
+            Action::SteamCmdAsk
+            | Action::SteamCmdCancel
+            | Action::SteamCmdInstall
+            | Action::SteamCmdHelp => return crate::steamcmd::run(self, action),
             Action::RentryAsk
             | Action::RentryCancel
             | Action::RentryPublish
@@ -2141,6 +2163,9 @@ impl App {
             }
             Action::DownloadsPaste { .. }
             | Action::DownloadsSubscribe { .. }
+            | Action::AddRequirements { .. }
+            | Action::ReplacementAdd { .. }
+            | Action::ReplacementShow { .. }
             | Action::DownloadsStart
             | Action::DownloadsRetry { .. }
             | Action::DownloadsCancel { .. }
@@ -2548,7 +2573,7 @@ impl App {
 
     fn poll_jobs(&mut self) -> bool {
         crate::language::install(self.settings.prefs.language.as_deref());
-        let shared = crate::rentry::poll(self);
+        let shared = crate::rentry::poll(self) | crate::steamcmd::poll(self);
         let (lists, said) = self.lists.poll(self.waker.as_ref());
         if let Some(said) = said {
             self.notice = said;

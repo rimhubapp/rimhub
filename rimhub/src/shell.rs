@@ -108,6 +108,10 @@ pub fn tasks(app: &App) -> Vec<String> {
         (app.saves.backing.is_some(), "Backing up the newest save"),
         (app.logs.is_reading(), "Reading a log"),
         (app.rentry.busy(), "Waiting for Rentry.co"),
+        (
+            app.steamcmd.busy() && app.steamcmd.found == Some(false),
+            "Installing SteamCMD",
+        ),
         (app.find.is_running(), "Searching the mod files"),
         (app.textures.is_running(), "Working on textures"),
         (app.community.is_fetching(), "Downloading community data"),
