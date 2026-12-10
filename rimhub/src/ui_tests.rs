@@ -1420,7 +1420,7 @@ fn the_columns_menu_adds_a_column_that_a_narrow_list_leaves_out_unclipped() {
     rt.click("menu-column-size");
     rt.frame(later());
     let header = rect(&rt, "active-columns");
-    for column in crate::columns::shown(&rt.state).shown {
+    for column in crate::columns::shown(&rt.state, Side::Active).shown {
         let cell = rect(&rt, &format!("active-column-{}-box", column.0.key()));
         assert!(
             cell[0] + cell[2] <= header[0] + header[2] + 0.5,
@@ -1433,6 +1433,58 @@ fn the_columns_menu_adds_a_column_that_a_narrow_list_leaves_out_unclipped() {
             .prefs
             .shows_column(crate::prefs::ModColumn::Size)
     );
+}
+
+#[test]
+fn inactive_headings_share_columns_and_sort_only_inactive_mods() {
+    use rimstack_core::mods::list::SortKey;
+    let mut rt = runtime(app());
+    rt.click("inactive-column-name");
+    rt.frame(later());
+    assert_eq!(rt.state.mods.inactive_by(), Some((SortKey::Name, false)));
+    assert_eq!(rt.state.mods.active_by(), None);
+
+    let version = "inactive-column-version";
+    assert!(rt.find(version).is_some());
+    let version_cell = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.key.as_deref().is_some_and(|key| {
+                key.starts_with("mod-")
+                    && key.ends_with("-version")
+                    && e.rect[0] >= rect(&rt, "inactive-columns")[0]
+                    && e.rect[0]
+                        < rect(&rt, "inactive-columns")[0] + rect(&rt, "inactive-columns")[2]
+            })
+        })
+        .unwrap();
+    assert!((version_cell.rect[0] - rect(&rt, "inactive-column-version-box")[0]).abs() <= 0.5);
+
+    rt.click("inactive-columns-menu-trigger");
+    rt.frame(later());
+    rt.click("menu-column-version");
+    rt.frame(later());
+    for key in [version, "active-column-version"] {
+        assert!(rt.find(key).is_none(), "{key} still visible");
+    }
+}
+
+#[test]
+fn the_load_order_overflow_opens_at_900_by_600() {
+    let mut rt = Runtime::new(app(), ui::view, (900.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(later());
+    let panel = rect(&rt, "panel-active-header");
+    let more = rect(&rt, "active-more-trigger");
+    assert!(
+        more[0] + more[2] <= panel[0] + panel[2],
+        "{panel:?} {more:?}"
+    );
+    rt.click("active-more-trigger");
+    rt.frame(later());
+    assert!(rt.find("menu-customize").is_some());
 }
 
 #[test]
@@ -1587,6 +1639,7 @@ fn the_first_run_and_settings_pick_a_layout_style_by_card() {
     rt.click("layout-rimsort");
     rt.frame(3.0 / 60.0);
     assert_eq!(rt.state.layout, Preset::RimSort.layout());
+    assert!(Preset::RimSort.matches_options(&rt.state.settings.prefs));
     rt.state.apply(&crate::app::Action::FirstRunStart).unwrap();
     rt.state
         .apply(&crate::app::Action::SettingsPage {
@@ -1602,6 +1655,18 @@ fn the_first_run_and_settings_pick_a_layout_style_by_card() {
     rt.click("layout-rimpy");
     rt.frame(3.0 / 60.0);
     assert_eq!(rt.state.layout, Preset::RimPy.layout());
+    assert!(Preset::RimPy.matches_options(&rt.state.settings.prefs));
+
+    rt.state.apply(&Action::Customize).unwrap();
+    rt.frame(later());
+    rt.click("preset-mirrored");
+    rt.frame(later());
+    assert_eq!(rt.state.layout, Preset::Mirrored.layout());
+    assert!(Preset::Mirrored.matches_options(&rt.state.settings.prefs));
+    rt.click("customize-cancel");
+    rt.frame(later());
+    assert_eq!(rt.state.layout, Preset::RimPy.layout());
+    assert!(Preset::RimPy.matches_options(&rt.state.settings.prefs));
 }
 
 /// Types in the Mods filter as a person would, then clicks its ×.

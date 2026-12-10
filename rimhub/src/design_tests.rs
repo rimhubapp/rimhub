@@ -490,7 +490,8 @@ fn dependencies_density_lens_minimap_guard_and_inline_fixes() {
                     })
                     .count()
             };
-            assert!(count_in("list-inactive") >= 28);
+            // The column headings take one compact row's worth of height.
+            assert!(count_in("list-inactive") >= 27);
             assert!(count_in("list-active") >= 15);
         }
         let p_act = rect(&rt, "panel-active");

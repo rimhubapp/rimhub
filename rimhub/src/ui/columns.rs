@@ -16,6 +16,7 @@ use super::{act, lucide, menus};
 use crate::app::{Action, App};
 use crate::columns::{self, Fit, KEYS};
 use crate::inactive;
+use crate::model::Side;
 use crate::prefs::ModColumn;
 
 /// Lucide's columns-3, for the columns menu.
@@ -118,8 +119,11 @@ fn arrow(down: bool, k: &Kit) -> El {
 }
 
 /// A heading that orders the view by `key` when pressed.
-fn heading(s: &App, label: &str, key: SortKey, end: bool, k: &Kit) -> El {
-    let now = s.mods.active_by();
+fn heading(s: &App, side: Side, label: &str, key: SortKey, end: bool, k: &Kit) -> El {
+    let now = match side {
+        Side::Active => s.mods.active_by(),
+        Side::Inactive => s.mods.inactive_by(),
+    };
     let on = now.filter(|(by, _)| *by == key);
     let then = kept::kept(columns::pressed(now, key));
     let name = text(label.to_owned())
@@ -144,7 +148,16 @@ fn heading(s: &App, label: &str, key: SortKey, end: bool, k: &Kit) -> El {
         .label(said)
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut App| act(s, Action::ActiveOrder { by: then.clone() }));
+        .on_press(move |s: &mut App| {
+            let by = then.clone();
+            act(
+                s,
+                match side {
+                    Side::Active => Action::ActiveOrder { by },
+                    Side::Inactive => Action::InactiveOrder { by },
+                },
+            );
+        });
     if end {
         cell = cell.justify_end();
     }
@@ -153,11 +166,14 @@ fn heading(s: &App, label: &str, key: SortKey, end: bool, k: &Kit) -> El {
 }
 
 /// An optional column's heading and the edge that sizes it.
-fn column_heading(s: &App, column: ModColumn, width: Option<f32>, k: &Kit) -> El {
-    let key = format!("active-column-{}", column.key());
+fn column_heading(s: &App, side: Side, column: ModColumn, width: Option<f32>, k: &Kit) -> El {
+    let key = format!("{}-column-{}", side.key(), column.key());
     let end = numeric(column);
-    let cell = match column.sort_key() {
-        Some(by) => heading(s, short(column), by, end, k),
+    let cell = match column
+        .sort_key()
+        .filter(|by| side == Side::Active || inactive::KEYS.contains(by))
+    {
+        Some(by) => heading(s, side, short(column), by, end, k),
         None => {
             let mut cell = row()
                 .h_full()
@@ -198,7 +214,7 @@ fn column_heading(s: &App, column: ModColumn, width: Option<f32>, k: &Kit) -> El
                 act(s, Action::ModColumnMove { column: d.0, by });
             }
         })
-        .on_secondary_press(|s: &mut App, _, _: &mut Tx| s.menu = Some(menus::COLUMNS))
+        .on_secondary_press(move |s: &mut App, _, _: &mut Tx| s.menu = Some(columns_key(side)))
         .on_key(move |s: &mut App, ev: &rune::KeyEvent, _: &mut Tx| {
             let by = match ev.key {
                 rune::Key::Left => -1,
@@ -215,21 +231,26 @@ fn column_heading(s: &App, column: ModColumn, width: Option<f32>, k: &Kit) -> El
         .key(format!("{key}-box"))
         .h_full()
         .on_layout(move |s: &mut App, rect: [f32; 4]| {
-            s.columns.drawn.insert(column, rect[2]);
+            s.columns.drawn.insert((side, column), rect[2]);
         })
         .child(cell)
-        .child(edge(column, k))
+        .child(edge(side, column, k))
 }
 
-fn drawn(s: &App, column: ModColumn) -> u16 {
-    s.columns.drawn.get(&column).copied().unwrap_or(0.0).round() as u16
+fn drawn(s: &App, side: Side, column: ModColumn) -> u16 {
+    s.columns
+        .drawn
+        .get(&(side, column))
+        .copied()
+        .unwrap_or(0.0)
+        .round() as u16
 }
 
 /// Over the gap before a column: dragged left it grows, the name giving up the room; clicked
 /// twice it takes its usual width again.
-fn edge(column: ModColumn, k: &Kit) -> El {
+fn edge(side: Side, column: ModColumn, k: &Kit) -> El {
     let focus = k.c.text_muted;
-    el().key(format!("active-column-{}-edge", column.key()))
+    el().key(format!("{}-column-{}-edge", side.key(), column.key()))
         .absolute(-8.0, 0.0)
         .w(8.0)
         .h(COLUMNS)
@@ -249,7 +270,7 @@ fn edge(column: ModColumn, k: &Kit) -> El {
         )
         .on_drag(move |s: &mut App, d: &mut Drag, _: &mut Tx| {
             if d.phase == Phase::Down {
-                d.data = f32::from(drawn(s, column));
+                d.data = f32::from(drawn(s, side, column));
                 return;
             }
             if d.data <= 0.0 || d.dx.abs() < 1.0 {
@@ -270,8 +291,8 @@ fn edge(column: ModColumn, k: &Kit) -> El {
         })
         .on_key(move |s: &mut App, ev: &rune::KeyEvent, _: &mut Tx| {
             let width = match ev.key {
-                rune::Key::Left => drawn(s, column).saturating_add(STEP),
-                rune::Key::Right => drawn(s, column).saturating_sub(STEP),
+                rune::Key::Left => drawn(s, side, column).saturating_add(STEP),
+                rune::Key::Right => drawn(s, side, column).saturating_sub(STEP),
                 _ => return false,
             };
             act(
@@ -286,7 +307,8 @@ fn edge(column: ModColumn, k: &Kit) -> El {
 }
 
 /// The column headings, aligned with the rows' cells.
-pub fn header(s: &App, fit: &Fit, k: &Kit) -> El {
+pub fn header(s: &App, side: Side, fit: &Fit, k: &Kit) -> El {
+    let active = side == Side::Active;
     let sorted = s.mods.active_by().is_some();
     let place = row()
         .key("active-column-place")
@@ -306,18 +328,18 @@ pub fn header(s: &App, fit: &Fit, k: &Kit) -> El {
             k.c.text_base
         }));
     row()
-        .key("active-columns")
+        .key(format!("{}-columns", side.key()))
         .w_full()
         .h(COLUMNS)
-        .pl(17.0)
-        .pr(14.0)
+        .pl(if active { 17.0 } else { 19.0 })
+        .pr(if active { 14.0 } else { 10.0 })
         .gap(8.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .on_layout(|s: &mut App, rect: [f32; 4]| s.columns.room = rect[2])
-        .child(place)
+        .on_layout(move |s: &mut App, rect: [f32; 4]| s.columns.room[side.index()] = rect[2])
+        .children(active.then_some(place))
         .child(el().w(CAT_ICON_W))
-        .child(el().w(THUMB.0))
+        .children(active.then(|| el().w(THUMB.0)))
         // The menus sit in the name's heading, the one box with room at any width, so they
         // never push a column or the panel's own buttons off the edge.
         .child(
@@ -328,19 +350,19 @@ pub fn header(s: &App, fit: &Fit, k: &Kit) -> El {
                 .h_full()
                 .center_y()
                 .child(
-                    heading(s, tr("Name"), SortKey::Name, false, k)
-                        .key("active-column-name")
+                    heading(s, side, tr("Name"), SortKey::Name, false, k)
+                        .key(format!("{}-column-name", side.key()))
                         .shrink()
                         .min_w(0.0),
                 )
                 .child(el().grow(1.0).min_w(0.0))
-                .child(order_trigger(s, k))
-                .child(columns_trigger(s, k)),
+                .children(active.then(|| order_trigger(s, k)))
+                .child(columns_trigger(s, side, k)),
         )
         .children(
             fit.shown
                 .iter()
-                .map(|&(column, width)| column_heading(s, column, width, k)),
+                .map(|&(column, width)| column_heading(s, side, column, width, k)),
         )
 }
 
@@ -427,28 +449,38 @@ pub fn order_menu(s: &App, m: Menu) -> Menu {
                     s.menu = None;
                     act(s, Action::ActiveOrder { by: then.clone() });
                 });
-            if let (true, Some((key, down))) = (on, now) {
+            if key == Some(SortKey::Group) {
+                item = item.description(tr("Under headings"));
+            } else if let (true, Some((key, down))) = (on, now) {
                 item = item.shortcut(tr(inactive::way(key, down)));
             }
             m.item(item)
         })
 }
 
-fn columns_trigger(s: &App, k: &Kit) -> El {
+fn columns_key(side: Side) -> &'static str {
+    match side {
+        Side::Active => menus::COLUMNS,
+        Side::Inactive => menus::INACTIVE_COLUMNS,
+    }
+}
+
+fn columns_trigger(s: &App, side: Side, k: &Kit) -> El {
+    let key = columns_key(side);
     let button = IconButton::new(&COLUMNS_ICON)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .label(tr("Choose columns"))
         .help(tr("Choose columns"))
-        .expanded(s.menu == Some(menus::COLUMNS))
-        .on_press(|s: &mut App| menus::toggle(s, menus::COLUMNS))
+        .expanded(s.menu == Some(key))
+        .on_press(move |s: &mut App| menus::toggle(s, key))
         .build(k);
-    menus::trigger(s, menus::COLUMNS, button, k)
+    menus::trigger(s, key, button, k)
 }
 
 /// Every column, ticked while on; the menu stays open for more than one.
-pub fn columns_menu(s: &App, m: Menu) -> Menu {
-    let fit = columns::shown(s);
+pub fn columns_menu(s: &App, side: Side, m: Menu) -> Menu {
+    let fit = columns::shown(s, side);
     let timed = columns::timed(s);
     let m = m.group_label(tr("Columns"));
     ModColumn::ordered(&s.settings.prefs.column_order)
@@ -462,7 +494,10 @@ pub fn columns_menu(s: &App, m: Menu) -> Menu {
                     act(s, Action::ModColumn { column, on: !on });
                 });
             if on && fit.dropped.contains(&column) {
-                item = item.description(tr("No room: widen the load order"));
+                item = item.description(tr(match side {
+                    Side::Active => "No room: widen the load order",
+                    Side::Inactive => "No room: widen the Inactive list",
+                }));
             } else if column == ModColumn::Load && !timed {
                 item = item.description(tr("No load times recorded yet")).help(tr(
                     "Load times come from the Loading Progress mod: activate it, tick “Track startup loading impact” and “Automatically save startup impact report” in its settings, then start the game.",

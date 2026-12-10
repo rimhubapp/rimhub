@@ -1363,7 +1363,7 @@ pub struct App {
     pub notice: String,
     pub source: rimstack_core::base::sentence::Sentence,
     /// While the layout is being customized: the layout as it was, for Cancel to put back.
-    pub customizing: Option<DockLayout<Panel>>,
+    pub customizing: Option<crate::workbench::CustomizeStart>,
     /// The setup an import replaced, for `SetupUndo`.
     pub setup_before: Option<crate::setups::Before>,
     /// The inspector's view and the Details view's tab.
@@ -4001,12 +4001,14 @@ mod tests {
         assert!(a.layout.contains(&Panel::Overview));
         // Customize still tunes it, and Cancel puts the style's layout back.
         a.apply(&Action::Customize).unwrap();
-        a.apply(&Action::Close {
-            panel: Panel::Details,
+        a.apply(&Action::LayoutStyle {
+            preset: Preset::Mirrored,
         })
         .unwrap();
+        assert!(Preset::Mirrored.matches_options(&a.settings.prefs));
         a.apply(&Action::CustomizeCancel).unwrap();
         assert_eq!(a.layout, Preset::RimSort.layout());
+        assert!(Preset::RimSort.matches_options(&a.settings.prefs));
         // From another tab it shows the Mods tab, and the options can still be changed after.
         a.apply(&Action::Screen {
             screen: Screen::Downloads,

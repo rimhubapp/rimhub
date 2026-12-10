@@ -22,10 +22,12 @@ pub const LIST_REFERENCE: &str = "lists-reference";
 pub const SELECTION_LIST: &str = "selection-list";
 pub const ACTIVE_ORDER: &str = "active-order";
 pub const COLUMNS: &str = "active-columns-menu";
+pub const INACTIVE_COLUMNS: &str = "inactive-columns-menu";
 pub const DETAILS_MORE: &str = "details-more";
-const ALL: [&str; 12] = [
+const ALL: [&str; 13] = [
     ACTIVE_ORDER,
     COLUMNS,
+    INACTIVE_COLUMNS,
     LIST,
     MORE,
     CATEGORIES,
@@ -253,7 +255,8 @@ fn menu(s: &App, key: &'static str) -> Menu {
         WORKSHOP_SORT => super::workshop::sort_menu(s, m),
         INACTIVE_ORDER => super::inactive::order_menu(s, m),
         ACTIVE_ORDER => super::columns::order_menu(s, m),
-        COLUMNS => super::columns::columns_menu(s, m),
+        COLUMNS => super::columns::columns_menu(s, Side::Active, m),
+        INACTIVE_COLUMNS => super::columns::columns_menu(s, Side::Inactive, m),
         LIST_COMPARE => super::reference::compare_menu(s, m),
         LIST_REFERENCE => super::reference::reference_menu(s, m),
         SELECTION_LIST => super::selection::list_menu(s, m),
@@ -328,6 +331,20 @@ fn list_menu(s: &App, mut m: Menu) -> Menu {
 
 /// The load order's overflow: what's used less than Sort and Save.
 fn more_menu(s: &App, mut m: Menu) -> Menu {
+    if crate::columns::compact_active_header(s) {
+        m = m
+            .item(
+                item(tr("Undo"), "undo", Action::Undo)
+                    .icon(&super::icons::UNDO)
+                    .disabled(!s.mods.can_undo()),
+            )
+            .item(
+                item(tr("Redo"), "redo", Action::Redo)
+                    .icon(&super::icons::REDO)
+                    .disabled(!s.mods.can_redo()),
+            )
+            .separator();
+    }
     if s.mods.changes() > 0 {
         m = m.item(item(tr("Revert to saved"), "revert", Action::Revert).icon(&lucide::REVERT));
     }

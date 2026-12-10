@@ -3,13 +3,36 @@
 //! so that file stays about the load order itself.
 
 use rimstack_core::base::translate::named;
+use rune_kit::shell::DockLayout;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Action, App};
 use crate::language::tr;
 use crate::layout::{Panel, Screen};
 use crate::model::{self, Side};
+use crate::prefs::{ModColumn, ModRows, Nav, Prefs};
 use crate::{tr, tr_n};
+
+#[derive(Debug, PartialEq)]
+pub struct CustomizeStart {
+    layout: DockLayout<Panel>,
+    nav: Nav,
+    rows: ModRows,
+    hidden_columns: Vec<ModColumn>,
+    added_columns: Vec<ModColumn>,
+}
+
+impl CustomizeStart {
+    fn new(layout: DockLayout<Panel>, prefs: &Prefs) -> Self {
+        Self {
+            layout,
+            nav: prefs.nav,
+            rows: prefs.mod_rows,
+            hidden_columns: prefs.hidden_columns.clone(),
+            added_columns: prefs.added_columns.clone(),
+        }
+    }
+}
 
 /// What the right-hand inspector shows when no sort is on show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,7 +129,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             if s.customizing.is_some() {
                 return Ok(tr("Already customizing the layout").into());
             }
-            s.customizing = Some(s.layout.clone());
+            s.customizing = Some(CustomizeStart::new(s.layout.clone(), &s.settings.prefs));
             tr("Customizing: drag a title bar to move a panel, or pick a preset. Done keeps it, Escape puts it back").into()
         }
         Action::CustomizeDone => {
@@ -121,7 +144,13 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .customizing
                 .take()
                 .ok_or(tr("The layout isn't being customized"))?;
-            s.layout = was;
+            s.layout = was.layout;
+            let prefs = &mut s.settings.prefs;
+            prefs.nav = was.nav;
+            prefs.mod_rows = was.rows;
+            prefs.hidden_columns = was.hidden_columns;
+            prefs.added_columns = was.added_columns;
+            s.settings.changed();
             s.layout_changed();
             tr("Layout put back as it was").into()
         }

@@ -560,7 +560,9 @@ pub fn customize_bar(s: &App, k: &Kit) -> El {
     let presets = Preset::ALL
         .into_iter()
         .fold(row().key("presets").gap(4.0), |r, preset| {
-            let on = s.screen == Screen::Mods && s.layout == preset.layout();
+            let on = s.screen == Screen::Mods
+                && s.layout == preset.layout()
+                && preset.matches_options(&s.settings.prefs);
             let mut pill = row()
                 .key(format!("preset-{}", preset.key()))
                 .role("button")
@@ -576,7 +578,7 @@ pub fn customize_bar(s: &App, k: &Kit) -> El {
                         .font(if on { k.ty.small_medium } else { k.ty.small })
                         .color(if on { k.c.text_strong } else { k.c.text_muted }),
                 )
-                .on_press(move |s: &mut App| act(s, Action::Preset { preset }))
+                .on_press(move |s: &mut App| act(s, Action::LayoutStyle { preset }))
                 .help(tr(preset.blurb()));
             pill = if on {
                 pill.fill(sf.ctl_hi).border(1.0, k.c.bg_accent.alpha(0.75))
