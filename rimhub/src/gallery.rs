@@ -434,7 +434,7 @@ fn mod_items(s: &App, uid: u32) -> Result<(String, Vec<Item>, Option<PathBuf>), 
 }
 
 /// The pictures in a mod's `About` folder other than its preview, by name. Blocks on the disk.
-fn list_about(about: &Path, preview: Option<&Path>) -> Vec<PathBuf> {
+pub fn list_about(about: &Path, preview: Option<&Path>) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(about)
         .into_iter()
         .flatten()

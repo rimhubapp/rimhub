@@ -527,6 +527,7 @@ fn swipe(s: &App, k: &Kit) -> El {
         );
     };
     let m = s.mods.get(uid).expect("queued mods exist");
+    let (at, of) = crate::swipe::count(s);
     let card = col()
         .key(format!("swipe-card-{uid}"))
         .w_full()
@@ -559,7 +560,9 @@ fn swipe(s: &App, k: &Kit) -> El {
                 .color(k.c.text_muted),
         )
         .child(field(tr("Version"), or_dash(&m.version), k))
-        .child(field(tr("Game"), or_dash(&m.latest_game), k));
+        .child(field(tr("Game"), or_dash(&m.latest_game), k))
+        .children(swipe_duplicates(s, uid, k))
+        .child(swipe_links(s, uid, k));
     let buttons = row()
         .gap(10.0)
         .child(
@@ -583,8 +586,134 @@ fn swipe(s: &App, k: &Kit) -> El {
         .padding(16.0)
         .gap(14.0)
         .scroll(ScrollSpec::default())
+        .child(
+            text(tr!("{} of {}", at, of))
+                .key("swipe-count")
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        )
+        .children(swipe_photos(s, &m.name, k))
         .child(card)
         .child(buttons)
+}
+
+fn quiet(key: &str, label: &str, action: Action, k: &Kit) -> El {
+    Button::new(label)
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App| act(s, action.clone()))
+        .build(k)
+        .key(key.to_owned())
+}
+
+/// The mod's own pictures, one at a time.
+fn swipe_photos(s: &App, name: &str, k: &Kit) -> Option<El> {
+    let shot = s.swipe.shots.get(s.swipe.at)?;
+    let pixels = match shot {
+        crate::swipe::Shot::File(path) => s.images.get(path, crate::images::HERO)?,
+        crate::swipe::Shot::Painted(pixels) => pixels.clone(),
+    };
+    let n = s.swipe.shots.len();
+    let steps = (n > 1).then(|| {
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(
+                quiet(
+                    "swipe-photo-previous",
+                    "‹",
+                    Action::SwipePhoto { by: -1 },
+                    k,
+                )
+                .label(tr("Previous picture")),
+            )
+            .child(
+                text(tr!("{} of {}", s.swipe.at + 1, n))
+                    .font(k.ty.small)
+                    .color(k.c.text_faint),
+            )
+            .child(
+                quiet("swipe-photo-next", "›", Action::SwipePhoto { by: 1 }, k)
+                    .label(tr("Next picture")),
+            )
+    });
+    Some(
+        col()
+            .key("swipe-photos")
+            .w_full()
+            .max_w(460.0)
+            .items_center()
+            .gap(4.0)
+            .child(
+                el().key("swipe-photo")
+                    .role("img")
+                    .label(tr!("Picture of {}", name))
+                    .w_full()
+                    .h(220.0)
+                    .radius(8.0)
+                    .clip_rounded(8.0)
+                    .pixels_fit(&pixels, rune::SurfaceFit::Fit),
+            )
+            .children(steps),
+    )
+}
+
+fn swipe_duplicates(s: &App, uid: u32, k: &Kit) -> Option<El> {
+    let same = crate::swipe::duplicates(s, uid);
+    (!same.is_empty()).then(|| {
+        col()
+            .key("swipe-duplicates")
+            .w_full()
+            .gap(2.0)
+            .child(
+                text(tr("Possible duplicates by name"))
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted),
+            )
+            .children(same.into_iter().map(|said| {
+                text(said)
+                    .font(k.ty.small)
+                    .color(k.c.text_base)
+                    .w_full()
+                    .wrap()
+            }))
+    })
+}
+
+/// A Workshop mod's page, watching it and unsubscribing from it.
+fn swipe_links(s: &App, uid: u32, k: &Kit) -> El {
+    let links = row().key("swipe-links").gap(4.0).flex_wrap();
+    let Some(id) = crate::unsubscribe::workshop_id(s, uid) else {
+        return links;
+    };
+    let name = format!("#{uid}");
+    let watching = s.settings.prefs.workshop_watched.contains_key(&id);
+    let steam = s.settings.prefs.workshop_in_steam;
+    let links = links
+        .child(quiet(
+            "swipe-workshop",
+            tr("Workshop"),
+            Action::ModWorkshopPage {
+                name: name.clone(),
+                steam,
+            },
+            k,
+        ))
+        .child(quiet(
+            "swipe-watch",
+            tr(if watching { "Stop watching" } else { "Watch" }),
+            Action::WorkshopWatch { id: Some(id) },
+            k,
+        ));
+    if !crate::unsubscribe::available(s, uid) {
+        return links;
+    }
+    links.child(quiet(
+        "swipe-unsubscribe",
+        tr("Unsubscribe…"),
+        Action::Unsubscribe { mods: vec![name] },
+        k,
+    ))
 }
 
 /// Counts per category in the load order: an optional panel, docked while customizing. What

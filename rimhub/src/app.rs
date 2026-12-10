@@ -165,6 +165,10 @@ pub enum Action {
     SwipeSkip,
     SwipeAdd,
     SwipeRestart,
+    /// Leafs through the pictures of the mod Mod Swipe offers.
+    SwipePhoto {
+        by: isize,
+    },
     /// Shows the layout's editing chrome (grips, close and maximize, the closed panels, the
     /// presets). Nothing else changes; Done keeps what's arranged, Cancel puts it back.
     Customize,
@@ -1191,6 +1195,7 @@ pub struct App {
     /// Menus asked for by key or action, the Keyboard page, repository pages being read.
     pub mod_menu: crate::mod_menu::State,
     pub shell: crate::shell::State,
+    pub swipe: crate::swipe::State,
     pub rentry: crate::rentry::State,
     pub steamcmd: crate::steamcmd::State,
     pub local_copy: Option<crate::local_copy::Pending>,
@@ -1368,6 +1373,7 @@ impl App {
             row_popup: None,
             mod_menu: Default::default(),
             shell: Default::default(),
+            swipe: Default::default(),
             rentry: Default::default(),
             steamcmd: Default::default(),
             local_copy: None,
@@ -1503,6 +1509,7 @@ impl App {
         // The filter's words and marks that need the rest of the app follow every change.
         crate::inactive::sync(self);
         crate::selection::tidy(self);
+        crate::swipe::sync(self);
         // Looking at the messages doesn't add to them.
         if !matches!(action, Action::NoticesOpen | Action::NoticesClose) {
             match &said {
@@ -1990,6 +1997,7 @@ impl App {
             Action::SwipeAdd => {
                 let uid = self.swipe_next().ok_or(tr("Nothing left to swipe"))?;
                 self.mods.move_to(uid, Side::Active, None);
+                self.swipe.added += 1;
                 self.selected = self.swipe_next().or(Some(uid));
                 tr!(
                     "Added {} to the load order",
@@ -2102,6 +2110,7 @@ impl App {
             | Action::GameResetUseFile => return crate::before_play::run(self, action),
             Action::SwipeRestart => {
                 self.skipped.clear();
+                self.swipe.added = 0;
                 tr("Mod Swipe starts over").into()
             }
             Action::ListSave { .. }
@@ -2112,6 +2121,7 @@ impl App {
             | Action::ListAdd { .. }
             | Action::ListImport { .. }
             | Action::ListNew { .. } => return crate::lists::run(self, action),
+            Action::SwipePhoto { .. } => return crate::swipe::run(self, action),
             Action::SteamCmdAsk
             | Action::SteamCmdCancel
             | Action::SteamCmdInstall
@@ -2573,7 +2583,8 @@ impl App {
 
     fn poll_jobs(&mut self) -> bool {
         crate::language::install(self.settings.prefs.language.as_deref());
-        let shared = crate::rentry::poll(self) | crate::steamcmd::poll(self);
+        let shared =
+            crate::rentry::poll(self) | crate::steamcmd::poll(self) | crate::swipe::poll(self);
         let (lists, said) = self.lists.poll(self.waker.as_ref());
         if let Some(said) = said {
             self.notice = said;

@@ -61,6 +61,7 @@ mod setups;
 mod shell;
 mod sorting;
 mod steamcmd;
+mod swipe;
 mod textures;
 mod theme;
 mod ui;

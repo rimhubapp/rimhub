@@ -516,6 +516,7 @@ pub fn describe(app: &App) -> Value {
     }
     // Play's popup and the launch settings, and what the game's emptied list offers.
     let playing = json!([
+            {"do": "swipe_photo", "by": 1},
             {"do": "add_requirements", "name": inactive}, {"do": "replacement_add", "name": active},
             {"do": "replacement_show", "name": active}, {"do": "steam_cmd_ask"}, {"do": "steam_cmd_cancel"},
             {"do": "steam_cmd_install"}, {"do": "steam_cmd_help"},
