@@ -224,11 +224,11 @@ pub fn players_help(claim: &Claim, game: &str) -> Option<String> {
 
 /// The row's pill for what players say: the share, coloured by the figure, with the figure in
 /// its help text. Nothing when players have no say for this mod.
-pub fn players_pill(m: &Mod, claim: &Claim, game: &str, k: &Kit) -> Option<El> {
+pub fn players_pill(uid: u32, claim: &Claim, game: &str, k: &Kit) -> Option<El> {
     let (figure, verdict) = claim.pill()?;
     let tone = verdict_tone(verdict, k);
     Some(
-        el().key(format!("players-{}", crate::model::rule_key(m)))
+        el().key(format!("mod-{uid}-players"))
             .px(5.0)
             .py(1.0)
             .radius(4.0)
