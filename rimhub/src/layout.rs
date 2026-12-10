@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use rune_kit::shell::{DockAxis, DockLayout, DockNode};
 use serde::{Deserialize, Serialize};
 
-use crate::prefs::{ModColumn, ModRows, Nav};
+use crate::prefs::{ModColumn, ModRows, Nav, Prefs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -264,6 +264,15 @@ impl Preset {
             Preset::RimSort => vec![Author, Version, Load, Updated, Size],
             Preset::Focus => vec![Load],
         }
+    }
+
+    pub fn matches_options(self, prefs: &Prefs) -> bool {
+        let shown = self.columns();
+        prefs.nav == self.nav()
+            && prefs.mod_rows == self.rows()
+            && ModColumn::ALL
+                .into_iter()
+                .all(|column| prefs.shows_column(column) == shown.contains(&column))
     }
 }
 

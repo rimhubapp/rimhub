@@ -915,7 +915,7 @@ pub(super) fn layout_picker(s: &App, key: &str, k: &Kit) -> El {
     Preset::ALL.into_iter().fold(
         row().key(key.to_owned()).w_full().gap(8.0).flex_wrap(),
         |r, preset| {
-            let chosen = now == Some(&preset.layout());
+            let chosen = now == Some(&preset.layout()) && preset.matches_options(&s.settings.prefs);
             r.child(layout_card(preset, chosen, k))
         },
     )

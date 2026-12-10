@@ -50,6 +50,7 @@ pub const REFERENCE: &str = "ref:list";
 pub fn label(key: Option<SortKey>) -> &'static str {
     match key {
         None => named("Category"),
+        Some(SortKey::Group) => named("Group"),
         Some(SortKey::Name) => named("Name"),
         Some(SortKey::Author) => named("Author"),
         Some(SortKey::Version) => named("Version"),
@@ -59,7 +60,6 @@ pub fn label(key: Option<SortKey>) -> &'static str {
         Some(SortKey::Size) => named("Size"),
         Some(SortKey::Activated) => named("Activated"),
         Some(SortKey::Load) => named("Load time"),
-        Some(_) => named("Other"),
     }
 }
 
@@ -85,6 +85,7 @@ pub fn way(key: SortKey, descending: bool) -> &'static str {
 pub fn said(order: Option<(SortKey, bool)>) -> String {
     match order {
         None => tr(label(None)).into(),
+        Some((SortKey::Group, _)) => tr(label(Some(SortKey::Group))).into(),
         Some((key, down)) => format!("{}, {}", tr(label(Some(key))), tr(way(key, down))),
     }
 }

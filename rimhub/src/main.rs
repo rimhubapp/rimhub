@@ -505,6 +505,12 @@ pub const SCENES: &[Scene] = &[
     }),
     // The load order with every column on, shown by size; and its two menus.
     ("load-order-columns", |s| columns_scene(s, "size down")),
+    ("load-order-grouped", |s| {
+        let active = s.mods.list(model::Side::Active);
+        let tags = [active[4], active[18]].map(|uid| (uid, vec!["Tweaks".to_string()]));
+        s.mods.set_tags(&tags);
+        columns_scene(s, "group");
+    }),
     ("load-order-columns-menu", |s| {
         columns_scene(s, "load down");
         s.menu = Some("active-columns-menu");

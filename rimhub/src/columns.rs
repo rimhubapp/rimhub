@@ -33,7 +33,8 @@ use crate::tr;
 pub const MADE_UP_NOW: u64 = 1_780_000_000;
 
 /// The keys the load order can be shown by, in the Order menu's order.
-pub const KEYS: [SortKey; 9] = [
+pub const KEYS: [SortKey; 10] = [
+    SortKey::Group,
     SortKey::Load,
     SortKey::Name,
     SortKey::Author,
@@ -46,7 +47,8 @@ pub const KEYS: [SortKey; 9] = [
 ];
 
 /// What a row takes besides its columns: padding, the number, glyph, preview and their gaps.
-const FIXED: f32 = 17.0 + 14.0 + 26.0 + 13.0 + 52.0 + 3.0 * GAP;
+const ACTIVE_FIXED: f32 = 17.0 + 14.0 + 26.0 + 13.0 + 52.0 + 3.0 * GAP;
+const INACTIVE_FIXED: f32 = 19.0 + 10.0 + 13.0 + GAP;
 const GAP: f32 = 8.0;
 /// The least room columns leave the name before they give way.
 const NAME_KEEP: f32 = 120.0;
@@ -78,7 +80,7 @@ pub struct Fit {
 
 /// Narrow, columns first shrink toward their least, and then give way one at a time, the ones
 /// said by other means first: nothing is ever cut off at the edge. A `room` of 0 isn't known yet.
-pub fn fit(wanted: &[ModColumn], widths: &BTreeMap<ModColumn, u16>, room: f32) -> Fit {
+fn fit(wanted: &[ModColumn], widths: &BTreeMap<ModColumn, u16>, room: f32, side: Side) -> Fit {
     use ModColumn::*;
     const GIVES_WAY: [ModColumn; 8] = [
         Activated,
@@ -101,7 +103,11 @@ pub fn fit(wanted: &[ModColumn], widths: &BTreeMap<ModColumn, u16>, room: f32) -
     if room <= 0.0 {
         return Fit { shown, dropped };
     }
-    let spare = room - FIXED - NAME_KEEP;
+    let fixed = match side {
+        Side::Active => ACTIVE_FIXED,
+        Side::Inactive => INACTIVE_FIXED,
+    };
+    let spare = room - fixed - NAME_KEEP;
     let least = |c: ModColumn| width_of(c).1 + GAP;
     for column in GIVES_WAY {
         if shown.iter().map(|&(c, _)| least(c)).sum::<f32>() <= spare {
@@ -137,13 +143,22 @@ pub fn timed(app: &App) -> bool {
     }
 }
 
-/// The columns on show now, fitted to the load order's last drawn width.
-pub fn shown(app: &App) -> Fit {
+/// The columns on show now, fitted to the list's last drawn width.
+pub fn shown(app: &App, side: Side) -> Fit {
     let mut wanted = app.settings.prefs.shown_columns();
     if !timed(app) {
         wanted.retain(|&c| c != ModColumn::Load);
     }
-    fit(&wanted, &app.settings.prefs.column_widths, app.columns.room)
+    fit(
+        &wanted,
+        &app.settings.prefs.column_widths,
+        app.columns.room[side.index()],
+        side,
+    )
+}
+
+pub fn compact_active_header(app: &App) -> bool {
+    app.columns.room[Side::Active.index()] < 440.0
 }
 
 pub fn now(app: &App) -> u64 {
@@ -257,9 +272,9 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
 /// What measuring has found, and what the header was last drawn as.
 #[derive(Default)]
 pub struct Columns {
-    /// The load order's header's width, and each column's, as last drawn.
-    pub room: f32,
-    pub drawn: HashMap<ModColumn, f32>,
+    /// Each list header's width, and each column's, as last drawn.
+    pub room: [f32; 2],
+    pub drawn: HashMap<(Side, ModColumn), f32>,
     /// The load times read; `None` until they were.
     pub loads: Option<Measured>,
     sizes: HashMap<PathBuf, u64>,
@@ -480,7 +495,7 @@ pub fn attach(app: &mut App, headless: bool) {
 }
 
 pub fn describe(app: &App) -> serde_json::Value {
-    let fit = shown(app);
+    let fit = shown(app, Side::Active);
     serde_json::json!({
         "load_order_shown_by": kept::kept(app.mods.active_by()),
         "order_keys": KEYS.map(SortKey::key),
@@ -577,20 +592,25 @@ mod tests {
         use ModColumn::*;
         let all = ModColumn::ALL;
         let none = BTreeMap::new();
-        assert_eq!(fit(&all, &none, 0.0).dropped, []);
-        assert_eq!(fit(&all, &none, 1400.0).dropped, []);
-        let narrow = fit(&[Author, Load, Updated, Dependencies], &none, 520.0);
+        assert_eq!(fit(&all, &none, 0.0, Side::Active).dropped, []);
+        assert_eq!(fit(&all, &none, 1400.0, Side::Active).dropped, []);
+        let narrow = fit(
+            &[Author, Load, Updated, Dependencies],
+            &none,
+            520.0,
+            Side::Active,
+        );
         assert_eq!(narrow.dropped, []);
         let updated = narrow.shown.iter().find(|c| c.0 == Updated).unwrap();
         assert!(updated.1.unwrap() < 96.0, "{narrow:?}");
-        let tiny = fit(&all, &none, 420.0);
+        let tiny = fit(&all, &none, 420.0, Side::Active);
         assert!(tiny.dropped.starts_with(&[Activated, Downloaded]));
         let used: f32 = tiny
             .shown
             .iter()
             .map(|&(c, w)| w.unwrap_or(width_of(c).1) + GAP)
             .sum();
-        assert!(used <= 420.0 - FIXED - NAME_KEEP + 0.5, "{tiny:?}");
+        assert!(used <= 420.0 - ACTIVE_FIXED - NAME_KEEP + 0.5, "{tiny:?}");
     }
 
     #[test]

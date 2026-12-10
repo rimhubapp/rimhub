@@ -1230,51 +1230,49 @@ impl Mods {
             let mut rows = Vec::new();
             let mut matched = 0;
             let list = &self.lists[side.index()];
-            // Ordered by a key, a list is one flat run, as RimStack shows it. The load order
-            // itself stays as it is: only a copy of it is arranged.
+            // Column orders arrange a copy so the load order itself stays as it is.
             let by = match side {
                 Side::Inactive => self.inactive_by,
                 Side::Active => self.active_by,
             };
-            if by.is_some() {
-                let mut shown = list.clone();
-                if side == Side::Active {
-                    crate::inactive::arrange(&self.all, &mut shown, by);
+            let mut gathered = Vec::new();
+            let runs = if let Some((key, _)) = by {
+                gathered.extend(list.iter().copied().filter(|&u| admits(side, u, all)));
+                if key != SortKey::Group {
+                    if side == Side::Active {
+                        crate::inactive::arrange(&self.all, &mut gathered, by);
+                    }
+                    matched = gathered.len();
+                    rows.extend(gathered.into_iter().map(Row::Mod));
+                    return (rows, matched);
                 }
-                rows.extend(
-                    shown
-                        .into_iter()
-                        .filter(|&u| admits(side, u, all))
-                        .map(Row::Mod),
-                );
-                matched = rows.len();
-                return (rows, matched);
-            }
-            let mut at = 0;
-            while at < list.len() {
-                let category = self.all[list[at] as usize].category;
-                let run_end = list[at..]
-                    .iter()
-                    .position(|&u| self.all[u as usize].category != category)
-                    .map_or(list.len(), |n| at + n);
-                let shown: Vec<u32> = list[at..run_end]
+                self.gather_groups(&mut gathered);
+                &gathered
+            } else {
+                // In load order a filtered-out category still separates consecutive runs.
+                list
+            };
+            let category_of = |u: u32| self.all[u as usize].category;
+            for run in runs.chunk_by(|&a, &b| category_of(a) == category_of(b)) {
+                let category = category_of(run[0]);
+                let visible: Vec<_> = run
                     .iter()
                     .copied()
-                    .filter(|&u| admits(side, u, all))
+                    .filter(|&u| by.is_some() || admits(side, u, all))
                     .collect();
-                if !shown.is_empty() {
-                    matched += shown.len();
-                    let collapsed = self.collapsed[side.index()].contains(&category);
-                    rows.push(Row::Header {
-                        category,
-                        count: shown.len(),
-                        collapsed,
-                    });
-                    if !collapsed {
-                        self.push_with_subs(side, category, &shown, &mut rows);
-                    }
+                if visible.is_empty() {
+                    continue;
                 }
-                at = run_end;
+                matched += visible.len();
+                let collapsed = self.is_collapsed(side, category);
+                rows.push(Row::Header {
+                    category,
+                    count: visible.len(),
+                    collapsed,
+                });
+                if !collapsed {
+                    self.push_with_subs(side, category, &visible, &mut rows);
+                }
             }
             (rows, matched)
         };
@@ -1294,6 +1292,23 @@ impl Mods {
             self.rows[side.index()] = rows;
             self.matched[side.index()] = matched;
         }
+    }
+
+    /// As in RimStack, untagged mods come first within each category, then tags in order of
+    /// first appearance. The stable sort keeps the load order within each group.
+    fn gather_groups(&self, shown: &mut [u32]) {
+        let group = |u: u32| {
+            let m = &self.all[u as usize];
+            (m.category, m.sub.as_str())
+        };
+        let mut first_at = HashMap::new();
+        for (at, &u) in shown.iter().enumerate() {
+            first_at.entry(group(u)).or_insert(at);
+        }
+        shown.sort_by_cached_key(|&u| {
+            let key = group(u);
+            (key.0, !key.1.is_empty(), first_at[&key])
+        });
     }
 
     /// One category's shown mods, each run under the same tag put under a tag heading (as
@@ -1414,6 +1429,33 @@ mod tests {
             }
         ));
         assert!(matches!(m.rows(Side::Active)[1], Row::Header { .. }));
+    }
+
+    #[test]
+    fn group_view_gathers_tags_within_categories_in_load_order() {
+        let mut app = crate::app::App::demo();
+        let order = app.mods.list(Side::Active).to_vec();
+        let category = |u| app.mods.get(u).unwrap().category;
+        let run = order
+            .chunk_by(|&a, &b| category(a) == category(b))
+            .find(|run| run.len() >= 3)
+            .unwrap();
+        let (a, b, c) = (run[0], run[1], run[2]);
+        app.mods.set_tags(&[
+            (a, vec!["Tweaks".into()]),
+            (b, vec!["Extras".into()]),
+            (c, vec!["Tweaks".into()]),
+        ]);
+        app.apply(&crate::app::Action::ActiveOrder { by: "group".into() })
+            .unwrap();
+        assert_eq!(app.mods.list(Side::Active), order);
+        let rows = app.mods.rows(Side::Active);
+        assert!(rows.windows(5).any(|run| matches!(
+            run,
+            [Row::Sub { count: 2, first, .. }, Row::Mod(x), Row::Mod(y),
+             Row::Sub { count: 1, .. }, Row::Mod(z)]
+                if (*first, *x, *y, *z) == (a, a, c, b)
+        )));
     }
 
     #[test]

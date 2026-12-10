@@ -132,7 +132,7 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         let deps_snap: Rc<DepGraph> = Rc::new(g.clone());
         (suppress_wash, rels, deps_snap, minimap_ticks)
     };
-    let fit = Rc::new(crate::columns::shown(s));
+    let fit = Rc::new(crate::columns::shown(s, side));
     let slowest = s
         .mods
         .list(Side::Active)
@@ -146,7 +146,7 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         .iter()
         .map(|&(c, w)| (c, w.map(|w| w.round() as u16)))
         .collect();
-    let header = (side == Side::Active).then(|| super::columns::header(s, &fit, k));
+    let header = super::columns::header(s, side, &fit, k);
     let chosen = Rc::new(crate::selection::chosen_set(s));
     // Rows rebuild when the selection changes, not only the leading mod.
     let chosen_mark = {
@@ -248,7 +248,7 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
                 .then(|| super::columns::sorted_bar(s, k))
                 .flatten(),
         )
-        .children(header)
+        .child(header)
         .child(viewport_row)
         .children(empty)
         .children(
@@ -725,16 +725,20 @@ fn dep_help_active(s: &App, m: &Mod, place: usize, d: &ModDeps) -> String {
 }
 
 /// What the Inactive list is ordered by, beside each name, as RimStack shows it.
-fn ordered_by(s: &App, m: &Mod, now: u64, selected: bool, k: &Kit) -> Option<El> {
+fn ordered_by(s: &App, m: &Mod, ctx: &ListCtx<'_>, selected: bool) -> Option<El> {
     use crate::prefs::ModColumn;
     use rimstack_core::mods::list::SortKey;
+    let k = ctx.k;
     let said = match s.mods.inactive_by()?.0 {
         SortKey::PackageId => m.id.clone(),
         key => {
             let column = ModColumn::ALL
                 .into_iter()
                 .find(|c| c.sort_key() == Some(key))?;
-            crate::columns::said(s, m, column, now)
+            if ctx.fit.shown.iter().any(|&(c, _)| c == column) {
+                return None;
+            }
+            crate::columns::said(s, m, column, ctx.now)
         }
     };
     Some(
@@ -743,28 +747,30 @@ fn ordered_by(s: &App, m: &Mod, now: u64, selected: bool, k: &Kit) -> Option<El>
             .font_features([(*b"tnum", 1)])
             .color(secondary(k, selected))
             .max_w(110.0)
+            .shrink()
+            .min_w(0.0)
             .truncate(),
     )
 }
 
 fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
+    use crate::prefs::ModColumn;
     let k = ctx.k;
     let d = ctx.deps.of(uid);
     let rel = ctx.rels.get(&uid).copied();
     let sf = surfaces();
     let selected = ctx.chosen.contains(&uid);
-    let cue = inactive_dep_cue(s, uid, d, selected, k);
-    let mut inner = row()
-        .grow(1.0)
+    let dep_column = ctx
+        .fit
+        .shown
+        .iter()
+        .any(|&(c, _)| c == ModColumn::Dependencies);
+    let name = row()
+        .w(0.0)
+        .grow(super::columns::name_grow(ctx.fit))
         .min_w(0.0)
-        .h_full()
-        .mr(4.0)
-        .pl(4.0)
-        .pr(6.0)
         .gap(6.0)
-        .radius(4.0)
         .center_y()
-        .child(icon(icons::category(m.category), 12.0).color(hue(m.category)))
         .child(
             text(m.name.clone())
                 .font(k.ty.ui)
@@ -781,8 +787,35 @@ fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         .children(super::marks::marks(s, uid, k))
         .children(super::inactive::row_marks(s, uid, k))
         .child(el().grow(1.0).min_w(0.0))
-        .children(ordered_by(s, m, ctx.now, selected, k))
-        .children(cue);
+        .children(ordered_by(s, m, ctx, selected))
+        .children(
+            (!dep_column)
+                .then(|| inactive_dep_cue(s, uid, d, selected, k))
+                .flatten(),
+        );
+    let mut inner = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .mr(4.0)
+        .pl(4.0)
+        .pr(6.0)
+        .gap(8.0)
+        .radius(4.0)
+        .center_y()
+        .child(icon(icons::category(m.category), CAT_ICON_W).color(hue(m.category)))
+        .child(name)
+        .children(ctx.fit.shown.iter().map(|&(column, width)| {
+            if column == ModColumn::Dependencies {
+                row()
+                    .w(width.unwrap_or(0.0))
+                    .justify_end()
+                    .center_y()
+                    .children(inactive_dep_cue(s, uid, d, selected, k))
+            } else {
+                super::columns::cell(s, uid, m, column, width, selected, ctx.slowest, ctx.now, k)
+            }
+        }));
 
     inner = if selected {
         inner.fill(sf.chosen)

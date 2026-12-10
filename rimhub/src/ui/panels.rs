@@ -200,6 +200,7 @@ fn inactive_header(s: &App, key: String, k: &Kit) -> El {
 /// with the rest under ⋯. Everything here acts on the load order below it.
 fn active_header(s: &App, key: String, k: &Kit) -> El {
     let sf = surfaces();
+    let compact = crate::columns::compact_active_header(s);
     let (errors, advisories) = s.issues();
     let issues = (!errors.is_empty() || !advisories.is_empty()).then(|| {
         let (n, label, fg, bg, glyph) = if !errors.is_empty() {
@@ -255,7 +256,7 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
                     .border(1.0, fg.alpha(0.35))
                     .hover(fg.alpha(0.22))
                     .child(icon(glyph, 12.0).color(fg))
-                    .child(text(label).font(k.ty.small_medium).color(fg))
+                    .children((!compact).then(|| text(label).font(k.ty.small_medium).color(fg)))
                     .on_press(|s: &mut App| {
                         act(
                             s,
@@ -355,17 +356,18 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
         .on_press(|s: &mut App| menus::toggle(s, menus::MORE))
         .build(k);
     // Without Inactive beside it, the shared filter lives here.
-    let filter = (!s.layout.contains(&Panel::Inactive)).then(|| filter(s, k).w(200.0));
+    let filter =
+        (!s.layout.contains(&Panel::Inactive)).then(|| filter(s, k).w(200.0).shrink().min_w(48.0));
     bar(key, k)
         .gap(4.0)
-        .child(title(tr("Load order"), k))
+        .child(title(tr("Load order"), k).shrink().min_w(0.0))
         .child(count(count_of(s, Side::Active), k).key("active-count"))
         .children(issues.map(|i| el().pl(4.0).child(i)))
         .children(super::hunt::chip(s, k).map(|c| el().pl(4.0).child(c)))
         .child(el().grow(1.0).min_w(0.0))
         .children(filter)
-        .child(undo)
-        .child(redo)
+        .children((!compact).then_some(undo))
+        .children((!compact).then_some(redo))
         .child(sort)
         .child(save)
         .child(menus::trigger(s, menus::MORE, more, k))
