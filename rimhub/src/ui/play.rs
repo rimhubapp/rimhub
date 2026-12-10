@@ -205,6 +205,73 @@ pub fn reset_offer(s: &App, k: &Kit) -> Option<El> {
     )
 }
 
+/// After a game started from RimHub ends: one small banner asking whether the player can say
+/// if its mods worked. Never while a game runs, never a dialog.
+pub fn session_prompt(s: &App, k: &Kit) -> Option<El> {
+    if !s.settings.prefs.ask_after_games {
+        return None;
+    }
+    s.sessions.asking(s.live.running)?;
+    let tone = k.c.info.fg;
+    let button = |key: &str, label: &str, variant, action: Action| {
+        Button::new(label.to_owned())
+            .variant(variant)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| act(s, action.clone()))
+            .build(k)
+            .key(key.to_owned())
+    };
+    Some(
+        row()
+            .key("session-prompt")
+            .role("region")
+            .label(tr("Question about your last game"))
+            .w_full()
+            .px(16.0)
+            .py(8.0)
+            .gap(16.0)
+            .flex_wrap()
+            .center_y()
+            .fill(tone.alpha(0.10))
+            .border_sides([0.0, 0.0, 1.0, 0.0], tone.alpha(0.45))
+            .child(el().w(3.0).h(28.0).radius(2.0).fill(tone))
+            .child(
+                text(tr(
+                    "Can you answer some questions about whether mods worked in your last game?",
+                ))
+                .key("session-prompt-said")
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(button(
+                        "session-prompt-yes",
+                        tr("Yes"),
+                        ButtonVariant::Submit,
+                        Action::SurveyOpen,
+                    ))
+                    .child(button(
+                        "session-prompt-later",
+                        tr("Not now"),
+                        ButtonVariant::Neutral,
+                        Action::SurveyDismiss { never: false },
+                    ))
+                    .child(button(
+                        "session-prompt-never",
+                        tr("Don't ask again"),
+                        ButtonVariant::Neutral,
+                        Action::SurveyDismiss { never: true },
+                    )),
+            ),
+    )
+}
+
 /// "Running", with a green dot, while RimWorld is: the game reads the list only as it starts.
 pub fn running(s: &App, k: &Kit) -> Option<El> {
     s.live.running.then(|| {

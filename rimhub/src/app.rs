@@ -944,6 +944,18 @@ pub enum Action {
         on: bool,
     },
     /// A rule of your own: `first` loads before `then`. Outranks the community's and the mods'.
+    /// Turns "Ask after games" on or off: after a game started from RimHub ends, a banner asks
+    /// whether you can say if its mods worked. Off until you turn it on.
+    ReportsAsk {
+        on: bool,
+    },
+    /// Says yes to the banner: the finished game becomes the one to answer questions about.
+    SurveyOpen,
+    /// Closes the banner (or the survey) without answering; `never` also turns asking off.
+    SurveyDismiss {
+        #[serde(default)]
+        never: bool,
+    },
     UserRuleAdd {
         first: String,
         then: String,
@@ -1395,6 +1407,8 @@ pub struct App {
     /// The installed game; `None` for made-up mods, which can't be saved.
     pub game: Option<Game>,
     pub live: crate::live::Live,
+    /// Games started from RimHub, and the question asked when one ends.
+    pub sessions: crate::session::Sessions,
     /// A sort on show, waiting to be kept or dropped.
     pub sort: Option<sorting::Preview>,
     pub(crate) sort_files: sorting::FileRules,
@@ -1594,6 +1608,7 @@ impl App {
             settings: Default::default(),
             saving: None,
             lists: Default::default(),
+            sessions: Default::default(),
             history: journal_writers(),
             palette: Default::default(),
             images: Default::default(),
@@ -2624,6 +2639,9 @@ impl App {
             | Action::ModpackCopyLinks
             | Action::ModpackImportCancel
             | Action::ModpackImportConfirm => return crate::modpack::flow::run(self, action),
+            Action::ReportsAsk { .. } | Action::SurveyOpen | Action::SurveyDismiss { .. } => {
+                return crate::session::run(self, action);
+            }
             Action::CommunityFetch
             | Action::DatabaseToggle { .. }
             | Action::ReplacementOpen { .. }

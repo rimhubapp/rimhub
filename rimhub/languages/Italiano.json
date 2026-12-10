@@ -2399,5 +2399,22 @@
  "Popular this month": "Popolari questo mese",
  "Popular for 3 months": "Popolari in 3 mesi",
  "Popular for 6 months": "Popolari in 6 mesi",
- "Popular this year": "Popolari quest'anno"
+ "Popular this year": "Popolari quest'anno",
+ "Can you answer some questions about whether mods worked in your last game?": "Puoi rispondere ad alcune domande su come hanno funzionato i mod nella tua ultima partita?",
+ "Yes": "Sì",
+ "Not now": "Non ora",
+ "Don't ask again": "Non chiedere più",
+ "Question about your last game": "Domanda sulla tua ultima partita",
+ "Ask after games": "Chiedi dopo le partite",
+ "After a game you started from RimHub ends, ask whether its mods worked. Nothing is sent without your say-so.": "Al termine di una partita avviata da RimHub, chiedi se i suoi mod hanno funzionato. Non viene inviato nulla senza il tuo consenso.",
+ "after a game you start here, ask whether its mods worked": "dopo una partita avviata qui, chiedi se i suoi mod hanno funzionato",
+ "Telling other players": "Informare gli altri giocatori",
+ "Asking after games is already {}": "Chiedere dopo le partite è già {}",
+ "RimHub will ask after a game it started whether mods worked": "RimHub chiederà dopo una partita avviata da lui se i mod hanno funzionato",
+ "RimHub won't ask about games": "RimHub non chiederà più delle partite",
+ "There is no finished game to answer about": "Nessuna partita conclusa a cui rispondere",
+ "Thanks. The questions aren't ready yet": "Grazie. Le domande non sono ancora pronte",
+ "There is nothing to dismiss": "Non c'è nulla da chiudere",
+ "RimHub won't ask about games. Settings can turn it back on": "RimHub non chiederà più delle partite. Le impostazioni permettono di riattivarlo",
+ "Not asking about that game": "Nessuna domanda su quella partita"
 }
