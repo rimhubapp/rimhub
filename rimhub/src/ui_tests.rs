@@ -2100,3 +2100,33 @@ fn hub_open_marks_read_and_asks_the_opener() {
     });
     assert!(no_page.is_err());
 }
+
+#[test]
+fn ctrl_0_goes_to_the_tenth_tab_and_hub_stays_second() {
+    let tabs = crate::layout::Screen::TABS;
+    assert_eq!(tabs[1], layout::Screen::Hub);
+    let mut rt = runtime(app());
+    let cmd = rune::Mods {
+        ctrl: true,
+        ..Default::default()
+    };
+    press(&mut rt, rune::Key::Command('0'), cmd);
+    assert_eq!(rt.state.screen, tabs[9]);
+    press(&mut rt, rune::Key::Command('2'), cmd);
+    assert_eq!(rt.state.screen, layout::Screen::Hub);
+}
+
+#[test]
+fn a_hub_row_keeps_its_height_with_or_without_a_preview() {
+    // Made-up mods have no preview, so every row draws its glyph; the glyph box is the
+    // picture's size, so a loaded picture can't change a row's height.
+    let rt = hub_runtime();
+    let feed = crate::hub::view::feed(&rt.state);
+    for line in &feed.lines {
+        if let crate::hub::view::Line::Item(i) = line {
+            let key = row_key(&rt, &rt.state.hub.items[*i].id);
+            let icon = rect(&rt, &format!("{key}-icon"));
+            assert_eq!((icon[2], icon[3]), (36.0, 24.0), "{key}");
+        }
+    }
+}

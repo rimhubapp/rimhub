@@ -49,6 +49,11 @@ pub fn reset_scroll(s: &mut App, tx: &mut Tx) -> bool {
     false
 }
 
+/// The window's width less the rail, as the Hub reckons how much room its notes have.
+pub fn window_width(s: &App) -> f32 {
+    width(s)
+}
+
 fn width(s: &App) -> f32 {
     let rail = match s.settings.prefs.nav {
         Nav::Rail => super::chrome::RAIL,

@@ -745,3 +745,122 @@ fn hub_read_all_reads_what_the_filters_show_and_the_rail_counts_active_only() {
     .unwrap();
     assert_eq!(a.hub.unread(), 0);
 }
+
+#[test]
+fn group_headings_name_the_month_in_the_language_on_screen() {
+    use view::{Group, MONTHS, group_title};
+    crate::language::install(None);
+    assert_eq!(group_title(Group::Month(2026, 10)), "October 2026");
+    crate::language::install(Some("de"));
+    assert_eq!(group_title(Group::Month(2026, 10)), "Oktober 2026");
+    crate::language::install(Some("ko"));
+    assert_eq!(group_title(Group::Month(2026, 10)), "2026년 10월");
+    for language in ["de", "es", "fr", "it", "pl", "pt", "ru", "ko"] {
+        crate::language::install(Some(language));
+        for (at, english) in MONTHS.iter().enumerate() {
+            let said = group_title(Group::Month(2026, at as u32 + 1));
+            // German spells four months as English does.
+            let same = language == "de"
+                && matches!(*english, "April" | "August" | "September" | "November");
+            assert!(
+                same || !said
+                    .split(|c: char| !c.is_alphabetic())
+                    .any(|w| w == *english),
+                "{language}: {said:?} still has {english}"
+            );
+        }
+    }
+    crate::language::install(None);
+}
+
+#[test]
+fn hub_open_takes_only_web_links_and_sends_workshop_pages_where_the_player_said() {
+    let mut a = feed_app();
+    let id = "steam:1:1".to_string();
+    let set_link = |a: &mut App, link: &str| {
+        let item = a.hub.items.iter_mut().find(|i| i.id == id).unwrap();
+        item.link = Some(link.into());
+        item.acts = vec![Act::Open(link.into())];
+    };
+    for bad in [
+        "file:///C:/Windows/system32/calc.exe",
+        "steam://run/294100",
+        "javascript:alert(1)",
+        "C:\\Windows\\notepad.exe",
+        "ftp://example.invalid/x",
+    ] {
+        set_link(&mut a, bad);
+        assert!(
+            a.apply(&Action::HubOpen { id: id.clone() }).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(a.opening.is_empty());
+
+    set_link(&mut a, "http://example.invalid/page");
+    a.apply(&Action::HubOpen { id: id.clone() }).unwrap();
+    let page = "https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077";
+    set_link(&mut a, page);
+    a.apply(&Action::HubOpen { id: id.clone() }).unwrap();
+    a.settings.prefs.workshop_in_steam = true;
+    a.apply(&Action::HubOpen { id: id.clone() }).unwrap();
+    // A changelog page is not an item page: it stays on the web.
+    let log = "https://steamcommunity.com/sharedfiles/filedetails/changelog/2009463077#1";
+    set_link(&mut a, log);
+    a.apply(&Action::HubOpen { id }).unwrap();
+    let opened: Vec<String> = a
+        .opening
+        .iter()
+        .map(|o| match o {
+            crate::info::Opening::Page(p) => p.clone(),
+            crate::info::Opening::Folder(_) => String::new(),
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            "http://example.invalid/page",
+            page,
+            "steam://url/CommunityFilePage/2009463077",
+            log
+        ]
+    );
+}
+
+#[test]
+fn hub_sources_are_a_set_in_any_order() {
+    let mut a = feed_app();
+    a.apply(&Action::HubSources {
+        only: vec![Source::About, Source::Steam, Source::About],
+    })
+    .unwrap();
+    assert_eq!(a.hub.view.sources, vec![Source::About, Source::Steam]);
+}
+
+#[test]
+fn a_new_launch_rebuilds_a_since_last_launch_feed() {
+    let mut a = feed_app();
+    let now = crate::launches::now();
+    a.apply(&Action::HubSince {
+        since: view::Since::LastLaunch,
+    })
+    .unwrap();
+    // No launch known: everything shows.
+    let all = shown_ids(&a).len();
+    assert!(all >= 4);
+    // The game started two hours ago: only the newer items are since then.
+    a.logs.history.last = Some(crate::launches::GameLog {
+        written: now - 2 * 3600,
+        errors: None,
+    });
+    let since = shown_ids(&a);
+    assert_eq!(since, ["steam:1:1"]);
+    // A newer launch, with nothing else touched, narrows it again.
+    a.logs.history.last = Some(crate::launches::GameLog {
+        written: now + 60,
+        errors: None,
+    });
+    assert!(
+        shown_ids(&a).len() < since.len() + 1 && !shown_ids(&a).contains(&"steam:1:1".to_string())
+    );
+}

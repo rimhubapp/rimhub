@@ -108,8 +108,9 @@ pub struct Feed {
     pub matching: usize,
 }
 
-/// What a feed was worked out for: the hub's revision, the mods' revision and the day.
-pub type Key = (u64, u64, u64);
+/// What a feed was worked out for: the hub's revision, the mods' revision, the day, and when
+/// the game was last started (what "since last launch" counts from).
+pub type Key = (u64, u64, u64, u64);
 
 /// What decides which items pass.
 pub struct Pass {
@@ -258,7 +259,17 @@ fn build(app: &App) -> Feed {
 /// The feed for what's on screen, worked out again only when something it depends on moved.
 pub fn feed(app: &App) -> Rc<Feed> {
     let hub = &app.hub;
-    let key: Key = (hub.rev.get(), app.mods.revision(), super::now() / 86_400);
+    let launch = app
+        .logs
+        .history
+        .time(crate::launches::Pick::Last)
+        .unwrap_or(0);
+    let key: Key = (
+        hub.rev.get(),
+        app.mods.revision(),
+        super::now() / 86_400,
+        launch,
+    );
     if let Some((k, f)) = &*hub.feed.borrow()
         && *k == key
     {
@@ -269,6 +280,22 @@ pub fn feed(app: &App) -> Rc<Feed> {
     made
 }
 
+/// Month names as the headings say them, looked up one by one so each language has its own.
+pub const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
 /// The heading over a day's rows.
 pub fn group_title(g: Group) -> String {
     use crate::language::tr;
@@ -276,8 +303,12 @@ pub fn group_title(g: Group) -> String {
         Group::Today => tr("Today").into(),
         Group::Yesterday => tr("Yesterday").into(),
         Group::EarlierThisWeek => tr("Earlier this week").into(),
-        Group::Month(y, m) => chrono::NaiveDate::from_ymd_opt(y, m, 1)
-            .map(|d| d.format("%B %Y").to_string())
-            .unwrap_or_default(),
+        Group::Month(y, m) => {
+            let month = MONTHS.get(m as usize - 1).map_or("", |n| tr(n));
+            // The year may come first or last, so the language says where each goes.
+            tr("{month} {year}")
+                .replace("{month}", month)
+                .replace("{year}", &y.to_string())
+        }
     }
 }

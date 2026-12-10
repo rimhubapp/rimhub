@@ -18,20 +18,56 @@ use crate::hub::{Act, Item, Source};
 use crate::language::tr;
 use crate::tr;
 
-/// A day's heading.
-pub const GROUP: f32 = 30.0;
 const PAD: f32 = 8.0;
-const LINE: f32 = 22.0;
-const TITLE: f32 = 20.0;
-const BODY_LINE: f32 = 17.0;
-const MORE: f32 = 22.0;
 /// How much of a note a closed row shows, in lines.
 const CLOSED_LINES: usize = 2;
-/// A note longer than this needs Show more.
-const SHORT: usize = 110;
-/// Characters a line of an opened note is reckoned to hold. Low on purpose: a row taller than
-/// its text leaves a gap, one shorter would clip.
-const WIDTH: usize = 70;
+/// Width of a row's picture or glyph.
+const THUMB: (f32, f32) = (36.0, 24.0);
+/// What a row spends across besides its note: padding, the dot, the picture, the gaps and the
+/// scroll bar.
+const ACROSS: f32 = 12.0 * 2.0 + 8.0 + THUMB.0 + 10.0 * 2.0 + 12.0;
+/// How wide a typical character of the note's font is, as a share of its size. High on
+/// purpose: a row taller than its text leaves a gap, one shorter would clip.
+const ADVANCE: f32 = 0.55;
+/// The note's font size at text scale 1.
+const NOTE_FONT: f32 = 13.0;
+
+/// The sizes a row's lines take at the text size and window width on show. Rows are
+/// `virtual_rows`, so their heights are worked out, not measured.
+struct Metrics {
+    group: f32,
+    line: f32,
+    title: f32,
+    body_line: f32,
+    more: f32,
+    /// How many "units" (a Latin letter is one, a wide character two) a line of the note holds.
+    per_line: usize,
+}
+
+fn metrics(s: &App) -> Metrics {
+    let prefs = &s.settings.prefs;
+    let scale = prefs.text_scale.max(0.5);
+    // A taller font grows the fixed lines; a smaller one leaves them as they are.
+    let fixed = scale.max(1.0);
+    // Beside another panel the Hub has an unknown share of the window: take half.
+    let share = if s.layout.panes().len() > 1 { 0.5 } else { 1.0 };
+    let across = super::workshop::window_width(s) / prefs.ui_scale.max(0.5) * share;
+    let room = (across - ACROSS).max(120.0);
+    Metrics {
+        group: 30.0 * fixed,
+        line: 22.0 * fixed,
+        title: 20.0 * fixed,
+        body_line: (17.0 * scale).ceil(),
+        more: 22.0 * fixed,
+        per_line: ((room / (NOTE_FONT * scale * ADVANCE)) as usize).max(12),
+    }
+}
+
+/// The width bucket and text size the heights depend on, for the rows' version.
+fn metrics_key(s: &App) -> (u32, u32) {
+    let m = metrics(s);
+    (m.per_line as u32 / 4, s.settings.prefs.text_scale.to_bits())
+}
 
 /// A short stable stand-in for an item's id in element keys (ids hold colons and paths).
 pub fn hash(id: &str) -> String {
@@ -78,25 +114,13 @@ fn source_label(source: Source) -> &'static str {
     }
 }
 
-/// A kind's colour: one of the theme's category hues, so it reads on every surface.
-pub(crate) fn source_hue(source: Source) -> rune::Color {
-    crate::theme::hue(match source {
-        Source::Steam => 2,
-        Source::Commit => 3,
-        Source::Release => 6,
-        Source::About => 0,
-        Source::RimWorld => 5,
-        Source::You => 7,
-    })
-}
-
 /// How much of the hue tints a badge's fill.
 pub(crate) const BADGE_TINT: f32 = 0.18;
 
 /// The kind's badge: its name in the strong text colour on a tint of its hue, which keeps the
 /// text readable whatever the hue is.
 fn badge(source: Source, key: String, k: &Kit) -> El {
-    let c = source_hue(source);
+    let c = super::panels::source_hue(source);
     row()
         .key(key)
         .h(16.0)
@@ -132,37 +156,47 @@ fn source_key(source: Source) -> &'static str {
     }
 }
 
-/// A body that needs Show more to be read whole.
-fn long(body: &str) -> bool {
-    body.chars().count() > SHORT || body.lines().count() > CLOSED_LINES
+/// Hangul, kana and CJK characters, about twice a Latin letter's width.
+fn wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x11FF | 0x2E80..=0xA4CF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE6F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFF)
 }
 
-fn open_lines(body: &str) -> usize {
+fn units(line: &str) -> usize {
+    line.chars().map(|c| if wide(c) { 2 } else { 1 }).sum()
+}
+
+/// How many lines the whole note takes.
+fn open_lines(body: &str, m: &Metrics) -> usize {
     body.lines()
-        .map(|l| l.chars().count().div_ceil(WIDTH).max(1))
+        .map(|l| units(l).div_ceil(m.per_line).max(1))
         .sum()
+}
+
+/// A body that needs Show more to be read whole.
+fn long(body: &str, m: &Metrics) -> bool {
+    open_lines(body, m) > CLOSED_LINES
 }
 
 /// A row's height: the fixed lines, then the note closed to two lines or open in full.
 fn row_height(s: &App, line: Line) -> f32 {
+    let m = metrics(s);
     let Line::Item(i) = line else {
-        return GROUP;
+        return m.group;
     };
     let Some(item) = s.hub.items.get(i) else {
-        return LINE;
+        return m.line;
     };
     let body = item.body();
-    let mut h = PAD * 2.0 + LINE + TITLE;
+    let mut h = PAD * 2.0 + m.line + m.title;
     if !body.is_empty() {
         let open = s.hub.view.open.contains(&item.id);
-        let lines = if open {
-            open_lines(&body)
-        } else {
-            open_lines(&body).min(CLOSED_LINES)
-        };
-        h += 2.0 + lines as f32 * BODY_LINE;
-        if long(&body) {
-            h += MORE;
+        let all = open_lines(&body, &m);
+        let lines = if open { all } else { all.min(CLOSED_LINES) };
+        h += 2.0 + lines as f32 * m.body_line;
+        if long(&body, &m) {
+            h += m.more;
         }
     }
     h
@@ -486,6 +520,7 @@ fn feed_list(s: &App, k: &Kit) -> El {
         s.hub.revision(),
         s.mods.revision(),
         s.settings.prefs.language.as_deref(),
+        metrics_key(s),
     );
     let rows = col()
         .key("hub-rows")
@@ -496,7 +531,7 @@ fn feed_list(s: &App, k: &Kit) -> El {
             view::feed(s)
                 .lines
                 .get(i)
-                .map_or(LINE, |&l| row_height(s, l))
+                .map_or(22.0, |&l| row_height(s, l))
         })
         .virtual_row_heights_version(version)
         .virtual_rows(
@@ -514,12 +549,12 @@ fn feed_list(s: &App, k: &Kit) -> El {
                 })
             },
             move |s: &App, i| match view::feed(s).lines.get(i) {
-                Some(&Line::Group(g)) => group(g, &kit),
+                Some(&Line::Group(g)) => group(g, &metrics(s), &kit),
                 Some(&Line::Item(at)) => match s.hub.items.get(at) {
                     Some(item) => item_row(s, at, item, &kit),
-                    None => el().h(LINE),
+                    None => el().h(22.0),
                 },
-                None => el().h(LINE),
+                None => el().h(22.0),
             },
         );
     col()
@@ -534,16 +569,23 @@ fn feed_list(s: &App, k: &Kit) -> El {
         .scroll_bar(k)
 }
 
-fn group(g: Group, k: &Kit) -> El {
-    row().w_full().h(GROUP).px(12.0).items_end().pb(4.0).child(
-        text(crate::language::upper(&view::group_title(g)))
-            .font(k.ty.small_medium)
-            .color(k.c.text_faint),
-    )
+fn group(g: Group, m: &Metrics, k: &Kit) -> El {
+    row()
+        .w_full()
+        .h(m.group)
+        .px(12.0)
+        .items_end()
+        .pb(4.0)
+        .child(
+            text(crate::language::upper(&view::group_title(g)))
+                .font(k.ty.small_medium)
+                .color(k.c.text_faint),
+        )
 }
 
 fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
     let feed = view::feed(s);
+    let m = metrics(s);
     let key = hash(&item.id);
     let unread = s.hub.is_unread(item);
     let mod_named = item
@@ -553,24 +595,35 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
     let who = match (&mod_named, &item.mod_key) {
         (Some((_, name)), _) => name.clone(),
         (None, Some(key)) => key.clone(),
-        (None, None) => tr(source_label(item.source)).to_owned(),
+        (None, None) => source_label(item.source).to_owned(),
     };
-    // The mod's category glyph in its hue, as a row without a picture draws it; news that isn't
-    // about a mod gets the hub's own.
+    // The mod's preview as a small picture, through the same bounded cache as the lists (it
+    // loads off this thread and shows once read). Without one, or while it loads, the mod's
+    // category glyph in its hue; news that isn't about a mod gets the hub's own.
     let glyph = el()
         .key(format!("hub-row-{key}-icon"))
-        .size(24.0, 24.0)
+        .size(THUMB.0, THUMB.1)
         .radius(4.0)
         .center();
-    let glyph = match mod_named.as_ref().and_then(|(uid, _)| s.mods.get(*uid)) {
-        Some(m) => {
+    let installed = mod_named.as_ref().and_then(|(uid, _)| s.mods.get(*uid));
+    let picture = mod_named
+        .as_ref()
+        .and_then(|(uid, _)| s.preview_of(*uid))
+        .and_then(|p| s.images.get(&p, crate::images::THUMB));
+    let glyph = match (picture, installed) {
+        (Some(pixels), _) => glyph
+            .clip_rounded(4.0)
+            .border(1.0, k.c.border_weak)
+            .fill(surfaces().ctl)
+            .pixels_fit(&pixels, rune::SurfaceFit::Fill),
+        (None, Some(m)) => {
             let c = super::panels::hue(m.category);
             glyph
                 .fill(c.alpha(0.15))
                 .border(1.0, c.alpha(0.32))
                 .child(icon(super::icons::category(m.category), 14.0).color(c))
         }
-        None => glyph
+        (None, None) => glyph
             .fill(surfaces().ctl)
             .child(icon(&lucide::NEWSPAPER, 14.0).color(k.c.icon_faint)),
     };
@@ -694,7 +747,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         });
     let top = row()
         .w_full()
-        .h(LINE)
+        .h(m.line)
         .gap(8.0)
         .center_y()
         .child(name)
@@ -710,7 +763,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         } else {
             k.c.text_base
         })
-        .h(TITLE)
+        .h(m.title)
         .truncate();
     let note = item.body();
     let open = s.hub.view.open.contains(&item.id);
@@ -728,10 +781,10 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         } else {
             body.max_lines(CLOSED_LINES)
         });
-        if long(&note) {
+        if long(&note, &m) {
             let id = id.clone();
             lines = lines.child(
-                row().h(MORE).items_end().child(
+                row().h(m.more).items_end().child(
                     Button::new(if open {
                         tr("Show less")
                     } else {
@@ -765,7 +818,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         .gap(10.0)
         .items_start()
         .hover(k.c.hover)
-        .child(el().h(LINE).center_y().child(dot))
-        .child(el().h(LINE).center_y().child(glyph))
+        .child(el().h(m.line).center_y().child(dot))
+        .child(el().h(THUMB.1.max(m.line)).center_y().child(glyph))
         .child(lines)
 }

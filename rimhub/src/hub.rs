@@ -504,8 +504,14 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             })
         }
         Action::HubSources { only } => {
-            hub.view.sources = only.clone();
-            hub.view.sources.dedup();
+            // A set in effect: the same kinds in any order, once each.
+            let mut kinds: Vec<Source> = Vec::new();
+            for source in only {
+                if !kinds.contains(source) {
+                    kinds.push(*source);
+                }
+            }
+            hub.view.sources = kinds;
             hub.touch();
             Ok(match only.is_empty() {
                 true => tr("Showing every kind of news").into(),
@@ -557,8 +563,14 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                         _ => None,
                     })
                 })
+                .filter(|l| l.starts_with("https://") || l.starts_with("http://"))
                 .ok_or(tr("That news item has no page to open"))?;
             mark_read(hub, id);
+            // A Workshop item's page opens as the player asked (in Steam or the browser).
+            let link = match workshop_item(&link) {
+                Some(item) => app.workshop_url(item),
+                None => link,
+            };
             app.opening.push(crate::info::Opening::Page(link));
             Ok(tr("Opened the page").into())
         }
@@ -592,6 +604,12 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         }
         _ => Err(tr("Not a hub action").into()),
     }
+}
+
+/// The Workshop id of a plain item page link (not a changelog or other page).
+fn workshop_item(link: &str) -> Option<&str> {
+    let id = link.strip_prefix("https://steamcommunity.com/sharedfiles/filedetails/?id=")?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
 }
 
 /// Marks one item read, as `HubRead` does.
@@ -734,7 +752,7 @@ pub fn made_up_for(now: u64, active: &[String], inactive: &[String]) -> Vec<Item
             at(active, 0),
             1,
             "Fixed a crash when drafting animals",
-            "Fixed a crash when drafting animals. Added Korean. The settings page keeps its values after a restart, and the new tab remembers where it was left. Thanks to everyone who sent in logs.
+            "Fixed a crash when drafting animals. Added Korean. The settings page keeps its values after a restart, and the new tab remembers where it was left. Thanks to everyone who sent in logs, and to the translators who worked through the night to bring the new texts to eight languages. Several smaller things were tidied along the way: a tooltip that sat too far from its button, a list that forgot its scroll position, and a sound that played twice.
 Known issue: the tooltip on the new gizmo is cut off at small text sizes.",
             page(),
         ),

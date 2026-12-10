@@ -2491,5 +2491,18 @@
  "That news item has no page to open": "Essa notícia não tem uma página para abrir",
  "Opened the page": "Página aberta",
  "Hub · {} unread in your load order": "Hub · {} não lidas na sua ordem de carregamento",
- "{} unread": "{} não lidas"
+ "{} unread": "{} não lidas",
+ "January": "Janeiro",
+ "February": "Fevereiro",
+ "March": "Março",
+ "April": "Abril",
+ "May": "Maio",
+ "June": "Junho",
+ "July": "Julho",
+ "August": "Agosto",
+ "September": "Setembro",
+ "October": "Outubro",
+ "November": "Novembro",
+ "December": "Dezembro",
+ "{month} {year}": "{month} de {year}"
 }

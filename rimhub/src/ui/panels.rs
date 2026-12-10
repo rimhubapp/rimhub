@@ -486,6 +486,20 @@ fn grip_bar(s: &App, p: Panel, k: &Kit) -> El {
         .on_double_press(move |s: &mut App| act(s, Action::Maximize { panel: p }))
 }
 
+/// A kind of hub news's colour: one of the category hues, so it reads on every surface the
+/// categories do.
+pub fn source_hue(source: crate::hub::Source) -> Color {
+    use crate::hub::Source;
+    crate::theme::hue(match source {
+        Source::Steam => 2,
+        Source::Commit => 3,
+        Source::Release => 6,
+        Source::About => 0,
+        Source::RimWorld => 5,
+        Source::You => 7,
+    })
+}
+
 /// A category's colour: the same hue wherever the category shows, at the lightness the theme
 /// in use reads it at.
 pub fn hue(c: Category) -> Color {

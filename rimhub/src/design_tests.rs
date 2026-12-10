@@ -823,7 +823,7 @@ fn hub_badges_and_the_unread_dot_keep_contrast_in_every_theme() {
         let k = theme.kit();
         let sf = theme.surfaces();
         for source in ui::hub::SOURCES {
-            let hue = ui::hub::source_hue(source);
+            let hue = ui::panels::source_hue(source);
             let fill = over(hue.alpha(ui::hub::BADGE_TINT), sf.win);
             let ink = k.c.text_strong;
             let ratio = contrast(ink, over(fill, sf.win));
@@ -838,5 +838,41 @@ fn hub_badges_and_the_unread_dot_keep_contrast_in_every_theme() {
             let ratio = contrast(ink, sf.win);
             assert!(ratio >= 4.5, "{name:?} {label} text {ratio:.2}:1 < 4.5:1");
         }
+    }
+}
+
+/// A long note in Korean (wide characters) and a larger text size fit their rows beside Details.
+#[test]
+fn hub_long_wide_notes_fit_their_rows_at_any_text_size() {
+    let korean = "수정 사항: 가축을 징집할 때 발생하던 충돌을 고쳤습니다. 설정 페이지가 다시 시작한 뒤에도 값을 기억하며, 새 탭은 마지막 위치를 기억합니다. 로그를 보내 주신 모든 분께 감사드립니다. 알려진 문제: 작은 글자 크기에서 새 기즈모의 툴팁이 잘립니다. ".repeat(3);
+    for scale in [1.0_f32, 1.5] {
+        let mut a = hub_app();
+        a.hub.items[0].body = korean.clone();
+        a.hub.items[0].title = "충돌 수정".into();
+        a.hub.touch();
+        a.settings.prefs.text_scale = scale;
+        let first = a.hub.items[0].id.clone();
+        a.apply(&Action::HubMore {
+            id: first.clone(),
+            open: true,
+        })
+        .unwrap();
+        a.apply(&Action::Open {
+            panel: crate::layout::Panel::Details,
+        })
+        .unwrap();
+        let rt = runtime(a, (900.0, 1600.0));
+        let key = format!("hub-row-{}", ui::hub::hash(&first));
+        let row = rect(&rt, &key);
+        let body = rect(&rt, &format!("{key}-body"));
+        assert!(
+            body[1] + body[3] <= row[1] + row[3] + 0.5,
+            "scale {scale}: note {body:?} spills out of its row {row:?}"
+        );
+        let more = rect(&rt, &format!("{key}-more"));
+        assert!(
+            inside(more, row),
+            "scale {scale}: Show less {more:?} outside {row:?}"
+        );
     }
 }

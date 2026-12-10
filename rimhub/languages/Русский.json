@@ -2496,5 +2496,18 @@
  "That news item has no page to open": "У этой новости нет страницы для открытия",
  "Opened the page": "Страница открыта",
  "Hub · {} unread in your load order": "Хаб · {} непрочитанных в вашем порядке загрузки",
- "{} unread": "{} непрочитанных"
+ "{} unread": "{} непрочитанных",
+ "January": "Январь",
+ "February": "Февраль",
+ "March": "Март",
+ "April": "Апрель",
+ "May": "Май",
+ "June": "Июнь",
+ "July": "Июль",
+ "August": "Август",
+ "September": "Сентябрь",
+ "October": "Октябрь",
+ "November": "Ноябрь",
+ "December": "Декабрь",
+ "{month} {year}": "{month} {year}"
 }

@@ -2491,5 +2491,18 @@
  "That news item has no page to open": "이 소식에는 열 페이지가 없습니다",
  "Opened the page": "페이지를 열었습니다",
  "Hub · {} unread in your load order": "허브 · 로드 순서에 읽지 않은 항목 {}개",
- "{} unread": "읽지 않음 {}개"
+ "{} unread": "읽지 않음 {}개",
+ "January": "1월",
+ "February": "2월",
+ "March": "3월",
+ "April": "4월",
+ "May": "5월",
+ "June": "6월",
+ "July": "7월",
+ "August": "8월",
+ "September": "9월",
+ "October": "10월",
+ "November": "11월",
+ "December": "12월",
+ "{month} {year}": "{year}년 {month}"
 }
