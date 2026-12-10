@@ -13,7 +13,7 @@
     windows_subsystem = "windows"
 )]
 // `--describe` builds one large `serde_json::json!` object.
-#![recursion_limit = "512"]
+#![recursion_limit = "1024"]
 
 mod agent;
 mod app;
@@ -34,6 +34,7 @@ mod gallery;
 mod game;
 mod hidden;
 mod history;
+mod hub;
 mod hunt;
 mod images;
 mod inactive;
@@ -2156,6 +2157,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
         setup: Some(|s: &mut App, waker| {
             s.lists.read(Some(&waker));
             s.history.read(Some(&waker));
+            s.hub.read(Some(&waker));
             let game = s.mods.current_game();
             s.community.read(&game, Some(&waker));
             s.settings.watch(waker.clone());
