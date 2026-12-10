@@ -2602,5 +2602,6 @@
  "{} reports are waiting to be sent": "전송을 기다리는 보고서 {}개",
  "Install ID": "설치 ID",
  "A random code made by this copy of RimHub, not linked to you. Name it if you ask for your answers to be deleted.": "이 RimHub가 만든 무작위 코드이며 사용자와 연결되지 않습니다. 응답 삭제를 요청할 때 알려 주세요.",
- "https://…": "https://…"
+ "https://…": "https://…",
+ "Couldn't make an install ID": "설치 ID를 만들 수 없습니다"
 }

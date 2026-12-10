@@ -2602,5 +2602,6 @@
  "{} reports are waiting to be sent": "{} rapporti sono in attesa di invio",
  "Install ID": "ID di installazione",
  "A random code made by this copy of RimHub, not linked to you. Name it if you ask for your answers to be deleted.": "Un codice casuale creato da questa copia di RimHub, non collegato a te. Indicalo se chiedi di eliminare le tue risposte.",
- "https://…": "https://…"
+ "https://…": "https://…",
+ "Couldn't make an install ID": "Impossibile creare un ID di installazione"
 }

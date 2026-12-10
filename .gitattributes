@@ -1,1 +1,2 @@
 *.dll binary
+rimhub/tests/fixtures/reports/*.json text eol=lf

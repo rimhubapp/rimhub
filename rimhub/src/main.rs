@@ -1607,12 +1607,23 @@ pub const SCENES: &[Scene] = &[
     ("survey-review", |s| {
         use crate::session::Session;
         let uids: Vec<u32> = s.mods.list(model::Side::Active)[..8].to_vec();
+        let names = [
+            "Lantern Paths",
+            "Granite Pantries",
+            "Moss Gardens",
+            "Canvas Sheds",
+            "Rooftop Apiaries",
+            "Copper Kilns",
+            "Paper Bridges",
+            "Wooden Signals",
+        ];
         // Made-up mods have no package IDs of their own, which a report needs.
         s.mods.learn(|uid, m| {
             let Some(at) = uids.iter().position(|&u| u == uid) else {
                 return false;
             };
             m.id = format!("madeup.mod{at}");
+            m.name = names[at].into();
             m.version = if at % 2 == 0 { "1.2.3" } else { "" }.into();
             true
         });
@@ -1643,6 +1654,7 @@ pub const SCENES: &[Scene] = &[
                 answer,
             });
         }
+        s.reports.store.key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
         let _ = s.apply(&Action::SurveyPreview);
     }),
     // Made-up community data downloaded, the works-on list switched off again.

@@ -323,6 +323,7 @@ fn review(s: &App, r: &Reviewed, k: &Kit) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
+            .max_h(lines.len().min(5) as f32 * PLAIN)
             .scroll(ScrollSpec::default())
             .child(
                 col()
@@ -368,6 +369,14 @@ fn review(s: &App, r: &Reviewed, k: &Kit) -> El {
             .scroll_bar(k)
     };
     let json: Arc<Vec<String>> = Arc::new(r.body.lines().map(str::to_owned).collect());
+    // Keep even long package IDs and escaped version strings accessible in the viewport.
+    let json_width = json
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0) as f32
+        * 8.0
+        + 16.0;
     let code = {
         let drawn = json.clone();
         let kit = k.clone();
@@ -381,11 +390,12 @@ fn review(s: &App, r: &Reviewed, k: &Kit) -> El {
             .radius(6.0)
             .fill(k.c.layer_01)
             .border(1.0, k.c.border_weak)
-            .scroll(ScrollSpec::default())
+            .scroll_xy()
             .child(
                 col()
                     .key("review-lines")
                     .w_full()
+                    .min_w(json_width)
                     .growth(GrowthSpec::default())
                     .virtual_rows_version(json.len())
                     .virtual_rows(
@@ -413,11 +423,12 @@ fn review(s: &App, r: &Reviewed, k: &Kit) -> El {
     let note = col()
         .key("review-privacy")
         .w_full()
-        .max_h(96.0)
+        .max_h(160.0)
         .px(14.0)
         .pt(8.0)
         .scroll(ScrollSpec::default())
-        .child(paragraphs);
+        .child(paragraphs)
+        .scroll_bar(k);
 
     let n = r.lines.len();
     let sending = s.reports.busy();
@@ -434,7 +445,7 @@ fn review(s: &App, r: &Reviewed, k: &Kit) -> El {
             Button::new(tr("Send"))
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Small)
-                .disabled(url.is_empty() || sending)
+                .disabled(sending)
                 .on_press(|s: &mut App| act(s, Action::SurveySend))
                 .build(k)
                 .key("review-send"),

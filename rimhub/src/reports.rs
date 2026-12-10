@@ -17,6 +17,7 @@
 //! final: the report is dropped and the server's `why` shown as given (works-on.md section 3).
 
 use std::collections::VecDeque;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender as Channel, channel};
 use std::sync::{Arc, Mutex};
@@ -69,7 +70,9 @@ pub struct Report {
 pub struct Reported {
     /// Folded.
     pub package_id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub workshop_id: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub mod_version: Option<String>,
     pub worked: bool,
 }
@@ -223,23 +226,10 @@ pub struct Store {
     pub outbox: Vec<Queued>,
 }
 
-/// 32 bytes nobody can guess. The standard library seeds each `RandomState` from the system's
-/// random source; hashing several of them together with the clock and process id, then through
-/// SHA-256, gives a key without a new dependency.
-fn random_key() -> [u8; 32] {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = Sha256::new();
-    for i in 0..8u64 {
-        let mut one = std::collections::hash_map::RandomState::new().build_hasher();
-        one.write_u64(i);
-        h.update(one.finish().to_le_bytes());
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    h.update(nanos.to_le_bytes());
-    h.update(std::process::id().to_le_bytes());
-    h.finalize().into()
+fn random_key() -> Result<String, String> {
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).map_err(|_| tr("Couldn't make an install ID").to_owned())?;
+    Ok(URL_SAFE_NO_PAD.encode(key))
 }
 
 impl Store {
@@ -250,12 +240,12 @@ impl Store {
     }
 
     /// Makes the key if there is none. Whether one was made.
-    fn ensure_key(&mut self) -> bool {
+    fn ensure_key(&mut self) -> Result<bool, String> {
         if self.hash().is_some() {
-            return false;
+            return Ok(false);
         }
-        self.key = URL_SAFE_NO_PAD.encode(random_key());
-        true
+        self.key = random_key()?;
+        Ok(true)
     }
 
     /// Keeps the bounds: 2,000 answers remembered, 50 reports waiting.
@@ -270,9 +260,14 @@ impl Store {
     }
 
     fn read(dir: &std::path::Path) -> Store {
-        let mut store: Store = std::fs::read_to_string(dir.join(FILE))
+        // Stored bodies are JSON strings, with room for escaping and the sent-answer history.
+        const MAX_FILE: u64 = (OUTBOX_MAX * MAX_BODY * 2 + 1024 * 1024) as u64;
+        let mut text = String::new();
+        let mut store: Store = std::fs::File::open(dir.join(FILE))
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|file| file.take(MAX_FILE + 1).read_to_string(&mut text).ok())
+            .filter(|&bytes| bytes as u64 <= MAX_FILE)
+            .and_then(|_| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         store.trim();
         store
@@ -315,18 +310,21 @@ struct ErrorBody {
 /// What an answer means (works-on.md section 3): 200 is taken, 400, 413 and 415 are final, and
 /// everything else may pass.
 fn interpret(status: u16, header: Option<&str>, body: &str, count: &str) -> Result<u64, Failure> {
-    if (200..300).contains(&status) {
-        let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-        return Ok(value.get(count).and_then(|n| n.as_u64()).unwrap_or(0));
+    if status == 200
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(n) = value.get(count).and_then(|n| n.as_u64())
+    {
+        return Ok(n);
     }
     let error: ErrorBody = serde_json::from_str(body).unwrap_or_default();
     let retry = !matches!(status, 400 | 413 | 415);
     let retry_after = header
         .and_then(|h| h.trim().parse::<u64>().ok())
         .or(error.retry_after);
-    let why = match error.why.trim() {
-        "" => tr!("the server answered {}", status),
-        why => why.to_owned(),
+    let why = if error.why.trim().is_empty() {
+        tr!("the server answered {}", status)
+    } else {
+        error.why
     };
     Err(Failure {
         status: Some(status),
@@ -342,6 +340,7 @@ pub struct Web;
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
+        .max_redirects(0)
         // Every status is read: the error body says why.
         .http_status_as_error(false)
         .build()
@@ -499,7 +498,7 @@ pub struct Reports {
     /// The address being typed in Settings.
     pub url_edit: rune::TextEdit,
     sending: Option<Receiver<Landed>>,
-    forgetting: Option<Receiver<Result<u64, Failure>>>,
+    forgetting: Option<Receiver<(String, Result<u64, Failure>)>>,
     writer: Option<Channel<(PathBuf, String)>>,
     started: bool,
 }
@@ -575,10 +574,11 @@ impl Reports {
     }
 
     /// Replaces the key, which also ends everything made with the old one.
-    fn replace_key(&mut self) {
-        self.store.key = URL_SAFE_NO_PAD.encode(random_key());
+    fn replace_key(&mut self, key: String) {
+        self.store.key = key;
         self.store.outbox.clear();
         self.reviewing = None;
+        self.problem = None;
     }
 }
 
@@ -608,6 +608,7 @@ pub fn attach(s: &mut App, headless: bool) {
 
 /// The hints: what was sent before, by mod and game.
 fn remember(s: &mut App) {
+    s.sessions.said.clear();
     for sent in &s.reports.store.sent {
         for (id, worked) in &sent.answers {
             s.sessions
@@ -648,6 +649,7 @@ fn build(s: &mut App) -> Result<(Report, Reviewed), String> {
     };
     let names: std::collections::HashMap<String, String> = crate::session::rows(s)
         .iter()
+        .filter(|r| s.mods.get(r.uid).is_some_and(|m| !m.id.trim().is_empty()))
         .map(|r| (r.key.clone(), r.name.clone()))
         .collect();
     let mut given: Vec<_> = s.sessions.draft.answers.iter().collect();
@@ -660,21 +662,17 @@ fn build(s: &mut App) -> Result<(Report, Reviewed), String> {
             Answer::Didnt => false,
             Answer::Unknown => continue,
         };
-        // The ids the server takes: another kind of id (a name standing in for a missing one)
-        // is left out, and so is the game's own.
-        if !package_ok(key) {
+        // Survey row keys can fall back to a mod name, even when it looks like a package ID.
+        let Some(name) = names.get(key).filter(|_| package_ok(key)) else {
             continue;
-        }
+        };
         answers.push(Reported {
             package_id: key.clone(),
             workshop_id: Some(g.workshop_id.clone()).filter(|w| !w.is_empty()),
             mod_version: clean_version(&g.mod_version),
             worked,
         });
-        lines.push((
-            names.get(key).cloned().unwrap_or_else(|| key.clone()),
-            worked,
-        ));
+        lines.push((name.clone(), worked));
     }
     if answers.is_empty() {
         return Err(tr("Nothing to send: none of those mods has an ID the server takes").into());
@@ -683,7 +681,7 @@ fn build(s: &mut App) -> Result<(Report, Reviewed), String> {
         return Err(tr("That's too many answers for one report: at most 1,000").into());
     }
     let threaded = s.waker.is_some();
-    if s.reports.store.ensure_key() {
+    if s.reports.store.ensure_key()? {
         s.reports.save(threaded);
     }
     let report = Report {
@@ -724,7 +722,18 @@ fn said_sent(n: usize) -> String {
 fn post_all(sender: &dyn Sender, url: &str, items: Vec<Queued>) -> Landed {
     let mut results = Vec::new();
     for item in items {
-        let result = sender.post(url, &item.body);
+        let result = sender.post(url, &item.body).and_then(|accepted| {
+            if accepted == item.answers as u64 {
+                Ok(accepted)
+            } else {
+                Err(Failure {
+                    status: Some(200),
+                    why: tr!("the server answered {}", 200),
+                    retry: true,
+                    retry_after: None,
+                })
+            }
+        });
         let stop = result.as_ref().is_err_and(|f| f.retry);
         results.push((item.id, result));
         if stop {
@@ -760,11 +769,6 @@ fn land(s: &mut App, landed: Landed) -> String {
                         .map(|a| (a.package_id.clone(), a.worked))
                         .collect();
                     taken += answers.len();
-                    for (id, worked) in &answers {
-                        s.sessions
-                            .said
-                            .insert((id.clone(), report.game.clone()), *worked);
-                    }
                     s.reports.store.sent.push(Sent {
                         time: now,
                         game: report.game,
@@ -785,6 +789,7 @@ fn land(s: &mut App, landed: Landed) -> String {
         }
     }
     s.reports.store.trim();
+    remember(s);
     let threaded = s.waker.is_some();
     s.reports.save(threaded);
     s.reports.problem = later.clone();
@@ -808,7 +813,7 @@ fn land(s: &mut App, landed: Landed) -> String {
 /// Starts sending whatever in the outbox is due, if an address is set and nothing is going out.
 /// In a window it happens on a thread and `poll` lands it; headless, in place. Whether it began.
 fn flush(s: &mut App) -> Option<String> {
-    if s.reports.sending.is_some() {
+    if s.reports.busy() {
         return None;
     }
     let base = server(s)?;
@@ -818,7 +823,8 @@ fn flush(s: &mut App) -> Option<String> {
         .store
         .outbox
         .iter()
-        .filter(|q| q.next_try <= now)
+        // The server keeps the latest answer, so a newer report must wait its turn.
+        .take_while(|q| q.next_try <= now)
         .cloned()
         .collect();
     if due.is_empty() {
@@ -850,21 +856,27 @@ pub fn poll(s: &mut App) -> bool {
         // Reports a last run couldn't send go again now.
         s.reports.started = true;
         s.reports.url_edit = rune::TextEdit::new(s.settings.prefs.reports_url.as_str());
-        changed |= flush(s).is_some();
+        if let Some(notice) = flush(s) {
+            s.notice = notice;
+            changed = true;
+        } else if server(s).is_none() && !s.reports.store.outbox.is_empty() {
+            s.notice = no_server();
+            changed = true;
+        }
     }
     if let Some(landed) = s.reports.sending.as_ref().and_then(|rx| rx.try_recv().ok()) {
         s.reports.sending = None;
         s.notice = land(s, landed);
         changed = true;
     }
-    if let Some(result) = s
+    if let Some((new_key, result)) = s
         .reports
         .forgetting
         .as_ref()
         .and_then(|rx| rx.try_recv().ok())
     {
         s.reports.forgetting = None;
-        s.notice = match forgotten(s, result) {
+        s.notice = match forgotten(s, new_key, result) {
             Ok(said) | Err(said) => said,
         };
         changed = true;
@@ -873,16 +885,13 @@ pub fn poll(s: &mut App) -> bool {
 }
 
 /// The server's answer to "delete my answers": on success the key is replaced.
-fn forgotten(s: &mut App, result: Result<u64, Failure>) -> Result<String, String> {
+fn forgotten(s: &mut App, new_key: String, result: Result<u64, Failure>) -> Result<String, String> {
     match result {
         Ok(n) => {
-            s.reports.replace_key();
+            s.reports.replace_key(new_key);
             // Nothing is on the server to have said any more.
-            for sent in std::mem::take(&mut s.reports.store.sent) {
-                for (id, _) in sent.answers {
-                    s.sessions.said.remove(&(id, sent.game.clone()));
-                }
-            }
+            s.reports.store.sent.clear();
+            remember(s);
             let threaded = s.waker.is_some();
             s.reports.save(threaded);
             Ok(tr_n!(
@@ -941,16 +950,22 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 s.settings.changed();
                 return Ok(tr("Reports server cleared: nothing will be sent").into());
             }
-            let parsed = url::Url::parse(url)
+            url::Url::parse(url)
                 .ok()
-                .filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+                .filter(|u| {
+                    matches!(u.scheme(), "http" | "https")
+                        && u.has_host()
+                        && u.query().is_none()
+                        && u.fragment().is_none()
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                })
                 .ok_or_else(|| {
                     tr!(
                         "{} isn't a web address (it should start with https://)",
                         url
                     )
                 })?;
-            let _ = parsed;
             s.settings.prefs.reports_url = url.to_owned();
             s.reports.url_edit = rune::TextEdit::new(url);
             s.settings.changed();
@@ -998,9 +1013,6 @@ fn send(s: &mut App) -> Result<String, String> {
         s.reports.reviewing = None;
         return Err(tr("See what will be sent before sending").into());
     }
-    if server(s).is_none() {
-        return Err(no_server());
-    }
     if s.reports.busy() {
         return Err(tr("Already sending").into());
     }
@@ -1028,7 +1040,11 @@ fn send(s: &mut App) -> Result<String, String> {
     s.reports.reviewing = None;
     // The survey is done with: the answers are the outbox's now.
     crate::session::run(s, &Action::SurveyCancel)?;
-    let said = flush(s).unwrap_or_else(|| tr("Your answers will go next time").into());
+    let said = if server(s).is_none() {
+        format!("{}. {}", no_server(), tr("Your answers will go next time"))
+    } else {
+        flush(s).unwrap_or_else(|| tr("Your answers will go next time").into())
+    };
     Ok(match dropped {
         true => tr!("{}. The oldest waiting report was dropped", said),
         false => said,
@@ -1042,8 +1058,11 @@ fn forget(s: &mut App, delete_first: bool) -> Result<String, String> {
     if s.reports.busy() {
         return Err(tr("Already sending").into());
     }
+    let new_key = random_key()?;
     if !delete_first {
-        s.reports.replace_key();
+        s.reports.replace_key(new_key);
+        s.reports.store.sent.clear();
+        remember(s);
         let threaded = s.waker.is_some();
         s.reports.save(threaded);
         return Ok(tr(
@@ -1059,7 +1078,7 @@ fn forget(s: &mut App, delete_first: bool) -> Result<String, String> {
             let (tx, rx) = channel();
             let waker = waker.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(sender.delete(&url, &key));
+                let _ = tx.send((new_key, sender.delete(&url, &key)));
                 waker();
             });
             s.reports.forgetting = Some(rx);
@@ -1067,7 +1086,7 @@ fn forget(s: &mut App, delete_first: bool) -> Result<String, String> {
         }
         None => {
             let result = sender.delete(&url, &key);
-            forgotten(s, result)
+            forgotten(s, new_key, result)
         }
     }
 }
@@ -1175,12 +1194,27 @@ mod tests {
         open(app, &[uid]);
         answer(app, uid, Answer::Worked);
         app.apply(&Action::SurveyPreview)?;
-        app.run(&Action::SurveySend)
+        app.apply(&Action::SurveySend)?;
+        Ok(app.notice.clone())
     }
 
     #[test]
     fn the_report_for_canned_answers_is_the_golden_fixture() {
-        let (mut app, fake, _) = surveyed();
+        let (mut app, fake, uids) = surveyed();
+        app.mods.learn(|uid, m| {
+            if uid == uids[0] {
+                m.id = "MadeUp.Roads".into();
+            } else if uid == uids[1] {
+                m.id = "madeup.lights".into();
+            } else if uid == uids[2] {
+                m.id.clear();
+                m.name = "madeup.nopackage".into();
+            } else {
+                return false;
+            }
+            true
+        });
+        open(&mut app, &uids);
         app.reports.store.key = URL_SAFE_NO_PAD.encode(KEY);
         let answers = &mut app.sessions.draft.answers;
         answers.insert(
@@ -1194,15 +1228,15 @@ mod tests {
             given(Answer::Worked, "", ""),
         );
         answers.insert("madeup.unsure".into(), given(Answer::Unknown, "9", ""));
+        answer(&mut app, uids[2], Answer::Worked);
         app.apply(&Action::SurveyPreview).unwrap();
         let body = app.reports.reviewing.as_ref().unwrap().body.clone();
-        let version = format!("\"rimhub\": \"{}\"", env!("CARGO_PKG_VERSION"));
         assert_eq!(
-            body.replace(&version, "\"rimhub\": \"0.2.0\""),
-            lf(VALID),
+            body, VALID,
             "the golden fixture is what a report looks like"
         );
         assert!(!body.contains("royalty") && !body.contains("unsure"));
+        assert!(!body.contains("nopackage"));
         // Every field is there, the nullable ones as null.
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         for a in value["answers"].as_array().unwrap() {
@@ -1210,7 +1244,7 @@ mod tests {
             assert_eq!(keys.len(), 4, "{keys:?}");
         }
         assert!(value["answers"][0]["workshop_id"].is_null());
-        app.run(&Action::SurveySend).unwrap();
+        app.apply(&Action::SurveySend).unwrap();
         assert_eq!(fake.posted.lock().unwrap()[0].1, body, "byte for byte");
     }
 
@@ -1220,7 +1254,7 @@ mod tests {
         let nothing = app.apply(&Action::SurveyPreview).unwrap_err();
         assert!(nothing.contains("Nothing to send"), "{nothing}");
         answer(&mut app, uids[0], Answer::Worked);
-        let unreviewed = app.run(&Action::SurveySend).unwrap_err();
+        let unreviewed = app.apply(&Action::SurveySend).unwrap_err();
         assert!(unreviewed.contains("See what will be sent"), "{unreviewed}");
         // Back to nothing answered.
         answer(&mut app, uids[0], Answer::Unknown);
@@ -1229,7 +1263,7 @@ mod tests {
         // The survey needs to be open at all.
         app.apply(&Action::SurveyCancel).unwrap();
         assert!(app.apply(&Action::SurveyPreview).is_err());
-        assert!(app.run(&Action::SurveySend).is_err());
+        assert!(app.apply(&Action::SurveySend).is_err());
     }
 
     #[test]
@@ -1243,7 +1277,7 @@ mod tests {
             .draft
             .answers
             .insert(key, given(Answer::Didnt, "", ""));
-        let why = app.run(&Action::SurveySend).unwrap_err();
+        let why = app.apply(&Action::SurveySend).unwrap_err();
         assert!(why.contains("See what will be sent"), "{why}");
         assert!(app.reports.reviewing.is_none());
         // Through an action it also drops the review.
@@ -1260,7 +1294,8 @@ mod tests {
         answer(&mut app, uids[3], Answer::Didnt);
         app.apply(&Action::SurveyPreview).unwrap();
         let shown = app.reports.reviewing.as_ref().unwrap().body.clone();
-        let said = app.run(&Action::SurveySend).unwrap();
+        app.apply(&Action::SurveySend).unwrap();
+        let said = &app.notice;
         assert!(said.contains("Sent 2 answers"), "{said}");
         let posted = fake.posted.lock().unwrap().clone();
         assert_eq!(posted.len(), 1);
@@ -1280,7 +1315,7 @@ mod tests {
         answer(&mut app, uids[0], Answer::Worked);
         answer(&mut app, uids[1], Answer::Didnt);
         app.apply(&Action::SurveyPreview).unwrap();
-        app.run(&Action::SurveySend).unwrap();
+        app.apply(&Action::SurveySend).unwrap();
         let body = fake.posted.lock().unwrap()[0].1.clone();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         let mut top: Vec<&str> = value
@@ -1321,13 +1356,17 @@ mod tests {
             .unwrap();
         answer(&mut app, uids[0], Answer::Worked);
         app.apply(&Action::SurveyPreview).unwrap();
-        let why = app.run(&Action::SurveySend).unwrap_err();
-        assert!(why.contains("No reports server is set"), "{why}");
-        assert!(fake.posted.lock().unwrap().is_empty());
-        assert!(app.reports.store.outbox.is_empty());
-        assert!(app.sessions.survey.is_some(), "the answers are still there");
+        app.apply(&Action::SurveySend).unwrap();
         assert!(
-            app.run(&Action::ReportsForgetInstall { delete_first: true })
+            app.notice.contains("No reports server is set"),
+            "{}",
+            app.notice
+        );
+        assert!(fake.posted.lock().unwrap().is_empty());
+        assert_eq!(app.reports.store.outbox.len(), 1);
+        assert!(app.sessions.survey.is_none());
+        assert!(
+            app.apply(&Action::ReportsForgetInstall { delete_first: true })
                 .is_err()
         );
         assert!(fake.deleted.lock().unwrap().is_empty());
@@ -1349,6 +1388,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(app.settings.prefs.reports_url, "http://localhost:8080");
+        assert!(fake.posted.lock().unwrap().is_empty());
+        send_one(&mut app, uids[1]).unwrap();
+        assert_eq!(fake.posted.lock().unwrap().len(), 2);
+        assert!(app.reports.store.outbox.is_empty());
     }
 
     #[test]
@@ -1369,17 +1412,17 @@ mod tests {
         assert!(waiting.next_try >= now + 7_190 && waiting.next_try <= now + 7_210);
         assert_eq!(waiting.tries, 1);
         assert_eq!(app.reports.problem.as_deref(), Some("Slow down."));
-        // Before the wait is over, a new report goes alone: the waiting one isn't tried.
+        // Keep the original order so the server sees the most recent answer last.
         send_one(&mut app, uids[1]).unwrap();
-        assert_eq!(fake.posted.lock().unwrap().len(), 2);
-        assert_eq!(app.reports.store.outbox.len(), 1);
+        assert_eq!(fake.posted.lock().unwrap().len(), 1);
+        assert_eq!(app.reports.store.outbox.len(), 2);
         assert_eq!(app.reports.store.outbox[0].id, waiting.id);
-        // Once it is due, the next send takes both, oldest first.
+        // Once it is due, the next send takes all three, oldest first.
         app.reports.store.outbox[0].next_try = 0;
         send_one(&mut app, uids[2]).unwrap();
         let posted = fake.posted.lock().unwrap().clone();
         assert_eq!(posted.len(), 4);
-        assert_eq!(posted[2].1, waiting.body, "the old one first");
+        assert_eq!(posted[1].1, waiting.body, "the old one first");
         assert!(app.reports.store.outbox.is_empty());
         assert!(app.reports.problem.is_none());
     }
@@ -1402,7 +1445,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push_back(Err(fail(status, "Try later.", true, None)));
-            // Not due again at once, so each of these goes alone.
+            if let Some(first) = app.reports.store.outbox.first_mut() {
+                first.next_try = 0;
+            }
             send_one(&mut app, uids[0]).unwrap();
         }
         assert_eq!(app.reports.store.outbox.len(), 3, "kept, none dropped");
@@ -1452,15 +1497,13 @@ mod tests {
     #[test]
     fn the_outbox_is_bounded() {
         let (mut app, fake, uids) = surveyed();
+        app.apply(&Action::ReportsUrl { url: String::new() })
+            .unwrap();
         for _ in 0..(OUTBOX_MAX + 4) {
-            fake.replies
-                .lock()
-                .unwrap()
-                .push_back(Err(fail(503, "Busy.", true, Some(3_600))));
-            // Not due, so each report is tried once and stays.
             send_one(&mut app, uids[0]).unwrap();
         }
         assert_eq!(app.reports.store.outbox.len(), OUTBOX_MAX);
+        assert!(fake.posted.lock().unwrap().is_empty());
         let ids: Vec<u64> = app.reports.store.outbox.iter().map(|q| q.id).collect();
         assert!(
             ids.windows(2).all(|w| w[0] < w[1]) && ids[0] > 4,
@@ -1485,25 +1528,25 @@ mod tests {
     fn the_install_hash_is_the_hash_of_the_key_and_forgetting_deletes_with_the_raw_key() {
         let (mut app, fake, uids) = surveyed();
         assert!(
-            app.run(&Action::ReportsInstallHash { copy: false })
+            app.apply(&Action::ReportsInstallHash { copy: false })
                 .is_err()
         );
-        assert!(
-            app.run(&Action::ReportsForgetInstall { delete_first: true })
-                .unwrap()
-                .contains("no install ID")
-        );
+        app.apply(&Action::ReportsForgetInstall { delete_first: true })
+            .unwrap();
+        assert!(app.notice.contains("no install ID"));
         answer(&mut app, uids[0], Answer::Worked);
         app.apply(&Action::SurveyPreview).unwrap();
         let old = app.reports.store.key.clone();
         let raw = URL_SAFE_NO_PAD.decode(&old).unwrap();
         assert_eq!(raw.len(), 32);
-        let hash = app.run(&Action::ReportsInstallHash { copy: true }).unwrap();
+        app.apply(&Action::ReportsInstallHash { copy: true })
+            .unwrap();
+        let hash = app.notice.clone();
         assert_eq!(hash, URL_SAFE_NO_PAD.encode(Sha256::digest(&raw)));
         assert_eq!(hash.len(), 43);
         assert_eq!(app.clipboard.as_deref(), Some(hash.as_str()));
         assert!(app.reports.reviewing.as_ref().unwrap().body.contains(&hash));
-        app.run(&Action::SurveySend).unwrap();
+        app.apply(&Action::SurveySend).unwrap();
         assert!(!app.sessions.said.is_empty());
 
         // The server can't be reached: the key stays.
@@ -1512,16 +1555,16 @@ mod tests {
             .unwrap()
             .push_back(Err(fail(503, "Busy.", true, None)));
         let why = app
-            .run(&Action::ReportsForgetInstall { delete_first: true })
+            .apply(&Action::ReportsForgetInstall { delete_first: true })
             .unwrap_err();
         assert!(why.contains("Couldn't delete your answers: Busy."), "{why}");
         assert_eq!(app.reports.store.key, old);
         assert!(!app.sessions.said.is_empty());
         // Now it can: the raw key (not its hash) is what is sent, then the key is replaced.
         fake.delete_replies.lock().unwrap().push_back(Ok(3));
-        let said = app
-            .run(&Action::ReportsForgetInstall { delete_first: true })
+        app.apply(&Action::ReportsForgetInstall { delete_first: true })
             .unwrap();
+        let said = &app.notice;
         assert!(said.contains("Deleted 3 answers"), "{said}");
         let deleted = fake.deleted.lock().unwrap().clone();
         assert_eq!(
@@ -1533,7 +1576,7 @@ mod tests {
         assert!(app.sessions.said.is_empty() && app.reports.store.sent.is_empty());
         // Forgetting without deleting only replaces.
         let again = app.reports.store.key.clone();
-        app.run(&Action::ReportsForgetInstall {
+        app.apply(&Action::ReportsForgetInstall {
             delete_first: false,
         })
         .unwrap();
@@ -1560,7 +1603,7 @@ mod tests {
             dir: Some(dir.path().to_path_buf()),
             ..Reports::default()
         };
-        reports.store.ensure_key();
+        reports.store.ensure_key().unwrap();
         reports.store.sent.push(Sent {
             time: 5,
             game: "1.6".into(),
@@ -1613,6 +1656,12 @@ mod tests {
         // An unknown field is refused outright, as the server does.
         let extra = include_str!("../tests/fixtures/reports/report-invalid-bad_json.json");
         assert!(serde_json::from_str::<Report>(extra).is_err());
+        let mut missing: serde_json::Value = serde_json::from_str(VALID).unwrap();
+        missing["answers"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("workshop_id");
+        assert!(serde_json::from_value::<Report>(missing).is_err());
         // The server's other rules.
         let mut r = report.clone();
         r.game = "1.600".into();
@@ -1698,6 +1747,9 @@ mod tests {
             request.ends_with(report),
             "the body is the report, untouched"
         );
+        let (url, _) = stub("200 OK", "", "{}");
+        let failure = Web.post(&endpoint(&url, "v1/reports"), report).unwrap_err();
+        assert!(failure.retry);
 
         // 400: final, with the server's sentence as given.
         let body = include_str!("../tests/fixtures/reports/error-bad_request.json");
@@ -1747,16 +1799,18 @@ mod tests {
 
         // DELETE carries the raw key in X-Install-Key.
         let (url, request) = stub("200 OK", "", r#"{ "deleted": 4 }"#);
-        assert_eq!(
-            Web.delete(&endpoint(&url, "v1/installs/me"), "a-raw-key"),
-            Ok(4)
-        );
-        let request = request.join().unwrap().to_lowercase();
+        let key = URL_SAFE_NO_PAD.encode(KEY);
+        assert_eq!(Web.delete(&endpoint(&url, "v1/installs/me"), &key), Ok(4));
+        let request = request.join().unwrap();
         assert!(
-            request.starts_with("delete /v1/installs/me http/1.1"),
+            request.starts_with("DELETE /v1/installs/me HTTP/1.1"),
             "{request}"
         );
-        assert!(request.contains("x-install-key: a-raw-key"));
+        assert!(request.lines().any(|line| {
+            line.split_once(':').is_some_and(|(name, value)| {
+                name.eq_ignore_ascii_case("x-install-key") && value.trim() == key
+            })
+        }));
 
         // Nobody listening: no connection, which may pass.
         let gone = {

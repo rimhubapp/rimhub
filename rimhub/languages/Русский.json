@@ -2607,5 +2607,6 @@
  "{} reports are waiting to be sent": "Отчётов ждут отправки: {}",
  "Install ID": "ID установки",
  "A random code made by this copy of RimHub, not linked to you. Name it if you ask for your answers to be deleted.": "Случайный код, созданный этой копией RimHub, не связанный с вами. Назовите его, если просите удалить свои ответы.",
- "https://…": "https://…"
+ "https://…": "https://…",
+ "Couldn't make an install ID": "Не удалось создать идентификатор установки"
 }
