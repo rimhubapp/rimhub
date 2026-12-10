@@ -31,6 +31,7 @@ fn notes_problems_and_a_panic_on_another_thread_are_all_in_the_file() {
         "{kept}"
     );
     assert!(lines[3].contains("Z crash index out of bounds"), "{kept}");
-    assert!(lines[3].contains("tests/diagnostics.rs:"), "{kept}");
+    let at = lines[3].replace('\\', "/");
+    assert!(at.contains("tests/diagnostics.rs:"), "{kept}");
     assert!(lines.len() > 5 && lines[4].starts_with("    "), "{kept}");
 }

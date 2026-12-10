@@ -354,6 +354,26 @@ pub fn moment(seconds: u64) -> String {
         .unwrap_or_default()
 }
 
+/// How long before `now` that was, as a history row says it: "just now", "5 minutes ago",
+/// "2 hours ago", "yesterday" by the player's calendar, and the date before that.
+pub fn relative(seconds: u64, now: u64) -> String {
+    let local = |seconds: u64| {
+        let at = chrono::DateTime::from_timestamp(i64::try_from(seconds).ok()?, 0)?;
+        Some(at.with_timezone(&chrono::Local).date_naive())
+    };
+    let ago = now.saturating_sub(seconds);
+    let said = || crate::language::put(&rimstack_core::base::elapsed::ago(ago));
+    match (local(seconds), local(now)) {
+        _ if ago < 3600 => said(),
+        (Some(day), Some(today)) if day == today => said(),
+        (Some(day), Some(today)) if today.pred_opt() == Some(day) => {
+            crate::language::tr("yesterday").into()
+        }
+        (Some(day), _) => day.format("%Y-%m-%d").to_string(),
+        _ => String::new(),
+    }
+}
+
 /// Seconds since 1970, now.
 pub fn now() -> u64 {
     std::time::SystemTime::UNIX_EPOCH
@@ -461,5 +481,23 @@ mod tests {
         assert_eq!(pick, Pick::Recorded(2));
         let pick: Pick = serde_json::from_str("\"previous\"").unwrap();
         assert_eq!(pick, Pick::Previous);
+    }
+
+    #[test]
+    fn a_history_row_says_how_long_ago_then_yesterday_then_the_date() {
+        use chrono::TimeZone;
+        let at = |day, hour, minute| {
+            let local = chrono::Local.with_ymd_and_hms(2026, 3, day, hour, minute, 0);
+            local.unwrap().timestamp() as u64
+        };
+        let now = at(10, 15, 0);
+        assert_eq!(relative(now - 20, now), "just now");
+        assert_eq!(relative(now - 5 * 60, now), "5 minutes ago");
+        assert_eq!(relative(at(10, 13, 0), now), "2 hours ago");
+        assert_eq!(relative(at(9, 23, 0), now), "yesterday");
+        assert_eq!(relative(at(9, 1, 0), now), "yesterday");
+        assert_eq!(relative(at(8, 23, 0), now), "2026-03-08");
+        // Under an hour is minutes, even across midnight.
+        assert_eq!(relative(at(9, 23, 50), at(10, 0, 10)), "20 minutes ago");
     }
 }

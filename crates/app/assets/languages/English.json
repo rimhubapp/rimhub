@@ -1727,5 +1727,8 @@
  "← Deactivate": "← Deactivate",
  "← Skip": "← Skip",
  "← → next texture": "← → next texture",
- "✓ Kept": "✓ Kept"
+ "✓ Kept": "✓ Kept",
+ "Unsubscribe from {} mod": "Unsubscribe from {} mod",
+ "Unsubscribe from {} mod…": "Unsubscribe from {} mod…",
+ "{} is not a commit": "{} is not a commit"
 }

@@ -61,11 +61,14 @@ pub fn body(s: &App, k: &Kit) -> El {
         .child(paste_box(s, k))
         .children(understood(s, k))
         .child(start_row(s, k));
+    // At least this tall, so adding and the queue stay usable below a long list of updates: the
+    // screen scrolls past what doesn't fit, and they take the rest when little is above them.
     let split = row()
         .w_full()
         .max_w(1280.0)
+        .h(SPLIT_HEIGHT)
+        .min_h(SPLIT_HEIGHT)
         .grow(1.0)
-        .min_h(0.0)
         .fill(sf.win)
         .border_sides([0.0, 1.0, 0.0, 1.0], k.c.border_weak)
         .child(stage)
@@ -80,7 +83,12 @@ pub fn body(s: &App, k: &Kit) -> El {
         .child(super::updates::card_of(s, k))
         .children(changed_card(s, k))
         .child(split)
+        .scroll(ScrollSpec::default())
+        .scroll_bar(k)
 }
+
+/// The least height of the add box and queue.
+const SPLIT_HEIGHT: f32 = 420.0;
 
 /// Settings' Mod updates section: checks by themselves, how often, and the last check.
 pub fn update_settings(s: &App, k: &Kit) -> El {
@@ -278,7 +286,6 @@ fn changed_card(s: &App, k: &Kit) -> Option<El> {
             .label(tr("Changed since the game last started"))
             .w_full()
             .max_w(1280.0)
-            .max_h(220.0)
             .padding(14.0)
             .gap(6.0)
             .fill(surfaces().panel)
@@ -308,12 +315,7 @@ fn changed_card(s: &App, k: &Kit) -> Option<El> {
                     .font(k.ty.small)
                     .color(k.c.warning.fg)
             }))
-            .child(
-                contents
-                    .key(format!("downloads-changed-page-{page}"))
-                    .min_h(0.0)
-                    .scroll(ScrollSpec::default()),
-            )
+            .child(contents.key(format!("downloads-changed-page-{page}")))
             .children((pages > 1).then(|| {
                 row()
                     .gap(6.0)

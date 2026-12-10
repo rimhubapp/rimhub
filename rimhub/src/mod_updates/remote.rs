@@ -193,6 +193,8 @@ pub struct Checkout {
     /// Commits behind its remote; `None` when Git hasn't been asked or couldn't be.
     pub behind: Option<u64>,
     pub problem: Option<String>,
+    /// Why the last pull didn't go through, kept until one does or a check finds it current.
+    pub refused: Option<String>,
 }
 
 /// What the last check found.
@@ -495,17 +497,62 @@ pub fn waiting_for(app: &App, uid: u32) -> bool {
     shown(app).iter().any(|s| s.uid == Some(uid))
 }
 
-/// Why the last update of this source didn't go through, when it didn't.
+/// Why the last update of this source didn't go through, when it didn't: from this run's queue,
+/// or, for a checkout, as kept from an earlier one.
 pub fn refused(app: &App, source: &str) -> Option<String> {
+    use crate::downloads::State;
     let entry = app
         .downloads
         .entries
         .iter()
         .rev()
-        .find(|e| e.update && e.source == source)?;
-    match &entry.state {
-        crate::downloads::State::Failed { why } => Some(why.clone()),
+        .find(|e| e.update && e.source == source);
+    match entry.map(|e| &e.state) {
+        Some(State::Failed { why }) => Some(why.clone()),
+        None | Some(State::Cancelled) => {
+            let git = &app.mod_updates.remote.report.git;
+            git.iter().find(|c| c.id == source)?.refused.clone()
+        }
         _ => None,
+    }
+}
+
+/// A pull was refused: kept in `updates.json`, so it's still said after a restart.
+pub fn pull_refused(app: &mut App, source: &str, why: &str) {
+    let git = &mut app.mod_updates.remote.report.git;
+    if let Some(checkout) = git.iter_mut().find(|c| c.id == source) {
+        checkout.refused = Some(why.to_owned());
+    }
+    let why = why.to_owned();
+    keep_checkout(app, source, move |said| said.refused = Some(why));
+}
+
+/// One writer of `updates.json` at a time: each reads it, changes it and writes it back.
+fn writing() -> std::sync::MutexGuard<'static, ()> {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Changes what `updates.json` says of one checkout: on a thread with a window.
+fn keep_checkout(app: &App, folder: &str, change: impl FnOnce(&mut Said) + Send + 'static) {
+    let Some(dir) = app.mod_updates.remote.dir.clone() else {
+        return;
+    };
+    let folder = folder.to_owned();
+    let keep = move || {
+        let _writing = writing();
+        let file = dir.join("updates.json");
+        let mut kept = LastCheck::read(&file);
+        change(kept.checkouts.entry(folder).or_default());
+        if let Err(why) = kept.write(&file) {
+            eprintln!("rimhub: {why}");
+        }
+    };
+    match app.waker {
+        Some(_) => {
+            std::thread::spawn(keep);
+        }
+        None => keep(),
     }
 }
 
@@ -578,31 +625,14 @@ pub fn updated(
     }
     if let Some(checkout) = remote.report.git.iter_mut().find(|c| c.id == source) {
         checkout.behind = Some(0);
+        checkout.refused = None;
     }
-    let Some(dir) = remote.dir.clone() else {
-        return;
-    };
-    let folder = source.to_owned();
-    let keep = move || {
-        let file = dir.join("updates.json");
-        let mut kept = LastCheck::read(&file);
-        kept.checkouts.insert(
-            folder,
-            Said {
-                behind: Some(0),
-                ..Said::default()
-            },
-        );
-        if let Err(why) = kept.write(&file) {
-            eprintln!("rimhub: {why}");
-        }
-    };
-    match app.waker {
-        Some(_) => {
-            std::thread::spawn(keep);
-        }
-        None => keep(),
-    }
+    keep_checkout(app, source, |said| {
+        *said = Said {
+            behind: Some(0),
+            ..Said::default()
+        };
+    });
 }
 
 /// Starts a check now, or says why it can't.
@@ -748,8 +778,19 @@ impl Job {
                 }
                 Err(why) => problem = Some(why),
             }
-            let before = std::mem::replace(&mut kept.checkouts, self.checkouts_asked(ask.as_ref()));
-            kept.keep_refusals(&before);
+            let said = self.checkouts_asked(ask.as_ref());
+            // Read again: a pull may have been refused, or have landed, while Git was asked.
+            let _writing = writing();
+            let before = std::mem::replace(&mut kept.checkouts, said);
+            let since = LastCheck::read(&file).checkouts;
+            // Not core's `keep_refusals`, which also drops one when the remote moves further on:
+            // here a refusal stays until a pull goes through or the checkout is current.
+            for (folder, now) in &mut kept.checkouts {
+                if now.behind != Some(0) {
+                    let then = since.get(folder).or_else(|| before.get(folder));
+                    now.refused = then.and_then(|then| then.refused.clone());
+                }
+            }
             if let Err(why) = kept.write(&file) {
                 eprintln!("rimhub: {why}");
             }
@@ -875,6 +916,7 @@ impl Job {
                 active: self.active.contains(id),
                 behind: said.and_then(|said| said.behind),
                 problem: said.and_then(|said| said.problem.clone()),
+                refused: said.and_then(|said| said.refused.clone()),
             });
             let Some(said) = said else {
                 continue;
@@ -1126,6 +1168,7 @@ pub fn made_up(app: &mut App) {
             active: active.contains(&uid),
             behind,
             problem,
+            refused: None,
         })
     };
     let git: Vec<Checkout> = [

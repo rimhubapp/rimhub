@@ -256,7 +256,11 @@ impl LoadOrder {
                 let label = if ids.len() == 1 {
                     say!("Unsubscribe…")
                 } else {
-                    say!("Unsubscribe from {} mods…", ids.len())
+                    say_n!(
+                        ids.len(),
+                        "Unsubscribe from {} mod…",
+                        "Unsubscribe from {} mods…"
+                    )
                 };
                 workshop.push(Entry::item(label, "minus", Action::Unsubscribe { ids }).danger());
             }

@@ -22,7 +22,8 @@ pub const LIST_REFERENCE: &str = "lists-reference";
 pub const SELECTION_LIST: &str = "selection-list";
 pub const ACTIVE_ORDER: &str = "active-order";
 pub const COLUMNS: &str = "active-columns-menu";
-const ALL: [&str; 11] = [
+pub const DETAILS_MORE: &str = "details-more";
+const ALL: [&str; 12] = [
     ACTIVE_ORDER,
     COLUMNS,
     LIST,
@@ -34,6 +35,7 @@ const ALL: [&str; 11] = [
     LIST_COMPARE,
     LIST_REFERENCE,
     SELECTION_LIST,
+    DETAILS_MORE,
 ];
 
 /// Opens `key`'s menu (or closes it, pressed again): for a trigger's `on_press`.
@@ -239,6 +241,7 @@ fn menu(s: &App, key: &'static str) -> Menu {
         LIST_COMPARE => super::reference::compare_menu(s, m),
         LIST_REFERENCE => super::reference::reference_menu(s, m),
         SELECTION_LIST => super::selection::list_menu(s, m),
+        DETAILS_MORE => super::details::more_menu(s, m),
         _ => categories_menu(s, m),
     }
 }

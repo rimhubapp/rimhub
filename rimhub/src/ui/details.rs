@@ -10,12 +10,12 @@ use rimstack_core::mods::list::Mod;
 use rune::{El, ScrollSpec, Span, SurfaceFit, Tx, col, el, icon, rich, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    ScrollBar,
+    Menu, MenuItem, ScrollBar,
 };
 
 use super::cards;
 use super::panels::{field, hue, or_dash};
-use super::{act, icons, lucide, open_pending, surfaces};
+use super::{act, icons, lucide, menus, open_pending, surfaces};
 use crate::app::{Action, App};
 use crate::deps::{ModDeps, ReqStatus};
 use crate::images::HERO;
@@ -111,7 +111,7 @@ pub fn details(s: &App, k: &Kit) -> El {
         .child(badges(m, &info, version_tone(s, m, k), k))
         .children(super::marks::under_badges(s, uid, k))
         .children(super::community::replaced(s, uid, k))
-        .child(buttons(s, uid, m, &info, &dep_snap, k))
+        .child(buttons(s, uid, m, &dep_snap, k))
         .child(tabs)
         .child(body)
         .scroll_bar(k)
@@ -466,7 +466,7 @@ fn badges(m: &Mod, info: &Info, tone: Option<(rune::Color, String)>, k: &Kit) ->
     badges
 }
 
-fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El {
+fn buttons(s: &App, uid: u32, m: &Mod, d: &ModDeps, k: &Kit) -> El {
     let side = s.mods.place(uid).map(|(side, _)| side);
     let name = m.name.clone();
     let pull_in = d.inactive_pull_in.len();
@@ -475,7 +475,9 @@ fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El 
     } else {
         0
     };
-    let mut actions = row().key("details-actions").w_full().gap(8.0).flex_wrap();
+    // A tight gap: Deactivate, the arrows and the menu fit the narrowest panel on one line. A
+    // longer label (it counts dependents) pushes the arrows and menu to the next line together.
+    let mut actions = row().key("details-actions").w_full().gap(4.0).flex_wrap();
     // Play stays the window's one filled Submit button; Activate uses a subtle accent border.
     let toggle = if side == Some(Side::Active) {
         let label = if dep_count > 0 {
@@ -555,13 +557,14 @@ fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El 
                 )),
         );
     }
+    let mut icons_row = row().gap(4.0);
     if side == Some(Side::Active) {
         for (glyph, by, label) in [
             (&icons::ARROW_UP, -1, tr("Load earlier")),
             (&icons::ARROW_DOWN, 1, tr("Load later")),
         ] {
             let name = name.clone();
-            actions = actions.child(
+            icons_row = icons_row.child(
                 IconButton::new(glyph)
                     .variant(IconButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
@@ -580,66 +583,75 @@ fn buttons(s: &App, uid: u32, m: &Mod, info: &Info, d: &ModDeps, k: &Kit) -> El 
             );
         }
     }
-    // Opened through the frame's `Tx`, which a headless run records and never launches.
-    let folder = Button::new(tr("Open folder"))
-        .icon(&lucide::FOLDER)
-        .variant(ButtonVariant::Neutral)
+    let more = IconButton::new(&lucide::ELLIPSIS)
+        .variant(IconButtonVariant::Neutral)
         .control_size(ControlSize::Small)
-        .disabled(info.folder.is_none())
-        .on_press_tx({
-            let name = format!("#{uid}");
-            move |s: &mut App, tx: &mut Tx| {
-                act(s, Action::OpenFolder { name: name.clone() });
+        .label(tr("More actions for this mod"))
+        .help(tr("More actions for this mod"))
+        .expanded(s.menu == Some(menus::DETAILS_MORE))
+        .on_press(|s: &mut App| menus::toggle(s, menus::DETAILS_MORE))
+        .build(k);
+    actions.child(icons_row.child(menus::trigger(s, menus::DETAILS_MORE, more, k)))
+}
+
+/// The less used actions of the mod on show: its folder, its Workshop page, your note and
+/// unsubscribing.
+pub fn more_menu(s: &App, mut menu: Menu) -> Menu {
+    let Some(uid) = s.selected else { return menu };
+    if s.mods.get(uid).is_none() {
+        return menu;
+    };
+    let info = s.info(uid).unwrap_or_default();
+    let name = format!("#{uid}");
+    // Opened through the frame's `Tx`, which a headless run records and never launches.
+    let opening = |label: &str, key: &str, action: Action| {
+        MenuItem::new(label)
+            .key(key)
+            .on_select_tx(move |s: &mut App, tx: &mut Tx| {
+                s.menu = None;
+                act(s, action.clone());
                 open_pending(s, tx);
-            }
-        })
-        .build(k)
-        .key("details-folder");
-    actions = actions.child(if info.folder.is_none() {
+            })
+    };
+    let folder = opening(
+        tr("Open folder"),
+        "details-folder",
+        Action::OpenFolder { name: name.clone() },
+    )
+    .icon(&lucide::FOLDER);
+    menu = menu.item(if info.folder.is_none() {
         folder.help(tr("Made-up mods have no folder"))
     } else {
         folder
     });
     if info.workshop.is_some() {
-        actions = actions.child(
-            Button::new(tr("Workshop page"))
-                .icon(&lucide::EXTERNAL)
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                    act(
-                        s,
-                        Action::OpenWorkshop {
-                            name: format!("#{uid}"),
-                        },
-                    );
-                    open_pending(s, tx);
-                })
-                .build(k)
-                .key("details-workshop"),
-        );
+        let page = Action::OpenWorkshop { name: name.clone() };
+        menu = menu
+            .item(opening(tr("Workshop page"), "details-workshop", page).icon(&lucide::EXTERNAL));
     }
+    let note = match s.note_of(uid).is_some() {
+        true => tr("Edit your note"),
+        false => tr("Write a note"),
+    };
+    menu = menu.item(
+        opening(
+            note,
+            "details-note-edit",
+            Action::NoteEdit { name: name.clone() },
+        )
+        .icon(&super::marks::PENCIL),
+    );
     // Asks first (the shared confirmation), then hides the mod and queues it on Downloads.
     if crate::unsubscribe::available(s, uid) {
-        actions = actions.child(
-            Button::new(tr("Unsubscribe"))
+        let unsubscribe = Action::Unsubscribe { mods: vec![name] };
+        menu = menu.separator().item(
+            opening(tr("Unsubscribe"), "details-unsubscribe", unsubscribe)
                 .icon(&lucide::MINUS)
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut App| {
-                    act(
-                        s,
-                        Action::Unsubscribe {
-                            mods: vec![format!("#{uid}")],
-                        },
-                    )
-                })
-                .build(k)
-                .key("details-unsubscribe")
+                .danger(true)
                 .help(tr("Unsubscribe from it in Steam; its folder goes with it")),
         );
     }
-    actions.child(super::marks::note_button(s, uid, k))
+    menu
 }
 
 fn requires_block(s: &App, sel_uid: u32, d: &ModDeps, k: &Kit) -> El {

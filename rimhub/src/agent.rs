@@ -629,7 +629,7 @@ pub fn describe(app: &App) -> Value {
             "presets": Preset::ALL.map(|p| format!("preset-{}", p.key())),
             "lists": ["list-inactive", "list-active"], "rows": "mod-<uid>", "headings": "<side>-h-<category>",
             "details": ["details-name", "details-hero", "details-badges", "details-toggle", "details-up",
-                "details-down", "details-folder", "details-workshop", "details-need-<n>", "details-description"],
+                "details-down", "details-more-trigger", "details-folder", "details-workshop", "details-unsubscribe", "details-need-<n>", "details-description"],
             "thumbnails": "mod-<uid>-thumb",
             "swipe": ["swipe-skip", "swipe-add", "swipe-restart"],
             "lists_panel": ["lists-name", "lists-save", "lists-rename", "lists-copy-order", "lists-item-<name>",

@@ -35,16 +35,23 @@ impl FolderStamp {
     }
 }
 
+/// Moves a folder's modification time `later` seconds past now.
+#[cfg(test)]
+pub(crate) fn touch_dir(dir: &Path, later: u64) {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    options.read(true);
+    // Windows opens a folder only with backup semantics, and sets its time only when writable.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(options.write(true), 0x0200_0000);
+    let folder = options.open(dir).unwrap();
+    let when = std::time::SystemTime::now() + std::time::Duration::from_secs(later);
+    folder.set_modified(when).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, SystemTime};
-
-    pub fn touch_dir(dir: &Path, later: u64) {
-        let file = std::fs::File::open(dir).unwrap();
-        file.set_modified(SystemTime::now() + Duration::from_secs(later))
-            .unwrap();
-    }
 
     #[test]
     fn a_change_in_a_subfolder_changes_the_stamp_and_a_skipped_one_does_not() {

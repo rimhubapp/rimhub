@@ -1476,32 +1476,17 @@ fn kept(files: &Files, chosen: &[Shared], earlier_wins: bool, said: String) -> W
     // Only a change recorded can be taken back from the journal.
     let journal = written_ok.then(|| {
         let now: HashMap<&Path, bool> = hidden.iter().map(|(p, h)| (p.as_path(), *h)).collect();
-        let mut changed: Vec<Changed> = Vec::new();
-        for (png, before) in &was {
-            let Some(&after) = now.get(png.as_path()) else {
-                continue;
-            };
-            if after == *before || changed.iter().any(|c| &c.png == png) {
-                continue;
-            }
-            let on_disk = if after {
-                set_aside_name(png)
-            } else {
-                png.clone()
-            };
-            if let Ok(meta) = std::fs::metadata(&on_disk) {
-                changed.push(Changed {
-                    png: png.clone(),
-                    set_aside: after,
-                    bytes: meta.len(),
-                });
-            }
-        }
-        changed
+        let mut seen = HashSet::new();
+        let changed: Vec<(PathBuf, bool)> = was
+            .iter()
+            .filter_map(|(png, before)| {
+                let &after = now.get(png.as_path())?;
+                (after != *before && seen.insert(png.clone())).then(|| (png.clone(), after))
+            })
+            .collect();
+        journalled(&changed)
     });
-    let journal = journal
-        .filter(|changed| !changed.is_empty())
-        .map(|changed| Box::new((said.clone(), serde_json::json!({ "files": changed }))));
+    let journal = journal.flatten().map(|undo| Box::new((said.clone(), undo)));
     let record = written_ok.then_some(record);
     Worked {
         said: told,
@@ -1526,6 +1511,74 @@ struct Changed {
     png: PathBuf,
     set_aside: bool,
     bytes: u64,
+}
+
+/// What takes back these files set aside (`true`) or put back, for the journal. A file that
+/// isn't on disk as the change says (Steam had restored it, say) is left out. Reads the disk.
+pub fn journalled(changed: &[(PathBuf, bool)]) -> Option<serde_json::Value> {
+    let files: Vec<Changed> = changed
+        .iter()
+        .filter_map(|(png, set_aside)| {
+            let (mut left, mut gone) = (set_aside_name(png), png.clone());
+            if !set_aside {
+                std::mem::swap(&mut left, &mut gone);
+            }
+            let bytes = std::fs::metadata(left).ok()?.len();
+            (!gone.exists()).then(|| Changed {
+                png: png.clone(),
+                set_aside: *set_aside,
+                bytes,
+            })
+        })
+        .collect();
+    (!files.is_empty()).then(|| serde_json::json!({ "files": files }))
+}
+
+/// The same for a made-up mod's files, kept in memory: `changed` holds paths inside mod `uid`.
+pub fn made_up_journalled(uid: u32, changed: &[(String, bool)]) -> serde_json::Value {
+    let files: Vec<Changed> = changed
+        .iter()
+        .map(|(file, set_aside)| Changed {
+            png: PathBuf::from(file),
+            set_aside: *set_aside,
+            bytes: 0,
+        })
+        .collect();
+    serde_json::json!({ "made_up_files": { "uid": uid, "files": files } })
+}
+
+fn take_back_made_up_files(
+    app: &mut App,
+    entry: &crate::history::Entry,
+    made_up: &serde_json::Value,
+) -> Option<Result<String, String>> {
+    let uid = made_up.get("uid")?.as_u64()? as u32;
+    let changed: Vec<Changed> = serde_json::from_value(made_up.get("files")?.clone()).ok()?;
+    let name = |c: &Changed| c.png.to_string_lossy().into_owned();
+    let mut aside = app.hidden.made_up.get(&uid).cloned().unwrap_or_default();
+    if changed
+        .iter()
+        .any(|c| aside.contains(&name(c)) != c.set_aside)
+    {
+        return Some(Err(crate::language::tr(
+            "These textures changed since, so the change isn't taken back",
+        )
+        .into()));
+    }
+    for c in &changed {
+        match c.set_aside {
+            true => aside.remove(&name(c)),
+            false => aside.insert(name(c)),
+        };
+    }
+    match aside.is_empty() {
+        true => app.hidden.made_up.remove(&uid),
+        false => app.hidden.made_up.insert(uid, aside),
+    };
+    let back: Vec<(String, bool)> = changed.iter().map(|c| (name(c), !c.set_aside)).collect();
+    made_up_set_aside_changed(app, uid, &back);
+    app.history.took_back(entry.id);
+    Some(Ok(crate::tr!("Took back: {}", entry.what)))
 }
 
 /// A made-up texture's change: whether the earlier and the later mod's were set aside before and
@@ -1557,6 +1610,10 @@ pub fn take_back(app: &mut App, entry: &crate::history::Entry) -> Result<String,
         return take_back_made_up(app, entry, made_up)
             .unwrap_or_else(|| Err(unreadable().to_string()));
     }
+    if let Some(made_up) = entry.undo.get("made_up_files") {
+        return take_back_made_up_files(app, entry, made_up)
+            .unwrap_or_else(|| Err(unreadable().to_string()));
+    }
     let changed: Vec<Changed> = entry
         .undo
         .get("files")
@@ -1567,6 +1624,10 @@ pub fn take_back(app: &mut App, entry: &crate::history::Entry) -> Result<String,
     busy(app)?;
     if app.hidden.busy() {
         return Err(crate::language::tr("Wait for the texture being set aside or put back").into());
+    }
+    // A change made from Details can be taken back before the Textures screen was ever opened.
+    if app.textures.files.is_none() && app.game.is_some() {
+        app.textures.files = Files::default_dirs();
     }
     let files = app
         .textures
