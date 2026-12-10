@@ -825,6 +825,14 @@ pub enum Action {
     ModpackImportToggle {
         file: String,
     },
+    /// Ticks or clears a missing mod in the import preview.
+    ModpackMissingToggle {
+        index: usize,
+    },
+    /// Queues the checked missing mods in Downloads.
+    ModpackGetMissing,
+    /// Copies the usable links for missing mods from the import preview.
+    ModpackCopyLinks,
     ModpackImportCancel,
     /// Adds the pack's list to Lists and writes the ticked settings files as one journal entry
     /// (refused while the game runs).
@@ -2583,6 +2591,9 @@ impl App {
             | Action::ModpackExportTo { .. }
             | Action::ModpackImportFrom { .. }
             | Action::ModpackImportToggle { .. }
+            | Action::ModpackMissingToggle { .. }
+            | Action::ModpackGetMissing
+            | Action::ModpackCopyLinks
             | Action::ModpackImportCancel
             | Action::ModpackImportConfirm => return crate::modpack::flow::run(self, action),
             Action::CommunityFetch

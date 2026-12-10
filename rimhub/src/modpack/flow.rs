@@ -15,9 +15,12 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use rimstack_core::base::atomic_file;
 use rimstack_core::rimworld::id::fold;
+use rimstack_core::rimworld::workshop::is_id;
 
 use super::{Manifest, ModEntry, Pack, SettingEntry, Source};
 use crate::app::{Action, App};
+use crate::downloads;
+use crate::info::workshop_page;
 use crate::language::tr;
 use crate::mod_settings::scan::{self, Problem};
 use crate::mod_settings::write::{self, Before};
@@ -85,6 +88,74 @@ pub struct Missing {
     pub package_id: String,
     pub name: String,
     pub source: Source,
+    pub on: bool,
+    usable: bool,
+}
+
+impl Missing {
+    fn new(package_id: String, name: String, source: Source) -> Self {
+        let usable = match &source {
+            Source::Workshop { id } => id.len() <= 20 && is_id(id),
+            Source::Git { url } => usable_git_link(url),
+            Source::Local => false,
+        };
+        Self {
+            package_id,
+            name,
+            source,
+            on: usable,
+            usable,
+        }
+    }
+
+    pub fn usable(&self) -> bool {
+        self.usable
+    }
+
+    fn link(&self) -> Option<String> {
+        match &self.source {
+            Source::Workshop { id } if self.usable => Some(workshop_page(id)),
+            Source::Git { url } if self.usable => Some(url.clone()),
+            _ => None,
+        }
+    }
+
+    fn download(&self) -> Option<(downloads::Kind, &str, &str)> {
+        match &self.source {
+            Source::Workshop { id } if self.on && self.usable => {
+                Some((downloads::Kind::Item, id, &self.name))
+            }
+            Source::Git { url } if self.on && self.usable => {
+                Some((downloads::Kind::Git, url, &self.name))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn usable_git_link(link: &str) -> bool {
+    let Some(rest) = link.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // The Git downloader uses the final slash-delimited part as a folder name.
+    // A colon there can address a drive or an alternate data stream on Windows.
+    // It must be a plain name too: `..`, `.` or nothing would put the clone outside Mods
+    // (or into Mods itself).
+    let windows_path = link.rsplit('/').next().is_none_or(|leaf| {
+        leaf.is_empty()
+            || leaf.starts_with('.')
+            || !leaf
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    });
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !windows_path
+        && !link.contains('\\')
+        && link.chars().count() <= 500
+        && !link.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url::Url::parse(link).is_ok_and(|url| url.has_host())
 }
 
 /// A pack that passed its checks, as the preview dialog shows it.
@@ -93,6 +164,7 @@ pub struct Preview {
     pub made_with: String,
     pub ids: Vec<String>,
     pub missing: Vec<Missing>,
+    pub queued: Option<usize>,
     pub files: Vec<Incoming>,
     /// "Made on 1.5, you run 1.6", when they differ.
     pub warning: Option<String>,
@@ -487,11 +559,11 @@ fn preview(pack: Pack, local: &Local) -> Preview {
             continue;
         }
         let entry = entry_of(id);
-        missing.push(Missing {
-            package_id: id.clone(),
-            name: entry.map_or_else(|| id.clone(), |e| e.name.clone()),
-            source: entry.map_or(Source::Local, |e| e.source.clone()),
-        });
+        missing.push(Missing::new(
+            id.clone(),
+            entry.map_or_else(|| id.clone(), |e| e.name.clone()),
+            entry.map_or(Source::Local, |e| e.source.clone()),
+        ));
     }
     let mut incoming: Vec<Incoming> = Vec::new();
     for (entry, bytes) in manifest.settings.iter().zip(files) {
@@ -547,6 +619,7 @@ fn preview(pack: Pack, local: &Local) -> Preview {
         made_with: manifest.made_with,
         ids,
         missing,
+        queued: None,
         files: incoming,
         warning,
     }
@@ -771,6 +844,9 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.modpack.revision += 1;
             said
         }
+        Action::ModpackMissingToggle { .. }
+        | Action::ModpackGetMissing
+        | Action::ModpackCopyLinks => missing_action(app, action)?,
         Action::ModpackImportCancel => {
             if app.modpack.import.take().is_none() {
                 return Err(tr("No modpack is waiting to be imported").into());
@@ -783,9 +859,69 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     })
 }
 
+fn missing_action(app: &mut App, action: &Action) -> Result<String, String> {
+    let shown = app
+        .modpack
+        .import
+        .as_mut()
+        .ok_or_else(|| tr("No modpack is waiting to be imported"))?;
+    Ok(match action {
+        Action::ModpackMissingToggle { index } => {
+            let item = shown
+                .missing
+                .get_mut(*index)
+                .filter(|item| item.usable())
+                .ok_or_else(|| tr("This link can't be used"))?;
+            item.on = !item.on;
+            app.modpack.revision += 1;
+            item.name.clone()
+        }
+        Action::ModpackGetMissing => {
+            if !shown.missing.iter().any(|m| m.on && m.usable()) {
+                return Err(tr("Select mods to get first").into());
+            }
+            let n = app
+                .downloads
+                .queue_items(shown.missing.iter().filter_map(Missing::download));
+            for item in &mut shown.missing {
+                item.on = false;
+            }
+            shown.queued = Some(n);
+            app.modpack.revision += 1;
+            queued_message(n)
+        }
+        Action::ModpackCopyLinks => {
+            let links: Vec<_> = shown.missing.iter().filter_map(Missing::link).collect();
+            if links.is_empty() {
+                return Err(tr("There are no links to copy").into());
+            }
+            app.clipboard = Some(links.join("\n"));
+            tr("Copied mod links").into()
+        }
+        _ => unreachable!("only actions for missing mods come here"),
+    })
+}
+
+pub fn queued_message(n: usize) -> String {
+    tr_n!(
+        n,
+        "Queued {} mod in Downloads",
+        "Queued {} mods in Downloads"
+    )
+}
+
 /// A made-up pack for the `modpack-import` scene.
 pub fn sample(app: &App) -> Preview {
-    let ids = crate::lists::active_ids(app);
+    let mut ids = crate::lists::active_ids(app);
+    ids.extend(
+        [
+            "madeup.longbows",
+            "madeup.castles",
+            "madeup.hand",
+            "madeup.siege",
+        ]
+        .map(String::from),
+    );
     let file = |name: &str, status, on| Incoming {
         file: name.into(),
         mod_name: name
@@ -802,28 +938,36 @@ pub fn sample(app: &App) -> Preview {
     Preview {
         name: "Medieval run".into(),
         made_with: "RimHub 0.1.1".into(),
-        ids: ids.clone(),
+        ids,
         missing: vec![
-            Missing {
-                package_id: "madeup.longbows".into(),
-                name: "Longbows and Arrows".into(),
-                source: Source::Workshop {
+            Missing::new(
+                "madeup.longbows".into(),
+                "Longbows and Arrows".into(),
+                Source::Workshop {
                     id: "2000000001".into(),
                 },
-            },
-            Missing {
-                package_id: "madeup.castles".into(),
-                name: "Castle Walls".into(),
-                source: Source::Git {
+            ),
+            Missing::new(
+                "madeup.castles".into(),
+                "Castle Walls".into(),
+                Source::Git {
                     url: "https://example.com/madeup/castles".into(),
                 },
-            },
-            Missing {
-                package_id: "madeup.hand".into(),
-                name: "Hand Made Extras".into(),
-                source: Source::Local,
-            },
+            ),
+            Missing::new(
+                "madeup.hand".into(),
+                "Hand Made Extras".into(),
+                Source::Local,
+            ),
+            Missing::new(
+                "madeup.siege".into(),
+                "Siege Equipment".into(),
+                Source::Git {
+                    url: "http://example.com/madeup/siege".into(),
+                },
+            ),
         ],
+        queued: None,
         files: vec![
             file("Mod_SteelWorks_Settings.xml", Status::Changed, true),
             file("Mod_LongbowsAndArrows_Settings.xml", Status::New, true),
@@ -1258,9 +1402,130 @@ mod tests {
             }
         );
         assert_eq!(shown.files[0].status, Status::New);
+        assert!(w.app.downloads.entries.is_empty());
         w.app.apply(&Action::ModpackImportConfirm).unwrap();
+        assert!(w.app.downloads.entries.is_empty());
         assert_eq!(at(&w, "Mod_GoneForNow_Settings.xml"), xml("kept for later"));
         assert_eq!(w.app.lists.kept[0].ids.len(), 3);
+    }
+
+    #[test]
+    fn missing_mods_only_queue_after_consent_and_copy_links_independently() {
+        use crate::downloads::{Kind, State};
+
+        let mut app = App::demo();
+        let mut shown = sample(&app);
+        shown.missing.push(Missing::new(
+            "madeup.towers".into(),
+            "Watchtowers".into(),
+            Source::Workshop {
+                id: "2000000002".into(),
+            },
+        ));
+        app.modpack.import = Some(shown);
+        assert!(app.downloads.entries.is_empty());
+        let checked = |app: &App| {
+            app.modpack
+                .import
+                .as_ref()
+                .unwrap()
+                .missing
+                .iter()
+                .map(|m| m.on)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(checked(&app), [true, true, false, false, true]);
+        for index in [2, 3, 5] {
+            assert!(app.apply(&Action::ModpackMissingToggle { index }).is_err());
+        }
+        app.apply(&Action::ModpackMissingToggle { index: 4 })
+            .unwrap();
+        app.apply(&Action::ModpackCopyLinks).unwrap();
+        let expected_links = [
+            workshop_page("2000000001"),
+            "https://example.com/madeup/castles".into(),
+            workshop_page("2000000002"),
+        ]
+        .join("\n");
+        assert_eq!(app.clipboard.as_deref(), Some(expected_links.as_str()));
+        assert!(app.downloads.entries.is_empty());
+        app.apply(&Action::ModpackGetMissing).unwrap();
+        let queued = app
+            .downloads
+            .entries
+            .iter()
+            .map(|e| {
+                assert_eq!(e.state, State::Queued);
+                assert!(!e.steam_subscription);
+                (e.kind, e.source.as_str())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            queued,
+            [
+                (Kind::Item, "2000000001"),
+                (Kind::Git, "https://example.com/madeup/castles"),
+            ]
+        );
+        assert_eq!(app.modpack.import.as_ref().unwrap().queued, Some(2));
+        assert!(app.apply(&Action::ModpackGetMissing).is_err());
+        assert!(app.lists.kept.is_empty());
+    }
+
+    #[test]
+    fn invalid_pack_sources_cannot_be_selected_copied_or_queued() {
+        let mut app = App::demo();
+        let git = [
+            "http://example.com/repo".into(),
+            "https:///example.com/repo".into(),
+            "https://user:pass@example.com/repo".into(),
+            "https://user@example.com/repo".into(),
+            "https://@example.com/repo".into(),
+            "https://example.com/space here".into(),
+            "https://example.com/control\u{7f}".into(),
+            "https://example.com/white\u{2003}space".into(),
+            "https://example.com/".to_owned() + &"x".repeat(481),
+            "https://example.com/repo\\extra".into(),
+            "https://example.com/C:elsewhere".into(),
+        ];
+        let workshop = ["", "000000000000000000001", "20x1", "１２３"];
+        let sources = git.into_iter().map(|url| Source::Git { url }).chain(
+            workshop
+                .into_iter()
+                .map(|id| Source::Workshop { id: id.into() }),
+        );
+        let mut shown = sample(&app);
+        shown.missing = sources
+            .enumerate()
+            .map(|(i, source)| Missing::new(format!("madeup.{i}"), format!("Made-up {i}"), source))
+            .collect();
+        let n = shown.missing.len();
+        assert!(shown.missing.iter().all(|m| !m.on));
+        app.modpack.import = Some(shown);
+        for index in 0..n {
+            assert!(app.apply(&Action::ModpackMissingToggle { index }).is_err());
+        }
+        assert!(app.apply(&Action::ModpackCopyLinks).is_err());
+        assert!(app.apply(&Action::ModpackGetMissing).is_err());
+        assert!(app.clipboard.is_none());
+        assert!(app.downloads.entries.is_empty());
+        assert!(usable_git_link(
+            &("https://example.com/".to_owned() + &"x".repeat(480))
+        ));
+        // The last part becomes the clone's folder in Mods, so it must be a plain name.
+        for bad in [
+            "https://example.com/madeup/..",
+            "https://example.com/madeup/.",
+            "https://example.com/madeup/",
+            "https://example.com/madeup/.hidden",
+            "https://example.com/madeup/a%2F..",
+            "https://example.com/madeup/c:x",
+        ] {
+            assert!(!usable_git_link(bad), "{bad}");
+        }
+        assert!(usable_git_link(
+            "https://example.com/madeup/castle-walls_2.git"
+        ));
     }
 
     #[test]

@@ -393,17 +393,30 @@ impl Downloads {
     /// installed or queued already, waiting for Download. A collection is queued unresolved, so
     /// Steam is asked for its items when the queue runs. Returns how many were queued.
     pub fn queue_workshop(&mut self, items: &[(String, String)], collection: bool) -> usize {
+        let kind = if collection {
+            Kind::Workshop
+        } else {
+            Kind::Item
+        };
+        self.queue_items(
+            items
+                .iter()
+                .map(|(id, title)| (kind, id.as_str(), title.as_str())),
+        )
+    }
+
+    /// Adds known sources to the queue without starting it. Workshop items use the same
+    /// SteamCMD or Steam choice as pasted links.
+    pub fn queue_items<'a>(
+        &mut self,
+        items: impl IntoIterator<Item = (Kind, &'a str, &'a str)>,
+    ) -> usize {
         let mut n = 0;
-        for (id, title) in items {
-            if self.installed.contains(id) || self.queued(id) {
+        for (kind, source, title) in items {
+            if self.installed.contains(source) || self.queued(source) {
                 continue;
             }
-            let kind = if collection {
-                Kind::Workshop
-            } else {
-                Kind::Item
-            };
-            self.push(kind, id.clone(), title.clone(), None);
+            self.push(kind, source.into(), title.into(), None);
             n += 1;
         }
         if n > 0 {
