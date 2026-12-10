@@ -20,7 +20,11 @@ pub const INACTIVE_ORDER: &str = "inactive-order";
 pub const LIST_COMPARE: &str = "lists-compare-with";
 pub const LIST_REFERENCE: &str = "lists-reference";
 pub const SELECTION_LIST: &str = "selection-list";
-const ALL: [&str; 9] = [
+pub const ACTIVE_ORDER: &str = "active-order";
+pub const COLUMNS: &str = "active-columns-menu";
+const ALL: [&str; 11] = [
+    ACTIVE_ORDER,
+    COLUMNS,
     LIST,
     MORE,
     CATEGORIES,
@@ -230,6 +234,8 @@ fn menu(s: &App, key: &'static str) -> Menu {
         RECENT => recent_menu(s, m),
         WORKSHOP_SORT => super::workshop::sort_menu(s, m),
         INACTIVE_ORDER => super::inactive::order_menu(s, m),
+        ACTIVE_ORDER => super::columns::order_menu(s, m),
+        COLUMNS => super::columns::columns_menu(s, m),
         LIST_COMPARE => super::reference::compare_menu(s, m),
         LIST_REFERENCE => super::reference::reference_menu(s, m),
         SELECTION_LIST => super::selection::list_menu(s, m),

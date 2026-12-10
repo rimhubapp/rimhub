@@ -161,13 +161,7 @@ fn load_time(config: Option<&Path>, game: Option<&Path>, package_id: &str) -> St
     let Some(config) = config else {
         return String::new();
     };
-    let written = |file: PathBuf| std::fs::metadata(file).and_then(|m| m.modified()).ok();
-    let measured = written(config.join("StartupImpactData.xml"));
-    let updated = game.and_then(|game| written(game.join("Version.txt")));
-    if matches!((measured, updated), (Some(m), Some(u)) if m < u) {
-        return String::new();
-    }
-    startup::in_words(&startup::read(config), package_id)
+    startup::in_words(&crate::columns::measured(config, game), package_id)
 }
 
 fn job(app: &App, uid: u32) -> Option<Job> {

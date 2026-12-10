@@ -140,11 +140,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             tr!("{} mod rows", tr(density.label()))
         }
         Action::ModColumn { column, on } => {
-            let hidden = &mut s.settings.prefs.hidden_columns;
-            hidden.retain(|existing| existing != column);
-            if !on {
-                hidden.push(*column);
-            }
+            s.settings.prefs.set_column(*column, *on);
             s.settings.changed();
             if *on {
                 tr!("Showing column: {}", tr(column.label()))
@@ -393,7 +389,7 @@ mod tests {
         );
 
         for col in crate::prefs::ModColumn::ALL {
-            assert!(a.settings.prefs.shows_column(col));
+            assert_eq!(a.settings.prefs.shows_column(col), !col.starts_hidden());
         }
         a.apply(&Action::ModColumn {
             column: crate::prefs::ModColumn::Author,

@@ -265,6 +265,7 @@ pub fn take_library(app: &mut App, fresh: Library, stamp: u64) {
     let game = app.game.as_mut().unwrap();
     game.mod_stamp = stamp;
     let old = std::mem::replace(&mut game.library, fresh);
+    app.columns.forget_sizes();
     refresh(app, Some(&old), false);
     app.images = Default::default();
     app.images.run_in_background();
@@ -297,6 +298,7 @@ fn refresh(app: &mut App, old: Option<&Library>, use_disk: bool) {
     app.copies = Default::default();
     crate::notes::attach(app);
     crate::inactive::refresh_new(app);
+    crate::columns::learn(app);
     crate::inactive::sync(app);
     crate::selection::tidy(app);
 }

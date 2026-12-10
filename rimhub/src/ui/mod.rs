@@ -4,6 +4,7 @@
 
 mod cards;
 mod chrome;
+mod columns;
 mod community;
 mod confirm;
 mod details;

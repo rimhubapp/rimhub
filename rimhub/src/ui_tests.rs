@@ -1156,3 +1156,79 @@ fn ctrl_arrows_on_a_column_heading_move_the_column() {
     let version = rect(&rt, "active-column-version");
     assert!(version[0] < author[0], "the heading moved");
 }
+
+#[test]
+fn a_column_is_sized_by_its_edge_and_double_clicking_gives_its_width_back() {
+    use crate::prefs::ModColumn;
+    let mut rt = runtime(app());
+    let before = rect(&rt, "active-column-version-box");
+    let grip = rect(&rt, "active-column-version-edge");
+    let from = (grip[0] + grip[2] / 2.0, grip[1] + grip[3] / 2.0);
+    pull(&mut rt, from, (from.0 - 40.0, from.1));
+    rt.frame(later());
+    let after = rect(&rt, "active-column-version-box");
+    assert!(
+        (after[2] - before[2] - 40.0).abs() <= 1.0,
+        "{before:?} {after:?}"
+    );
+    assert!(rt.state.mods.active_by().is_none(), "sizing doesn't sort");
+    let kept = rt.state.settings.prefs.column_widths[&ModColumn::Version];
+    assert!((f32::from(kept) - after[2]).abs() <= 1.0);
+    let grip = rect(&rt, "active-column-version-edge");
+    let (x, y) = (grip[0] + grip[2] / 2.0, grip[1] + grip[3] / 2.0);
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    rt.frame(later());
+    assert!(rt.state.settings.prefs.column_widths.is_empty());
+    assert!((rect(&rt, "active-column-version-box")[2] - before[2]).abs() <= 1.0);
+}
+
+#[test]
+fn headings_sort_the_view_when_pressed_and_move_their_column_when_dragged() {
+    use crate::prefs::ModColumn;
+    use rimstack_core::mods::list::SortKey;
+    let mut rt = runtime(app());
+    let order = rt.state.mods.list(Side::Active).to_vec();
+    rt.click("active-column-version");
+    rt.frame(later());
+    assert_eq!(rt.state.mods.active_by(), Some((SortKey::Version, false)));
+    assert_eq!(rt.state.mods.list(Side::Active), order);
+    rt.click("active-order-reset");
+    rt.frame(later());
+    assert_eq!(rt.state.mods.active_by(), None);
+    assert!(rt.find("active-sorted").is_none());
+
+    let from = rt.find("active-column-version").unwrap();
+    let to = rt.find("active-column-author").unwrap();
+    drag(&mut rt, from, to);
+    rt.frame(later());
+    let shown = rt.state.settings.prefs.shown_columns();
+    assert_eq!(shown[..2], [ModColumn::Version, ModColumn::Author]);
+    assert_eq!(rt.state.mods.active_by(), None, "a drag isn't a press");
+    assert!(rect(&rt, "active-column-version")[0] < rect(&rt, "active-column-author")[0]);
+}
+
+#[test]
+fn the_columns_menu_adds_a_column_that_a_narrow_list_leaves_out_unclipped() {
+    let mut rt = runtime(app());
+    rt.click("active-columns-menu-trigger");
+    rt.frame(later());
+    rt.click("menu-column-size");
+    rt.frame(later());
+    let header = rect(&rt, "active-columns");
+    for column in crate::columns::shown(&rt.state).shown {
+        let cell = rect(&rt, &format!("active-column-{}-box", column.0.key()));
+        assert!(
+            cell[0] + cell[2] <= header[0] + header[2] + 0.5,
+            "{column:?} {cell:?} {header:?}"
+        );
+    }
+    assert!(
+        rt.state
+            .settings
+            .prefs
+            .shows_column(crate::prefs::ModColumn::Size)
+    );
+}

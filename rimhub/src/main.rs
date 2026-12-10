@@ -19,6 +19,7 @@ mod agent;
 mod app;
 mod before_play;
 mod brand;
+mod columns;
 mod community;
 mod confirm;
 mod copies;
@@ -166,6 +167,14 @@ fn act_all(s: &mut App, actions: &[Action]) {
 
 /// Named states for `--snap --scene <name>`, each from the same start.
 type Scene = (&'static str, fn(&mut App));
+
+fn columns_scene(s: &mut App, by: &str) {
+    use prefs::ModColumn;
+    let on =
+        [ModColumn::Updated, ModColumn::Size].map(|column| Action::ModColumn { column, on: true });
+    act_all(s, &on);
+    act_all(s, &[Action::ActiveOrder { by: by.into() }]);
+}
 
 pub const SCENES: &[Scene] = &[
     // The default: Inactive | Load order | the inspector, on RimStack's Midnight.
@@ -461,6 +470,16 @@ pub const SCENES: &[Scene] = &[
                 by: "updated down".into(),
             }],
         )
+    }),
+    // The load order with every column on, shown by size; and its two menus.
+    ("load-order-columns", |s| columns_scene(s, "size down")),
+    ("load-order-columns-menu", |s| {
+        columns_scene(s, "load down");
+        s.menu = Some("active-columns-menu");
+    }),
+    ("load-order-order-menu", |s| {
+        columns_scene(s, "load down");
+        s.menu = Some("active-order");
     }),
     ("inactive-order-menu", |s| {
         act_all(

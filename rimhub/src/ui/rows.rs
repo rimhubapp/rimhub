@@ -16,6 +16,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use super::panels::hue;
 use super::{act, empty, icons, lucide, surfaces};
 use crate::app::{Action, App};
+use crate::columns::Fit;
 use crate::deps::{DepGraph, DepPrompt, MinimapTick, ModDeps, Relation, ReqStatus, TickTone};
 use crate::model::{Row, Side};
 use crate::workbench::DetailsTab;
@@ -31,18 +32,17 @@ pub const TAG_HEADING: f32 = 22.0;
 /// The load order's column header and the inset advisory banner.
 pub const COLUMNS: f32 = 24.0;
 /// The load order's preview: 52×30 landscape thumbnail, like RimStack's 64×40 scaled for dense rows.
-const THUMB: (f32, f32) = (52.0, 30.0);
-const PLACE_W: f32 = 26.0;
-const CAT_ICON_W: f32 = 13.0;
-const VERSION_W: f32 = 60.0;
+pub const THUMB: (f32, f32) = (52.0, 30.0);
+pub const PLACE_W: f32 = 26.0;
+pub const CAT_ICON_W: f32 = 13.0;
 const DEP_W: f32 = 48.0;
 /// Left relation gutter slot shared across rows so selection pips never cause horizontal shift.
 const GUTTER_W: f32 = 10.0;
 /// The author column's share of the room the name and author columns split.
-const AUTHOR_FRAC: f32 = 0.24;
+pub const AUTHOR_FRAC: f32 = 0.24;
 /// The least the name column keeps (a few letters and the version pill): in a narrow load order
 /// the author column gives way first, so the pill never lands on the author.
-const NAME_MIN_W: f32 = 72.0;
+pub const NAME_MIN_W: f32 = 72.0;
 
 /// The payload a mod row carries while it is dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +81,11 @@ struct ListCtx<'a> {
     rels: &'a HashMap<u32, Relation>,
     suppress_wash: bool,
     deps: &'a DepGraph,
+    /// The load order's columns, fitted to its width.
+    fit: &'a Fit,
+    /// The longest load time of an active mod, which the load bars are measured against.
+    slowest: u32,
+    now: u64,
     k: &'a Kit,
 }
 
@@ -127,6 +132,21 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         let deps_snap: Rc<DepGraph> = Rc::new(g.clone());
         (suppress_wash, rels, deps_snap, minimap_ticks)
     };
+    let fit = Rc::new(crate::columns::shown(s));
+    let slowest = s
+        .mods
+        .list(Side::Active)
+        .iter()
+        .filter_map(|&u| s.mods.get(u)?.load_micros)
+        .max()
+        .unwrap_or(0);
+    let now = crate::columns::now(s);
+    let layout_mark: Vec<(crate::prefs::ModColumn, Option<u16>)> = fit
+        .shown
+        .iter()
+        .map(|&(c, w)| (c, w.map(|w| w.round() as u16)))
+        .collect();
+    let header = (side == Side::Active).then(|| super::columns::header(s, &fit, k));
     let chosen = Rc::new(crate::selection::chosen_set(s));
     // Rows rebuild when the selection changes, not only the leading mod.
     let chosen_mark = {
@@ -147,10 +167,7 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
             s.sort.is_some(),
             s.settings.prefs.ignored_version.is_some(),
             s.settings.prefs.mod_rows,
-            (
-                s.settings.prefs.hidden_columns.as_slice(),
-                s.settings.prefs.column_order.as_slice(),
-            ),
+            (layout_mark, s.columns.known()),
             s.notes.colour_revision,
         ))
         .virtual_rows(
@@ -165,6 +182,9 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
                     rels: &rels,
                     suppress_wash,
                     deps: &deps_snap,
+                    fit: &fit,
+                    slowest,
+                    now,
                     k: &kit,
                 };
                 list_row(s, side, i, &ctx)
@@ -216,7 +236,12 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         .h_full()
         .min_h(0.0)
         .children((side == Side::Active).then(|| banner(s, k)).flatten())
-        .children((side == Side::Active).then(|| columns(s, k)))
+        .children(
+            (side == Side::Active)
+                .then(|| super::columns::sorted_bar(s, k))
+                .flatten(),
+        )
+        .children(header)
         .child(viewport_row)
         .children(empty)
         .children(
@@ -336,62 +361,6 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
                     ),
             ),
     )
-}
-
-/// The load order's column header, aligned with `active_row`'s cells.
-fn columns(s: &App, k: &Kit) -> El {
-    use crate::prefs::ModColumn;
-    let label = |t: &str| {
-        text(t.to_owned())
-            .font(k.ty.text_xsmall)
-            .color(k.c.text_muted)
-    };
-    row()
-        .key("active-columns")
-        .w_full()
-        .h(COLUMNS)
-        .pl(17.0)
-        .pr(14.0)
-        .gap(8.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(row().w(PLACE_W).justify_end().child(label("#")))
-        .child(el().w(CAT_ICON_W))
-        .child(el().w(THUMB.0))
-        .child(
-            label(tr("Name"))
-                .w(0.0)
-                .grow(1.0 - AUTHOR_FRAC)
-                .min_w(NAME_MIN_W),
-        )
-        .children(s.settings.prefs.shown_columns().into_iter().map(|column| {
-            let cell = match column {
-                ModColumn::Author => label(tr("Author"))
-                    .w(0.0)
-                    .grow(AUTHOR_FRAC)
-                    .min_w(0.0)
-                    .truncate(),
-                ModColumn::Version => label(tr("Version")).w(VERSION_W),
-                ModColumn::Dependencies => row().w(DEP_W).justify_end().child(label(tr("Deps"))),
-            };
-            // Ctrl+Left and Ctrl+Right on a heading move its column.
-            cell.key(format!("active-column-{}", column.key()))
-                .role("columnheader")
-                .focusable(true)
-                .help(tr("Ctrl+Left or Ctrl+Right moves this column"))
-                .on_key(move |s: &mut App, ev: &rune::KeyEvent, _: &mut Tx| {
-                    let by = match ev.key {
-                        rune::Key::Left => -1,
-                        rune::Key::Right => 1,
-                        _ => return false,
-                    };
-                    if !(ev.mods.ctrl || ev.mods.cmd) {
-                        return false;
-                    }
-                    act(s, Action::ModColumnMove { column, by });
-                    true
-                })
-        }))
 }
 
 /// A heading's key: its category, and where a category's mods are split in two (a load order
@@ -749,6 +718,29 @@ fn dep_help_active(s: &App, m: &Mod, place: usize, d: &ModDeps) -> String {
     lines.join("\n")
 }
 
+/// What the Inactive list is ordered by, beside each name, as RimStack shows it.
+fn ordered_by(s: &App, m: &Mod, now: u64, selected: bool, k: &Kit) -> Option<El> {
+    use crate::prefs::ModColumn;
+    use rimstack_core::mods::list::SortKey;
+    let said = match s.mods.inactive_by()?.0 {
+        SortKey::PackageId => m.id.clone(),
+        key => {
+            let column = ModColumn::ALL
+                .into_iter()
+                .find(|c| c.sort_key() == Some(key))?;
+            crate::columns::said(s, m, column, now)
+        }
+    };
+    Some(
+        text(said)
+            .font(k.ty.text_xsmall)
+            .font_features([(*b"tnum", 1)])
+            .color(secondary(k, selected))
+            .max_w(110.0)
+            .truncate(),
+    )
+}
+
 fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
     let k = ctx.k;
     let d = ctx.deps.of(uid);
@@ -783,6 +775,7 @@ fn inactive_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         .children(super::marks::marks(s, uid, k))
         .children(super::inactive::row_marks(s, uid, k))
         .child(el().grow(1.0).min_w(0.0))
+        .children(ordered_by(s, m, ctx.now, selected, k))
         .children(cue);
 
     inner = if selected {
@@ -936,7 +929,7 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
     // stay aligned at every width.
     let name = row()
         .w(0.0)
-        .grow(1.0 - AUTHOR_FRAC)
+        .grow(super::columns::name_grow(ctx.fit))
         .min_w(NAME_MIN_W)
         .gap(6.0)
         .center_y()
@@ -962,7 +955,6 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         Some(_) => icon(icons::category(m.category), CAT_ICON_W).color(hue(m.category)),
         None => el().w(CAT_ICON_W),
     };
-    use crate::prefs::ModColumn;
     let has_blocker = d.has_blocker() || error;
     let has_order_warn = d.has_order_warning() || legacy_order_err;
     let mut inner = row()
@@ -985,23 +977,12 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
         .child(cat_cell)
         .child(thumbnail(pixels, uid, m, k))
         .child(name)
-        .children(s.settings.prefs.shown_columns().into_iter().map(|column| {
-            match column {
-                ModColumn::Author => text(m.author.clone())
-                    .font(k.ty.small)
-                    .color(secondary(k, selected))
-                    .w(0.0)
-                    .grow(AUTHOR_FRAC)
-                    .min_w(0.0)
-                    .truncate(),
-                ModColumn::Version => text(m.version.clone())
-                    .font(k.ty.small)
-                    .color(secondary(k, selected))
-                    .w(VERSION_W)
-                    .truncate(),
-                ModColumn::Dependencies => {
-                    active_dep_slot(s, uid, m, place, d, error, legacy_order_err, k)
-                }
+        .children(ctx.fit.shown.iter().map(|&(column, width)| {
+            if column == crate::prefs::ModColumn::Dependencies {
+                let w = width.unwrap_or(0.0);
+                active_dep_slot(s, uid, m, place, d, error, legacy_order_err, k).w(w)
+            } else {
+                super::columns::cell(s, uid, m, column, width, selected, ctx.slowest, ctx.now, k)
             }
         }));
     inner = if selected {
@@ -1106,6 +1087,18 @@ fn active_row(s: &App, uid: u32, m: &Mod, ctx: &ListCtx<'_>) -> El {
     // Dropping a mod on a load-order row puts it just above that row.
     r = r.on_payload_drop_as(move |s: &mut App, d: &ModDrag, _, _: &mut Tx| {
         let carried = carried_with(s, d.0);
+        // Shown by a column, a row says nothing about where to load: a mod from the other list
+        // is only activated, and a move within this one is refused (and said so).
+        let inactive = |s: &App, u: u32| {
+            s.mods
+                .place(u)
+                .is_some_and(|(side, _)| side == Side::Inactive)
+        };
+        if s.mods.active_by().is_some() && carried.iter().all(|&u| inactive(s, u)) {
+            let mods = crate::selection::names(&carried);
+            act(s, Action::ActivateMods { mods });
+            return;
+        }
         if carried.len() > 1 {
             if !carried.contains(&uid) {
                 let mods = crate::selection::names(&carried);

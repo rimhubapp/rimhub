@@ -682,19 +682,24 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             Ok(tr("Closed the keyboard shortcuts").into())
         }
         Action::ModColumnMove { column, by } => {
-            let order = &mut s.settings.prefs.column_order;
-            let mut now = crate::prefs::ModColumn::ordered(order);
+            let mut now = crate::prefs::ModColumn::ordered(&s.settings.prefs.column_order);
             let at = now
                 .iter()
                 .position(|c| c == column)
                 .ok_or_else(|| tr("That column isn't there"))?;
-            let to = (at as i32 + by).clamp(0, now.len() as i32 - 1) as usize;
+            // `by` counts the columns on show, so a hidden one never swallows a step.
+            let prefs = &s.settings.prefs;
+            let steps: Vec<usize> = (0..now.len())
+                .filter(|&i| i == at || prefs.shows_column(now[i]))
+                .collect();
+            let from = steps.iter().position(|&i| i == at).unwrap_or(0);
+            let to = steps[(from as i32 + by).clamp(0, steps.len() as i32 - 1) as usize];
             if to == at {
                 return Ok(tr("That column is at the end already").into());
             }
             let moved = now.remove(at);
             now.insert(to, moved);
-            *order = now;
+            s.settings.prefs.column_order = now;
             s.settings.changed();
             Ok(tr!("Moved the {} column", tr(column.label())))
         }
@@ -1075,7 +1080,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             a.settings.prefs.shown_columns(),
-            [Version, Author, Dependencies]
+            [Version, Author, Load, Dependencies]
         );
         a.apply(&Action::ModColumnMove {
             column: Dependencies,
@@ -1084,7 +1089,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             a.settings.prefs.shown_columns(),
-            [Dependencies, Version, Author]
+            [Dependencies, Version, Author, Load]
         );
         assert!(
             a.apply(&Action::ModColumnMove {
