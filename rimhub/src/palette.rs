@@ -513,7 +513,7 @@ pub fn commands(s: &App) -> Vec<Entry> {
         }
         for panel in Panel::ALL
             .into_iter()
-            .filter(|p| !matches!(p, Panel::Sort | Panel::Settings))
+            .filter(|p| !matches!(p, Panel::Sort | Panel::Survey | Panel::Settings))
         {
             let title = Sentence::named(panel.title());
             if !s.layout.contains(&panel) {

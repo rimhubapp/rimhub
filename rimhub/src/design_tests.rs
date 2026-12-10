@@ -650,6 +650,60 @@ fn saves_fit_the_smallest_window() {
     assert!(inside(rect(&rt, "saves-item-2"), list));
 }
 
+/// The survey at 900 px wide: every choice of a row, the footer and the "Show all" bar sit inside
+/// the panel, and a row's three choices don't overlap.
+#[test]
+fn the_survey_fits_900_px() {
+    let (w, h) = (900.0_f32, 700.0_f32);
+    let mut a = App::demo();
+    a.apply(&Action::ReportsAsk { on: true }).unwrap();
+    let uids: Vec<u32> = a.mods.list(Side::Active)[..20].to_vec();
+    a.sessions.prompt = Some(crate::session::Session {
+        time: 10,
+        ids: uids
+            .iter()
+            .map(|&u| crate::model::rule_key(a.mods.get(u).unwrap()))
+            .collect(),
+        ended: 100,
+        game: "1.6".into(),
+        before_time: 5,
+        ..Default::default()
+    });
+    a.apply(&Action::SurveyOpen).unwrap();
+    let rt = runtime(a, (w, h));
+    let panel = rect(&rt, "survey");
+    assert!(inside(panel, [0.0, 0.0, w, h]), "panel {panel:?}");
+    for key in [
+        "survey-title",
+        "survey-more",
+        "survey-show-all",
+        "survey-footer",
+        "survey-review",
+        "survey-cancel",
+    ] {
+        assert!(
+            inside(rect(&rt, key), panel),
+            "{key} clipped out of the survey"
+        );
+    }
+    let first = crate::session::rows(&rt.state)[0].uid;
+    let choices: Vec<(&str, [f32; 4])> = ["worked", "didnt", "unknown"]
+        .into_iter()
+        .map(|c| {
+            let key: &'static str = Box::leak(format!("survey-row-{first}-{c}").into_boxed_str());
+            (key, rect(&rt, key))
+        })
+        .collect();
+    let row = rect(&rt, &format!("survey-row-{first}"));
+    for (key, r) in &choices {
+        assert!(
+            inside(*r, row),
+            "{key} {r:?} clipped out of its row {row:?} panel {panel:?}"
+        );
+    }
+    assert_no_horizontal_overlap(&choices, "survey choices at 900 px");
+}
+
 /// Down picks the next save and Enter uses its mods; nothing else on the Saves screen edits
 /// the load order.
 #[test]

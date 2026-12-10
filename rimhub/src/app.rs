@@ -957,6 +957,18 @@ pub enum Action {
     },
     /// Closes the open survey without sending anything.
     SurveyCancel,
+    /// Sets one mod's answer in the open survey: `worked`, `didnt` or `unknown` (the default).
+    SurveyAnswer {
+        #[serde(rename = "mod")]
+        target: String,
+        answer: crate::session::Answer,
+    },
+    /// Lists every mod of the survey's game, not just the first 15.
+    SurveyShowAll,
+    /// Searches the survey's mods by name or package ID; empty clears it.
+    SurveySearch {
+        text: String,
+    },
     /// A rule of your own: `first` loads before `then`. Outranks the community's and the mods'.
     UserRuleAdd {
         first: String,
@@ -2644,7 +2656,10 @@ impl App {
             Action::ReportsAsk { .. }
             | Action::SurveyOpen
             | Action::SurveyDismiss { .. }
-            | Action::SurveyCancel => {
+            | Action::SurveyCancel
+            | Action::SurveyAnswer { .. }
+            | Action::SurveyShowAll
+            | Action::SurveySearch { .. } => {
                 return crate::session::run(self, action);
             }
             Action::CommunityFetch

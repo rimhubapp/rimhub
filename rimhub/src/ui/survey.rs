@@ -1,0 +1,356 @@
+//! The survey panel: "Did these mods work in your last game?" One row per mod of the game that
+//! just ended, each with three choices (Worked, Didn't work, Didn't touch it / don't know, which
+//! is what every row starts as), the first 15 until "Show all", then a search.
+//!
+//! The rows and their order are `crate::session`'s; this draws them and builds actions. Nothing
+//! is sent from here: "Review what will be sent" is where the next package picks up.
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextInput};
+
+use super::{act, empty, lucide};
+use crate::app::{Action, App};
+use crate::language::tr;
+use crate::session::{Answer, Note, Row};
+use crate::{tr, tr_n};
+
+/// One mod's row: its name and why it's here, and the three choices.
+pub const ROW: f32 = 50.0;
+
+/// The panel header's count.
+pub fn count(s: &App) -> Option<String> {
+    s.sessions.survey.as_ref()?;
+    let n = s.sessions.draft.answered();
+    Some(tr!("{} answered", n))
+}
+
+/// "RimWorld 1.6, 2 hours ago": which game, and when it ended.
+fn when(s: &App) -> String {
+    let Some(session) = &s.sessions.survey else {
+        return String::new();
+    };
+    let ago = if session.ended == 0 {
+        String::new()
+    } else {
+        crate::launches::relative(session.ended, crate::launches::now())
+    };
+    match (session.game.is_empty(), ago.is_empty()) {
+        (false, false) => tr!("RimWorld {}, {}", session.game, ago),
+        (false, true) => tr!("RimWorld {}", session.game),
+        (true, false) => ago,
+        (true, true) => String::new(),
+    }
+}
+
+pub fn body(s: &App, k: &Kit) -> El {
+    let Some(session) = &s.sessions.survey else {
+        return empty::state(
+            "survey-none",
+            &lucide::INFO,
+            tr("No game to answer about"),
+            Some(tr(
+                "The question comes after a game you started from RimHub.",
+            )),
+            k,
+        );
+    };
+    let (rows, total) = crate::session::shown(s);
+    let searching = !s.sessions.draft.search.text.trim().is_empty();
+    let all = s.sessions.draft.all;
+    let said = match when(s).as_str() {
+        "" => tr("Did these mods work in your last game?").to_owned(),
+        w => tr!("Did these mods work in your last game ({})?", w),
+    };
+    let title = col()
+        .key("survey-title")
+        .w_full()
+        .px(14.0)
+        .pt(12.0)
+        .pb(8.0)
+        .gap(2.0)
+        .child(
+            text(said)
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong)
+                .wrap(),
+        )
+        .child(
+            text(tr(
+                "Only mods set to Worked or Didn't work would be sent. Everything else is left out.",
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap(),
+        );
+
+    let search = all.then(|| {
+        let mut input = TextInput::new(&s.sessions.draft.search)
+            .placeholder(tr("Search these mods"))
+            .label(tr("Search the survey's mods"))
+            .leading_icon(&rune_kit::glyphs::SEARCH)
+            .on_edit(|s: &mut App| &mut s.sessions.draft.search)
+            .on_change(|s: &mut App, _: &mut Tx| {
+                let text = s.sessions.draft.search.text.clone();
+                act(s, Action::SurveySearch { text });
+            });
+        if searching {
+            input = input.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+                act(
+                    s,
+                    Action::SurveySearch {
+                        text: String::new(),
+                    },
+                )
+            });
+        }
+        row()
+            .w_full()
+            .px(14.0)
+            .pb(8.0)
+            .child(input.build(k).key("survey-search"))
+    });
+
+    let on_show = rows.len();
+    let list = if total == 0 {
+        empty::state(
+            "survey-empty",
+            &lucide::INFO,
+            tr("None of that game's mods are installed any more"),
+            None,
+            k,
+        )
+    } else if rows.is_empty() {
+        empty::state(
+            "survey-no-match",
+            &lucide::SEARCH,
+            tr("No mod matches that search"),
+            None,
+            k,
+        )
+    } else {
+        let rows = Arc::new(rows);
+        let (names, drawn) = (rows.clone(), rows.clone());
+        let kit = k.clone();
+        let game = session.game.clone();
+        let list = col()
+            .key("survey-rows")
+            .w_full()
+            .growth(GrowthSpec::default())
+            .virtual_rows_version((
+                s.sessions.draft.revision,
+                s.sessions.survey.as_ref().map(|x| x.time),
+                s.settings.prefs.language.clone(),
+            ))
+            .virtual_rows(
+                rows.len(),
+                ROW,
+                move |_: &App, i| {
+                    Cow::Owned(
+                        names
+                            .get(i)
+                            .map_or_else(String::new, |r| format!("survey-row-{}", r.uid)),
+                    )
+                },
+                move |s: &App, i| match drawn.get(i) {
+                    Some(r) => mod_row(s, r, &game, &kit),
+                    None => el().h(ROW),
+                },
+            );
+        col()
+            .key("survey-list")
+            .role("list")
+            .label(tr("Mods to answer about"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(list)
+            .scroll_bar(k)
+    };
+
+    // "Showing 15 of 212" with the way to the rest.
+    let more = (!all && total > on_show).then(|| {
+        row()
+            .key("survey-more")
+            .w_full()
+            .px(14.0)
+            .py(6.0)
+            .gap(10.0)
+            .center_y()
+            .justify_end()
+            .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+            .child(
+                text(tr!("Showing {} of {}", on_show, total))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            )
+            .child(
+                Button::new(tr("Show all"))
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::SurveyShowAll))
+                    .build(k)
+                    .key("survey-show-all"),
+            )
+    });
+
+    let answered = s.sessions.draft.answered();
+    let footer = row()
+        .key("survey-footer")
+        .w_full()
+        .px(14.0)
+        .py(8.0)
+        .gap(10.0)
+        .center_y()
+        .flex_wrap()
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+        .child(
+            // Reviewing and sending is the next package's: this stays off until it exists.
+            Button::new(tr("Review what will be sent"))
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Small)
+                .disabled(true)
+                .build(k)
+                .key("survey-review")
+                .help(tr(
+                    "Coming soon: you'll see exactly what would be sent first",
+                )),
+        )
+        .child(
+            text(match answered {
+                0 => tr("Nothing to send: every mod is set to don't know").to_owned(),
+                n => tr_n!(n, "{} answer to send", "{} answers to send"),
+            })
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .grow(1.0)
+            .min_w(0.0)
+            .wrap(),
+        )
+        .child(
+            Button::new(tr("Cancel"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::SurveyCancel))
+                .build(k)
+                .key("survey-cancel"),
+        );
+
+    col()
+        .key("survey")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(title)
+        .children(search)
+        .child(list)
+        .children(more)
+        .child(footer)
+}
+
+/// What a row says under the name: why it's here, and what was said before.
+fn note(r: &Row, game: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    match r.note {
+        Note::New => parts.push(tr("new since the last game").into()),
+        Note::Updated(at) => parts.push(tr!(
+            "updated {}",
+            crate::launches::relative(at, crate::launches::now())
+        )),
+        Note::Unlisted if game.is_empty() => parts.push(tr("doesn't list this game").into()),
+        Note::Unlisted => parts.push(tr!("doesn't list RimWorld {}", game)),
+        Note::Plain => {}
+    }
+    match r.hint {
+        Some(true) => parts.push(tr("You said: worked").into()),
+        Some(false) => parts.push(tr("You said: didn't work").into()),
+        None => {}
+    }
+    parts.join(" · ")
+}
+
+fn mod_row(s: &App, r: &Row, game: &str, k: &Kit) -> El {
+    let chosen = s.sessions.draft.answer(r.uid);
+    let target = format!("#{}", r.uid);
+    let choices = Answer::ALL
+        .into_iter()
+        .fold(row().gap(4.0).center_y(), |c, a| {
+            let on = chosen == a;
+            let tone = match a {
+                Answer::Worked => k.c.success.fg,
+                Answer::Didnt => k.c.danger.fg,
+                Answer::Unknown => k.c.text_muted,
+            };
+            let word = match a {
+                Answer::Worked => tr("Worked"),
+                Answer::Didnt => tr("Didn't work"),
+                Answer::Unknown => tr("Don't know"),
+            };
+            let target = target.clone();
+            let mut pill = row()
+                .key(format!("survey-row-{}-{}", r.uid, a.key()))
+                .role("radio")
+                .label(tr!("{}: {}", r.name, tr(a.label())))
+                .checked(on)
+                .focusable(true)
+                .h(26.0)
+                .px(9.0)
+                .center()
+                .radius(6.0)
+                .border(1.0, if on { tone } else { k.c.border_muted })
+                .child(
+                    text(word.to_owned())
+                        .font(if on { k.ty.small_medium } else { k.ty.small })
+                        .color(if on { k.c.text_strong } else { k.c.text_muted }),
+                )
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::SurveyAnswer {
+                            target: target.clone(),
+                            answer: a,
+                        },
+                    )
+                });
+            pill = if on {
+                pill.fill(tone.alpha(0.16))
+            } else {
+                pill.hover(k.c.hover)
+            };
+            if a == Answer::Unknown {
+                pill = pill.help(tr(
+                    "Didn't touch it, or don't know. This one is never sent.",
+                ));
+            }
+            c.child(pill)
+        });
+    let said = note(r, game);
+    row()
+        .key(format!("survey-row-{}", r.uid))
+        .w_full()
+        .h(ROW)
+        .px(14.0)
+        .gap(10.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text(r.name.clone())
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .children(
+                    (!said.is_empty())
+                        .then(|| text(said).font(k.ty.small).color(k.c.text_faint).truncate()),
+                ),
+        )
+        .child(choices)
+}

@@ -40,6 +40,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         Panel::Workshop => super::workshop::body(s, k),
         Panel::Textures => super::textures::body(s, k),
         Panel::ModSettings => super::mod_settings::body(s, k),
+        Panel::Survey => super::survey::body(s, k),
     };
     // Three-tier depth from RimStack: focal work areas sit on `win`, side panels sit on `panel`.
     let surface = match p {
@@ -50,6 +51,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         | Panel::Swipe
         | Panel::Saves
         | Panel::Find
+        | Panel::Survey
         | Panel::Workshop => sf.win,
         Panel::Textures => sf.win,
         Panel::Inactive | Panel::Details | Panel::Overview | Panel::Sort | Panel::Lists => sf.panel,
@@ -127,6 +129,7 @@ fn header(s: &App, p: Panel, k: &Kit) -> El {
                 Panel::Downloads => super::downloads::count(s),
                 Panel::Logs => super::logs::count(s),
                 Panel::Saves => super::saves::count(s),
+                Panel::Survey => super::survey::count(s),
                 Panel::Find => super::find::count(s),
                 Panel::Workshop => super::workshop::count(s),
                 Panel::Textures => super::textures::count(s),

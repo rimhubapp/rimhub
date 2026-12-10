@@ -1965,3 +1965,46 @@ fn the_import_preview_lists_what_is_missing_and_what_would_change() {
     assert!(rt.state.modpack.import.is_none());
     assert!(rt.find("modpack-import-dialog").is_none());
 }
+
+/// An app whose game just ended after running its first `n` active mods, banner showing.
+fn after_a_game(n: usize) -> App {
+    let mut app = app();
+    app.apply(&Action::ReportsAsk { on: true }).unwrap();
+    let ids: Vec<String> = app.mods.list(Side::Active)[..n]
+        .iter()
+        .map(|&u| crate::model::rule_key(app.mods.get(u).unwrap()))
+        .collect();
+    app.sessions.prompt = Some(crate::session::Session {
+        time: 10,
+        ids,
+        ended: crate::launches::now() - 3_600,
+        game: "1.6".into(),
+        ..Default::default()
+    });
+    app
+}
+
+#[test]
+fn yes_on_the_banner_opens_the_survey_and_a_click_answers_a_row() {
+    let mut rt = runtime(after_a_game(6));
+    rt.click("session-prompt-yes");
+    rt.frame(2.0 / 60.0);
+    rt.settle_all();
+    rt.frame(3.0 / 60.0);
+    assert!(rt.state.layout.contains(&Panel::Survey));
+    let first = crate::session::rows(&rt.state)[0].uid;
+    let key = format!("survey-row-{first}-didnt");
+    rect(&rt, &key);
+    rt.click(&key);
+    rt.frame(4.0 / 60.0);
+    assert_eq!(
+        rt.state.sessions.draft.answer(first),
+        crate::session::Answer::Didnt
+    );
+    rt.click(&format!("survey-row-{first}-unknown"));
+    rt.frame(5.0 / 60.0);
+    assert_eq!(rt.state.sessions.draft.answered(), 0);
+    rt.click("survey-cancel");
+    rt.frame(6.0 / 60.0);
+    assert!(!rt.state.layout.contains(&Panel::Survey));
+}

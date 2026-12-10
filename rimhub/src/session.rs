@@ -8,22 +8,33 @@
 //! and, only if "Ask after games" is on, becomes the prompt. A newer finished session replaces an
 //! unanswered older one; there is at most one prompt.
 //!
-//! **What the prompt leads to.** "Yes" makes the session the survey target (`Sessions::survey`);
-//! the survey itself is a later package, so for now that is all it does. Nothing here sends
-//! anything or touches the network.
+//! **What the prompt leads to.** "Yes" makes the session the survey target (`Sessions::survey`)
+//! and opens the survey panel: one row per mod of the session, each Worked / Didn't work / Didn't
+//! touch it or don't know (the default). The answers live in `Sessions::draft`, in memory only;
+//! reviewing and sending them is a later package. Nothing here sends anything or touches the
+//! network.
+
+use std::collections::{HashMap, HashSet};
 
 use rimstack_core::kept::launches::Launch;
 use rimstack_core::rimworld::official::{LoadRank, load_rank};
 
 use crate::app::{Action, App};
 use crate::language::tr;
+use crate::layout::Panel;
+use crate::model::{Side, rule_key};
+use rune_kit::shell::DockEdge;
+use serde::{Deserialize, Serialize};
 
 /// A launch recorded this long before the game appeared still counts as its start: Steam can
 /// take a while to start the process after Play records the launch.
 const START_WINDOW_SECS: u64 = 300;
 
+/// Rows the survey shows before "Show all".
+pub const FIRST_ROWS: usize = 15;
+
 /// One game started from RimHub.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Session {
     /// When RimHub launched it, in seconds since 1970.
     pub time: u64,
@@ -33,20 +44,29 @@ pub struct Session {
     pub ended: u64,
     /// The game version it ran on ("1.6"); empty until it has ended.
     pub game: String,
+    /// When the launch before this one was recorded; 0 when there was none. "New" and "updated"
+    /// mean since then.
+    pub before_time: u64,
+    /// The mods that launch loaded, without the base game and its expansions.
+    pub before: Vec<String>,
+}
+
+/// The ids of a launch that are mods: the base game and its expansions are left out.
+fn mod_ids(launch: &Launch) -> Vec<String> {
+    launch
+        .ids
+        .iter()
+        .filter(|id| !matches!(load_rank(id), LoadRank::Core | LoadRank::Expansion))
+        .cloned()
+        .collect()
 }
 
 impl Session {
     pub fn from_launch(launch: &Launch) -> Session {
         Session {
             time: launch.time,
-            ids: launch
-                .ids
-                .iter()
-                .filter(|id| !matches!(load_rank(id), LoadRank::Core | LoadRank::Expansion))
-                .cloned()
-                .collect(),
-            ended: 0,
-            game: String::new(),
+            ids: mod_ids(launch),
+            ..Session::default()
         }
     }
 }
@@ -56,7 +76,14 @@ impl Session {
 pub fn started(launches: &[Launch], now: u64) -> Option<Session> {
     let last = launches.last()?;
     (now.saturating_sub(last.time) <= START_WINDOW_SECS && last.time <= now + START_WINDOW_SECS)
-        .then(|| Session::from_launch(last))
+        .then(|| {
+            let mut session = Session::from_launch(last);
+            if let Some(previous) = launches.len().checked_sub(2).map(|at| &launches[at]) {
+                session.before_time = previous.time;
+                session.before = mod_ids(previous);
+            }
+            session
+        })
 }
 
 #[derive(Debug, Default)]
@@ -70,8 +97,169 @@ pub struct Sessions {
     under_way: Option<Session>,
     /// A finished session the player hasn't answered: the banner.
     pub prompt: Option<Session>,
-    /// The session the player agreed to answer questions about (the survey is a later package).
+    /// The session the player agreed to answer questions about.
     pub survey: Option<Session>,
+    /// What has been answered so far in the open survey.
+    pub draft: Draft,
+    /// What was said before, by mod (folded package ID) and game version: shown as a hint, and
+    /// replaced by a new answer. Filled when answers are sent.
+    pub said: HashMap<(String, String), bool>,
+}
+
+/// One mod's answer. "Don't know" is the default and is never sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Answer {
+    Worked,
+    Didnt,
+    #[default]
+    Unknown,
+}
+
+impl Answer {
+    pub const ALL: [Answer; 3] = [Answer::Worked, Answer::Didnt, Answer::Unknown];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Answer::Worked => "worked",
+            Answer::Didnt => "didnt",
+            Answer::Unknown => "unknown",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Answer::Worked => "Worked",
+            Answer::Didnt => "Didn't work",
+            Answer::Unknown => "Didn't touch it / don't know",
+        }
+    }
+}
+
+/// The open survey's answers, what is on show, and the search.
+#[derive(Debug, Default)]
+pub struct Draft {
+    /// Only the rows answered Worked or Didn't work; the rest are "don't know".
+    pub answers: HashMap<u32, Answer>,
+    pub all: bool,
+    pub search: rune::TextEdit,
+    /// Changes whenever the rows do, so the virtual list redraws.
+    pub revision: u64,
+}
+
+impl Draft {
+    pub fn answer(&self, uid: u32) -> Answer {
+        self.answers.get(&uid).copied().unwrap_or_default()
+    }
+
+    /// How many rows are set to Worked or Didn't work: what would be sent.
+    pub fn answered(&self) -> usize {
+        self.answers.len()
+    }
+}
+
+/// Why a row is where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// Not in the game before this one.
+    New,
+    /// Changed since the game before this one, as of this time.
+    Updated(u64),
+    /// Doesn't list the game version that ran.
+    Unlisted,
+    Plain,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub uid: u32,
+    pub name: String,
+    pub note: Note,
+    /// What the player said before about this mod on this game version.
+    pub hint: Option<bool>,
+}
+
+/// Whether a mod's newest listed game version is older than `game` or missing.
+fn unlisted(listed: &str, game: &str) -> bool {
+    let parse = |v: &str| {
+        let mut parts = v.split('.').map(|p| p.trim().parse::<u32>().ok());
+        Some((parts.next().flatten()?, parts.next().flatten()?))
+    };
+    match (parse(listed), parse(game)) {
+        (Some(listed), Some(game)) => listed < game,
+        (None, _) => true,
+        _ => false,
+    }
+}
+
+/// Every installed mod of the open survey's session, in the order the survey asks: new since the
+/// game before, then updated since, then those that don't list the game, then the rest, each
+/// group by name.
+pub fn rows(s: &App) -> Vec<Row> {
+    let Some(session) = &s.sessions.survey else {
+        return Vec::new();
+    };
+    let wanted: HashSet<&str> = session.ids.iter().map(String::as_str).collect();
+    let before: HashSet<&str> = session.before.iter().map(String::as_str).collect();
+    let had_before = session.before_time > 0;
+    let mut seen = HashSet::new();
+    let mut rows: Vec<(u8, Row)> = Vec::new();
+    for side in [Side::Active, Side::Inactive] {
+        for &uid in s.mods.list(side) {
+            let Some(m) = s.mods.get(uid) else { continue };
+            let key = rule_key(m);
+            if !wanted.contains(key.as_str()) || !seen.insert(key.clone()) {
+                continue;
+            }
+            let updated = m
+                .updated
+                .filter(|&at| had_before && at > session.before_time);
+            let (rank, note) = if had_before && !before.contains(key.as_str()) {
+                (0, Note::New)
+            } else if let Some(at) = updated {
+                (1, Note::Updated(at))
+            } else if unlisted(&m.latest_game, &session.game) {
+                (2, Note::Unlisted)
+            } else {
+                (3, Note::Plain)
+            };
+            let hint = s.sessions.said.get(&(key, session.game.clone())).copied();
+            rows.push((
+                rank,
+                Row {
+                    uid,
+                    name: m.name.clone(),
+                    note,
+                    hint,
+                },
+            ));
+        }
+    }
+    rows.sort_by_cached_key(|(rank, row)| (*rank, row.name.to_lowercase(), row.uid));
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// The rows on show, and how many there are before the search and the first-15 cut.
+pub fn shown(s: &App) -> (Vec<Row>, usize) {
+    let all = rows(s);
+    let total = all.len();
+    let word = s.sessions.draft.search.text.trim().to_lowercase();
+    if !word.is_empty() {
+        let found = all
+            .into_iter()
+            .filter(|r| {
+                r.name.to_lowercase().contains(&word)
+                    || s.mods
+                        .get(r.uid)
+                        .is_some_and(|m| m.id.to_lowercase().contains(&word))
+            })
+            .collect();
+        return (found, total);
+    }
+    if s.sessions.draft.all {
+        return (all, total);
+    }
+    (all.into_iter().take(FIRST_ROWS).collect(), total)
 }
 
 impl Sessions {
@@ -118,6 +306,29 @@ impl Sessions {
     }
 }
 
+fn survey_open(s: &App) -> Result<(), String> {
+    match s.sessions.survey {
+        Some(_) => Ok(()),
+        None => Err(tr("There is no survey open").into()),
+    }
+}
+
+/// The mod a survey action names, if the open survey asks about it.
+fn survey_mod(s: &App, name: &str) -> Result<u32, String> {
+    survey_open(s)?;
+    let uid = s
+        .find(name)
+        .ok_or_else(|| crate::tr!("No mod is named {}.", format!("{:?}", name)))?;
+    if rows(s).iter().any(|r| r.uid == uid) {
+        Ok(uid)
+    } else {
+        Err(crate::tr!(
+            "{} isn't one of the mods in that game",
+            s.mods.get(uid).map_or(name, |m| m.name.as_str())
+        ))
+    }
+}
+
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::ReportsAsk { on } => {
@@ -145,8 +356,14 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .take()
                 .ok_or_else(|| tr("There is no finished game to answer about").to_owned())?;
             s.sessions.survey = Some(session);
-            // The survey itself arrives in a later package: this is where it opens.
-            Ok(tr("Thanks. The questions aren't ready yet").into())
+            s.sessions.draft = Draft::default();
+            // A task of its own: it fills the window, with the layout kept for "Restore" and
+            // for when it closes.
+            if !s.layout.contains(&Panel::Survey) {
+                s.layout.dock_at_root(Panel::Survey, DockEdge::Right, 0.5);
+            }
+            s.layout.maximize(Panel::Survey);
+            Ok(tr("Say which mods worked. Nothing is sent from here").into())
         }
         Action::SurveyDismiss { never } => {
             if s.sessions.prompt.is_none() {
@@ -164,7 +381,39 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             if s.sessions.survey.take().is_none() {
                 return Err(tr("There is no survey open").into());
             }
+            s.sessions.draft = Draft::default();
+            if s.layout.contains(&Panel::Survey) {
+                s.layout.remove(&Panel::Survey);
+            }
             Ok(tr("Survey closed").into())
+        }
+        Action::SurveyAnswer { target, answer } => {
+            let uid = survey_mod(s, target)?;
+            let draft = &mut s.sessions.draft;
+            match answer {
+                Answer::Unknown => draft.answers.remove(&uid),
+                _ => draft.answers.insert(uid, *answer),
+            };
+            draft.revision += 1;
+            let name = s.mods.get(uid).map_or("", |m| m.name.as_str());
+            Ok(crate::tr!("{}: {}", name, tr(answer.label())))
+        }
+        Action::SurveyShowAll => {
+            survey_open(s)?;
+            s.sessions.draft.all = true;
+            s.sessions.draft.revision += 1;
+            Ok(tr("Showing every mod of that game").into())
+        }
+        Action::SurveySearch { text } => {
+            survey_open(s)?;
+            let draft = &mut s.sessions.draft;
+            if draft.search.text != *text {
+                draft.search = rune::TextEdit::new(text.as_str());
+            }
+            // Searching is for the whole list.
+            draft.all |= !text.trim().is_empty();
+            draft.revision += 1;
+            Ok(String::new())
         }
         _ => unreachable!("only session actions reach the sessions"),
     }
@@ -182,6 +431,19 @@ pub fn describe(s: &App) -> serde_json::Value {
         "prompt": one(&s.sessions.prompt),
         "prompt_showing": s.sessions.asking(s.live.running).is_some() && s.settings.prefs.ask_after_games,
         "survey": one(&s.sessions.survey),
+        "survey_rows": s.sessions.survey.is_some().then(|| {
+            let (rows, total) = shown(s);
+            serde_json::json!({
+                "total": total,
+                "shown": rows.iter().map(|r| serde_json::json!({
+                    "mod": r.name, "uid": r.uid, "answer": s.sessions.draft.answer(r.uid).key(),
+                    "note": format!("{:?}", r.note), "said_before": r.hint,
+                })).collect::<Vec<_>>(),
+                "answered": s.sessions.draft.answered(),
+                "all": s.sessions.draft.all,
+                "search": s.sessions.draft.search.text,
+            })
+        }),
         "game_running": s.live.running,
     })
 }
@@ -202,8 +464,7 @@ mod tests {
         Session {
             time,
             ids: vec!["test.first".into()],
-            ended: 0,
-            game: String::new(),
+            ..Session::default()
         }
     }
 
@@ -343,5 +604,172 @@ mod tests {
         assert!(app.sessions.prompt.is_none());
         let json = describe(&app);
         assert_eq!(json["ask_after_games"], false);
+    }
+
+    /// A demo app with a survey open on its first `n` active mods, which are made up: the ones
+    /// at 2 and 5 are new, 3 was updated since the game before, 4 lists only 1.4.
+    fn surveyed(n: usize) -> (App, Vec<u32>) {
+        let mut app = App::demo();
+        let uids: Vec<u32> = app.mods.list(Side::Active)[..n].to_vec();
+        let keys: Vec<String> = uids
+            .iter()
+            .map(|&u| rule_key(app.mods.get(u).unwrap()))
+            .collect();
+        let before: Vec<String> = keys
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| ![2, 5].contains(at))
+            .map(|(_, k)| k.clone())
+            .collect();
+        let chosen = uids.clone();
+        app.mods.learn(|uid, m| {
+            let Some(at) = chosen.iter().position(|&u| u == uid) else {
+                return false;
+            };
+            m.updated = (at == 3).then_some(900);
+            m.latest_game = if at == 4 { "1.4" } else { "1.6" }.into();
+            true
+        });
+        app.apply(&Action::ReportsAsk { on: true }).unwrap();
+        app.sessions.prompt = Some(Session {
+            time: 1000,
+            ids: keys,
+            ended: 2000,
+            game: "1.6".into(),
+            before_time: 500,
+            before,
+        });
+        app.apply(&Action::SurveyOpen).unwrap();
+        (app, uids)
+    }
+
+    #[test]
+    fn yes_on_the_banner_opens_the_survey_panel_and_cancel_closes_it() {
+        let (mut app, _) = surveyed(4);
+        assert!(app.layout.contains(&Panel::Survey));
+        assert!(app.sessions.prompt.is_none());
+        app.apply(&Action::SurveyCancel).unwrap();
+        assert!(!app.layout.contains(&Panel::Survey));
+    }
+
+    #[test]
+    fn rows_come_new_then_updated_then_unlisted_then_the_rest() {
+        let (app, uids) = surveyed(8);
+        let order: Vec<u32> = rows(&app).iter().map(|r| r.uid).collect();
+        let notes: Vec<Note> = rows(&app).iter().map(|r| r.note).collect();
+        assert_eq!(order.len(), 8);
+        let at = |n: usize| order.iter().position(|&u| u == uids[n]).unwrap();
+        assert!(at(2) < 2 && at(5) < 2, "new first");
+        assert_eq!(at(3), 2, "then updated");
+        assert_eq!(at(4), 3, "then the one not listing 1.6");
+        assert_eq!(
+            notes[..4],
+            [Note::New, Note::New, Note::Updated(900), Note::Unlisted]
+        );
+        let rest: Vec<String> = rows(&app)[4..]
+            .iter()
+            .map(|r| r.name.to_lowercase())
+            .collect();
+        let mut sorted = rest.clone();
+        sorted.sort();
+        assert_eq!(rest, sorted, "the rest by name");
+    }
+
+    #[test]
+    fn nothing_is_new_without_an_earlier_game() {
+        let (mut app, _) = surveyed(6);
+        let session = app.sessions.survey.as_mut().unwrap();
+        session.before_time = 0;
+        session.before.clear();
+        assert!(rows(&app).iter().all(|r| r.note != Note::New));
+    }
+
+    #[test]
+    fn every_row_starts_as_dont_know_and_answers_change() {
+        let (mut app, uids) = surveyed(4);
+        assert!(
+            uids.iter()
+                .all(|&u| app.sessions.draft.answer(u) == Answer::Unknown)
+        );
+        assert_eq!(app.sessions.draft.answered(), 0);
+        let said = |app: &mut App, answer| {
+            app.apply(&Action::SurveyAnswer {
+                target: format!("#{}", uids[0]),
+                answer,
+            })
+            .unwrap()
+        };
+        said(&mut app, Answer::Worked);
+        assert_eq!(app.sessions.draft.answer(uids[0]), Answer::Worked);
+        said(&mut app, Answer::Didnt);
+        assert_eq!(app.sessions.draft.answer(uids[0]), Answer::Didnt);
+        assert_eq!(app.sessions.draft.answered(), 1);
+        said(&mut app, Answer::Unknown);
+        assert_eq!(app.sessions.draft.answered(), 0);
+        let outside = app.mods.list(Side::Inactive)[0];
+        assert!(
+            app.apply(&Action::SurveyAnswer {
+                target: format!("#{outside}"),
+                answer: Answer::Worked,
+            })
+            .is_err(),
+            "a mod that wasn't in that game"
+        );
+        let json = describe(&app);
+        assert_eq!(json["survey_rows"]["answered"], 0);
+    }
+
+    #[test]
+    fn the_first_fifteen_show_until_show_all_and_search_finds_the_rest() {
+        let (mut app, _) = surveyed(20);
+        let (first, total) = shown(&app);
+        assert_eq!((first.len(), total), (FIRST_ROWS, 20));
+        let all = rows(&app);
+        app.apply(&Action::SurveyShowAll).unwrap();
+        assert_eq!(shown(&app).0.len(), 20);
+        let word = all[17].name.to_lowercase();
+        app.apply(&Action::SurveySearch { text: word.clone() })
+            .unwrap();
+        let found = shown(&app).0;
+        assert!(found.iter().any(|r| r.uid == all[17].uid));
+        assert!(found.iter().all(|r| r.name.to_lowercase().contains(&word)));
+        app.apply(&Action::SurveySearch {
+            text: "zzzz no such".into(),
+        })
+        .unwrap();
+        assert!(shown(&app).0.is_empty());
+        // Searching reaches past the first 15 even before Show all.
+        let (mut app, _) = surveyed(20);
+        let word = rows(&app)[18].name.to_lowercase();
+        app.apply(&Action::SurveySearch { text: word }).unwrap();
+        assert!(app.sessions.draft.all);
+    }
+
+    #[test]
+    fn an_earlier_answer_shows_as_a_hint_and_a_new_one_replaces_it() {
+        let (mut app, uids) = surveyed(3);
+        let key = rule_key(app.mods.get(uids[1]).unwrap());
+        app.sessions.said.insert((key.clone(), "1.6".into()), true);
+        app.sessions.said.insert((key, "1.5".into()), false);
+        let row = rows(&app).into_iter().find(|r| r.uid == uids[1]).unwrap();
+        assert_eq!(row.hint, Some(true), "this game's answer only");
+        assert_eq!(app.sessions.draft.answer(uids[1]), Answer::Unknown);
+    }
+
+    #[test]
+    fn survey_actions_need_an_open_survey() {
+        let mut app = App::demo();
+        assert!(app.apply(&Action::SurveyShowAll).is_err());
+        assert!(
+            app.apply(&Action::SurveySearch { text: "a".into() })
+                .is_err()
+        );
+        assert!(
+            app.apply(&Action::SurveyAnswer {
+                target: "#0".into(),
+                answer: Answer::Worked
+            })
+            .is_err()
+        );
     }
 }
