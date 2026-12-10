@@ -200,8 +200,9 @@ impl Change {
             .is_some_and(|dir| (self.running)(dir, &self.home))
     }
 
-    /// Blocks on the disk: call it on a thread.
-    pub fn run(self) -> Result<Done, String> {
+    /// Steps 1 to 3 without writing anything: the target and the bytes it holds now. A set of
+    /// changes is all checked before the first is run.
+    fn check(&self) -> Result<(PathBuf, Option<Vec<u8>>), String> {
         // 1. The name.
         let target = self.target()?;
         // 2. The game.
@@ -214,16 +215,10 @@ impl Change {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(tr!("{} can't be read: {}", self.name, e)),
         };
-        let changed = || {
-            tr!(
-                "{} changed outside RimHub since it was read; read the settings again",
-                self.name
-            )
-        };
         match (&self.expected, &current) {
             (Before::Absent, None) => {}
             (Before::Bytes(hash), Some(bytes)) if hash.eq_ignore_ascii_case(&sha256(bytes)) => {}
-            _ => return Err(changed()),
+            _ => return Err(self.changed()),
         }
         let too_large = || tr!("{} is too large to change here", self.name);
         let most = usize::try_from(MOST_BYTES).unwrap_or(usize::MAX);
@@ -237,6 +232,20 @@ impl Change {
         if self.after == After::Absent && current.is_none() {
             return Err(tr!("{} isn't there to remove", self.name));
         }
+        Ok((target, current))
+    }
+
+    fn changed(&self) -> String {
+        tr!(
+            "{} changed outside RimHub since it was read; read the settings again",
+            self.name
+        )
+    }
+
+    /// Blocks on the disk: call it on a thread.
+    pub fn run(self) -> Result<Done, String> {
+        let (target, current) = self.check()?;
+        let changed = || self.changed();
         // 4. The backup.
         let sha_after = match &self.after {
             After::Bytes(bytes) => Some(sha256(bytes)),
@@ -442,7 +451,7 @@ fn read_backup(root: &Path, undo: &Undo) -> Result<Option<Vec<u8>>, String> {
 /// What a thread working on a change found.
 pub struct Landed {
     job: Job,
-    result: Result<Done, String>,
+    result: Result<Vec<Done>, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -452,10 +461,96 @@ enum Job {
     Edit(String),
     /// Taking back this journal entry.
     Back(u64),
+    /// Several files as one entry (a modpack's settings); what the status bar says when it lands.
+    Many(String),
 }
 
 /// A change in flight: the window asks for the answer through `poll`.
 pub type Writing = Receiver<Landed>;
+
+/// What a journal entry's `undo` holds for a change of several files: one [`Undo`] each, in the
+/// order they were written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Undos {
+    many: Vec<Undo>,
+}
+
+fn undo_value(dones: &[Done]) -> serde_json::Value {
+    match dones {
+        [one] => serde_json::to_value(&one.undo).unwrap_or_default(),
+        many => serde_json::to_value(Undos {
+            many: many.iter().map(|d| d.undo.clone()).collect(),
+        })
+        .unwrap_or_default(),
+    }
+}
+
+fn undos_of(value: &serde_json::Value) -> Result<Vec<Undo>, String> {
+    let unreadable = || tr("This change can't be read, so it can't be taken back").to_owned();
+    if value.get("many").is_some() {
+        let many: Undos = serde_json::from_value(value.clone()).map_err(|_| unreadable())?;
+        Ok(many.many)
+    } else {
+        serde_json::from_value(value.clone())
+            .map(|one| vec![one])
+            .map_err(|_| unreadable())
+    }
+}
+
+/// Runs the changes in order, each through [`Change::run`]. All are checked first (the name,
+/// the game, the hash of what each file holds now), so one that can't go refuses the lot before
+/// any file is touched. If one still fails after the first has been written (the disk, a race),
+/// those already written are put back from their backups.
+pub fn run_all(changes: Vec<Change>) -> Result<Vec<Done>, String> {
+    for change in &changes {
+        change.check()?;
+    }
+    let templates = changes.clone();
+    let mut done: Vec<Done> = Vec::with_capacity(changes.len());
+    for change in changes {
+        match change.run() {
+            Ok(d) => done.push(d),
+            Err(why) => {
+                let before = done.len();
+                for (d, template) in done.iter().zip(&templates).rev() {
+                    let _ = put_back(template, &d.undo);
+                }
+                return Err(match before {
+                    0 => why,
+                    n => tr!(
+                        "{} Nothing was changed: the {} files written before it were put back",
+                        why,
+                        n
+                    ),
+                });
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// The reverse of one landed change, through the same path.
+fn reverse(template: &Change, undo: &Undo, backup: Option<Vec<u8>>) -> Change {
+    Change {
+        name: undo.name.clone(),
+        expected: match &undo.sha_after {
+            Some(hash) => Before::Bytes(hash.clone()),
+            None => Before::Absent,
+        },
+        after: match backup {
+            Some(bytes) => After::Bytes(bytes),
+            None => After::Absent,
+        },
+        what: String::new(),
+        aside: false,
+        ..template.clone()
+    }
+}
+
+fn put_back(template: &Change, undo: &Undo) -> Result<(), String> {
+    let backup = read_backup(&backups_in(&template.own), undo)?;
+    reverse(template, undo, backup).run().map(|_| ())
+}
 
 fn change_for(app: &App, name: &str, what: String) -> Result<Change, String> {
     let config = match &app.mod_settings.source {
@@ -498,7 +593,12 @@ pub fn set_aside(app: &mut App, name: &str, hash: Option<String>) -> Result<Stri
     let mut change = change_for(app, name, tr!("Set aside {}", name))?;
     change.expected = Before::Bytes(hash);
     change.aside = true;
-    start(app, change, Job::SetAside, tr!("Setting {} aside…", name))
+    start(
+        app,
+        vec![change],
+        Job::SetAside,
+        tr!("Setting {} aside…", name),
+    )
 }
 
 /// Saves the editor's changes to `name`: `bytes` replace what `hash` names, through the same
@@ -517,15 +617,40 @@ pub fn save(
     change.expected = Before::Bytes(hash);
     change.after = After::Bytes(bytes);
     let working = tr!("Saving the settings of {}…", mod_name);
-    start(app, change, Job::Edit(mod_name), working)
+    start(app, vec![change], Job::Edit(mod_name), working)
 }
 
-fn start(app: &mut App, change: Change, job: Job, working: String) -> Result<String, String> {
+/// A modpack's settings files: `files` are (name, what the file held when read, new bytes).
+/// One journal entry, `what`, whose take-back restores every file; `said` is the status bar's
+/// line when they have landed, `working` while they are written.
+pub fn import(
+    app: &mut App,
+    files: Vec<(String, Before, Vec<u8>)>,
+    what: String,
+    working: String,
+    said: String,
+) -> Result<String, String> {
+    if app.live.running {
+        return Err(running_says());
+    }
+    let changes = files
+        .into_iter()
+        .map(|(name, expected, bytes)| {
+            let mut change = change_for(app, &name, what.clone())?;
+            change.expected = expected;
+            change.after = After::Bytes(bytes);
+            Ok(change)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    start(app, changes, Job::Many(said), working)
+}
+
+fn start(app: &mut App, changes: Vec<Change>, job: Job, working: String) -> Result<String, String> {
     if app.mod_settings.writing.is_some() {
         return Err(tr("Still changing a settings file").into());
     }
     let Some(waker) = app.waker.clone() else {
-        let result = change.run();
+        let result = run_all(changes);
         return land(app, Landed { job, result });
     };
     let (send, receive) = channel();
@@ -534,7 +659,7 @@ fn start(app: &mut App, change: Change, job: Job, working: String) -> Result<Str
         crate::language::install(Some(locale));
         let _ = send.send(Landed {
             job,
-            result: change.run(),
+            result: run_all(changes),
         });
         waker();
     });
@@ -561,28 +686,37 @@ pub fn poll(app: &mut App) -> bool {
 }
 
 fn land(app: &mut App, landed: Landed) -> Result<String, String> {
-    let done = landed.result?;
-    let undo = serde_json::to_value(&done.undo).unwrap_or_default();
+    let dones = landed.result?;
+    let undo = undo_value(&dones);
+    let what = dones.first().map(|d| d.what.clone()).unwrap_or_default();
     let said = match landed.job {
         Job::SetAside => {
-            let said = tr!("Set aside {}; History can put it back", done.undo.name);
-            app.history.note(JOURNAL, "sliders", done.what, undo);
+            let name = dones
+                .first()
+                .map(|d| d.undo.name.clone())
+                .unwrap_or_default();
+            let said = tr!("Set aside {}; History can put it back", name);
+            app.history.note(JOURNAL, "sliders", what, undo);
             said
         }
         Job::Edit(mod_name) => {
             let said = tr!("Saved the settings of {}. Take back in History", mod_name);
-            app.history.note(JOURNAL, "sliders", done.what, undo);
+            app.history.note(JOURNAL, "sliders", what, undo);
             app.mod_settings.edit = None;
             app.mod_settings.field = None;
             app.mod_settings.field_error = None;
             said
         }
+        Job::Many(said) => {
+            app.history.note(JOURNAL, "sliders", what, undo);
+            said
+        }
         Job::Back(id) => {
             app.history.took_back(id);
             // `what` already reads "Took back: …".
-            let said = done.what.clone();
+            let said = what.clone();
             // The take-back is a change like any other: backed up, and itself in the journal.
-            app.history.note(JOURNAL, "sliders", done.what, undo);
+            app.history.note(JOURNAL, "sliders", what, undo);
             said
         }
     };
@@ -591,35 +725,37 @@ fn land(app: &mut App, landed: Landed) -> Result<String, String> {
     Ok(said)
 }
 
-/// The journal's take-back: a reverse change through the same path.
+/// The journal's take-back: a reverse change through the same path. An entry of several files
+/// is taken back newest first, all checked before the first is written.
 pub fn take_back(app: &mut App, entry: &Entry) -> Result<String, String> {
-    let undo: Undo = serde_json::from_value(entry.undo.clone())
-        .map_err(|_| tr("This change can't be read, so it can't be taken back").to_owned())?;
+    let undos = undos_of(&entry.undo)?;
     let folder = match &app.mod_settings.source {
         super::Source::Folder(dir) => Some(dir.clone()),
         _ => None,
     };
-    if folder.as_deref() != Some(undo.config.as_path()) {
+    if undos.is_empty()
+        || undos
+            .iter()
+            .any(|u| folder.as_deref() != Some(u.config.as_path()))
+    {
         return Err(tr("Those settings were set aside from another game folder").into());
     }
     if app.live.running {
         return Err(running_says());
     }
     let what = tr!("Took back: {}", entry.what);
-    let mut change = change_for(app, &undo.name, what)?;
-    // The backup is checked here, before anything is asked of a thread.
-    let backup = read_backup(&backups_in(&change.own), &undo)?;
-    change.expected = match &undo.sha_after {
-        Some(hash) => Before::Bytes(hash.clone()),
-        None => Before::Absent,
-    };
-    change.after = match backup {
-        Some(bytes) => After::Bytes(bytes),
-        None => After::Absent,
-    };
+    let mut changes = Vec::with_capacity(undos.len());
+    for undo in undos.iter().rev() {
+        let template = change_for(app, &undo.name, what.clone())?;
+        // The backups are checked here, before anything is asked of a thread.
+        let backup = read_backup(&backups_in(&template.own), undo)?;
+        let mut change = reverse(&template, undo, backup);
+        change.what = what.clone();
+        changes.push(change);
+    }
     start(
         app,
-        change,
+        changes,
         Job::Back(entry.id),
         tr("Taking back the change…").into(),
     )
@@ -971,7 +1107,7 @@ mod tests {
             &mut a,
             Landed {
                 job: Job::SetAside,
-                result: Ok(done),
+                result: Ok(vec![done]),
             },
         )
         .unwrap();
@@ -1001,7 +1137,7 @@ mod tests {
             &mut a,
             Landed {
                 job: Job::SetAside,
-                result: Ok(done),
+                result: Ok(vec![done]),
             },
         )
         .unwrap();

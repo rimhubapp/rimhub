@@ -112,6 +112,24 @@ pub fn body(s: &App, k: &Kit) -> El {
                         .key("lists-copy-order"),
                 )
                 .child(
+                    Button::new(tr("Export modpack…"))
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .on_press(|s: &mut App| act(s, Action::ModpackExportAsk))
+                        .build(k)
+                        .key("lists-export-modpack")
+                        .help(tr("A file with the load order, where each mod comes from, and its settings")),
+                )
+                .child(
+                    Button::new(tr("Import modpack…"))
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .on_press_tx(|s: &mut App, tx| super::modpack::pick(s, tx))
+                        .build(k)
+                        .key("lists-import-modpack")
+                        .help(tr("Add a modpack's list to Lists and its settings files to the game")),
+                )
+                .child(
                     quiet(
                         "lists-share",
                         tr("Share on Rentry.co"),

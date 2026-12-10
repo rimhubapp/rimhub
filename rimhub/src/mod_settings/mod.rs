@@ -344,7 +344,7 @@ pub fn made_up_folder(name: &str) -> String {
 }
 
 /// Every installed folder, lower case, with the row it is and whether that row is on.
-fn folders(app: &App) -> HashMap<String, Option<(u32, bool)>> {
+pub(crate) fn folders(app: &App) -> HashMap<String, Option<(u32, bool)>> {
     let library = app.game.as_ref().map(|g| &g.library);
     let mut folders = HashMap::new();
     // The load order first: of two rows sharing a folder name, the one that's on counts.
@@ -602,7 +602,7 @@ pub fn poll(app: &mut App) -> bool {
 }
 
 /// Lists the files; the sentence for the status bar when that finished here and was asked for.
-fn start_scan(app: &mut App) -> Option<String> {
+pub(crate) fn start_scan(app: &mut App) -> Option<String> {
     let dir = match &app.mod_settings.source {
         Source::MadeUp => {
             let made_up = made_up(app);

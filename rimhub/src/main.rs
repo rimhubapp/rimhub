@@ -50,6 +50,7 @@ mod mod_menu;
 mod mod_settings;
 mod mod_updates;
 mod model;
+mod modpack;
 mod notes;
 mod palette;
 mod play;
@@ -838,6 +839,15 @@ pub const SCENES: &[Scene] = &[
                 },
             ],
         )
+    }),
+    // The choice of settings files for an export, over the made-up load order.
+    ("modpack-export", |s| {
+        act_all(s, &[Action::ModSettingsScan, Action::ModpackExportAsk])
+    }),
+    // What opening a modpack shows: its list, the mods not installed, the settings files.
+    ("modpack-import", |s| {
+        let shown = modpack::flow::sample(s);
+        s.modpack.import = Some(shown);
     }),
     ("overview", |s| {
         act_all(

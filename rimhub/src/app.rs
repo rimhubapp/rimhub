@@ -805,6 +805,30 @@ pub enum Action {
     ModSettingsDiscard,
     /// Writes the unsaved changes through the backed-up, journalled write path.
     ModSettingsSave,
+    /// Opens the export dialog for a modpack (`.rhml`) of the load order: its list, where each
+    /// mod comes from, and the settings files of the mods that are on.
+    ModpackExportAsk,
+    /// Ticks or clears one settings file in the export dialog.
+    ModpackExportToggle {
+        file: String,
+    },
+    ModpackExportCancel,
+    /// Makes the modpack at `path` (`.rhml` is added if missing), off the window's thread.
+    ModpackExportTo {
+        path: String,
+    },
+    /// Reads and checks the modpack at `path`, off the window's thread, then shows the preview.
+    ModpackImportFrom {
+        path: String,
+    },
+    /// Ticks or clears one settings file in the import preview.
+    ModpackImportToggle {
+        file: String,
+    },
+    ModpackImportCancel,
+    /// Adds the pack's list to Lists and writes the ticked settings files as one journal entry
+    /// (refused while the game runs).
+    ModpackImportConfirm,
     /// Opens the folder RimHub copies saves into.
     SavesOpenBackups,
     /// Types into Find in files' box and checks the pattern; Return (or `find_start`) searches.
@@ -1374,6 +1398,8 @@ pub struct App {
     pub saves: crate::saves::Saves,
     /// The game's mod settings files, listed and read off the window's thread; never written.
     pub mod_settings: crate::mod_settings::ModSettings,
+    /// `.rhml` modpacks: the export and import dialogs.
+    pub modpack: crate::modpack::flow::Modpack,
     /// Find in files: a search of mods' files off the window's thread, and its results.
     pub find: crate::find::Find,
     /// The Textures screen: conflicts between mods and DDS files, read off the window's thread.
@@ -1552,6 +1578,7 @@ impl App {
             wants_game: false,
             saves: Default::default(),
             mod_settings: Default::default(),
+            modpack: Default::default(),
             find: Default::default(),
             textures: Default::default(),
             updates: Default::default(),
@@ -2550,6 +2577,14 @@ impl App {
             | Action::ModSettingsSetAside { .. } => {
                 return crate::mod_settings::run(self, action);
             }
+            Action::ModpackExportAsk
+            | Action::ModpackExportToggle { .. }
+            | Action::ModpackExportCancel
+            | Action::ModpackExportTo { .. }
+            | Action::ModpackImportFrom { .. }
+            | Action::ModpackImportToggle { .. }
+            | Action::ModpackImportCancel
+            | Action::ModpackImportConfirm => return crate::modpack::flow::run(self, action),
             Action::CommunityFetch
             | Action::DatabaseToggle { .. }
             | Action::ReplacementOpen { .. }
@@ -2861,6 +2896,7 @@ impl App {
         let changed = changed | crate::mod_menu::poll(self);
         let changed = changed | crate::settings_screen::poll(self);
         let changed = changed | crate::mod_settings::poll(self);
+        let changed = changed | crate::modpack::flow::poll(self);
         let changed = changed | crate::workshop::poll(self);
         let changed = changed | crate::gallery::poll(self) | self.poll_sort();
         let Some(rx) = &self.saving else {
