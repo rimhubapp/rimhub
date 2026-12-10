@@ -499,7 +499,15 @@ fn pair_list(s: &App, k: &Kit) -> El {
             act(s, Action::TexturesFilter { text });
         });
     if !t.filter.text.is_empty() {
-        input = input.clear_button();
+        // Rune only draws the ×; emptying the box is ours to do.
+        input = input.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+            act(
+                s,
+                Action::TexturesFilter {
+                    text: String::new(),
+                },
+            )
+        });
     }
     let n = t.lines.len();
     let kit = k.clone();

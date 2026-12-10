@@ -1608,7 +1608,10 @@ impl App {
         // Messages are worded as they're made, in the language the player chose.
         crate::language::install(self.settings.prefs.language.as_deref());
         let order = self.mods.list(Side::Active).to_vec();
-        let said = self.run(action);
+        let said = self
+            .run(action)
+            .map(|m| self.with_mod_names(&m))
+            .map_err(|m| self.with_mod_names(&m));
         let moved = order != self.mods.list(Side::Active);
         // The filter's words and marks that need the rest of the app follow every change.
         crate::inactive::sync(self);
@@ -1630,6 +1633,33 @@ impl App {
         }
         self.notice = said?;
         Ok(())
+    }
+
+    /// A message with each `#<uid>` in it (how actions name mods) shown as the mod's name.
+    pub(crate) fn with_mod_names(&self, said: &str) -> String {
+        let mut out = String::with_capacity(said.len());
+        let mut rest = said;
+        while let Some(at) = rest.find('#') {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + 1..];
+            let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+            let own = !out.ends_with(|c: char| c.is_alphanumeric());
+            let name = after[..digits]
+                .parse::<u32>()
+                .ok()
+                .filter(|_| own)
+                .and_then(|u| self.mods.get(u));
+            match name {
+                Some(m) => out.push_str(&m.name),
+                None => out.push('#'),
+            }
+            rest = match name {
+                Some(_) => &after[digits..],
+                None => after,
+            };
+        }
+        out.push_str(rest);
+        out
     }
 
     /// Runs one action. A confirmation (`crate::confirm`) runs the action it was asked for here.

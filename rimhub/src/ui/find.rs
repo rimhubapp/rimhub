@@ -144,7 +144,15 @@ fn header(s: &App, k: &Kit) -> El {
         })
         .on_submit(|s: &mut App, _: &mut Tx| act(s, Action::FindStart { text: None }));
     if !f.query.text.is_empty() {
-        query = query.clear_button();
+        // Rune only draws the ×; emptying the box is ours to do.
+        query = query.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+            act(
+                s,
+                Action::FindQuery {
+                    text: String::new(),
+                },
+            )
+        });
     }
     let go = match f.is_running() {
         true => Button::new(tr("Stop"))
@@ -444,7 +452,15 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
             act(s, Action::FindFilter { text });
         });
     if !f.filter.text.is_empty() {
-        input = input.clear_button();
+        // Rune only draws the ×; emptying the box is ours to do.
+        input = input.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+            act(
+                s,
+                Action::FindFilter {
+                    text: String::new(),
+                },
+            )
+        });
     }
     let n = f.results.matches_shown();
     let mods = f.results.uids().len();
@@ -822,6 +838,14 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
         .label(tr("Search the loaded preview"))
         .width(None)
         .clear_button()
+        .on_action(|s: &mut App, _: &mut Tx| {
+            act(
+                s,
+                Action::FindPreviewQuery {
+                    text: String::new(),
+                },
+            )
+        })
         .on_edit(|s: &mut App| &mut s.find.preview_query)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.find.preview_query.text.clone();

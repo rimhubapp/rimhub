@@ -200,7 +200,15 @@ fn sidebar(s: &App, k: &Kit) -> El {
         .width(None)
         .on_edit(|s: &mut App| &mut s.options.find);
     if !s.options.find.text.is_empty() {
-        find = find.clear_button();
+        // Rune only draws the ×; emptying the box is ours to do.
+        find = find.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+            act(
+                s,
+                Action::SettingsFind {
+                    text: String::new(),
+                },
+            )
+        });
     }
     let finding = !s.options.find.text.trim().is_empty();
     let mut side = col()
