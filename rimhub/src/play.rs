@@ -121,6 +121,71 @@ trait Launcher {
     fn start(&self, method: Method, game: &Path, arguments: &str) -> Result<(), String>;
 }
 
+/// Where RimHub keeps its copies of saves.
+pub fn save_backups(home: &Path) -> Result<PathBuf, String> {
+    use rimstack_core::rimworld::paths;
+    let (_, data) = paths::app_dirs(paths::Os::running(), home, &paths::from_environment);
+    if !data.is_absolute() {
+        return Err(crate::language::tr(
+            "Your data folder could not be found for RimWorld save backups.",
+        )
+        .into());
+    }
+    Ok(data.join(crate::brand::FOLDER).join("save-backups"))
+}
+
+fn now_stamp() -> u64 {
+    SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// `Action::SaveBackUp`: the copy Play makes, on request, off the UI thread.
+pub fn back_up_newest(app: &mut crate::app::App) -> Result<String, String> {
+    use crate::language::tr;
+    let game = app
+        .game
+        .as_ref()
+        .ok_or_else(|| tr("The made-up mods have no saves to back up").to_owned())?;
+    if app.saves.backing.is_some() {
+        return Err(tr("Already backing up the newest save").into());
+    }
+    let saves_dir = game.settings_dir().join("Saves");
+    let backups = match &app.saves.backups_at {
+        Some(at) => at.clone(),
+        None => save_backups(&game.home)?,
+    };
+    let waker = app.waker.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let said = match saves::list(&saves_dir).into_iter().next() {
+            None => Err(crate::language::tr("There's no save to back up yet").to_owned()),
+            Some(newest) => saves::back_up(&newest.path, &backups, now_stamp(), BACKUPS)
+                .map(|copy| {
+                    let name = copy.file_name().unwrap_or_default().to_string_lossy();
+                    crate::tr!("Backed up the newest save as {}", name)
+                })
+                .map_err(|why| crate::tr!("The newest save could not be backed up. {}", why)),
+        };
+        let _ = send.send(said);
+        if let Some(wake) = waker {
+            wake();
+        }
+    });
+    app.saves.backing = Some(receive);
+    Ok(tr("Backing up the newest save…").into())
+}
+
+pub fn poll_backup(app: &mut crate::app::App) -> bool {
+    let Some(said) = app.saves.backing.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+        return false;
+    };
+    app.saves.backing = None;
+    app.notice = said.unwrap_or_else(|why| why);
+    true
+}
+
 struct Job {
     game: PathBuf,
     home: PathBuf,
@@ -136,23 +201,16 @@ struct Job {
 impl Job {
     fn new(game: &Game, directly: Option<bool>, arguments: String) -> Result<Self, String> {
         use rimstack_core::base::sandbox;
-        use rimstack_core::rimworld::paths;
 
         let dir = game.game_dir.as_ref().ok_or(crate::language::tr(
             "RimWorld's folder was not found. Set RIMSTACK_GAME to its folder.",
         ))?;
-        let (_, data) = paths::app_dirs(paths::Os::running(), &game.home, &paths::from_environment);
-        if !data.is_absolute() {
-            return Err(crate::language::tr(
-                "Your data folder could not be found for RimWorld save backups.",
-            )
-            .into());
-        }
+        let backups = save_backups(&game.home)?;
         Ok(Self {
             game: dir.clone(),
             home: game.home.clone(),
             saves: game.settings_dir().join("Saves"),
-            backups: data.join(crate::brand::FOLDER).join("save-backups"),
+            backups,
             method: launch_method(sandbox::sandboxed(), chosen_or_guessed(directly, Some(dir))),
             arguments,
             record: None,
@@ -170,10 +228,7 @@ impl Job {
         check_running()?;
         let mut warning = String::new();
         if let Some(newest) = saves::list(&self.saves).into_iter().next() {
-            let stamp = SystemTime::UNIX_EPOCH
-                .elapsed()
-                .unwrap_or_default()
-                .as_secs();
+            let stamp = now_stamp();
             if let Err(why) = saves::back_up(&newest.path, &self.backups, stamp, BACKUPS) {
                 warning = crate::tr!(" The newest save could not be backed up. {}", why);
             }

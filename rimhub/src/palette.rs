@@ -162,6 +162,47 @@ pub fn commands(s: &App) -> Vec<Entry> {
             Action::LogsReread,
         ));
     }
+    let filter = "Filter";
+    let waiting = s.mod_updates.remote.count() > 0;
+    for (offered, wording, word) in [
+        (
+            !errors.is_empty(),
+            say!("Mods with errors"),
+            crate::filter::ERRORS,
+        ),
+        (
+            !advisories.is_empty(),
+            say!("Mods with warnings"),
+            crate::filter::WARNINGS,
+        ),
+        (
+            !s.textures.pairs().is_empty(),
+            say!("Mods sharing textures"),
+            crate::filter::CONFLICT,
+        ),
+        (waiting, say!("Mods with an update"), crate::filter::UPDATED),
+        (true, say!("Mods with code"), "has:code"),
+        (true, say!("Local mods"), "is:local"),
+    ] {
+        if offered {
+            let text = word.to_owned();
+            out.push(entry(filter, wording, &[], Action::ShowFiltered { text }));
+        }
+    }
+    if s.game.is_some() {
+        if !s.live.is_rereading() {
+            let label = say!("Read the mod folders again");
+            out.push(entry("Game", label, &[], Action::ModsReread));
+        }
+        if !s.saves.is_reading() {
+            let label = say!("Read the saves again");
+            out.push(entry("Game", label, &[], Action::SavesRead));
+        }
+        if s.saves.backing.is_none() {
+            let label = say!("Back up the newest save");
+            out.push(entry("Game", label, &[], Action::SaveBackUp));
+        }
+    }
     match &s.hunt {
         None if !s.mods.list(Side::Active).is_empty() => {
             out.push(entry(
@@ -368,6 +409,32 @@ pub fn commands(s: &App) -> Vec<Entry> {
     if s.screen != crate::layout::Screen::Settings {
         out.push(entry("Go to", say!("Settings"), &[], Action::SettingsOpen));
     }
+    let settings = "Settings";
+    for theme in s.settings.choices() {
+        if theme.name != s.settings.prefs.theme {
+            let label = say!("Theme: {}", tr(&theme.label));
+            let action = Action::ThemeSet { theme: theme.name };
+            out.push(entry(settings, label, &[], action));
+        }
+    }
+    for density in crate::prefs::ModRows::ALL {
+        if density != s.settings.prefs.mod_rows {
+            let label = say!("{} mod rows", Sentence::named(density.label()).inside());
+            out.push(entry(settings, label, &[], Action::ModRows { density }));
+        }
+    }
+    let on = !s.settings.prefs.reduce_motion;
+    let label = match on {
+        true => say!("Reduce motion"),
+        false => say!("Allow motion"),
+    };
+    out.push(entry(settings, label, &[], Action::ReduceMotion { on }));
+    out.push(entry(
+        settings,
+        say!("Download the community rules"),
+        &[],
+        Action::CommunityFetch,
+    ));
     out.push(entry(
         "Go to",
         say!("Keyboard shortcuts"),
@@ -713,6 +780,36 @@ mod tests {
             "made-up mods can't be saved, so it isn't offered"
         );
         assert!(!has(&Action::Redo), "nothing to redo");
+    }
+
+    #[test]
+    fn filter_shortcuts_go_to_the_mods_and_themes_are_offered() {
+        let mut a = App::demo();
+        a.apply(&Action::SettingsOpen).unwrap();
+        a.apply(&Action::PaletteRun {
+            query: "local mods".into(),
+            at: None,
+        })
+        .unwrap();
+        assert_eq!(a.screen, crate::layout::Screen::Mods);
+        assert_eq!(a.mods.filter(), "is:local");
+        // `is:error` shows exactly the mods the Issues view names as errors.
+        a.apply(&Action::ShowFiltered {
+            text: "is:error".into(),
+        })
+        .unwrap();
+        let broken: std::collections::HashSet<u32> = a.issues().0.iter().map(|p| p.uid).collect();
+        assert_eq!(
+            a.mods.matched(Side::Active) + a.mods.matched(Side::Inactive),
+            broken.len()
+        );
+        let offered = |a: &App, label: &str| commands(a).iter().any(|e| e.label == label);
+        assert!(offered(&a, "Theme: Daylight"));
+        assert!(offered(&a, "Reduce motion"));
+        // The made-up mods have no folders or saves to act on.
+        assert!(!offered(&a, "Back up the newest save"));
+        assert!(a.apply(&Action::ModsReread).is_err());
+        assert!(a.apply(&Action::SaveBackUp).is_err());
     }
 
     #[test]

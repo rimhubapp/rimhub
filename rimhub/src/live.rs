@@ -23,6 +23,8 @@ pub struct Live {
     /// The game emptied its list of mods, as it does on its first start on a new version: the
     /// list its last launch from RimHub had, to offer back (`Action::GameResetUseLast`).
     pub reset: Option<Vec<String>>,
+    /// The mod folders being read again, asked for by `Action::ModsReread`.
+    rereading: Option<Receiver<Option<(Library, u64)>>>,
 }
 
 struct Worker {
@@ -205,22 +207,76 @@ fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>)
     }
 }
 
+/// Reads the mod folders again on a thread; `poll` takes what it found.
+pub fn reread(app: &mut App) -> Result<String, String> {
+    let game = app
+        .game
+        .as_ref()
+        .ok_or_else(|| tr("The made-up mods have no folders to read").to_owned())?;
+    if app.live.rereading.is_some() {
+        return Err(tr("Already reading the mod folders").into());
+    }
+    let (home, paths) = (game.home.clone(), game.paths.clone());
+    let waker = app.waker.clone();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let stamp = mod_stamp(&paths);
+        let _ = send.send(
+            Game::load(home, &paths)
+                .ok()
+                .map(|fresh| (fresh.library, stamp)),
+        );
+        if let Some(wake) = waker {
+            wake();
+        }
+    });
+    app.live.rereading = Some(receive);
+    Ok(tr("Reading the mod folders…").into())
+}
+
+fn poll_reread(app: &mut App) -> bool {
+    let Some(found) = app
+        .live
+        .rereading
+        .as_ref()
+        .and_then(|rx| rx.try_recv().ok())
+    else {
+        return false;
+    };
+    app.live.rereading = None;
+    match found {
+        Some((fresh, stamp)) if app.game.is_some() => {
+            take_library(app, fresh, stamp);
+            app.notice = tr("Installed mods refreshed").into();
+        }
+        _ => app.notice = tr("The mod folders couldn't be read").into(),
+    }
+    true
+}
+
+impl Live {
+    pub fn is_rereading(&self) -> bool {
+        self.rereading.is_some()
+    }
+}
+
 pub fn poll(app: &mut App) -> bool {
+    let reread = poll_reread(app);
     // Tests that exercise the watcher start it explicitly with their own fixture.
     if cfg!(test) || rune::is_headless() {
-        return false;
+        return reread;
     }
-    let Some(game) = &app.game else { return false };
+    let Some(game) = &app.game else { return reread };
     let Some(waker) = app.waker.as_ref() else {
-        return false;
+        return reread;
     };
     if app.live.worker.is_none() {
         app.live.worker = Some(start(game, waker.clone(), app.logs.store.clone()));
     }
     if app.is_saving() {
-        return false;
+        return reread;
     }
-    let mut changed = false;
+    let mut changed = reread;
     if let Some(update) = app
         .live
         .worker
@@ -370,6 +426,36 @@ mod tests {
         );
         app.game = Some(game);
         (temp, app)
+    }
+
+    #[test]
+    fn the_folders_are_read_again_and_the_newest_save_copied_aside_on_request() {
+        let (dir, mut app) = fixture();
+        let settle = |app: &mut App| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while app.live.is_rereading() || app.saves.backing.is_some() {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(5));
+                app.poll();
+            }
+        };
+        let backups = dir.path().join("backups");
+        app.saves.backups_at = Some(backups.clone());
+        app.apply(&crate::app::Action::SaveBackUp).unwrap();
+        settle(&mut app);
+        assert_eq!(app.notice, "There's no save to back up yet");
+
+        let saves = app.game.as_ref().unwrap().settings_dir().join("Saves");
+        std::fs::create_dir_all(&saves).unwrap();
+        std::fs::write(saves.join("Ashfall.rws"), "<savegame/>").unwrap();
+        app.apply(&crate::app::Action::SaveBackUp).unwrap();
+        settle(&mut app);
+        assert!(app.notice.starts_with("Backed up"), "{}", app.notice);
+        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
+
+        app.apply(&crate::app::Action::ModsReread).unwrap();
+        settle(&mut app);
+        assert_eq!(app.notice, "Installed mods refreshed");
     }
 
     #[test]

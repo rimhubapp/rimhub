@@ -33,6 +33,10 @@ const fn word(word: &'static str, label: &'static str, about: &'static str) -> W
 pub const NEW: &str = "is:new";
 pub const NOTE: &str = "has:note";
 pub const MISSING_DEPS: &str = "is:missing-deps";
+pub const ERRORS: &str = "is:error";
+pub const WARNINGS: &str = "is:warning";
+pub const CONFLICT: &str = "is:conflict";
+pub const UPDATED: &str = "is:updated";
 /// `in:list:<name>`: in that kept list, its name written with `-` for spaces, any case.
 pub const IN_LIST: &str = "in:list:";
 
@@ -71,6 +75,26 @@ pub const WORDS: &[Word] = &[
         named("needs a mod that isn't installed"),
     ),
     word(NOTE, named("With a note"), named("has your note or tags")),
+    word(
+        ERRORS,
+        named("With errors"),
+        named("has a problem that can break a game"),
+    ),
+    word(
+        WARNINGS,
+        named("With warnings"),
+        named("has a warning worth a look"),
+    ),
+    word(
+        CONFLICT,
+        named("Sharing textures"),
+        named("ships a texture another active mod also ships"),
+    ),
+    word(
+        UPDATED,
+        named("Update waiting"),
+        named("Steam or Git has a newer version"),
+    ),
     word(
         "is:duplicate",
         named("Installed twice"),
@@ -346,7 +370,9 @@ fn term(word: &str) -> Term {
         "is:active" => Term::Side(Side::Active),
         "is:inactive" => Term::Side(Side::Inactive),
         w if w == IN_SEARCH => Term::Searched,
-        w if w == NEW || w == NOTE || w == MISSING_DEPS => Term::Marked(w.into()),
+        w if [NEW, NOTE, MISSING_DEPS, ERRORS, WARNINGS, CONFLICT, UPDATED].contains(&w) => {
+            Term::Marked(w.into())
+        }
         _ => Term::Text(word.into()),
     }
 }

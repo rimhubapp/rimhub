@@ -128,6 +128,14 @@ pub enum Action {
     Filter {
         text: String,
     },
+    /// Goes to the mod lists showing only what `text` filters to.
+    ShowFiltered {
+        text: String,
+    },
+    /// Looks through the mod folders again, without waiting to notice a change.
+    ModsReread,
+    /// Copies the newest save into RimHub's save backups, as Play does.
+    SaveBackUp,
     Undo,
     Redo,
     Preset {
@@ -1822,6 +1830,12 @@ impl App {
                     tr!("Moved {} down", name)
                 }
             }
+            Action::ShowFiltered { text } => {
+                self.show(Screen::Mods);
+                return self.run(&Action::Filter { text: text.clone() });
+            }
+            Action::ModsReread => return crate::live::reread(self),
+            Action::SaveBackUp => return crate::play::back_up_newest(self),
             Action::Filter { text } => {
                 crate::filter::set(self, text);
                 tr!(
@@ -2493,7 +2507,7 @@ impl App {
         let changed = changed | crate::mod_updates::poll(self);
         let changed = changed | crate::facts::poll(self) | crate::latest::poll(self);
         let changed = changed | crate::columns::poll(self);
-        let changed = changed | crate::local_copy::poll(self);
+        let changed = changed | crate::local_copy::poll(self) | crate::play::poll_backup(self);
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::textures::poll(self);
         let changed = changed | crate::community::poll(self);

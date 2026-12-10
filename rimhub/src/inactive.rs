@@ -375,6 +375,35 @@ pub fn sync(app: &mut App) {
         drop(graph);
         sets.push((filter::MISSING_DEPS.into(), missing));
     }
+    if asked
+        .iter()
+        .any(|w| w == filter::ERRORS || w == filter::WARNINGS)
+    {
+        let (errors, warnings) = app.issues();
+        sets.push((
+            filter::ERRORS.into(),
+            errors.iter().map(|p| p.uid).collect(),
+        ));
+        sets.push((
+            filter::WARNINGS.into(),
+            warnings.iter().map(|p| p.uid).collect(),
+        ));
+    }
+    if asked.iter().any(|w| w == filter::CONFLICT) {
+        let sharing = app
+            .textures
+            .pairs()
+            .iter()
+            .flat_map(|p| [p.earlier, p.later])
+            .collect();
+        sets.push((filter::CONFLICT.into(), sharing));
+    }
+    if asked.iter().any(|w| w == filter::UPDATED) {
+        let waiting = all_uids(app)
+            .filter(|&u| crate::mod_updates::remote::waiting_for(app, u))
+            .collect();
+        sets.push((filter::UPDATED.into(), waiting));
+    }
     for word in asked.iter().filter(|w| w.starts_with(filter::IN_LIST)) {
         let set = app
             .lists

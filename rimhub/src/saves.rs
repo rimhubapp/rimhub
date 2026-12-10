@@ -250,6 +250,10 @@ pub struct Saves {
     /// Mods the last used save names that aren't installed.
     pub left_out: Vec<String>,
     reading: Option<Receiver<Read>>,
+    /// The newest save being copied aside.
+    pub backing: Option<Receiver<Result<String, String>>>,
+    /// Where save backups go when not the data folder's (tests).
+    pub backups_at: Option<std::path::PathBuf>,
     /// Each save compared with the load order, for `(Mods::revision, Saves::revision)`.
     compared: RefCell<Option<(Revisions, Vec<Option<Compared>>)>>,
 }

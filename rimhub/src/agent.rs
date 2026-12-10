@@ -514,6 +514,7 @@ pub fn describe(app: &App) -> Value {
     }
     // Play's popup and the launch settings, and what the game's emptied list offers.
     let playing = json!([
+            {"do": "show_filtered", "text": "is:error"}, {"do": "mods_reread"}, {"do": "save_back_up"},
             {"do": "play_close"}, {"do": "play_save"}, {"do": "play_sort"}, {"do": "play_problems"},
             {"do": "launch_directly", "on": false},
             {"do": "launch_arguments", "text": "-popupwindow"},
