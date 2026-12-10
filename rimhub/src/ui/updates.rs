@@ -219,6 +219,23 @@ fn update_line(s: &App, k: &Kit, item: &Shown) -> El {
         (Via::Watched, _) => tr("Download"),
         _ => tr("Update"),
     };
+    let news = item
+        .uid
+        .filter(|_| matches!(row.via, Via::Steam | Via::SteamCmd | Via::Linked))
+        .map(|uid| {
+            quiet(tr("News"))
+                .on_press(move |s: &mut App| {
+                    super::hub::show(
+                        s,
+                        crate::hub::view::Scope::Mod {
+                            name: format!("#{uid}"),
+                        },
+                        crate::hub::view::Since::All,
+                    );
+                })
+                .build(k)
+                .key(format!("{key}-news"))
+        });
     line(
         k,
         Line {
@@ -229,6 +246,7 @@ fn update_line(s: &App, k: &Kit, item: &Shown) -> El {
             go: Some((words.into(), Action::ModUpdate { name: item.name() }, !busy)),
         },
     )
+    .children(news)
 }
 
 /// The foldable "Inactive mods" heading under a list's active ones.

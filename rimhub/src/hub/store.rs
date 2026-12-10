@@ -20,6 +20,7 @@ use super::{Item, Seen, Source};
 pub const FEED: &str = "feed.json";
 pub const SEEN: &str = "seen.json";
 pub const ABOUT: &str = "about.json";
+pub const FETCH: &str = "fetch.json";
 
 /// How much of the feed is kept (decision 5: 180 days or 2,000 items, whichever comes first;
 /// unread kept until read).
@@ -67,6 +68,7 @@ pub struct Loaded {
     pub items: Vec<Item>,
     pub seen: Seen,
     pub about: BTreeMap<String, Fingerprint>,
+    pub fetch: super::steam::Fetch,
 }
 
 /// About what the item weighs on disk, without encoding it: bounds run on every add, and the
@@ -143,12 +145,28 @@ pub fn prune_seen(seen: &mut Seen, items: &[Item], limits: &Limits) {
     let kept: BTreeSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
     seen.read.retain(|id| kept.contains(id.as_str()));
     seen.unread.retain(|id| kept.contains(id.as_str()));
+    let mut newest: Vec<_> = seen
+        .steam
+        .iter()
+        .map(|(id, at)| (std::cmp::Reverse(*at), id.clone()))
+        .collect();
+    newest.sort();
+    let mut bytes = 0;
+    seen.steam = newest
+        .into_iter()
+        .take_while(|(_, id)| {
+            bytes += id.len() + 24;
+            bytes <= limits.seen_bytes / 3
+        })
+        .map(|(std::cmp::Reverse(at), id)| (id, at))
+        .collect();
     let weight = |s: &Seen| -> usize {
         [&s.read, &s.unread, &s.muted]
             .iter()
             .flat_map(|set| set.iter())
             .map(|id| id.len() + 4)
             .sum::<usize>()
+            + s.steam.keys().map(|id| id.len() + 24).sum::<usize>()
             + 64
     };
     if weight(seen) > limits.seen_bytes {
@@ -168,17 +186,29 @@ pub fn prune_seen(seen: &mut Seen, items: &[Item], limits: &Limits) {
     if weight(seen) > limits.seen_bytes {
         seen.unread.clear();
     }
+    while weight(seen) > limits.seen_bytes && seen.muted.pop_last().is_some() {}
 }
 
 /// Reads `name`; a missing file is the default, a damaged one is set aside as `<name>.bad`.
 fn read_one<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> T {
     let path = dir.join(name);
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(file) = std::fs::File::open(&path) else {
         return T::default();
     };
-    match serde_json::from_str(&text) {
-        Ok(read) => read,
-        Err(_) => {
+    use std::io::Read;
+    let limit = match name {
+        FETCH => super::steam::MOST_CACHE_BYTES,
+        SEEN => LIMITS.seen_bytes,
+        // Allow for JSON escaping and older snapshots.
+        _ => 8 * 1024 * 1024,
+    };
+    let mut bytes = Vec::new();
+    if file.take(limit as u64 + 1).read_to_end(&mut bytes).is_err() {
+        return T::default();
+    }
+    match serde_json::from_slice(&bytes) {
+        Ok(read) if bytes.len() <= limit => read,
+        _ => {
             let bad = dir.join(format!("{name}.bad"));
             let _ = std::fs::remove_file(&bad);
             let _ = std::fs::rename(&path, &bad);
@@ -187,11 +217,13 @@ fn read_one<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> T {
     }
 }
 
-/// Reads the three files in `dir`, within bounds. Runs on a thread in a window.
+/// Reads the files in `dir`, within bounds. Runs on a thread in a window.
 pub fn load(dir: &Path, now: u64) -> Loaded {
     let feed: Feed = read_one(dir, FEED);
     let mut seen: Seen = read_one(dir, SEEN);
     let about: AboutFile = read_one(dir, ABOUT);
+    let mut fetch: super::steam::Fetch = read_one(dir, FETCH);
+    fetch.bound();
     let mut items = feed.items;
     bound(&mut items, &seen, now, &LIMITS);
     prune_seen(&mut seen, &items, &LIMITS);
@@ -199,6 +231,7 @@ pub fn load(dir: &Path, now: u64) -> Loaded {
         items,
         seen,
         about: about.mods,
+        fetch,
     }
 }
 
@@ -208,6 +241,7 @@ pub struct Snapshot {
     pub feed: Option<Vec<Item>>,
     pub seen: Option<Seen>,
     pub about: Option<BTreeMap<String, Fingerprint>>,
+    pub fetch: Option<super::steam::Fetch>,
 }
 
 impl Snapshot {
@@ -215,6 +249,7 @@ impl Snapshot {
         self.feed = newer.feed.or(self.feed.take());
         self.seen = newer.seen.or(self.seen.take());
         self.about = newer.about.or(self.about.take());
+        self.fetch = newer.fetch.or(self.fetch.take());
     }
 
     fn write(self, dir: &Path) -> Result<(), String> {
@@ -231,6 +266,9 @@ impl Snapshot {
         }
         if let Some(mods) = self.about {
             put(dir, ABOUT, &AboutFile { mods })?;
+        }
+        if let Some(fetch) = self.fetch {
+            put(dir, FETCH, &fetch)?;
         }
         Ok(())
     }

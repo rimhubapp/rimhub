@@ -139,6 +139,7 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
     app.hub.attach(hub);
     crate::downloads::attach(app, headless);
     crate::mod_updates::attach(app, headless);
+    crate::hub::steam::attach(app, headless);
     crate::rentry::attach(app, headless);
     crate::steamcmd::attach(app, headless);
     crate::community::attach(app, headless);
@@ -332,7 +333,8 @@ pub fn describe(app: &App) -> Value {
             {"do": "hub_since", "since": {"days": 7}}, {"do": "hub_since", "since": "last_launch"},
             {"do": "hub_more", "id": "about:example.tools:0000000000000001", "open": true},
             {"do": "hub_open", "id": "news:made-up"}, {"do": "hub_mute", "name": "Example Tools", "muted": true},
-            {"do": "hub_forget"},
+            {"do": "hub_forget"}, {"do": "hub_refresh"}, {"do": "hub_refresh", "name": active},
+            {"do": "hub_update", "id": "steam:9182736401:1731000000"},
             {"do": "list_export", "name": "Medieval run"}, {"do": "list_export"},
             {"do": "list_import", "name": "From a friend", "text": "Harmony [brrainz.harmony][No url specified]"},
             {"do": "list_compare", "name": "Medieval run"}, {"do": "list_compare", "name": "Medieval run", "with": "Vanilla plus"},

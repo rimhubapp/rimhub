@@ -356,6 +356,15 @@ pub enum Action {
     },
     /// The hub: clears the kept items, not what's read or muted.
     HubForget,
+    /// Checks the Hub's scope, or one installed mod by name.
+    HubRefresh {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Updates the installed mod described by a pending news item.
+    HubUpdate {
+        id: String,
+    },
     /// Settings: shows a section (and clears the search).
     SettingsPage {
         page: crate::settings_screen::Page,
@@ -1548,8 +1557,6 @@ pub struct App {
     pub facts: crate::facts::Facts,
     /// The load order's columns: what was measured for them.
     pub columns: crate::columns::Columns,
-    /// Change notes fetched for Details' "Latest changes" card.
-    pub latest: crate::latest::Latest,
     /// Why the installed mods could not be read, when they could not (the made-up ones show).
     pub unread: Option<String>,
     /// Textures set aside inside mods.
@@ -1643,7 +1650,6 @@ impl App {
             notes: Default::default(),
             facts: Default::default(),
             columns: Default::default(),
-            latest: Default::default(),
             unread: None,
             hidden: Default::default(),
             copies: Default::default(),
@@ -2386,6 +2392,8 @@ impl App {
             | Action::HubMore { .. }
             | Action::HubOpen { .. }
             | Action::HubMute { .. }
+            | Action::HubRefresh { .. }
+            | Action::HubUpdate { .. }
             | Action::HubForget => return crate::hub::run(self, action),
             Action::UseOutsideOrder => return crate::live::resolve(self, true),
             Action::KeepMyOrder => return crate::live::resolve(self, false),
@@ -3082,8 +3090,7 @@ impl App {
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves() | crate::live::poll(self);
         let changed = changed | crate::mod_updates::poll(self);
-        let changed =
-            changed | self.poll_sort() | crate::facts::poll(self) | crate::latest::poll(self);
+        let changed = changed | self.poll_sort() | crate::facts::poll(self);
         let changed = changed | crate::columns::poll(self);
         let changed = changed | crate::local_copy::poll(self) | crate::play::poll_backup(self);
         let changed = changed | crate::find::poll(self);

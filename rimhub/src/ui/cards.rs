@@ -297,20 +297,22 @@ pub fn version_card(s: &App, uid: u32, m: &Mod, k: &Kit) -> Option<El> {
     ))
 }
 
-/// The Workshop mod's change notes, and Fetch to read them from its page.
+/// The four newest Hub items for the selected mod.
 pub fn latest_card(s: &App, uid: u32, info: &Info, k: &Kit) -> Option<El> {
-    let id = info.workshop.clone().filter(|id| !id.is_empty())?;
-    let busy = s.latest.busy(&id);
-    let notes = s.latest.notes.get(&id);
-    let fetch = Button::new(match (busy, notes.is_some()) {
-        (true, _) => tr("Fetching…"),
-        (false, true) => tr("Fetch again"),
-        (false, false) => tr("Fetch"),
+    let notes: Vec<_> = crate::latest::notes(s, uid).collect();
+    let workshop = info.workshop.is_some() || crate::hub::steam::workshop_mod(s, uid);
+    if notes.is_empty() && !workshop {
+        return None;
+    }
+    let fetch = Button::new(if s.hub.view.fetching {
+        tr("Fetching…")
+    } else {
+        tr("Fetch")
     })
     .icon(&lucide::DOWNLOAD)
     .variant(ButtonVariant::Neutral)
     .control_size(ControlSize::Small)
-    .disabled(busy)
+    .disabled(s.hub.view.fetching)
     .on_press(move |s: &mut App| {
         act(
             s,
@@ -325,55 +327,54 @@ pub fn latest_card(s: &App, uid: u32, info: &Info, k: &Kit) -> Option<El> {
         "Reads this mod's change notes from its Workshop page. Only its Workshop id is sent.",
     ));
     let mut body = col().w_full().gap(8.0);
-    match notes {
-        Some(notes) if !notes.is_empty() => {
-            for (at, note) in notes.iter().enumerate() {
-                let said = if note.text.trim().is_empty() {
-                    tr("No note written").to_owned()
-                } else {
-                    note.text.chars().take(700).collect()
-                };
-                body =
-                    body.child(
-                        col()
-                            .key(format!("details-latest-{at}"))
-                            .w_full()
-                            .gap(2.0)
-                            .children((note.time > 0).then(|| {
-                                text(date(note.time)).font(k.ty.small).color(k.c.text_faint)
-                            }))
-                            .child(value(said, k)),
-                    );
-            }
-        }
-        Some(_) => {
-            body = body.child(
-                text(tr("No change notes"))
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted),
-            );
-        }
-        None => {
-            let said = match info.updated {
-                Some(at) => tr!("Last updated {}; its notes are not fetched", date(at)),
-                None => tr("Not fetched").to_owned(),
-            };
-            body = body.child(text(said).font(k.ty.ui).color(k.c.text_muted).wrap());
-        }
+    if notes.is_empty() {
+        let said = match info.updated {
+            Some(at) => tr!("Last updated {}; its notes are not fetched", date(at)),
+            None => tr("Not fetched").to_owned(),
+        };
+        body = body.child(text(said).font(k.ty.ui).color(k.c.text_muted).wrap());
     }
-    if let Some(problem) = &s.latest.problem {
+    for (at, note) in notes.into_iter().enumerate() {
+        let text_body = note.body();
+        let said = if text_body.trim().is_empty() {
+            let title = note.title();
+            if title.is_empty() {
+                tr("No note written").to_owned()
+            } else {
+                title
+            }
+        } else {
+            text_body.chars().take(700).collect()
+        };
         body = body.child(
-            text(problem.clone())
-                .key("details-latest-problem")
-                .font(k.ty.small)
-                .color(k.c.danger.fg)
-                .wrap(),
+            col()
+                .key(format!("details-latest-{at}"))
+                .w_full()
+                .gap(2.0)
+                .child(text(date(note.time)).font(k.ty.small).color(k.c.text_faint))
+                .child(value(said, k)),
         );
     }
+    body = body.child(
+        Button::new(tr("See all in Hub"))
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| {
+                super::hub::show(
+                    s,
+                    crate::hub::view::Scope::Mod {
+                        name: format!("#{uid}"),
+                    },
+                    crate::hub::view::Since::All,
+                )
+            })
+            .build(k)
+            .key("details-latest-hub"),
+    );
     Some(card(
         "details-latest",
         tr("Latest changes"),
-        Some(fetch),
+        workshop.then_some(fetch),
         body,
         k,
     ))

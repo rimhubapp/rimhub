@@ -13,6 +13,8 @@
 //! each change; nothing is written until the read has landed, so a quick first change can't
 //! replace the file with less. Headless runs and made-up mods keep the feed for the run only.
 pub mod about;
+pub(crate) mod details;
+pub mod steam;
 pub mod store;
 pub mod view;
 
@@ -100,6 +102,9 @@ pub struct Item {
 impl Item {
     /// The title, in the language on screen.
     pub fn title(&self) -> String {
+        if self.source == Source::Steam && self.title.is_empty() {
+            return tr("No note written").to_owned();
+        }
         self.changes
             .first()
             .map_or_else(|| self.title.clone(), about::Change::said)
@@ -130,8 +135,9 @@ pub struct Seen {
     /// Folded package ids whose items are hidden.
     #[serde(default)]
     pub muted: BTreeSet<String>,
-    // TODO(H3): the per-mod "newest held" times (hub.md 3.4) go here once the Workshop source
-    // has something to hold; H1 has no source that needs them.
+    /// Newest Workshop note encountered, by Workshop id.
+    #[serde(default)]
+    pub steam: BTreeMap<String, u64>,
 }
 
 impl Seen {
@@ -168,6 +174,8 @@ pub struct Hub {
     /// Newest first.
     pub items: Vec<Item>,
     pub seen: Seen,
+    pub steam: steam::Steam,
+    fetch: steam::Fetch,
     /// The About fingerprints of the last scan, by folded package id.
     pub about: BTreeMap<String, about::Fingerprint>,
     /// `<data>/RimHub/hub/`; `None` keeps the feed for this run only.
@@ -237,6 +245,8 @@ impl Hub {
         self.items = read.items;
         self.seen = read.seen;
         self.about = read.about;
+        self.fetch = read.fetch;
+        self.view.checked = self.fetch.checked;
         self.waiting = false;
         self.start_week();
         self.save(true, true, false);
@@ -279,7 +289,20 @@ impl Hub {
             feed: feed.then(|| self.items.clone()),
             seen: seen.then(|| self.seen.clone()),
             about: about.then(|| self.about.clone()),
+            ..store::Snapshot::default()
         });
+    }
+
+    fn save_fetch(&mut self) {
+        self.bounded();
+        self.save(false, false, false);
+        if let Some(writer) = &self.writer {
+            writer.send(store::Snapshot {
+                seen: Some(self.seen.clone()),
+                fetch: Some(self.fetch.clone()),
+                ..store::Snapshot::default()
+            });
+        }
     }
 
     /// Adds items not already kept, within bounds.
@@ -307,6 +330,14 @@ impl Hub {
             .collect();
         if fresh.is_empty() {
             return;
+        }
+        if backfill {
+            self.seen.read.extend(
+                fresh
+                    .iter()
+                    .filter(|item| item.time < window && item.added > self.seen.read_before)
+                    .map(|item| item.id.clone()),
+            );
         }
         self.items.extend(fresh);
         self.bounded();
@@ -397,6 +428,7 @@ pub fn poll(app: &mut App) -> bool {
             Ok(read) => {
                 app.hub.reading = None;
                 app.hub.landed(read);
+                steam::show_problem(app);
                 changed = true;
             }
             // The reading thread died: carry on for this run without the files, and without
@@ -434,7 +466,7 @@ pub fn poll(app: &mut App) -> bool {
             changed |= app.hub.items.len() != before;
         }
     }
-    changed
+    changed | steam::poll(app)
 }
 
 /// What `--describe` says.
@@ -446,9 +478,11 @@ pub fn describe(app: &App) -> serde_json::Value {
         "unread": hub.unread(),
         "muted": hub.seen.muted,
         "read_before": hub.seen.read_before,
+        "fetching": hub.view.fetching,
+        "checked": hub.view.checked,
         "newest": hub.shown().take(20).map(|i| json!({
             "id": i.id, "source": i.source, "mod": i.mod_key, "time": i.time,
-            "title": i.title(), "unread": hub.is_unread(i),
+            "title": i.title(), "unread": hub.is_unread(i), "state": steam::state(app, i),
         })).collect::<Vec<_>>(),
         "kept_in": hub.dir,
     })
@@ -461,6 +495,8 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     }
     let hub = &mut app.hub;
     match action {
+        Action::HubRefresh { name } => steam::refresh(app, name.as_deref()),
+        Action::HubUpdate { id } => steam::update(app, id),
         Action::HubRead { id, read } => {
             let item = hub
                 .items
@@ -594,8 +630,19 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::HubForget => {
             let count = hub.items.len();
+            if hub.view.fetching {
+                return Err(tr("Already fetching change notes.").into());
+            }
             hub.items.clear();
-            hub.save(true, false, false);
+            hub.seen.steam.clear();
+            hub.fetch.forget();
+            hub.save(true, true, false);
+            if let Some(writer) = &hub.writer {
+                writer.send(store::Snapshot {
+                    fetch: Some(hub.fetch.clone()),
+                    ..store::Snapshot::default()
+                });
+            }
             Ok(crate::tr_n!(
                 count,
                 "Cleared {} kept item",
