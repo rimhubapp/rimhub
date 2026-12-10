@@ -5,10 +5,11 @@
 //! A file that fails to parse is set aside as `<name>.bad` and started fresh, so one damaged
 //! file never stops the hub, and never takes the player's read state down with the feed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,8 @@ pub struct Limits {
     pub notes: usize,
     pub commits: usize,
     pub releases: usize,
+    /// About.xml changes per mod.
+    pub about: usize,
     /// What `seen.json` may weigh.
     pub seen_bytes: usize,
 }
@@ -42,6 +45,7 @@ pub const LIMITS: Limits = Limits {
     notes: 8,
     commits: 20,
     releases: 3,
+    about: 8,
     seen_bytes: 256 * 1024,
 };
 
@@ -65,27 +69,32 @@ pub struct Loaded {
     pub about: BTreeMap<String, Fingerprint>,
 }
 
-fn size(item: &Item) -> usize {
-    serde_json::to_vec(item).map_or(0, |v| v.len() + 1)
+/// About what the item weighs on disk, without encoding it: bounds run on every add, and the
+/// feed's size only has to be near the truth.
+pub fn weight(item: &Item) -> usize {
+    160 + item.id.len()
+        + item.title.len()
+        + item.body.len()
+        + item.link.as_ref().map_or(0, String::len)
+        + item.mod_key.as_ref().map_or(0, String::len)
+        + item.changes.len() * 64
+        + item.acts.len() * 16
 }
 
-/// Sorts newest first and drops what is over the bounds: too many per mod, too old, too many,
-/// too heavy. Unread items are never dropped, whatever their age or the count.
+/// Sorts newest first and drops what is over the bounds. Per mod, too many of a kind go, unread
+/// or not. Then what is too old, too many or too heavy goes, oldest first, except unread items
+/// of a mod that isn't muted. Last, a hard ceiling of twice the count and bytes drops the oldest
+/// of anything, so a feed nobody reads still can't grow without end.
 pub fn bound(items: &mut Vec<Item>, seen: &Seen, now: u64, limits: &Limits) {
     items.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.id.cmp(&b.id)));
     let oldest = now.saturating_sub(limits.days * 86_400);
     let mut per_mod: BTreeMap<(String, u8), usize> = BTreeMap::new();
     items.retain(|item| {
-        if seen.unread_item(item) {
-            return true;
-        }
-        if item.time < oldest {
-            return false;
-        }
         let (class, most) = match item.source {
             Source::Steam => (0, limits.notes),
             Source::Commit => (1, limits.commits),
             Source::Release => (2, limits.releases),
+            Source::About => (3, limits.about),
             _ => return true,
         };
         let Some(key) = &item.mod_key else {
@@ -95,20 +104,30 @@ pub fn bound(items: &mut Vec<Item>, seen: &Seen, now: u64, limits: &Limits) {
         *held += 1;
         *held <= most
     });
-    let sizes: Vec<usize> = items.iter().map(size).collect();
-    let mut total: usize = sizes.iter().sum();
-    let mut count = items.len();
+    items.retain(|item| item.time >= oldest || seen.protected(item));
+    drop_oldest(items, limits.items, limits.bytes, &|i| seen.protected(i));
+    drop_oldest(items, limits.items * 2, limits.bytes * 2, &|_| false);
+}
+
+/// Drops the oldest items, skipping those `keep` names, until at most `count` items weighing at
+/// most `bytes` remain (or only kept ones are left).
+fn drop_oldest(items: &mut Vec<Item>, count: usize, bytes: usize, keep: &dyn Fn(&Item) -> bool) {
+    let mut total: usize = items.iter().map(weight).sum();
+    let mut left = items.len();
+    if left <= count && total <= bytes {
+        return;
+    }
     let mut drop = vec![false; items.len()];
     for at in (0..items.len()).rev() {
-        if count <= limits.items && total <= limits.bytes {
+        if left <= count && total <= bytes {
             break;
         }
-        if seen.unread_item(&items[at]) {
+        if keep(&items[at]) {
             continue;
         }
         drop[at] = true;
-        count -= 1;
-        total -= sizes[at];
+        left -= 1;
+        total -= weight(&items[at]);
     }
     let mut at = 0;
     items.retain(|_| {
@@ -117,14 +136,32 @@ pub fn bound(items: &mut Vec<Item>, seen: &Seen, now: u64, limits: &Limits) {
     });
 }
 
-/// Read state only for items still kept; mutes stay as the player left them.
+/// Read state only for items still kept; mutes stay as the player left them. Should the marks
+/// still be too many, those of muted mods' items go first (nothing shows them), then the read
+/// marks, then the unread ones: the watermark covers the rest, so what's lost is exceptions.
 pub fn prune_seen(seen: &mut Seen, items: &[Item], limits: &Limits) {
-    let kept: std::collections::BTreeSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    let kept: BTreeSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
     seen.read.retain(|id| kept.contains(id.as_str()));
     seen.unread.retain(|id| kept.contains(id.as_str()));
-    // The watermark covers whatever the explicit ids would, so dropping them is only a loss of
-    // exceptions, never of the player's place.
-    let weight = |s: &Seen| serde_json::to_vec(s).map_or(0, |v| v.len());
+    let weight = |s: &Seen| -> usize {
+        [&s.read, &s.unread, &s.muted]
+            .iter()
+            .flat_map(|set| set.iter())
+            .map(|id| id.len() + 4)
+            .sum::<usize>()
+            + 64
+    };
+    if weight(seen) > limits.seen_bytes {
+        let hidden: Vec<String> = items
+            .iter()
+            .filter(|i| seen.is_muted(i))
+            .map(|i| i.id.clone())
+            .collect();
+        for id in hidden {
+            seen.read.remove(&id);
+            seen.unread.remove(&id);
+        }
+    }
     if weight(seen) > limits.seen_bytes {
         seen.read.clear();
     }
@@ -199,17 +236,23 @@ impl Snapshot {
     }
 }
 
-/// One thread that writes snapshots in the order sent, only the newest of a burst.
+/// One thread that writes snapshots in the order sent, only the newest of a burst. Dropping it
+/// waits (a second at most) for what was sent to reach the disk.
 pub struct Writer {
-    tx: Sender<Snapshot>,
+    tx: Option<Sender<Snapshot>>,
     said: Receiver<String>,
-    thread: JoinHandle<()>,
+    finished: Receiver<()>,
+    thread: Option<JoinHandle<()>>,
 }
+
+/// The longest a `Writer` waits for its thread when dropped.
+const FLUSH_WAIT: Duration = Duration::from_secs(1);
 
 impl Writer {
     pub fn spawn(dir: PathBuf) -> Writer {
         let (tx, rx) = channel::<Snapshot>();
         let (say, said) = channel();
+        let (done, finished) = channel();
         let thread = std::thread::spawn(move || {
             while let Ok(mut snapshot) = rx.recv() {
                 while let Ok(newer) = rx.try_recv() {
@@ -219,23 +262,36 @@ impl Writer {
                     let _ = say.send(why);
                 }
             }
+            let _ = done.send(());
         });
-        Writer { tx, said, thread }
+        Writer {
+            tx: Some(tx),
+            said,
+            finished,
+            thread: Some(thread),
+        }
     }
 
     pub fn send(&self, snapshot: Snapshot) {
-        let _ = self.tx.send(snapshot);
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(snapshot);
+        }
     }
 
     /// A write that failed, as a sentence for the status bar.
     pub fn failure(&self) -> Option<String> {
         self.said.try_recv().ok()
     }
+}
 
-    /// Waits for everything sent to reach the disk.
-    #[cfg(test)]
-    pub fn finish(self) {
-        drop(self.tx);
-        let _ = self.thread.join();
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.tx = None;
+        // Past the wait the thread is left to finish on its own; the app is closing anyway.
+        if self.finished.recv_timeout(FLUSH_WAIT).is_ok()
+            && let Some(thread) = self.thread.take()
+        {
+            let _ = thread.join();
+        }
     }
 }

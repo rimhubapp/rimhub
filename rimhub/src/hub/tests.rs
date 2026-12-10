@@ -24,10 +24,7 @@ fn about(id: &str, name: &str) -> About {
 }
 
 fn said(changes: &[Change]) -> Vec<String> {
-    changes
-        .iter()
-        .map(|c| c.said(&|id| id.to_string()))
-        .collect()
+    changes.iter().map(Change::said).collect()
 }
 
 fn fp(about: &About) -> Fingerprint {
@@ -45,7 +42,7 @@ fn a_changed_about_says_each_difference_as_a_sentence() {
     new.incompatible_with.base = vec!["example.clash".into()];
     new.name = Some("Example Toolkit".into());
     new.description = Some("First paragraph.\n\nA new paragraph.".into());
-    let all = said(&diff(&fp(&old), &fp(&new)));
+    let all = said(&diff(&fp(&old), &fp(&new), &|id| id.to_string()));
     for sentence in [
         "Renamed from Example Tools",
         "Version 1.0 → 1.1",
@@ -58,7 +55,7 @@ fn a_changed_about_says_each_difference_as_a_sentence() {
     ] {
         assert!(all.iter().any(|s| s == sentence), "{sentence:?} in {all:?}");
     }
-    assert!(diff(&fp(&old), &fp(&old)).is_empty());
+    assert!(diff(&fp(&old), &fp(&old), &|id| id.to_string()).is_empty());
 }
 
 #[test]
@@ -67,10 +64,10 @@ fn a_changed_description_carries_only_the_changed_paragraphs() {
     let mut new = old.clone();
     new.description = Some("First paragraph.\n\nA new paragraph.".into());
     let before = BTreeMap::from([("example.tools".to_string(), fp(&old))]);
-    let (_, items) = scan(&before, &[("1234".into(), &new)], NOW);
+    let (_, items) = scan(&before, &[("1234".into(), &new)], &[], NOW);
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].title, "Description changed");
-    assert_eq!(items[0].body, "A new paragraph.");
+    assert_eq!(items[0].title(), "Description changed");
+    assert_eq!(items[0].body(), "A new paragraph.");
     assert_eq!(
         items[0].acts,
         vec![Act::ShowDetails],
@@ -80,8 +77,8 @@ fn a_changed_description_carries_only_the_changed_paragraphs() {
 
     let mut long = old.clone();
     long.description = Some("x".repeat(5000));
-    let (_, items) = scan(&before, &[("1234".into(), &long)], NOW);
-    assert!(items[0].body.len() <= about::DESCRIPTION_BYTES + 4);
+    let (_, items) = scan(&before, &[("1234".into(), &long)], &[], NOW);
+    assert!(items[0].body().len() <= about::DESCRIPTION_BYTES + 4);
 }
 
 #[test]
@@ -90,17 +87,17 @@ fn a_new_dependency_offers_show_in_list_and_a_new_package_id_is_told_from_a_new_
     let before = BTreeMap::from([("example.tools".to_string(), fp(&old))]);
     let mut needs = old.clone();
     needs.dependencies.base = vec!["example.core".into()];
-    let (_, items) = scan(&before, &[("1234".into(), &needs)], NOW);
+    let (_, items) = scan(&before, &[("1234".into(), &needs)], &[], NOW);
     assert_eq!(items[0].acts, vec![Act::ShowInList, Act::ShowDetails]);
 
     let moved = about("example.tools2", "Example Tools");
-    let (fresh, items) = scan(&before, &[("1234".into(), &moved)], NOW);
+    let (fresh, items) = scan(&before, &[("1234".into(), &moved)], &[], NOW);
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].title, "New package id (was example.tools)");
+    assert_eq!(items[0].title(), "New package id (was example.tools)");
     assert!(fresh.contains_key("example.tools2"));
 
     // Another folder is a mod added, which says nothing.
-    let (_, items) = scan(&before, &[("5678".into(), &moved)], NOW);
+    let (_, items) = scan(&before, &[("5678".into(), &moved)], &[], NOW);
     assert!(items.is_empty());
 }
 
@@ -108,10 +105,10 @@ fn a_new_dependency_offers_show_in_list_and_a_new_package_id_is_told_from_a_new_
 fn the_first_scan_makes_no_items_and_a_repeat_makes_none() {
     let a = about("example.tools", "Example Tools");
     let mods = [("1234".to_string(), &a)];
-    let (fresh, items) = scan(&BTreeMap::new(), &mods, NOW);
+    let (fresh, items) = scan(&BTreeMap::new(), &mods, &[], NOW);
     assert!(items.is_empty());
     assert_eq!(fresh.len(), 1);
-    let (_, items) = scan(&fresh, &mods, NOW);
+    let (_, items) = scan(&fresh, &mods, &[], NOW);
     assert!(items.is_empty());
 }
 
@@ -119,14 +116,14 @@ fn the_first_scan_makes_no_items_and_a_repeat_makes_none() {
 fn a_scan_in_the_hub_keeps_one_item_per_change_once() {
     let mut hub = Hub::default();
     let old = about("example.tools", "Example Tools");
-    hub.scan(&[("1234".into(), &old)], NOW);
+    hub.scan(&[("1234".into(), &old)], &[], NOW);
     assert!(hub.items.is_empty());
     let mut new = old.clone();
     new.mod_version = Some("2.0".into());
-    hub.scan(&[("1234".into(), &new)], NOW);
-    hub.scan(&[("1234".into(), &new)], NOW + 5);
+    hub.scan(&[("1234".into(), &new)], &[], NOW);
+    hub.scan(&[("1234".into(), &new)], &[], NOW + 5);
     assert_eq!(hub.items.len(), 1);
-    assert_eq!(hub.items[0].title, "Version 1.0 → 2.0");
+    assert_eq!(hub.items[0].title(), "Version 1.0 → 2.0");
 }
 
 fn item(id: &str, key: &str, age_days: u64, body: usize) -> Item {
@@ -135,6 +132,8 @@ fn item(id: &str, key: &str, age_days: u64, body: usize) -> Item {
         source: Source::About,
         mod_key: Some(key.into()),
         time: NOW - age_days * DAY,
+        added: NOW - age_days * DAY,
+        changes: vec![],
         title: id.into(),
         body: "b".repeat(body),
         link: None,
@@ -156,13 +155,15 @@ fn bounds_prune_by_count_bytes_and_age_but_keep_unread() {
     // Everything read.
     let seen = read_all(NOW);
 
-    let mut items: Vec<Item> = (0..10).map(|n| item(&format!("a{n}"), "m", n, 0)).collect();
+    let mut items: Vec<Item> = (0..10)
+        .map(|n| item(&format!("a{n}"), &format!("m{n}"), n, 0))
+        .collect();
     let small = Limits { items: 4, ..LIMITS };
     store::bound(&mut items, &seen, NOW, &small);
     assert_eq!(ids(&items), ["a0", "a1", "a2", "a3"], "newest kept");
 
     let mut items: Vec<Item> = (0..10)
-        .map(|n| item(&format!("a{n}"), "m", n, 100))
+        .map(|n| item(&format!("a{n}"), &format!("m{n}"), n, 100))
         .collect();
     let light = Limits {
         bytes: 450,
@@ -184,7 +185,9 @@ fn bounds_prune_by_count_bytes_and_age_but_keep_unread() {
     let mut items = vec![item("fresh", "m", 1, 0), item("old", "m", 181, 0)];
     store::bound(&mut items, &unread, NOW, &LIMITS);
     assert_eq!(ids(&items), ["fresh", "old"], "unread is kept past its age");
-    let mut items: Vec<Item> = (0..10).map(|n| item(&format!("a{n}"), "m", n, 0)).collect();
+    let mut items: Vec<Item> = (0..10)
+        .map(|n| item(&format!("a{n}"), &format!("m{n}"), n, 0))
+        .collect();
     store::bound(&mut items, &unread, NOW, &small);
     assert!(
         ids(&items).contains(&"a9".to_string()),
@@ -213,7 +216,7 @@ fn read_state_and_items_round_trip_through_the_files() {
     hub.attach(Some(dir.path().to_path_buf()));
     hub.read(None);
     hub.seen.read_before = NOW - 3 * DAY;
-    hub.add(vec![item("a", "m", 1, 0), item("b", "n", 5, 0)]);
+    hub.add_at(vec![item("a", "m", 1, 0), item("b", "n", 5, 0)], NOW, false);
     hub.seen.read.insert("a".into());
     hub.seen.unread.insert("b".into());
     hub.seen.muted.insert("n".into());
@@ -265,11 +268,11 @@ fn the_first_open_marks_only_the_last_week_unread() {
     assert!(hub.seen.read_before >= now - 7 * DAY - 5);
     let (recent, old) = (
         Item {
-            time: now - DAY,
+            added: now - DAY,
             ..item("recent", "m", 0, 0)
         },
         Item {
-            time: now - 20 * DAY,
+            added: now - 20 * DAY,
             ..item("older", "m", 0, 0)
         },
     );
@@ -396,4 +399,201 @@ fn made_up_items_are_newest_first_and_the_old_one_is_read_after_a_week() {
     assert!(items.windows(2).all(|w| w[0].time >= w[1].time));
     let seen = read_all(NOW - 7 * DAY);
     assert_eq!(items.iter().filter(|i| seen.unread_item(i)).count(), 2);
+}
+
+#[test]
+fn muted_items_are_never_unread_and_never_keep_the_feed_or_the_marks_alive() {
+    let mut seen = read_all(NOW - 400 * DAY);
+    seen.muted.insert("loud".into());
+    let loud = |n: u64| item(&format!("l{n}"), "loud", 200 + n, 0);
+    // Old, unread, but muted: dropped by age. An unmuted unread one of the same age stays.
+    let mut items = vec![loud(1), item("quiet", "calm", 200, 0)];
+    store::bound(&mut items, &seen, NOW, &LIMITS);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, "quiet");
+
+    // Marks of muted items go first when the sets are too large; real unread marks stay.
+    let mut seen = read_all(NOW);
+    seen.muted.insert("loud".into());
+    let kept: Vec<Item> = (0..50)
+        .map(loud)
+        .chain([item("mine", "calm", 1, 0)])
+        .collect();
+    seen.unread.insert("mine".into());
+    seen.unread.extend((0..50).map(|n| format!("l{n}")));
+    let tight = Limits {
+        seen_bytes: 300,
+        ..LIMITS
+    };
+    store::prune_seen(&mut seen, &kept, &tight);
+    assert!(seen.unread.contains("mine"));
+    assert!(!seen.unread.contains("l3"));
+}
+
+#[test]
+fn read_all_leaves_a_muted_mods_items_to_the_watermark_and_honours_a_filter() {
+    let mut hub = Hub::default();
+    hub.seen.read_before = NOW - 10 * DAY;
+    hub.seen.muted.insert("loud".into());
+    hub.items = vec![
+        item("a", "calm", 1, 0),
+        item("b", "other", 2, 0),
+        item("c", "loud", 3, 0),
+    ];
+    // Only mod "calm" is shown: the older unread "b" (not muted) keeps its mark.
+    assert_eq!(hub.read_all(&|i| i.mod_key.as_deref() == Some("calm")), 1);
+    assert!(hub.seen.unread.contains("b"));
+    assert!(
+        !hub.seen.unread.contains("c"),
+        "muted ones are never marked"
+    );
+    assert_eq!(hub.unread(), 1);
+    assert_eq!(hub.read_all(&|_| true), 1);
+    assert_eq!(hub.unread(), 0);
+}
+
+#[test]
+fn unread_items_still_obey_the_per_mod_caps_and_a_hard_ceiling() {
+    let seen = read_all(0);
+    let mut items: Vec<Item> = (0..30)
+        .map(|n| Item {
+            source: Source::Steam,
+            ..item(&format!("s{n}"), "m", n, 0)
+        })
+        .collect();
+    store::bound(&mut items, &seen, NOW, &LIMITS);
+    assert_eq!(
+        items.len(),
+        LIMITS.notes,
+        "all unread, still capped per mod"
+    );
+
+    // Everything unread and from different mods: the ceiling is twice the count.
+    let mut items: Vec<Item> = (0..40)
+        .map(|n| item(&format!("a{n}"), &format!("m{n}"), n, 0))
+        .collect();
+    let small = Limits { items: 5, ..LIMITS };
+    store::bound(&mut items, &seen, NOW, &small);
+    assert_eq!(items.len(), 10);
+    assert_eq!(items[0].id, "a0", "the oldest go");
+}
+
+#[test]
+fn an_unreadable_about_keeps_its_fingerprint_until_it_can_be_read() {
+    let old = about("example.tools", "Example Tools");
+    let before = BTreeMap::from([("example.tools".to_string(), fp(&old))]);
+    let (fresh, items) = scan(&before, &[], &["1234".to_string()], NOW);
+    assert!(items.is_empty());
+    assert_eq!(fresh, before, "carried over, not lost");
+    let mut new = old.clone();
+    new.mod_version = Some("1.1".into());
+    let (_, items) = scan(&fresh, &[("1234".into(), &new)], &[], NOW);
+    assert_eq!(
+        items[0].title(),
+        "Version 1.0 → 1.1",
+        "not a new package id"
+    );
+    // Gone altogether, it is dropped.
+    let (fresh, _) = scan(&before, &[], &[], NOW);
+    assert!(fresh.is_empty());
+}
+
+#[test]
+fn the_same_change_seen_again_is_its_own_item_and_a_rescan_changes_nothing() {
+    let a = about("example.tools", "Example Tools");
+    let mut b = a.clone();
+    b.mod_version = Some("2.0".into());
+    let mut hub = Hub::default();
+    hub.scan(&[("1234".into(), &a)], &[], NOW);
+    for (n, about) in [&b, &a, &b].into_iter().enumerate() {
+        hub.scan(&[("1234".into(), about)], &[], NOW + 10 * (n as u64 + 1));
+    }
+    assert_eq!(hub.items.len(), 3, "A to B, B to A, A to B again");
+    // Nothing differs, so nothing is rewritten: equal fingerprints, no description kept.
+    let (again, items) = scan(&hub.about, &[("1234".into(), &b)], &[], NOW + 99);
+    assert!(items.is_empty());
+    assert_eq!(again, hub.about);
+}
+
+#[test]
+fn unread_goes_by_when_an_item_was_added_and_backfill_arrives_read() {
+    let mut hub = Hub::default();
+    hub.seen.read_before = NOW - DAY;
+    // Dated long ago, fetched just now: new to the player. Dated next year: not unread forever.
+    let late = item("late", "m", 400, 0);
+    let future = Item {
+        time: NOW + 365 * DAY,
+        ..item("future", "m2", 0, 0)
+    };
+    hub.add_at(vec![late, future], NOW, false);
+    assert_eq!(hub.unread(), 2);
+    assert!(hub.items.iter().all(|i| i.added == NOW));
+    hub.read_all(&|_| true);
+    assert_eq!(hub.unread(), 0);
+
+    let mut hub = Hub::default();
+    hub.seen.read_before = NOW - DAY;
+    hub.add_at(
+        vec![item("old", "m", 30, 0), item("recent", "n", 2, 0)],
+        NOW,
+        true,
+    );
+    assert_eq!(hub.unread(), 1, "history older than a week arrives read");
+}
+
+#[test]
+fn items_keep_changes_as_data_and_read_in_the_language_on_screen() {
+    let old = about("example.tools", "Example Tools");
+    let mut new = old.clone();
+    new.mod_version = Some("1.1".into());
+    new.dependencies.base = vec!["example.core".into()];
+    let before = BTreeMap::from([("example.tools".to_string(), fp(&old))]);
+    let (_, items) = scan(&before, &[("1234".into(), &new)], &[], NOW);
+    let text = serde_json::to_string(&items[0]).unwrap();
+    assert!(
+        !text.contains("Version 1.0 →"),
+        "no sentence is stored: {text}"
+    );
+    let back: Item = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, items[0]);
+    assert_eq!(back.title(), "Version 1.0 → 1.1");
+    assert_eq!(back.body(), "Now requires example.core");
+    crate::language::install(Some("fr"));
+    let french = back.body();
+    crate::language::install(None);
+    assert_eq!(french, "Nécessite désormais example.core");
+}
+
+#[test]
+fn a_dead_read_thread_lets_the_hub_carry_on_without_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = App::demo();
+    a.hub.attach(Some(dir.path().to_path_buf()));
+    let (tx, rx) = std::sync::mpsc::channel::<store::Loaded>();
+    drop(tx);
+    a.hub.reading = Some(rx);
+    assert!(a.hub.waiting);
+    assert!(poll(&mut a));
+    assert!(!a.hub.waiting && a.hub.dir.is_none());
+    a.hub.items = vec![item("x", "m", 1, 0)];
+    assert!(
+        a.apply(&Action::HubRead {
+            id: "x".into(),
+            read: true
+        })
+        .is_ok()
+    );
+}
+
+#[test]
+fn dropping_the_writer_flushes_what_was_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = store::Writer::spawn(dir.path().to_path_buf());
+    writer.send(store::Snapshot {
+        feed: Some(vec![item("kept", "m", 1, 0)]),
+        ..store::Snapshot::default()
+    });
+    drop(writer);
+    let loaded = store::load(dir.path(), NOW);
+    assert_eq!(loaded.items.len(), 1);
 }

@@ -1,7 +1,8 @@
 //! About.xml changes, found locally: after each library scan every installed mod is compared with
-//! a small fingerprint kept from the scan before, and a difference becomes one item written as
-//! sentences. No network; works for a mod from any origin. The first scan only records
-//! fingerprints, and a mod seen for the first time makes no item.
+//! a small fingerprint kept from the scan before, and a difference becomes one item. The item
+//! keeps the changes as data (`Change`), and they are written as sentences when shown. No
+//! network; works for a mod from any origin. The first scan only records fingerprints, and a mod
+//! seen for the first time makes no item.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,8 +19,9 @@ pub const DESCRIPTION_BYTES: usize = 2048;
 /// Paragraph hashes kept per mod, so a very long description can't make the file large.
 const MOST_PARAGRAPHS: usize = 64;
 
-/// What the hub remembers of one mod's About.xml between scans.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// What the hub remembers of one mod's About.xml between scans. Never holds the description
+/// itself, only hashes of it, so the file stays small and nothing large stays in memory.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fingerprint {
     /// Its folder's name: how a changed package id is told from a new mod.
     pub folder: String,
@@ -33,9 +35,6 @@ pub struct Fingerprint {
     /// Of the whole description, and of each of its paragraphs (to find the ones that changed).
     pub desc: u64,
     pub paragraphs: Vec<u32>,
-    /// The paragraphs themselves: not kept, only used while diffing.
-    #[serde(skip)]
-    pub text: Vec<String>,
 }
 
 /// FNV-1a: written out here because the hashes are kept on disk and must not change with the
@@ -64,17 +63,22 @@ fn flat(lists: &[&Versioned], plain: &[&Vec<String>]) -> Vec<String> {
     all.into_iter().collect()
 }
 
+/// The description's non-empty lines, whitespace collapsed.
+fn paragraphs(about: &About) -> Vec<String> {
+    about
+        .description
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .take(MOST_PARAGRAPHS)
+        .collect()
+}
+
 impl Fingerprint {
     pub fn of(folder: &str, about: &About) -> Fingerprint {
-        let text: Vec<String> = about
-            .description
-            .as_deref()
-            .unwrap_or_default()
-            .lines()
-            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|l| !l.is_empty())
-            .take(MOST_PARAGRAPHS)
-            .collect();
+        let text = paragraphs(about);
         let supported: BTreeSet<String> = about
             .supported_versions
             .iter()
@@ -97,44 +101,45 @@ impl Fingerprint {
             incompatible: flat(&[&about.incompatible_with], &[]),
             desc: fnv(text.join("\n").as_bytes()),
             paragraphs: text.iter().map(|p| fnv(p.as_bytes()) as u32).collect(),
-            text,
         }
     }
 
-    /// Of the whole fingerprint: an item's id ends with it.
-    fn hash(&self) -> u64 {
-        fnv(&serde_json::to_vec(self).unwrap_or_default())
+    fn bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).unwrap_or_default()
     }
 }
 
-/// One thing that differs.
-#[derive(Clone, Debug, PartialEq)]
+/// One thing that differs. Kept as data, not as a sentence, so an item reads in whatever
+/// language is on screen when it is shown. A mod named in a change carries its id and the name
+/// it had when the change was found (the same as the id when the mod wasn't known).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Change {
     Version(String, String),
     Supports(String),
     Drops(String),
-    Requires(String),
-    After(String),
-    Before(String),
-    Incompatible(String),
+    Requires(String, String),
+    After(String, String),
+    Before(String, String),
+    Incompatible(String, String),
     Description,
     Renamed(String),
     NewId(String),
 }
 
 impl Change {
-    /// One sentence; `name` shows a package id as the mod's name where it's known.
-    pub fn said(&self, name: &dyn Fn(&str) -> String) -> String {
+    /// One sentence, in the language on screen.
+    pub fn said(&self) -> String {
         match self {
             Change::Version(old, new) if old.is_empty() => tr!("Version {}", new),
             Change::Version(old, new) if new.is_empty() => tr!("Version {} removed", old),
             Change::Version(old, new) => tr!("Version {} → {}", old, new),
             Change::Supports(v) => tr!("Now supports {}", v),
             Change::Drops(v) => tr!("No longer lists {}", v),
-            Change::Requires(id) => tr!("Now requires {}", name(id)),
-            Change::After(id) => tr!("Now loads after {}", name(id)),
-            Change::Before(id) => tr!("Now loads before {}", name(id)),
-            Change::Incompatible(id) => tr!("Now incompatible with {}", name(id)),
+            Change::Requires(_, name) => tr!("Now requires {}", name),
+            Change::After(_, name) => tr!("Now loads after {}", name),
+            Change::Before(_, name) => tr!("Now loads before {}", name),
+            Change::Incompatible(_, name) => tr!("Now incompatible with {}", name),
             Change::Description => tr("Description changed").to_string(),
             Change::Renamed(old) => tr!("Renamed from {}", old),
             Change::NewId(old) => tr!("New package id (was {})", old),
@@ -154,8 +159,17 @@ fn added(old: &[String], new: &[String]) -> Vec<String> {
     new.iter().filter(|n| !old.contains(n)).cloned().collect()
 }
 
-/// What changed between two scans of one mod, in a steady order.
-pub fn diff(old: &Fingerprint, new: &Fingerprint) -> Vec<Change> {
+/// What changed between two scans of one mod, in a steady order. `name` shows a package id as
+/// the mod's name where it's known.
+pub fn diff(old: &Fingerprint, new: &Fingerprint, name: &dyn Fn(&str) -> String) -> Vec<Change> {
+    let named = |ids: Vec<String>, make: fn(String, String) -> Change| -> Vec<Change> {
+        ids.into_iter()
+            .map(|id| {
+                let shown = name(&id);
+                make(id, shown)
+            })
+            .collect()
+    };
     let mut changes = Vec::new();
     if old.name != new.name && !old.name.is_empty() {
         changes.push(Change::Renamed(old.name.clone()));
@@ -173,22 +187,13 @@ pub fn diff(old: &Fingerprint, new: &Fingerprint) -> Vec<Change> {
             .into_iter()
             .map(Change::Drops),
     );
-    changes.extend(
-        added(&old.requires, &new.requires)
-            .into_iter()
-            .map(Change::Requires),
-    );
-    changes.extend(added(&old.after, &new.after).into_iter().map(Change::After));
-    changes.extend(
-        added(&old.before, &new.before)
-            .into_iter()
-            .map(Change::Before),
-    );
-    changes.extend(
-        added(&old.incompatible, &new.incompatible)
-            .into_iter()
-            .map(Change::Incompatible),
-    );
+    changes.extend(named(added(&old.requires, &new.requires), Change::Requires));
+    changes.extend(named(added(&old.after, &new.after), Change::After));
+    changes.extend(named(added(&old.before, &new.before), Change::Before));
+    changes.extend(named(
+        added(&old.incompatible, &new.incompatible),
+        Change::Incompatible,
+    ));
     if old.desc != new.desc {
         changes.push(Change::Description);
     }
@@ -196,16 +201,16 @@ pub fn diff(old: &Fingerprint, new: &Fingerprint) -> Vec<Change> {
 }
 
 /// The paragraphs of the new description that weren't in the old one, cut to the bound.
-fn changed_paragraphs(old: &Fingerprint, new: &Fingerprint) -> String {
+fn changed_paragraphs(old: &Fingerprint, about: &About) -> String {
     let mut out = String::new();
-    for (hash, text) in new.paragraphs.iter().zip(&new.text) {
-        if old.paragraphs.contains(hash) {
+    for text in paragraphs(about) {
+        if old.paragraphs.contains(&(fnv(text.as_bytes()) as u32)) {
             continue;
         }
         if !out.is_empty() {
             out.push('\n');
         }
-        out.push_str(text);
+        out.push_str(&text);
         if out.len() > DESCRIPTION_BYTES {
             let mut end = DESCRIPTION_BYTES;
             while !out.is_char_boundary(end) {
@@ -221,22 +226,32 @@ fn changed_paragraphs(old: &Fingerprint, new: &Fingerprint) -> String {
 
 /// The new fingerprints of `mods` (folder name and About), keyed by folded package id, and one
 /// item for each mod that differs from `old`. A mod `old` doesn't know makes none, unless it's
-/// the folder of one that is gone: its package id changed.
+/// the folder of one that is gone: its package id changed. A folder in `unreadable` (an
+/// About.xml that wouldn't parse, say mid-update) keeps the fingerprint it had, so the update
+/// shows up once it can be read.
 pub fn scan(
     old: &BTreeMap<String, Fingerprint>,
     mods: &[(String, &About)],
+    unreadable: &[String],
     now: u64,
 ) -> (BTreeMap<String, Fingerprint>, Vec<Item>) {
     let mut mods: Vec<&(String, &About)> = mods.iter().collect();
     // Twins keep the same one from scan to scan.
     mods.sort_by(|a, b| a.0.cmp(&b.0));
     let mut fresh: BTreeMap<String, Fingerprint> = BTreeMap::new();
+    let mut abouts: BTreeMap<String, &About> = BTreeMap::new();
     for (folder, about) in mods {
         let key = fold(&about.package_id);
-        if !key.is_empty() {
-            fresh
-                .entry(key)
-                .or_insert_with(|| Fingerprint::of(folder, about));
+        if !key.is_empty() && !fresh.contains_key(&key) {
+            fresh.insert(key.clone(), Fingerprint::of(folder, about));
+            abouts.insert(key, about);
+        }
+    }
+    let mut carried = BTreeSet::new();
+    for (key, was) in old {
+        if !fresh.contains_key(key) && unreadable.contains(&was.folder) {
+            fresh.insert(key.clone(), was.clone());
+            carried.insert(key.clone());
         }
     }
     let name = |id: &str| {
@@ -247,44 +262,51 @@ pub fn scan(
     };
     let mut items = Vec::new();
     for (key, new) in &fresh {
+        if carried.contains(key) {
+            continue;
+        }
         let mut changes = Vec::new();
-        let mut before = None;
-        if let Some(was) = old.get(key) {
-            before = Some(was);
+        let before = if let Some(was) = old.get(key) {
+            Some(was)
         } else if let Some((was_key, was)) = old
             .iter()
             .find(|(k, f)| f.folder == new.folder && !fresh.contains_key(*k))
         {
             changes.push(Change::NewId(was_key.clone()));
-            before = Some(was);
-        }
+            Some(was)
+        } else {
+            None
+        };
         let Some(was) = before else { continue };
-        changes.extend(diff(was, new));
+        changes.extend(diff(was, new, &name));
         if changes.is_empty() {
             continue;
         }
-        let sentences: Vec<String> = changes.iter().map(|c| c.said(&name)).collect();
-        let mut body: Vec<String> = sentences[1..].to_vec();
-        if changes.contains(&Change::Description) {
-            let text = changed_paragraphs(was, new);
-            if !text.is_empty() {
-                body.push(text);
-            }
-        }
+        let body = if changes.contains(&Change::Description) {
+            changed_paragraphs(was, abouts[key])
+        } else {
+            String::new()
+        };
         let mut acts = vec![Act::ShowDetails];
         if changes.iter().any(Change::matters) {
             acts.insert(0, Act::ShowInList);
         }
+        // Old, new and when: the same change seen again later (A to B to A to B) is its own item.
+        let mut both = was.bytes();
+        both.extend(new.bytes());
+        both.extend(now.to_le_bytes());
         items.push(Item {
-            id: format!("about:{key}:{:016x}", new.hash()),
+            id: format!("about:{key}:{:016x}", fnv(&both)),
             source: Source::About,
             mod_key: Some(key.clone()),
             time: now,
-            title: sentences[0].clone(),
-            body: body.join("\n"),
+            added: now,
+            title: String::new(),
+            body,
             link: None,
             state: State::Installed,
             acts,
+            changes,
         });
     }
     (fresh, items)

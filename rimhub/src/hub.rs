@@ -71,8 +71,15 @@ pub struct Item {
     /// The package id, folded; `None` for RimWorld's news.
     #[serde(default)]
     pub mod_key: Option<String>,
-    /// Seconds since 1970.
+    /// Seconds since 1970: when the thing happened, which is what the feed is ordered by.
     pub time: u64,
+    /// When the item entered the store, which is what read and unread go by: a commit fetched
+    /// late is new to the player, and one dated in the future isn't unread forever.
+    #[serde(default)]
+    pub added: u64,
+    /// Plain text, for items whose words come from outside (a note's first sentence, a commit
+    /// subject). Empty when `changes` says it.
+    #[serde(default)]
     pub title: String,
     /// Plain text.
     #[serde(default)]
@@ -83,6 +90,28 @@ pub struct Item {
     pub state: State,
     #[serde(default)]
     pub acts: Vec<Act>,
+    /// What changed, as data: written as sentences when shown, so a language switch re-renders
+    /// items already kept. The first is the title, the rest lead the body.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<about::Change>,
+}
+
+impl Item {
+    /// The title, in the language on screen.
+    pub fn title(&self) -> String {
+        self.changes
+            .first()
+            .map_or_else(|| self.title.clone(), about::Change::said)
+    }
+
+    /// The body, in the language on screen: the sentences after the first, then `body`.
+    pub fn body(&self) -> String {
+        let mut lines: Vec<String> = self.changes.iter().skip(1).map(|c| c.said()).collect();
+        if !self.body.is_empty() {
+            lines.push(self.body.clone());
+        }
+        lines.join("\n")
+    }
 }
 
 /// `seen.json`: where the player is up to.
@@ -100,6 +129,8 @@ pub struct Seen {
     /// Folded package ids whose items are hidden.
     #[serde(default)]
     pub muted: BTreeSet<String>,
+    // TODO(H3): the per-mod "newest held" times (hub.md 3.4) go here once the Workshop source
+    // has something to hold; H1 has no source that needs them.
 }
 
 impl Seen {
@@ -111,8 +142,14 @@ impl Seen {
         } else if self.read.contains(&item.id) {
             false
         } else {
-            item.time > self.read_before
+            item.added > self.read_before
         }
+    }
+
+    /// Unread and shown: what bounds keep, and what the count counts. A muted mod's items are
+    /// never either.
+    pub fn protected(&self, item: &Item) -> bool {
+        !self.is_muted(item) && self.unread_item(item)
     }
 
     pub fn is_muted(&self, item: &Item) -> bool {
@@ -228,14 +265,73 @@ impl Hub {
 
     /// Adds items not already kept, within bounds.
     pub fn add(&mut self, new: Vec<Item>) {
-        let known: BTreeSet<String> = self.items.iter().map(|i| i.id.clone()).collect();
-        let fresh: Vec<Item> = new.into_iter().filter(|i| !known.contains(&i.id)).collect();
+        self.add_at(new, now(), false);
+    }
+
+    /// Adds items as they enter the store at `at`: unread unless muted. With `backfill`, items
+    /// older than the first-open window arrive read (decision 3), for a source that fetches
+    /// history it has never shown.
+    pub fn add_at(&mut self, new: Vec<Item>, at: u64, backfill: bool) {
+        let known: BTreeSet<&str> = self.items.iter().map(|i| i.id.as_str()).collect();
+        let window = at.saturating_sub(FIRST_UNREAD_DAYS * 86_400);
+        let fresh: Vec<Item> = new
+            .into_iter()
+            .filter(|i| !known.contains(i.id.as_str()))
+            .map(|mut i| {
+                i.added = if backfill && i.time < window {
+                    i.time
+                } else {
+                    at
+                };
+                i
+            })
+            .collect();
         if fresh.is_empty() {
             return;
         }
         self.items.extend(fresh);
         self.bounded();
         self.save(true, true, false);
+    }
+
+    /// Marks read the unread items `shown` accepts (muted mods' items never count), by moving
+    /// the watermark to the newest of them. Unread items it doesn't accept, and the watermark
+    /// would pass, are marked unread one by one; a muted mod's are left to the watermark, since
+    /// nothing shows them. Returns how many were unread.
+    pub fn read_all(&mut self, shown: &dyn Fn(&Item) -> bool) -> usize {
+        let targets: BTreeSet<String> = self
+            .shown()
+            .filter(|i| shown(i))
+            .map(|i| i.id.clone())
+            .collect();
+        let count = self
+            .items
+            .iter()
+            .filter(|i| targets.contains(&i.id) && self.seen.unread_item(i))
+            .count();
+        let Some(newest) = self
+            .items
+            .iter()
+            .filter(|i| targets.contains(&i.id))
+            .map(|i| i.added)
+            .max()
+        else {
+            return 0;
+        };
+        let spared: Vec<String> = self
+            .items
+            .iter()
+            .filter(|i| !targets.contains(&i.id) && i.added <= newest)
+            .filter(|i| self.seen.protected(i))
+            .map(|i| i.id.clone())
+            .collect();
+        self.seen.read_before = self.seen.read_before.max(newest);
+        self.seen.read.retain(|id| !targets.contains(id));
+        self.seen.unread.retain(|id| !targets.contains(id));
+        self.seen.unread.extend(spared);
+        self.bounded();
+        self.save(false, true, false);
+        count
     }
 
     fn bounded(&mut self) {
@@ -245,24 +341,27 @@ impl Hub {
 
     /// Compares the installed mods with the last scan's fingerprints: one item per mod that
     /// changed. The first scan only records.
-    pub fn scan(&mut self, mods: &[(String, &rimstack_core::rimworld::about::About)], at: u64) {
-        let (fresh, items) = about::scan(&self.about, mods, at);
+    pub fn scan(
+        &mut self,
+        mods: &[(String, &rimstack_core::rimworld::about::About)],
+        unreadable: &[String],
+        at: u64,
+    ) {
+        let (fresh, items) = about::scan(&self.about, mods, unreadable, at);
         let changed = fresh != self.about;
         self.about = fresh;
         if !items.is_empty() {
-            self.add(items);
+            self.add_at(items, at, false);
         }
         if changed {
             self.save(false, false, true);
         }
     }
 
-    /// Waits for the writer to finish.
+    /// Waits for the writer to finish (dropping it does).
     #[cfg(test)]
     pub fn settle(&mut self) {
-        if let Some(writer) = self.writer.take() {
-            writer.finish();
-        }
+        drop(self.writer.take());
     }
 }
 
@@ -274,31 +373,45 @@ pub fn scanned(app: &mut App) {
 /// Lands a finished read, runs a waiting scan, and reports whether anything changed.
 pub fn poll(app: &mut App) -> bool {
     let mut changed = false;
-    if let Some(rx) = &app.hub.reading
-        && let Ok(read) = rx.try_recv()
-    {
-        app.hub.reading = None;
-        app.hub.landed(read);
-        changed = true;
+    if let Some(rx) = &app.hub.reading {
+        match rx.try_recv() {
+            Ok(read) => {
+                app.hub.reading = None;
+                app.hub.landed(read);
+                changed = true;
+            }
+            // The reading thread died: carry on for this run without the files, and without
+            // writing over them.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                app.hub.reading = None;
+                app.hub.waiting = false;
+                app.hub.dir = None;
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
     }
     if let Some(why) = app.hub.writer.as_ref().and_then(|w| w.failure()) {
         app.notice = tr!("The news feed wasn't kept on disk: {}", why);
+        changed = true;
     }
     if app.hub.rescan && !app.hub.waiting {
         app.hub.rescan = false;
         if let Some(game) = &app.game {
-            let mods: Vec<(String, &rimstack_core::rimworld::about::About)> = game
-                .library
-                .installed
-                .iter()
-                .filter(|m| !m.leftover)
-                .filter_map(|m| {
-                    let folder = m.path.file_name()?.to_string_lossy().into_owned();
-                    Some((folder, m.about.as_ref().ok()?))
-                })
-                .collect();
+            let mut mods: Vec<(String, &rimstack_core::rimworld::about::About)> = Vec::new();
+            let mut unreadable = Vec::new();
+            for m in game.library.installed.iter().filter(|m| !m.leftover) {
+                let Some(folder) = m.path.file_name() else {
+                    continue;
+                };
+                let folder = folder.to_string_lossy().into_owned();
+                match &m.about {
+                    Ok(about) => mods.push((folder, about)),
+                    Err(_) => unreadable.push(folder),
+                }
+            }
             let before = app.hub.items.len();
-            app.hub.scan(&mods, now());
+            app.hub.scan(&mods, &unreadable, now());
             changed |= app.hub.items.len() != before;
         }
     }
@@ -316,7 +429,7 @@ pub fn describe(app: &App) -> serde_json::Value {
         "read_before": hub.seen.read_before,
         "newest": hub.shown().take(20).map(|i| json!({
             "id": i.id, "source": i.source, "mod": i.mod_key, "time": i.time,
-            "title": i.title, "unread": hub.is_unread(i),
+            "title": i.title(), "unread": hub.is_unread(i),
         })).collect::<Vec<_>>(),
         "kept_in": hub.dir,
     })
@@ -336,7 +449,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 .find(|i| &i.id == id)
                 .ok_or(tr("That news item is no longer kept"))?;
             // A mark that agrees with the watermark isn't needed, so the sets stay small.
-            let newer = item.time > hub.seen.read_before;
+            let newer = item.added > hub.seen.read_before;
             hub.seen.read.remove(id);
             hub.seen.unread.remove(id);
             if *read && newer {
@@ -353,25 +466,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             .into())
         }
         Action::HubReadAll => {
-            let count = hub.unread();
-            let newest = hub.shown().map(|i| i.time).max();
-            if let Some(newest) = newest {
-                let shown: BTreeSet<String> = hub.shown().map(|i| i.id.clone()).collect();
-                // Hidden items the watermark is about to pass keep their mark.
-                let kept_unread: Vec<String> = hub
-                    .items
-                    .iter()
-                    .filter(|i| !shown.contains(&i.id) && hub.seen.unread_item(i))
-                    .filter(|i| i.time <= newest)
-                    .map(|i| i.id.clone())
-                    .collect();
-                hub.seen.read_before = hub.seen.read_before.max(newest);
-                hub.seen.read.retain(|id| !shown.contains(id));
-                hub.seen.unread.retain(|id| !shown.contains(id));
-                hub.seen.unread.extend(kept_unread);
-                hub.bounded();
-                hub.save(false, true, false);
-            }
+            let count = hub.read_all(&|_| true);
             Ok(crate::tr_n!(
                 count,
                 "Marked {} item as read",
@@ -437,6 +532,8 @@ pub fn made_up(now: u64) -> Vec<Item> {
         source: Source::About,
         mod_key: Some(key.into()),
         time: now.saturating_sub(hours * 3600),
+        added: now.saturating_sub(hours * 3600),
+        changes: Vec::new(),
         title: title.into(),
         body: body.into(),
         link: None,
@@ -463,6 +560,8 @@ pub fn made_up(now: u64) -> Vec<Item> {
             source: Source::RimWorld,
             mod_key: None,
             time: now.saturating_sub(24 * 40 * 3600),
+            added: now.saturating_sub(24 * 40 * 3600),
+            changes: Vec::new(),
             title: "A made-up bit of news".into(),
             body: String::new(),
             link: Some("https://example.invalid/news".into()),
