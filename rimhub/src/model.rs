@@ -2,6 +2,7 @@
 //! stable `uid` (its index in `all`), so rows, selection, drags and undo carry a `u32`, never a
 //! name or a clone of the mod.
 
+use crate::players::Figure;
 use std::collections::{HashMap, HashSet};
 
 use rimstack_core::mods::list::{Category, Mod, SortKey};
@@ -103,6 +104,62 @@ pub fn rule_key(m: &Mod) -> String {
     }
 }
 
+/// A player figure's colour: green from 70%, amber from 40%, red below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Good,
+    Mixed,
+    Bad,
+}
+
+impl Verdict {
+    pub fn of(f: Figure) -> Verdict {
+        match f.percent() {
+            70.. => Verdict::Good,
+            40.. => Verdict::Mixed,
+            _ => Verdict::Bad,
+        }
+    }
+}
+
+/// Under this share a mod that lists the game still gets an amber pill: a patch can break it.
+pub const LISTED_BUT_LOW: u32 = 50;
+
+/// Which source decides what a mod's row says about the game version (works-on.md section 7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// 1. The mod lists this game (or a newer one): no pill unless players say it is under 50%.
+    Lists,
+    /// 2. Enough players answered: their figure's pill, whatever the lists say.
+    Players,
+    /// 3. The works-on list or the player's own mark says it works: green, as before.
+    WorksOn,
+    /// 4. Nothing says so: amber "not confirmed", as before.
+    Unconfirmed,
+}
+
+/// What a mod's version claim is made of: the winning level and every source, so Details can
+/// show them all when they disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub level: Level,
+    pub figure: Option<Figure>,
+    pub on_list: bool,
+    pub marked: bool,
+}
+
+impl Claim {
+    /// The player pill a row shows, if any: `(figure, verdict)`.
+    pub fn pill(&self) -> Option<(Figure, Verdict)> {
+        let figure = self.figure?;
+        match self.level {
+            Level::Players => Some((figure, Verdict::of(figure))),
+            Level::Lists if figure.percent() < LISTED_BUT_LOW => Some((figure, Verdict::Mixed)),
+            _ => None,
+        }
+    }
+}
+
 pub fn is_official(m: &Mod) -> bool {
     use rimstack_core::rimworld::official::{LoadRank, load_rank};
     matches!(load_rank(&m.id), LoadRank::Core | LoadRank::Expansion)
@@ -142,6 +199,9 @@ pub struct Mods {
     /// Mods whose game version warning the player set aside (`rule_key`s, from their notes):
     /// treated as the works-on list treats its mods.
     version_ok: HashSet<String>,
+    /// What other players say about the installed mods on this game version (the Player answers
+    /// database, when it is on and downloaded).
+    players: std::sync::Arc<crate::players::Aggregate>,
     /// The mods with matches in Find in files' last search: what the `in:search` filter keeps,
     /// as RimStack's does.
     searched: HashSet<u32>,
@@ -195,6 +255,7 @@ impl Mods {
             game: MADE_UP_GAME,
             works_on: HashSet::new(),
             version_ok: HashSet::new(),
+            players: Default::default(),
             searched: HashSet::new(),
             workshop_names: Default::default(),
             inactive_by: None,
@@ -276,6 +337,82 @@ impl Mods {
             self.works_on = keys;
             self.refresh();
         }
+    }
+
+    /// The player answers in use (empty when the database is off or never downloaded); rows show
+    /// them at once.
+    pub fn set_players(&mut self, players: std::sync::Arc<crate::players::Aggregate>) {
+        if !std::sync::Arc::ptr_eq(&players, &self.players) {
+            self.players = players;
+            self.refresh();
+        }
+    }
+
+    /// What players say about `m` on this game version, when enough of them answered.
+    pub fn figure(&self, m: &Mod) -> Option<Figure> {
+        self.players.figure(&rule_key(m))
+    }
+
+    /// The installed mods' `rule_key`s: what the player answers keep figures for.
+    pub fn installed_keys(&self) -> HashSet<String> {
+        [Side::Active, Side::Inactive]
+            .into_iter()
+            .flat_map(|side| self.list(side).iter().copied())
+            .filter_map(|u| self.get(u))
+            .map(rule_key)
+            .collect()
+    }
+
+    /// How many mods have a figure from players.
+    pub fn players_len(&self) -> usize {
+        self.players.len()
+    }
+
+    /// Whether the player answers have any data, so "not enough answers yet" can be said.
+    pub fn has_players(&self) -> bool {
+        !self.players.game.is_empty()
+    }
+
+    /// Whether the works-on list itself says `m` runs on this game version.
+    pub fn on_works_on(&self, m: &Mod) -> bool {
+        self.works_on.contains(&rule_key(m))
+    }
+
+    /// Whether the player marked `m` as working on this game version.
+    pub fn marked_working(&self, m: &Mod) -> bool {
+        !self.version_ok.is_empty()
+            && self
+                .version_ok
+                .contains(&rimstack_core::rimworld::id::fold(&rule_key(m)))
+    }
+
+    /// What is known about whether `m` works on this game version, by the order of
+    /// works-on.md section 7: informational, never blocks a launch.
+    pub fn version_claim(&self, m: &Mod) -> Claim {
+        let figure = self.figure(m);
+        let on_list = self.on_works_on(m);
+        let marked = self.marked_working(m);
+        let level = if !self.is_outdated(&m.latest_game) {
+            Level::Lists
+        } else if figure.is_some() {
+            Level::Players
+        } else if on_list || marked {
+            Level::WorksOn
+        } else {
+            Level::Unconfirmed
+        };
+        Claim {
+            level,
+            figure,
+            on_list,
+            marked,
+        }
+    }
+
+    /// Whether players consider `m` working (a figure of at least 70%): the filter's test.
+    pub fn players_say_works(&self, m: &Mod) -> bool {
+        self.figure(m)
+            .is_some_and(|f| Verdict::of(f) == Verdict::Good)
     }
 
     /// The Workshop names in use (empty when the database is off or not downloaded).

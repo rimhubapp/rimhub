@@ -23,7 +23,7 @@
 //! or `--snap` never reaches the internet.
 
 use crate::language::tr;
-use crate::{tr, tr_n};
+use crate::{tr, tr_count, tr_n};
 use rimstack_core::base::translate::named;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{Action, App};
 use crate::model::{Mods, Side, rule_key};
+use crate::players::{self, Aggregate, Reply};
 
 /// Use This Instead's list, keyed by the replaced mod's Workshop id.
 pub type Replacements = HashMap<String, Replacement>;
@@ -56,15 +57,22 @@ pub enum Database {
     Replacements,
     /// The Steam Workshop database's names, for mods that aren't installed.
     Names,
+    /// What other players say works on this game version (RimHub's reports server). Off until
+    /// the player turns it on, and it needs the server's address (`Prefs::reports_url`).
+    Reports,
 }
 
 impl Database {
-    pub const ALL: [Database; 4] = [
+    pub const ALL: [Database; 5] = [
         Database::Rules,
         Database::WorksOn,
         Database::Replacements,
         Database::Names,
+        Database::Reports,
     ];
+
+    /// The databases that start switched off.
+    pub const OFF_AT_START: [Database; 1] = [Database::Reports];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -72,6 +80,7 @@ impl Database {
             Database::WorksOn => "works-on",
             Database::Replacements => "replacements",
             Database::Names => "names",
+            Database::Reports => "reports",
         }
     }
 
@@ -81,6 +90,7 @@ impl Database {
             Database::WorksOn => named("Works-on list"),
             Database::Replacements => named("Replacements"),
             Database::Names => named("Workshop names"),
+            Database::Reports => named("Player answers"),
         }
     }
 }
@@ -95,6 +105,19 @@ pub trait Source: Send + Sync {
     fn replacements(&self, to: Option<&Path>) -> Result<Replacements, String>;
     /// The Workshop's names by package ID, kept at `to` when given.
     fn names(&self, to: Option<&Path>) -> Result<Names, String>;
+    /// What players say about the installed mods, kept in the folder `to` when given. A file
+    /// that doesn't read never replaces a good kept one.
+    fn reports(&self, ask: &Ask, to: Option<&Path>) -> Result<Reply, String>;
+}
+
+/// What a reports fetch needs to know.
+#[derive(Clone, Debug)]
+pub struct Ask {
+    /// The reports server (`Prefs::reports_url`), possibly empty.
+    pub server: String,
+    pub game: String,
+    /// The installed mods' `rule_key`s: the only figures kept in memory.
+    pub keep: Arc<HashSet<String>>,
 }
 
 /// GitHub, through core's downloads.
@@ -122,6 +145,11 @@ impl Source for Web {
         workshopdb::download(to.ok_or(crate::language::tr(NO_FOLDER))?)
             .map_err(|why| why.to_string())
     }
+
+    fn reports(&self, ask: &Ask, to: Option<&Path>) -> Result<Reply, String> {
+        let to = to.map(|dir| players::file_in(dir, &ask.game));
+        players::fetch(&ask.server, &ask.game, to.as_deref(), Some(&ask.keep))
+    }
 }
 
 /// Says why nothing can be fetched.
@@ -143,6 +171,10 @@ impl Source for Unavailable {
     fn names(&self, _: Option<&Path>) -> Result<Names, String> {
         Err(self.0.clone())
     }
+
+    fn reports(&self, _: &Ask, _: Option<&Path>) -> Result<Reply, String> {
+        Err(self.0.clone())
+    }
 }
 
 /// Made-up data about the made-up mods, in the real files' formats: no network.
@@ -152,6 +184,8 @@ pub struct Fake {
     /// Use This Instead's JSON (the real file is it gzipped).
     replacements: String,
     names: Names,
+    /// The player answers' JSON, for the game the made-up mods are for.
+    reports: String,
 }
 
 /// The made-up missing requirement (`deps`' demo), and the made-up Workshop item its name comes
@@ -210,6 +244,7 @@ impl Fake {
             })
             .collect();
         let replacements = serde_json::json!({ "rules": replaced }).to_string();
+        let reports = made_up_reports(mods);
         let (id, workshop_id, name) = MADE_UP_MISSING;
         let names = Names::from([(
             id.to_owned(),
@@ -223,8 +258,42 @@ impl Fake {
             works_on,
             replacements,
             names,
+            reports,
         }
     }
+}
+
+/// Canned player answers for the made-up mods, in the server's format: a mod the works-on list
+/// names that players say is broken, ones outdated with a high, a middle and a low figure, one
+/// under the threshold (a real server never sends it; a client must still hide it), and ones that
+/// list the game with a low and with a high figure.
+fn made_up_reports(mods: &Mods) -> String {
+    let active = mods.list(Side::Active);
+    let (old, current): (Vec<_>, Vec<_>) = active
+        .iter()
+        .filter_map(|&u| mods.get(u))
+        .partition(|m| mods.is_outdated(&m.latest_game));
+    let mut figures = serde_json::Map::new();
+    let mut put = |m: Option<&&rimstack_core::mods::list::Mod>, yes: u32, total: u32| {
+        if let Some(m) = m {
+            figures.insert(rule_key(m), serde_json::json!([yes, total]));
+        }
+    };
+    // `Fake::for_mods` puts every third outdated mod on the works-on list, the first included.
+    put(old.first(), 2, 10);
+    put(old.get(1), 10, 12);
+    put(old.get(2), 5, 9);
+    put(old.get(3), 9, 10);
+    put(old.get(4), 1, 2);
+    put(old.get(5), 1, 8);
+    put(current.first(), 3, 10);
+    put(current.get(1), 11, 12);
+    serde_json::json!({
+        "schema": players::SCHEMA, "game": mods.current_game(),
+        "generated": "2026-12-10T14:03:00Z", "min_answers": players::MIN_ANSWERS,
+        "mods": figures,
+    })
+    .to_string()
 }
 
 fn xml_text(s: &str) -> String {
@@ -262,6 +331,11 @@ impl Source for Fake {
         }
         Ok(self.names.clone())
     }
+
+    /// Never kept: made-up data lives for the run only.
+    fn reports(&self, ask: &Ask, _: Option<&Path>) -> Result<Reply, String> {
+        players::parse(self.reports.as_bytes(), &ask.game, Some(&ask.keep)).map(Reply::Fresh)
+    }
 }
 
 /// One database's data, when there is some.
@@ -280,6 +354,7 @@ struct Fetched {
     works_on: Option<Result<HashSet<String>, String>>,
     replacements: Option<Result<Replacements, String>>,
     names: Option<Result<Names, String>>,
+    reports: Option<Result<Reply, String>>,
 }
 
 /// The kept files, read at start.
@@ -288,6 +363,7 @@ struct Read {
     works_on: Option<Held<HashSet<String>>>,
     replacements: Option<Held<Arc<Replacements>>>,
     names: Option<Held<Arc<Names>>>,
+    reports: Option<Held<Arc<Aggregate>>>,
 }
 
 pub struct CommunityData {
@@ -303,8 +379,12 @@ pub struct CommunityData {
     /// Shared with `Mods` and the views without a copy: both can be large.
     pub replacements: Option<Held<Arc<Replacements>>>,
     pub names: Option<Held<Arc<Names>>>,
+    /// What players say about the installed mods; only theirs are held.
+    pub reports: Option<Held<Arc<Aggregate>>>,
     /// Why the last fetch failed, until one works.
     pub problem: Option<String>,
+    /// The fetch under way was a background refresh.
+    quiet: bool,
     fetching: Option<Receiver<Fetched>>,
     reading: Option<Receiver<Read>>,
 }
@@ -350,7 +430,7 @@ fn rimsort_replacements(rimsort: &Path) -> PathBuf {
 
 /// Blocks on the disk: RimHub's files first, RimStack's when RimHub has none (and RimSort's
 /// replacements after both). `dirs`: RimHub's, RimStack's, RimSort's.
-fn read_all(dirs: [Option<PathBuf>; 3], game: &str) -> Read {
+fn read_all(dirs: [Option<PathBuf>; 3], game: &str, keep: &HashSet<String>) -> Read {
     let [own, rimstack, rimsort] = dirs;
     let dirs = [(own, None), (rimstack, Some("RimStack's"))];
     let dirs: Vec<(PathBuf, Option<&'static str>)> = dirs
@@ -397,11 +477,22 @@ fn read_all(dirs: [Option<PathBuf>; 3], game: &str) -> Read {
             from: *theirs,
         })
     });
+    // Only RimHub's own copy: RimStack and RimSort keep none.
+    let reports = dirs.first().and_then(|(dir, theirs)| {
+        let file = players::file_in(dir, game);
+        let (data, _) = players::read_kept(&file, game, Some(keep))?;
+        Some(Held {
+            data: Arc::new(data),
+            at: written(&file),
+            from: *theirs,
+        })
+    });
     Read {
         rules,
         works_on,
         replacements,
         names,
+        reports,
     }
 }
 
@@ -416,7 +507,9 @@ impl CommunityData {
             works_on: None,
             replacements: None,
             names: None,
+            reports: None,
             problem: None,
+            quiet: false,
             fetching: None,
             reading: None,
         }
@@ -432,7 +525,7 @@ impl CommunityData {
     }
 
     /// Reads the kept files: off the window's thread when there is one, in place otherwise.
-    pub fn read(&mut self, game: &str, waker: Option<&Waker>) {
+    pub fn read(&mut self, game: &str, keep: HashSet<String>, waker: Option<&Waker>) {
         let dirs = [
             self.dir.clone(),
             self.rimstack.clone(),
@@ -447,12 +540,12 @@ impl CommunityData {
                 let (tx, rx) = channel();
                 let waker = waker.clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send(read_all(dirs, &game));
+                    let _ = tx.send(read_all(dirs, &game, &keep));
                     waker();
                 });
                 self.reading = Some(rx);
             }
-            None => self.landed_read(read_all(dirs, &game)),
+            None => self.landed_read(read_all(dirs, &game, &keep)),
         }
     }
 
@@ -470,6 +563,24 @@ impl CommunityData {
         if self.names.is_none() {
             self.names = read.names;
         }
+        if self.reports.is_none() {
+            self.reports = read.reports;
+        }
+    }
+
+    /// The player answers in use: downloaded and switched on, or none.
+    fn players(&self, off: &[Database]) -> Arc<Aggregate> {
+        match (&self.reports, off.contains(&Database::Reports)) {
+            (Some(held), false) => held.data.clone(),
+            _ => Arc::default(),
+        }
+    }
+
+    /// Whether the kept player answers were checked within the last six hours.
+    pub fn reports_fresh(&self) -> bool {
+        self.reports
+            .as_ref()
+            .is_some_and(|h| now().saturating_sub(h.at) < players::REFRESH_SECS)
     }
 
     /// The community rules Sort follows: downloaded and switched on.
@@ -493,6 +604,7 @@ impl CommunityData {
             Database::WorksOn => self.works_on.is_some(),
             Database::Replacements => self.replacements.is_some(),
             Database::Names => self.names.is_some(),
+            Database::Reports => self.reports.is_some(),
         }
     }
 
@@ -507,6 +619,7 @@ impl CommunityData {
             Database::WorksOn => of(&self.works_on, HashSet::len),
             Database::Replacements => of(&self.replacements, |d| d.len()),
             Database::Names => of(&self.names, |d| d.len()),
+            Database::Reports => of(&self.reports, |d| d.len()),
         }?;
         let from = theirs.map_or(String::new(), |who| crate::tr!(" · {} copy", who));
         let n = crate::ui::logs::thousands(count);
@@ -520,6 +633,9 @@ impl CommunityData {
                 n
             ),
             Database::Names => crate::tr_count!(count, "{} Workshop name", "{} Workshop names", n),
+            Database::Reports => {
+                crate::tr_count!(count, "Answers for {} mod", "Answers for {} mods", n)
+            }
         };
         Some(crate::tr!(
             "{} · updated {}{}",
@@ -547,7 +663,9 @@ pub fn apply(s: &mut App) {
         (Some(held), false) => held.data.clone(),
         _ => Arc::default(),
     };
+    let players = s.community.players(off);
     s.mods.set_works_on(trusted);
+    s.mods.set_players(players);
     s.mods.set_workshop_names(names);
 }
 
@@ -738,6 +856,12 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                     tr("Workshop names off: mods that aren't installed show their package ID")
                         .into()
                 }
+                (Database::Reports, true) => {
+                    tr("Player answers on: rows show how many players say a mod works").into()
+                }
+                (Database::Reports, false) => {
+                    tr("Player answers off: no figures from other players").into()
+                }
             })
         }
         _ => unreachable!("only community actions reach here"),
@@ -756,9 +880,21 @@ fn fetch(s: &mut App) -> Result<String, String> {
     if wanted.is_empty() {
         return Err(tr("Every community database is off: turn one on to download it").into());
     }
+    start(s, wanted, false)
+}
+
+/// Fetches `wanted` on a thread (in place without a window). `quiet`: a background refresh, which
+/// says nothing in the status bar when it lands.
+fn start(s: &mut App, wanted: Vec<Database>, quiet: bool) -> Result<String, String> {
     let source = s.community.source.clone();
     let dir = s.community.dir.clone();
     let game = s.mods.current_game();
+    let ask = Ask {
+        server: s.settings.prefs.reports_url.trim().to_owned(),
+        game: game.clone(),
+        keep: Arc::new(s.mods.installed_keys()),
+    };
+    s.community.quiet = quiet;
     let job = move || Fetched {
         rules: wanted
             .contains(&Database::Rules)
@@ -775,6 +911,9 @@ fn fetch(s: &mut App) -> Result<String, String> {
             let to = dir.as_deref().map(workshopdb::file_in);
             source.names(to.as_deref())
         }),
+        reports: wanted
+            .contains(&Database::Reports)
+            .then(|| source.reports(&ask, dir.as_deref())),
     };
     match &s.waker {
         Some(waker) => {
@@ -863,12 +1002,52 @@ fn landed(s: &mut App, fetched: Fetched) -> String {
             Err(why) => failed.push(tr!("Workshop names: {}", why)),
         }
     }
+    if let Some(reports) = fetched.reports {
+        match reports {
+            Ok(Reply::Fresh(data) | Reply::Same(data)) => {
+                got.push(tr_count!(
+                    data.len(),
+                    "answers for {} mod",
+                    "answers for {} mods",
+                    crate::ui::logs::thousands(data.len())
+                ));
+                // The same figures keep the same copy, so the rows aren't rebuilt for nothing.
+                let held = match s.community.reports.take() {
+                    Some(held) if *held.data == data => held.data,
+                    _ => Arc::new(data),
+                };
+                s.community.reports = Some(Held {
+                    data: held,
+                    at,
+                    from: None,
+                });
+            }
+            Err(why) => failed.push(tr!("player answers: {}", why)),
+        }
+    }
     apply(s);
     s.community.problem = (!failed.is_empty()).then(|| failed.join("; "));
     match (got.is_empty(), &s.community.problem) {
         (_, None) => tr!("Community data downloaded: {}", got.join(", ")),
         (true, Some(why)) => tr!("Couldn't download the community data ({})", why),
         (false, Some(why)) => tr!("Downloaded {}, but not the {}", got.join(", "), why),
+    }
+}
+
+/// Asks the server for the player answers again when the kept ones are over six hours old (or
+/// there are none): in the window, with the database on and a server set. A player's own request
+/// (`community_fetch`) never waits for the six hours.
+pub fn refresh_reports(s: &mut App) {
+    let on = !s.settings.prefs.databases_off.contains(&Database::Reports);
+    let server = !s.settings.prefs.reports_url.trim().is_empty();
+    if s.waker.is_some()
+        && s.game.is_some()
+        && on
+        && server
+        && !s.community.is_fetching()
+        && !s.community.reports_fresh()
+    {
+        let _ = start(s, vec![Database::Reports], true);
     }
 }
 
@@ -882,12 +1061,17 @@ pub fn poll(s: &mut App) -> bool {
         s.community.landed_read(read);
         apply(s);
         changed = true;
+        refresh_reports(s);
     }
     if let Some(rx) = &s.community.fetching
         && let Ok(fetched) = rx.try_recv()
     {
         s.community.fetching = None;
-        s.notice = landed(s, fetched);
+        let said = landed(s, fetched);
+        // A refresh nobody asked for speaks only when it failed.
+        if !s.community.quiet || s.community.problem.is_some() {
+            s.notice = said;
+        }
         changed = true;
     }
     if let Some(why) = s.yours.poll() {
@@ -916,6 +1100,7 @@ pub fn describe(s: &App) -> serde_json::Value {
         "kept_in": s.community.dir,
         "advisories_excused": s.mods.works_on_len(),
         "workshop_names_in_use": s.mods.workshop_names_len(),
+        "player_figures": s.mods.players_len(),
         "replaced_active": replaced(s).into_iter().filter_map(|u| {
             let new = replacement(s, u)?;
             Some(serde_json::json!({ "uid": u, "by": new.name, "workshop_id": new.workshop_id }))
@@ -1182,7 +1367,7 @@ mod tests {
         let mut data = CommunityData::with(Arc::new(Fake::for_mods(&s.mods)));
         data.dir = Some(own.clone());
         data.rimsort = Some(rimsort.clone());
-        data.read("1.6", None);
+        data.read("1.6", HashSet::new(), None);
         let held = data.replacements.as_ref().unwrap();
         assert_eq!(held.from, Some("RimSort's"));
         assert_eq!(held.data["1"].name, "New");
@@ -1238,7 +1423,7 @@ mod tests {
         let mut data = CommunityData::with(Arc::new(Fake::for_mods(&s.mods)));
         data.dir = Some(own.clone());
         data.rimstack = Some(theirs.clone());
-        data.read("1.6", None);
+        data.read("1.6", HashSet::new(), None);
         assert!(
             data.rules
                 .as_ref()

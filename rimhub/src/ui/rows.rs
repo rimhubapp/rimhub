@@ -555,6 +555,10 @@ fn is_outdated_shown(s: &App, m: &Mod) -> bool {
 /// when nothing says it works, green when the community's works-on list says it does.
 fn version_pill(s: &App, m: &Mod, k: &Kit) -> Option<El> {
     let game = s.mods.current_game();
+    // Players' figure outranks the lists (works-on.md section 7).
+    if let Some(pill) = super::cards::players_pill(m, &s.mods.version_claim(m), &game, k) {
+        return Some(pill);
+    }
     let (tone, help) = if is_outdated_shown(s, m) {
         (
             k.c.warning.fg,

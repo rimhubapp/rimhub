@@ -469,8 +469,15 @@ pub fn changed(app: &App, page: Page) -> Vec<Action> {
             );
             when(!p.patch_hints, Action::PatchHints { on: true });
             when(p.ask_after_games, Action::ReportsAsk { on: false });
-            for &database in &p.databases_off {
-                when(true, Action::DatabaseToggle { database, on: true });
+            for database in crate::community::Database::ALL {
+                let usually_off = d.databases_off.contains(&database);
+                when(
+                    p.databases_off.contains(&database) != usually_off,
+                    Action::DatabaseToggle {
+                        database,
+                        on: usually_off,
+                    },
+                );
             }
         }
         Page::Workshop => {

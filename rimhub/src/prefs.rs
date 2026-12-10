@@ -359,7 +359,7 @@ impl Default for Prefs {
             nav: Nav::Rail,
             ignored_version: None,
             check_updates: false,
-            databases_off: Vec::new(),
+            databases_off: crate::community::Database::OFF_AT_START.to_vec(),
             ask_after_games: false,
             reports_url: String::new(),
             replacements_ignored: Vec::new(),

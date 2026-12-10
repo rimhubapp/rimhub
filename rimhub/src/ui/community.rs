@@ -25,6 +25,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
             Database::WorksOn => tr!("Mods known to work on RimWorld {} without listing it. They get no version advisory.", game),
             Database::Replacements => tr("Maintained versions of abandoned mods (Use This Instead). Issues and Details suggest them.").to_owned(),
             Database::Names => tr("Names of Workshop mods you don't have, so a missing requirement shows its name and can be fetched. A large download.").to_owned(),
+            Database::Reports => tr!("How many players say a mod works on RimWorld {}, from your reports server. Rows and Details show it; it never stops a launch.", game),
         };
         let held = s
             .community
