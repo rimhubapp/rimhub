@@ -37,6 +37,8 @@ pub enum Source {
         settings: PathBuf,
         previous: bool,
         store: Option<Store>,
+        /// Copies of the game's logs to keep.
+        kept: usize,
         active: Vec<String>,
     },
     File(PathBuf),
@@ -353,6 +355,7 @@ impl Loaded {
                 settings,
                 previous,
                 store,
+                kept,
                 active,
             } => {
                 let found = crate::launches::game_logs(&settings);
@@ -367,7 +370,7 @@ impl Loaded {
                 let written = file_written(&path);
                 let name = path.display().to_string();
                 file = Some(path.clone());
-                game = Some((found, path, store, active, previous));
+                game = Some((found, path, store, kept, active, previous));
                 (name, text, written, None)
             }
             Source::File(path) => {
@@ -400,10 +403,10 @@ impl Loaded {
         let (mut groups, culprits) = blame(&text, owners);
         // The worst first; ties stay in the order they first happened.
         groups.sort_by_key(|g| std::cmp::Reverse(g.count));
-        if let Some((found, path, store, active, previous)) = game {
+        if let Some((found, path, store, kept, active, previous)) = game {
             if let Some(store) = &store {
                 let read = (!previous).then_some((path.as_path(), groups.len()));
-                crate::launches::note_and_keep(store, &found, read);
+                crate::launches::note_and_keep(store, &found, read, kept);
             }
             history = Some(History::read(&found, store.as_ref(), &active));
         }

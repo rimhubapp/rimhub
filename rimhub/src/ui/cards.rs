@@ -194,7 +194,7 @@ pub fn facts(s: &App, uid: u32, m: &Mod, read: Option<&Read>, k: &Kit) -> El {
 /// The game version warning of the mod, with what to do about it; nothing when it has none.
 pub fn version_card(s: &App, uid: u32, m: &Mod, k: &Kit) -> Option<El> {
     let game = s.mods.current_game();
-    let hidden = s.settings.prefs.ignored_version.as_deref() == Some(game.as_str());
+    let hidden = s.settings.prefs.hides_advisories(&game);
     let warned = s.mods.is_advisory(m) && !hidden;
     let set_aside = s.version_ok(uid);
     if !warned && !set_aside {

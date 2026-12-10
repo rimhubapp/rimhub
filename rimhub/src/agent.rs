@@ -457,6 +457,30 @@ pub fn describe(app: &App) -> Value {
             {"do": "gallery_workshop"},
             {"do": "gallery_close"},
     ]);
+    // A list of their own: one `json!` this long passes the compiler's recursion limit.
+    if let (Some(all), Value::Array(more)) = (
+        actions.as_array_mut(),
+        json!([
+                {"do": "settings_page", "page": "troubleshooting"},
+                {"do": "settings_find", "text": "font"},
+                {"do": "settings_reset", "page": "appearance"},
+                {"do": "launch_way_reset"},
+                {"do": "version_warnings", "mode": "this_version"},
+                {"do": "high_contrast", "on": true},
+                {"do": "font_picker", "open": true},
+                {"do": "font_set", "family": "Georgia"},
+                {"do": "filtered_out", "dimmed": false},
+                {"do": "logs_kept", "count": 25},
+                {"do": "settings_folder_open", "place": "data"},
+                {"do": "game_verify"},
+                {"do": "mod_settings_aside_ask"}, {"do": "mod_settings_aside"}, {"do": "mod_settings_aside_cancel"},
+                {"do": "original_list_use"},
+                {"do": "update_channel", "beta": true},
+                {"do": "update_every", "hours": 6}
+        ]),
+    ) {
+        all.extend(more);
+    }
     if let (Some(all), Value::Array(more)) = (actions.as_array_mut(), selecting) {
         all.extend(more);
     }
@@ -581,6 +605,7 @@ pub fn describe(app: &App) -> Value {
         "notice": app.notice,
         "lists": kept,
         "lists_missing": app.lists.missing,
+        "settings_screen": crate::settings_screen::describe(app),
         "history": crate::history::describe(app),
         "exported": app.lists.exported,
         "palette": palette,

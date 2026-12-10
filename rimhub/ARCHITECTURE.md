@@ -159,6 +159,10 @@ with Activate all (`new_activate`, one undo step) and Mark as seen (`new_seen`; 
   set-aside record always reads RimStack's too, so its textures can be put back, and never writes
   it. Renaming a mod's file happens only in a real window on the installed game, off the UI
   thread; headless runs refuse, made-up mods keep it in memory.
+- **Set aside mod settings** is the one move out of the game's `Config` folder besides saving
+  (`settings_screen`): core's `maintenance::set_mod_settings_aside` into a dated folder in
+  RimHub's data folder, journalled, refused while the game runs. Its take-back moves the files
+  home only when all are unchanged and none has been written again.
 - **Lists: RimHub writes only its own folder.** Lists are `kept::lists` files in
   `<data>/RimHub/lists` (`<data>` = `%LOCALAPPDATA%`, `~/.local/share` or
   `~/Library/Application Support`). RimStack's `<data>/RimStack/lists` is read and shown with a

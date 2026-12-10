@@ -90,6 +90,44 @@ pub struct Prefs {
     /// Given to the game when Play starts it, as in Steam's launch options (RimStack's
     /// `launchArguments`).
     pub launch_arguments: String,
+    /// Mods not listing the installed game are never advisories (RimStack's `versionWarnings`
+    /// off); `ignored_version` ignores them for one game version.
+    pub version_warnings_off: bool,
+    /// Copies of the game's logs RimHub keeps (RimStack's `logsKept`).
+    pub logs_kept: usize,
+    /// RimHub's own update check also offers pre-releases.
+    pub update_beta: bool,
+    /// Hours between those checks, one of `UPDATE_HOURS`.
+    pub update_hours: u32,
+    /// The font family the window is written in; `None` for RimHub's own.
+    pub font: Option<String>,
+    /// The theme High contrast replaced, to go back to.
+    pub before_contrast: Option<ThemeName>,
+    /// A list the filter matches nothing in shows nothing, not its mods faded.
+    pub hide_filtered: bool,
+}
+
+pub const UPDATE_HOURS: [u32; 4] = [1, 6, 24, 168];
+
+/// What mods not listing the installed game do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionMode {
+    Warn,
+    ThisVersion,
+    Never,
+}
+
+impl VersionMode {
+    pub const ALL: [Self; 3] = [Self::Warn, Self::ThisVersion, Self::Never];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Warn => named("Warn"),
+            Self::ThisVersion => named("Ignore for this version"),
+            Self::Never => named("Ignore"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -212,6 +250,22 @@ impl Prefs {
             .collect()
     }
 
+    /// What mods not listing `game` do.
+    pub fn version_mode(&self, game: &str) -> VersionMode {
+        if self.version_warnings_off {
+            VersionMode::Never
+        } else if self.ignored_version.as_deref() == Some(game) {
+            VersionMode::ThisVersion
+        } else {
+            VersionMode::Warn
+        }
+    }
+
+    /// Whether the "doesn't list `game`" advisories are hidden.
+    pub fn hides_advisories(&self, game: &str) -> bool {
+        self.version_mode(game) != VersionMode::Warn
+    }
+
     /// Whether RimHub asks before `what`.
     pub fn asks(&self, what: Asked) -> bool {
         !self.not_asked.contains(&what)
@@ -295,7 +349,7 @@ impl Default for Prefs {
             reduce_motion: false,
             nav: Nav::Rail,
             ignored_version: None,
-            check_updates: true,
+            check_updates: false,
             databases_off: Vec::new(),
             replacements_ignored: Vec::new(),
             setup_done: false,
@@ -318,6 +372,13 @@ impl Default for Prefs {
             mod_check_minutes: 10,
             launch_directly: None,
             launch_arguments: String::new(),
+            version_warnings_off: false,
+            logs_kept: crate::launches::KEPT_LOGS,
+            update_beta: false,
+            update_hours: 24,
+            font: None,
+            before_contrast: None,
+            hide_filtered: false,
         }
     }
 }
@@ -335,7 +396,14 @@ pub struct Settings {
     /// player who already used RimHub, who shouldn't be walked through the setup again.
     pub from_before_setup: bool,
     watching: Option<Receiver<Option<Theme>>>,
+    /// Why the last write of `settings.json` failed, until one works: Settings says it.
+    pub not_kept: Option<String>,
+    written: Written,
+    waker: Option<Waker>,
 }
+
+/// The writer thread's answer for the newest write: `Some(None)` when it worked.
+type Written = std::sync::Arc<std::sync::Mutex<Option<Option<String>>>>;
 
 /// The choices in a `settings.json`, and whether it predates the first run (an object with no
 /// `setup_done` key). A file that doesn't read gives the defaults and counts as new.
@@ -370,6 +438,7 @@ impl Settings {
             own_path,
             from_before_setup,
             watching: None,
+            ..Settings::default()
         }
     }
 
@@ -447,12 +516,18 @@ impl Settings {
 
     pub(crate) fn changed(&self) {
         if let Some(path) = &self.path {
-            save_in_background(path.clone(), &self.prefs);
+            save_in_background(
+                path.clone(),
+                &self.prefs,
+                self.written.clone(),
+                self.waker.clone(),
+            );
         }
     }
 
     /// Re-reads `theme.json` whenever it changes, off the UI thread, waking the window.
     pub fn watch(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
         let Some(path) = self.own_path.clone() else {
             return;
         };
@@ -477,10 +552,16 @@ impl Settings {
 
     /// Lands an edited `theme.json`; true when the window should redraw.
     pub fn poll(&mut self) -> bool {
-        let Some(rx) = &self.watching else {
-            return false;
-        };
         let mut changed = false;
+        if let Some(answer) = self.written.lock().ok().and_then(|mut w| w.take())
+            && answer != self.not_kept
+        {
+            self.not_kept = answer;
+            changed = true;
+        }
+        let Some(rx) = &self.watching else {
+            return changed;
+        };
         while let Ok(own) = rx.try_recv() {
             self.own = own;
             changed = true;
@@ -496,24 +577,25 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
 
 /// One writer thread that waits for choices to settle, as `layout::save_in_background` does, so
 /// stepping through themes writes the file once.
-fn save_in_background(path: PathBuf, prefs: &Prefs) {
+fn save_in_background(path: PathBuf, prefs: &Prefs, written: Written, waker: Option<Waker>) {
     use std::sync::mpsc::Sender;
     use std::sync::{Mutex, OnceLock};
-    static WRITER: OnceLock<Mutex<Sender<(PathBuf, String)>>> = OnceLock::new();
+    type Job = (PathBuf, String, Written, Option<Waker>);
+    static WRITER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
     let writer = WRITER.get_or_init(|| {
-        let (tx, rx) = channel::<(PathBuf, String)>();
+        let (tx, rx) = channel::<Job>();
         std::thread::spawn(move || {
             while let Ok(mut latest) = rx.recv() {
                 while let Ok(newer) = rx.recv_timeout(Duration::from_millis(400)) {
                     latest = newer;
                 }
-                let (path, json) = latest;
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
+                let (path, json, written, waker) = latest;
+                let answer = write(&path, &json).err().map(|e| e.to_string());
+                if let Ok(mut written) = written.lock() {
+                    *written = Some(answer);
                 }
-                let partial = path.with_extension("json.partial");
-                if std::fs::write(&partial, json).is_ok() {
-                    let _ = std::fs::rename(&partial, &path);
+                if let Some(waker) = waker {
+                    waker();
                 }
             }
         });
@@ -521,8 +603,17 @@ fn save_in_background(path: PathBuf, prefs: &Prefs) {
     });
     if let Ok(tx) = writer.lock() {
         let json = serde_json::to_string_pretty(prefs).unwrap_or_default();
-        let _ = tx.send((path, json));
+        let _ = tx.send((path, json, written, waker));
     }
+}
+
+fn write(path: &Path, json: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let partial = path.with_extension("json.partial");
+    std::fs::write(&partial, json)?;
+    std::fs::rename(&partial, path)
 }
 
 #[cfg(test)]
@@ -565,6 +656,13 @@ mod tests {
             mod_check_minutes: 30,
             launch_directly: Some(true),
             launch_arguments: "-popupwindow".into(),
+            version_warnings_off: true,
+            logs_kept: 25,
+            update_beta: true,
+            update_hours: 6,
+            font: Some("Georgia".into()),
+            before_contrast: Some(ThemeName::Midnight),
+            hide_filtered: true,
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));
@@ -573,7 +671,8 @@ mod tests {
         assert_eq!(old.theme, ThemeName::Midnight);
         assert_eq!(old.text_scale, 1.0);
         assert_eq!(old.nav, Nav::Rail, "settings that never chose get the rail");
-        assert!(old.check_updates);
+        assert!(!old.check_updates, "update checks wait to be turned on");
+        assert_eq!((old.logs_kept, old.update_hours), (10, 24));
         assert!(!old.mod_checks, "mod update checks wait to be turned on");
         assert_eq!(old.mod_check_minutes, 10);
         assert!(
@@ -611,5 +710,24 @@ mod tests {
         assert_eq!(s.theme().label, "Ember");
         s.own = None;
         assert_eq!(s.theme().name, ThemeName::default(), "falls back");
+    }
+}
+
+#[cfg(test)]
+mod not_kept_tests {
+    use super::*;
+
+    #[test]
+    fn a_write_that_fails_is_said_until_one_works() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("file"), "").unwrap();
+        let why = write(&tmp.path().join("file/settings.json"), "{}").unwrap_err();
+        let mut s = Settings::default();
+        *s.written.lock().unwrap() = Some(Some(why.to_string()));
+        assert!(s.poll());
+        assert!(s.not_kept.is_some());
+        *s.written.lock().unwrap() = Some(None);
+        assert!(s.poll());
+        assert_eq!(s.not_kept, None);
     }
 }

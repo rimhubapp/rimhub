@@ -13,7 +13,6 @@ use crate::tr;
 use crate::update::{GitHubReleases, Release, UpdateSource, should_offer};
 
 const STARTUP_DELAY: Duration = Duration::from_secs(5);
-const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -25,8 +24,13 @@ pub enum Phase {
     Started,
 }
 
+fn interval(app: &App) -> Duration {
+    Duration::from_secs(u64::from(app.settings.prefs.update_hours.max(1)) * 60 * 60)
+}
+
 enum Done {
-    Checked(Result<Option<Release>, String>, bool),
+    /// What was found, whether the player asked, and whether pre-releases were looked for.
+    Checked(Result<Option<Release>, String>, bool, bool),
     Downloaded(Result<Vec<u8>, String>),
     Launched(Result<(), String>),
 }
@@ -85,6 +89,34 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             } else {
                 tr("Automatic update checks disabled").into()
             })
+        }
+        Action::UpdateChannel { beta } => {
+            if app.settings.prefs.update_beta != *beta {
+                app.settings.prefs.update_beta = *beta;
+                app.settings.changed();
+                // What the other channel offered no longer stands.
+                app.updates.available = None;
+                app.updates.status.clear();
+                if app.settings.prefs.check_updates && app.updates.supported() {
+                    app.updates.next_check = Some(Instant::now());
+                }
+            }
+            Ok(tr!(
+                "{}: {}",
+                tr("Versions to look for"),
+                tr(if *beta { "Beta" } else { "Stable" })
+            ))
+        }
+        Action::UpdateEvery { hours } => {
+            if !crate::prefs::UPDATE_HOURS.contains(hours) {
+                return Err(tr("Update checks run every 1, 6, 24 or 168 hours").into());
+            }
+            app.settings.prefs.update_hours = *hours;
+            app.settings.changed();
+            if app.settings.prefs.check_updates && app.updates.next_check.is_some() {
+                app.updates.next_check = Some(Instant::now() + interval(app));
+            }
+            Ok(tr!("RimHub looks for its updates every {} hours", hours))
         }
         Action::UpdateCheck => {
             check(app, true, Instant::now())?;
@@ -155,11 +187,16 @@ fn start(
 }
 
 fn check(app: &mut App, manual: bool, now: Instant) -> Result<(), String> {
+    let beta = app.settings.prefs.update_beta;
     let started = start(app, Phase::Checking, move |source| {
-        Done::Checked(source.latest(), manual)
+        let found = match beta {
+            true => source.latest_beta(),
+            false => source.latest(),
+        };
+        Done::Checked(found, manual, beta)
     });
     if app.settings.prefs.check_updates && (!manual || started.is_ok()) {
-        app.updates.next_check = Some(now + INTERVAL);
+        app.updates.next_check = Some(now + interval(app));
     }
     started
 }
@@ -173,7 +210,12 @@ pub fn poll(app: &mut App) -> bool {
             app.updates.phase = Phase::Idle;
             changed = true;
             match result {
-                Ok(Done::Checked(result, manual)) => finish_check(app, result, manual),
+                Ok(Done::Checked(result, manual, beta)) => {
+                    // The channel changed while it looked: that answer is for the other one.
+                    if beta == app.settings.prefs.update_beta {
+                        finish_check(app, result, manual);
+                    }
+                }
                 Ok(Done::Downloaded(result)) => {
                     let launch = result.and_then(|bytes| {
                         // A player can change their load order while the download runs.
@@ -207,10 +249,11 @@ fn finish_check(app: &mut App, result: Result<Option<Release>, String>, manual: 
     if !manual && !app.settings.prefs.check_updates {
         return;
     }
+    let beta = app.settings.prefs.update_beta;
     let updates = &mut app.updates;
     match result {
         Ok(release) => {
-            updates.available = release.filter(|r| should_offer(&r.version));
+            updates.available = release.filter(|r| should_offer(&r.version, beta));
             updates.status = if updates.available.is_some() {
                 if manual {
                     updates.dismissed = None;
@@ -319,7 +362,7 @@ mod tests {
     fn opt_out_skips_auto_checks_and_manual_check_restores_the_notice() {
         let mut app = App::demo();
         let fake = Arc::new(Fake::default());
-        assert!(app.settings.prefs.check_updates);
+        assert!(!app.settings.prefs.check_updates, "off at first");
         assert!(
             app.apply(&Action::UpdateCheck).is_err(),
             "headless by default"
@@ -354,6 +397,26 @@ mod tests {
         assert_eq!(fake.downloads.load(Ordering::Relaxed), 1);
         assert_eq!(fake.installs.load(Ordering::Relaxed), 1);
         assert!(app.updates.closing());
+    }
+
+    #[test]
+    fn the_channel_and_the_interval_are_the_players_and_nothing_checks_until_asked() {
+        let mut app = App::demo();
+        let fake = Arc::new(Fake::default());
+        app.updates.source = Some(fake.clone());
+        app.apply(&Action::UpdateEvery { hours: 6 }).unwrap();
+        assert!(app.apply(&Action::UpdateEvery { hours: 5 }).is_err());
+        app.apply(&Action::UpdateChannel { beta: true }).unwrap();
+        assert!(app.updates.next_check.is_none(), "checks are off");
+        app.apply(&Action::UpdateAuto { on: true }).unwrap();
+        app.updates.next_check = Some(Instant::now());
+        app.poll();
+        settle(&mut app);
+        let next = app.updates.next_check.unwrap();
+        assert!(next <= Instant::now() + Duration::from_secs(6 * 3600));
+        assert!(next > Instant::now() + Duration::from_secs(5 * 3600));
+        app.apply(&Action::UpdateChannel { beta: false }).unwrap();
+        assert!(app.updates.notice().is_none(), "the beta offer is gone");
     }
 
     #[test]

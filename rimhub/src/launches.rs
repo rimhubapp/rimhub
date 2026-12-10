@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use rimstack_core::kept::launches::{self, Launch};
 use rimstack_core::rimworld::logs;
 
-/// Kept copies of the game's logs, as RimStack keeps by default.
+/// Kept copies of the game's logs, as RimStack keeps by default (`Prefs::logs_kept`).
 pub const KEPT_LOGS: usize = 10;
 /// A log written this long after the newest recorded launch was started some other way.
 const SAME_LAUNCH_SECS: u64 = 120;
@@ -313,7 +313,7 @@ impl History {
 /// After a game log is read on its thread: notes the newest recorded launch's outcome when the
 /// log was written after it, and keeps copies of both of the game's logs. Errors are reported,
 /// never fatal: the log is shown either way.
-pub fn note_and_keep(store: &Store, found: &[PathBuf], read: Option<(&Path, usize)>) {
+pub fn note_and_keep(store: &Store, found: &[PathBuf], read: Option<(&Path, usize)>, kept: usize) {
     if let Some((path, errors)) = read {
         let file = store.file();
         let mut record = launches::read(&file);
@@ -325,7 +325,7 @@ pub fn note_and_keep(store: &Store, found: &[PathBuf], read: Option<(&Path, usiz
     }
     // The older first, so a full folder drops the oldest copies.
     for log in found.iter().take(2).rev() {
-        if let Err(why) = logs::keep(log, &store.logs(), KEPT_LOGS) {
+        if let Err(why) = logs::keep(log, &store.logs(), kept) {
             eprintln!("rimhub: log not kept: {why}");
         }
     }
@@ -428,7 +428,12 @@ mod tests {
         std::fs::write(&prev, "older").unwrap();
         std::fs::write(&last, "newer").unwrap();
         store.record(&ids(&["a"]), 1).unwrap();
-        note_and_keep(&store, &[last.clone(), prev.clone()], Some((&last, 7)));
+        note_and_keep(
+            &store,
+            &[last.clone(), prev.clone()],
+            Some((&last, 7)),
+            KEPT_LOGS,
+        );
         assert_eq!(launches::read(&store.file())[0].errors, Some(7));
         assert!(!logs::kept(&store.logs()).is_empty());
         // Nothing is written beside the game's logs.

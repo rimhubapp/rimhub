@@ -165,7 +165,10 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
             s.selected,
             chosen_mark,
             s.sort.is_some(),
-            s.settings.prefs.ignored_version.is_some(),
+            (
+                s.settings.prefs.ignored_version.is_some(),
+                s.settings.prefs.version_warnings_off,
+            ),
             s.settings.prefs.mod_rows,
             (layout_mark, s.columns.known()),
             s.notes.colour_revision,
@@ -212,7 +215,11 @@ pub fn list(s: &App, side: Side, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(viewport)
+        // Faded while the filter matches none of this list, as RimStack shows it.
+        .child(match s.mods.dimmed(side) {
+            true => viewport.opacity(0.5),
+            false => viewport,
+        })
         .children(minimap(side, &minimap_ticks, k));
     let empty = (n == 0).then(|| match s.mods.filter().is_empty() {
         true => empty::state(
@@ -541,8 +548,7 @@ fn tag_heading(
 }
 
 fn is_outdated_shown(s: &App, m: &Mod) -> bool {
-    s.mods.is_advisory(m)
-        && s.settings.prefs.ignored_version.as_deref() != Some(&s.mods.current_game())
+    s.mods.is_advisory(m) && !s.settings.prefs.hides_advisories(&s.mods.current_game())
 }
 
 /// The game version a mod lists, when it's older than the game: amber (RimStack's outdated chip)

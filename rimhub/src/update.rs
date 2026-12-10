@@ -11,6 +11,7 @@ use minisign_verify::{PublicKey, Signature};
 use semver::Version;
 
 const RELEASES: &str = "https://github.com/rimhubapp/rimhub/releases";
+const RELEASE_LIST: &str = "https://api.github.com/repos/rimhubapp/rimhub/releases?per_page=20";
 pub const MANIFEST_URL: &str =
     "https://github.com/rimhubapp/rimhub/releases/latest/download/latest.json";
 const PUBLIC_KEY: &str = include_str!("../keys/updater.pub");
@@ -51,13 +52,40 @@ pub fn current_version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version is valid semver")
 }
 
-pub fn should_offer(version: &Version) -> bool {
-    version.pre.is_empty() && version.cmp_precedence(&current_version()).is_gt()
+/// Newer than this build; a pre-release only when `beta` ones are wanted.
+pub fn should_offer(version: &Version, beta: bool) -> bool {
+    (beta || version.pre.is_empty()) && version.cmp_precedence(&current_version()).is_gt()
+}
+
+/// The tag of the newest published release with an update manifest, pre-releases included, in
+/// GitHub's list of releases.
+fn newest_tag(json: &[u8]) -> Option<String> {
+    let releases: serde_json::Value = serde_json::from_slice(json).ok()?;
+    releases
+        .as_array()?
+        .iter()
+        .filter(|r| r["draft"] != true)
+        .filter(|r| {
+            r["assets"]
+                .as_array()
+                .is_some_and(|assets| assets.iter().any(|a| a["name"] == "latest.json"))
+        })
+        .filter_map(|r| {
+            let tag = r["tag_name"].as_str()?;
+            let version = Version::parse(tag.strip_prefix('v')?).ok()?;
+            Some((version, tag.to_owned()))
+        })
+        .max_by(|a, b| a.0.cmp_precedence(&b.0))
+        .map(|(_, tag)| tag)
 }
 
 /// A source returns bytes only after verification. The app decides when to launch.
 pub trait UpdateSource: Send + Sync {
     fn latest(&self) -> Result<Option<Release>, String>;
+    /// The newest release of either kind; the stable one where a source has no other.
+    fn latest_beta(&self) -> Result<Option<Release>, String> {
+        self.latest()
+    }
     fn download(&self, release: &Release) -> Result<Vec<u8>, String>;
     fn install(&self, bytes: Vec<u8>) -> Result<(), String>;
 }
@@ -81,7 +109,23 @@ impl UpdateSource for GitHubReleases {
     fn latest(&self) -> Result<Option<Release>, String> {
         let manifest = fetch(MANIFEST_URL, MANIFEST_LIMIT, Duration::from_secs(30))
             .map_err(|e| crate::tr!("Couldn't check GitHub for updates: {}", e))?;
-        parse_manifest(&manifest)
+        parse_manifest(&manifest, false)
+    }
+
+    fn latest_beta(&self) -> Result<Option<Release>, String> {
+        let failed = |e: String| crate::tr!("Couldn't check GitHub for updates: {}", e);
+        let list =
+            fetch(RELEASE_LIST, MANIFEST_LIMIT * 4, Duration::from_secs(30)).map_err(failed)?;
+        let Some(tag) = newest_tag(&list) else {
+            return Ok(None);
+        };
+        let manifest = fetch(
+            &format!("{RELEASES}/download/{tag}/latest.json"),
+            MANIFEST_LIMIT,
+            Duration::from_secs(30),
+        )
+        .map_err(failed)?;
+        parse_manifest(&manifest, true)
     }
 
     fn download(&self, release: &Release) -> Result<Vec<u8>, String> {
@@ -122,10 +166,10 @@ fn fetch(url: &str, limit: u64, timeout: Duration) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
-fn parse_manifest(bytes: &[u8]) -> Result<Option<Release>, String> {
+fn parse_manifest(bytes: &[u8], beta: bool) -> Result<Option<Release>, String> {
     let manifest: RemoteRelease = serde_json::from_slice(bytes)
         .map_err(|e| crate::tr!("The update information is invalid: {}", e))?;
-    if !should_offer(&manifest.version) {
+    if !should_offer(&manifest.version, beta) {
         return Ok(None);
     }
     let release = Release {
@@ -208,10 +252,27 @@ mod tests {
     #[test]
     fn only_offers_newer_stable_versions() {
         let current = current_version();
-        assert!(!should_offer(&current));
-        assert!(!should_offer(&Version::parse("0.0.0").unwrap()));
-        assert!(!should_offer(&Version::parse("9000.0.0-beta.1").unwrap()));
-        assert!(should_offer(&Release::demo().version));
+        assert!(!should_offer(&current, false));
+        assert!(!should_offer(&Version::parse("0.0.0").unwrap(), false));
+        assert!(!should_offer(
+            &Version::parse("9000.0.0-beta.1").unwrap(),
+            false
+        ));
+        assert!(should_offer(&Release::demo().version, false));
+    }
+
+    #[test]
+    fn beta_takes_the_newest_published_release_of_either_kind() {
+        let list = br#"[
+            {"tag_name":"v9000.1.0","draft":true,"assets":[{"name":"latest.json"}]},
+            {"tag_name":"v9000.0.0-beta.2","draft":false,"assets":[{"name":"latest.json"}]},
+            {"tag_name":"v8999.0.0","draft":false,"assets":[{"name":"latest.json"}]},
+            {"tag_name":"v9001.0.0","draft":false,"assets":[]}
+        ]"#;
+        assert_eq!(newest_tag(list).as_deref(), Some("v9000.0.0-beta.2"));
+        let beta = Version::parse("9000.0.0-beta.2").unwrap();
+        assert!(should_offer(&beta, true));
+        assert_eq!(newest_tag(b"not json"), None);
     }
 
     #[test]
@@ -219,7 +280,7 @@ mod tests {
         let manifest = include_bytes!("../tests/fixtures/update/latest.json");
         let payload = include_bytes!("../tests/fixtures/update/payload.bin");
         let key = decode_key(include_str!("../tests/fixtures/update/test.key.pub")).unwrap();
-        let mut release = parse_manifest(manifest).unwrap().unwrap();
+        let mut release = parse_manifest(manifest, false).unwrap().unwrap();
         assert_eq!(release.version, Version::new(9000, 0, 0));
         assert!(release.notes.contains("Test release"));
         assert_eq!(
@@ -233,6 +294,6 @@ mod tests {
         release.signature.clear();
         assert!(verify(&key, &release, payload).is_err());
         let foreign = String::from_utf8_lossy(manifest).replace("github.com", "example.com");
-        assert!(parse_manifest(foreign.as_bytes()).is_err());
+        assert!(parse_manifest(foreign.as_bytes(), false).is_err());
     }
 }

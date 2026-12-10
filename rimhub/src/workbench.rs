@@ -84,8 +84,10 @@ impl App {
             .partition(model::Problem::is_advisory);
         errors.extend(self.deps().dep_problems(&self.mods));
         errors.extend(crate::yours::problems(self));
-        let hidden =
-            self.settings.prefs.ignored_version.as_deref() == Some(&self.mods.current_game());
+        let hidden = self
+            .settings
+            .prefs
+            .hides_advisories(&self.mods.current_game());
         (errors, if hidden { Vec::new() } else { advisories })
     }
 }
@@ -223,6 +225,9 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::IgnoreAdvisories { on } => {
             let game = s.mods.current_game();
+            if !on {
+                s.settings.prefs.version_warnings_off = false;
+            }
             s.settings.set_ignored_version(on.then(|| game.clone()));
             if *on {
                 tr!(
