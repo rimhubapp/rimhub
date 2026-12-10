@@ -236,6 +236,7 @@ fn rail_title(screen: Screen) -> &'static str {
     use rimstack_core::base::translate::named;
 
     let short = match screen {
+        Screen::ModSettings => return tr("Configs"),
         Screen::Downloads => named("Downloads (rail)"),
         Screen::Saves => named("Saves (rail)"),
         Screen::Find => named("Find in files (rail)"),
@@ -289,9 +290,7 @@ pub fn rail(s: &App, k: &Kit) -> El {
                     .color(tone)
                     .max_w(RAIL - 10.0)
                     .align(rune::Align::Center)
-                    // Two short lines beat a cut-off name: "Mod settings" is wider than the rail.
-                    .wrap()
-                    .max_lines(2),
+                    .truncate(),
             )
             .help(help)
             .on_press(move |s: &mut App| act(s, Action::Screen { screen }));
