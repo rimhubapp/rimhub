@@ -19,7 +19,7 @@ use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::describe;
 use rimstack_core::mods::infer::Inferred;
 use rimstack_core::mods::library::Installed;
-use rimstack_core::mods::tree::folder_tree;
+use rimstack_core::mods::tree::folder_tree_with_files;
 use rimstack_core::rimworld::code::Aim;
 use rimstack_core::rimworld::{loadfolders, startup};
 use rimstack_core::say;
@@ -43,6 +43,8 @@ pub struct Read {
     pub patches: Vec<(Sentence, Sentence)>,
     /// Each folder of the mod with the number of files in it.
     pub tree: Vec<(String, usize)>,
+    /// The number and total bytes of loose texture files.
+    pub textures: (usize, u64),
     pub assemblies: Vec<String>,
     /// Relative to the mod.
     pub load_folders: Vec<Sentence>,
@@ -144,16 +146,39 @@ impl Job {
                 _ => say!("(the mod's own folder)"),
             })
             .collect();
+        let (tree, textures) = read_tree(&installed.path);
         Read {
             contains: installed.contains(),
             code: describe::code(&installed.code.facts),
             load_time: load_time(config.as_deref(), game.as_deref(), &package_id),
             patches: describe::aims(&installed.code.aims, &also, MOST_PATCHES),
-            tree: folder_tree(&installed.path),
+            tree,
+            textures,
             assemblies: installed.assemblies(),
             load_folders,
         }
     }
+}
+
+fn read_tree(root: &Path) -> (Vec<(String, usize)>, (usize, u64)) {
+    let mut textures = (0, 0);
+    let tree = folder_tree_with_files(root, |path, within| {
+        let under_textures = within.parent().is_some_and(|folder| {
+            folder
+                .iter()
+                .any(|part| part.eq_ignore_ascii_case("textures"))
+        });
+        let is_texture = path.extension().is_some_and(|ext| {
+            ["png", "dds", "jpg", "jpeg", "tga"]
+                .iter()
+                .any(|kind| ext.eq_ignore_ascii_case(kind))
+        });
+        if under_textures && is_texture {
+            textures.0 += 1;
+            textures.1 += path.metadata().map_or(0, |metadata| metadata.len());
+        }
+    });
+    (tree, textures)
 }
 
 /// "1.2 s of 31 s", from the load times the game recorded: not those of an older game.
@@ -247,6 +272,7 @@ fn made_up(uid: u32) -> Read {
         .into_iter()
         .filter(|(_, files)| *files > 0)
         .collect(),
+        textures: (12 + uid as usize % 40, u64::from(12 + uid % 40) * 4096),
         assemblies: if has_code {
             vec!["madeup".into()]
         } else {
@@ -502,6 +528,17 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("Defs").join("ThingDefs").join("a.xml"), "<Defs/>").unwrap();
+        std::fs::create_dir_all(dir.join("Textures/Things")).unwrap();
+        std::fs::create_dir_all(dir.join("1.6/textures")).unwrap();
+        for (file, contents) in [
+            ("Textures/Things/wall.PNG", "png"),
+            ("Textures/Things/wall.dds", "texture"),
+            ("1.6/textures/extra.dds", "dds"),
+            ("Textures/readme.txt", "text"),
+            ("About/Preview.png", "preview"),
+        ] {
+            std::fs::write(dir.join(file), contents).unwrap();
+        }
         let roots = [ModRoot {
             path: root.clone(),
             source: Source::Workshop,
@@ -521,6 +558,7 @@ mod tests {
                 .iter()
                 .any(|(f, n)| f.contains("ThingDefs") && *n == 1)
         );
+        assert_eq!(read.textures, (3, 13));
         assert!(read.load_time.is_empty(), "never measured");
         let _ = std::fs::remove_dir_all(root);
     }

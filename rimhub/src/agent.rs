@@ -80,7 +80,7 @@ pub fn startup() -> App {
             Err(why) => eprintln!("rimhub: --layout {path}: {why}"),
         }
     } else if let Some(settings) = settings {
-        app.settings = settings;
+        app.restore_settings(settings);
         app.play.show_kept(&app.settings.prefs.launch_arguments);
         app.layout_path = layout::default_path();
         if let Some(saved) = app.layout_path.as_deref().and_then(layout::load_workspace) {
@@ -568,6 +568,10 @@ pub fn describe(app: &App) -> Value {
     }
     // The Logs screen's launches and its problem pane.
     let logs = json!([
+            {"do": "logs_select_line", "line": 4, "how": "range"},
+            {"do": "logs_select_line", "line": 2, "how": "toggle"},
+            {"do": "logs_copy_selection"}, {"do": "logs_clear_selection"},
+            {"do": "mod_updates_open"},
             {"do": "logs_pick", "log": "last"}, {"do": "logs_pick", "log": "previous"},
             {"do": "logs_pick", "log": {"recorded": 0}},
             {"do": "logs_wrap_trace", "on": true},
@@ -672,6 +676,7 @@ pub fn describe(app: &App) -> Value {
             })).collect::<Vec<_>>(),
             "wrap_trace": app.logs.wrap_trace, "wrap_lines": app.logs.wrap_lines, "group_filter": app.logs.group_filter.text,
             "since_clean": crate::logs::since(app).as_deref(), "warnings": l.warnings, "filter": app.logs.filter.text, "selected_line": app.logs.line.map(|n| n + 1),
+            "selected_line_count": app.logs.selection_count(),
             "groups": l.groups.iter().take(20).map(|g| json!({"count": g.count, "line": g.line + 1, "head": g.head, "mods": g.mods})).collect::<Vec<_>>(),
             "view": app.logs.view, "only": app.logs.only, "listed": app.logs.listed().len(),
             "by_mod": l.culprits.iter().take(20).map(|c| json!({"mod": c.name, "kinds": c.kinds, "times": c.times})).collect::<Vec<_>>(),
@@ -730,7 +735,7 @@ pub fn describe(app: &App) -> Value {
                      "logs-problem-count", "logs-problem-show", "logs-problem-mods", "logs-go-mod-<n>",
                      "logs-problem-logged", "logs-problem-trace", "logs-wrap-trace", "logs-copy-trace",
                      "logs-since", "logs-since-expand", "logs-since-list", "logs-since-use", "logs-record-use", "logs-reread",
-                     "logs-open-file", "logs-copy-path", "logs-wrap-lines", "logs-group-filter", "logs-more-<at>", "mod-context-item-copy-line"],
+                     "logs-open-file", "logs-copy-path", "logs-wrap-lines", "logs-copy-selection", "logs-group-filter", "logs-more-<at>", "mod-context-item-copy-line"],
             "first_run": ["first-run", "first-step-<n>", "first-title", "first-content", "first-back", "first-skip", "first-next",
                           "first-start", "first-found-<folder>", "first-folder-<folder>", "first-folder-<folder>-auto",
                           "first-db-<database>", "first-sort-community", "first-themes", "first-layouts", "layout-<preset>", "first-text-size", "first-ui-scale", "first-nav"],

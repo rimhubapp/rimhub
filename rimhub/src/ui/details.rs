@@ -394,6 +394,19 @@ fn files(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
         .children(
             (!info.source.is_empty()).then(|| field(tr("From"), tr(info.source).to_owned(), k)),
         )
+        .children(s.facts.of(uid).map(|read| {
+            let (count, bytes) = read.textures;
+            field(
+                tr("Textures"),
+                tr!(
+                    "{} · {}",
+                    crate::tr_n!(count, "{} file", "{} files"),
+                    sizes::of_bytes(bytes)
+                ),
+                k,
+            )
+            .key("details-textures")
+        }))
         .child(cards::file_sections(s, s.facts.of(uid), k))
 }
 

@@ -535,6 +535,8 @@ pub struct Logs {
     shown: Option<Arc<Vec<u32>>>,
     /// The selected line, 0-based.
     pub line: Option<usize>,
+    selection: BTreeSet<usize>,
+    anchor: Option<usize>,
     pub group: Option<usize>,
     /// Bumped whenever the rows change, so the list re-keys only then.
     pub revision: u64,
@@ -577,7 +579,36 @@ pub struct Logs {
     pub sample_lines: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineSelection {
+    #[default]
+    Only,
+    Range,
+    Toggle,
+}
+
+impl LineSelection {
+    pub fn is_only(&self) -> bool {
+        *self == Self::Only
+    }
+}
+
 impl Logs {
+    pub fn selection_count(&self) -> usize {
+        self.selection.len()
+    }
+
+    pub fn is_selected(&self, line: usize) -> bool {
+        self.selection.contains(&line)
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection.clear();
+        self.selection.extend(self.line);
+        self.anchor = self.line;
+    }
+
     /// The error group picked in the list, if any.
     pub fn selected_group(&self) -> Option<&Group> {
         self.loaded.as_ref()?.groups.get(self.group?)
@@ -880,6 +911,7 @@ impl Logs {
         }
         self.loaded = Some(Arc::new(loaded));
         self.line = None;
+        self.clear_selection();
         self.group = None;
         self.culprit = None;
         self.open_runs.clear();
@@ -1035,6 +1067,10 @@ impl Logs {
 
     /// Selects line `line` (1-based, as numbered) and brings it into view.
     pub fn select_line(&mut self, line: usize) -> Result<String, String> {
+        self.select_line_with(line, LineSelection::Only)
+    }
+
+    pub fn select_line_with(&mut self, line: usize, how: LineSelection) -> Result<String, String> {
         let lines = self
             .loaded
             .as_ref()
@@ -1043,18 +1079,56 @@ impl Logs {
         if line == 0 || line > lines {
             return Err(tr!("The log has lines 1 to {}", lines));
         }
-        self.show_line(line - 1);
-        Ok(tr!("Line {}", line))
+        let at = line - 1;
+        match how {
+            LineSelection::Only => self.show_line(at),
+            LineSelection::Range => {
+                self.reveal_line(at);
+                let row = self.row_of(at).expect("revealed line");
+                let anchor = self
+                    .anchor
+                    .and_then(|line| self.row_of(line))
+                    .unwrap_or(row);
+                self.selection = (anchor.min(row)..=anchor.max(row))
+                    .filter_map(|row| self.line_at(row))
+                    .collect();
+                self.anchor = self.line_at(anchor);
+                self.line = Some(at);
+            }
+            LineSelection::Toggle => {
+                if self.selection.remove(&at) {
+                    if self.line == Some(at) {
+                        self.line = self.selection.first().copied();
+                    }
+                    self.anchor = self.line;
+                    self.reveal = self.line;
+                } else {
+                    self.reveal_line(at);
+                    self.selection.insert(at);
+                    self.line = Some(at);
+                    self.anchor = Some(at);
+                }
+            }
+        }
+        Ok(match self.line {
+            Some(line) => tr!("Line {}", line + 1),
+            None => tr("Select a line or an error group to read it whole").into(),
+        })
     }
 
     fn show_line(&mut self, line: usize) {
+        self.reveal_line(line);
+        self.line = Some(line);
+        self.clear_selection();
+    }
+
+    fn reveal_line(&mut self, line: usize) {
         if !self.is_shown(line) {
             self.filter = TextEdit::new("");
             self.filtering = None;
             self.shown = None;
             self.revision += 1;
         }
-        self.line = Some(line);
         self.reveal = Some(line);
     }
 }
@@ -1109,7 +1183,39 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.mod_menu.wanted = Some(crate::mod_menu::Wanted::LogLine(at));
             Ok(tr!("Opened the menu of line {}", at + 1))
         }
-        Action::LogsWrapLines { on } => Ok(app.logs.set_wrap_lines(*on)),
+        Action::LogsCopySelection => {
+            let at = line_of(app, None)?;
+            let loaded = app.logs.loaded.as_ref().expect("selected log line");
+            let count = app.logs.selection_count();
+            if count <= 1 {
+                app.clipboard = Some(loaded.line(at).to_owned());
+                return Ok(tr!("Copied line {}", at + 1));
+            }
+            let mut copied = String::new();
+            for (i, &line) in app.logs.selection.iter().enumerate() {
+                if i > 0 {
+                    copied.push('\n');
+                }
+                copied.push_str(loaded.line(line));
+            }
+            app.clipboard = Some(copied);
+            Ok(tr!("Copied {} lines", count))
+        }
+        Action::LogsClearSelection => {
+            let at = line_of(app, None)?;
+            app.logs.clear_selection();
+            Ok(tr!("Line {}", at + 1))
+        }
+        Action::LogsWrapLines { on } => {
+            app.settings.prefs.logs_wrap_lines = *on;
+            app.settings.changed();
+            Ok(app.logs.set_wrap_lines(*on))
+        }
+        Action::LogsWrapTrace { on } => {
+            app.settings.prefs.logs_wrap_trace = *on;
+            app.settings.changed();
+            Ok(app.logs.set_wrap_trace(*on))
+        }
         Action::LogsFilterErrors { text } => app.logs.filter_groups(text),
         Action::LogsToggleRun { at } => app.logs.toggle_run(*at),
         Action::LogsSelectMod { at } => app.logs.select_culprit(*at),

@@ -2,10 +2,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub fn folder_tree(root: &Path) -> Vec<(String, usize)> {
+    folder_tree_with_files(root, |_, _| {})
+}
+
+/// Reports each file (absolute path and path from the root) during the same walk.
+pub fn folder_tree_with_files(
+    root: &Path,
+    mut on_file: impl FnMut(&Path, &Path),
+) -> Vec<(String, usize)> {
     let shown = |name: &str| !name.starts_with('.');
     let mut inner: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut files: BTreeMap<(String, Option<String>), usize> = BTreeMap::new();
     for entry in crate::base::walk::tree(root, usize::MAX) {
+        if !entry.is_dir {
+            on_file(&entry.path, &entry.within);
+        }
         let parts: Vec<String> = entry
             .within
             .iter()

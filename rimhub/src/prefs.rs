@@ -95,6 +95,8 @@ pub struct Prefs {
     pub version_warnings_off: bool,
     /// Copies of the game's logs RimHub keeps (RimStack's `logsKept`).
     pub logs_kept: usize,
+    pub logs_wrap_lines: bool,
+    pub logs_wrap_trace: bool,
     /// RimHub's own update check also offers pre-releases.
     pub update_beta: bool,
     /// Hours between those checks, one of `UPDATE_HOURS`.
@@ -374,6 +376,8 @@ impl Default for Prefs {
             launch_arguments: String::new(),
             version_warnings_off: false,
             logs_kept: crate::launches::KEPT_LOGS,
+            logs_wrap_lines: false,
+            logs_wrap_trace: false,
             update_beta: false,
             update_hours: 24,
             font: None,
@@ -658,6 +662,8 @@ mod tests {
             launch_arguments: "-popupwindow".into(),
             version_warnings_off: true,
             logs_kept: 25,
+            logs_wrap_lines: true,
+            logs_wrap_trace: true,
             update_beta: true,
             update_hours: 6,
             font: Some("Georgia".into()),
@@ -698,6 +704,35 @@ mod tests {
         assert!(!before, "a setup begun and not finished shows again");
         let (_, before) = parse("not json");
         assert!(!before);
+    }
+
+    #[test]
+    fn log_wrap_switches_survive_a_restart() {
+        use crate::app::{Action, App};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let (tx, rx) = channel();
+        let mut first = App::demo();
+        first.settings.path = Some(path.clone());
+        first.settings.watch(std::sync::Arc::new(move || {
+            let _ = tx.send(());
+        }));
+        first.apply(&Action::LogsWrapLines { on: true }).unwrap();
+        first.apply(&Action::LogsWrapTrace { on: true }).unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let (prefs, _) = parse(&std::fs::read_to_string(path).unwrap());
+        let mut restarted = App::demo();
+        restarted.restore_settings(Settings {
+            prefs,
+            ..Settings::default()
+        });
+        assert!(restarted.logs.wrap_lines);
+        assert!(restarted.logs.wrap_trace);
+
+        let (old, _) = parse("{}");
+        assert!(!old.logs_wrap_lines && !old.logs_wrap_trace);
     }
 
     #[test]
