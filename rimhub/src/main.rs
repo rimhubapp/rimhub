@@ -54,6 +54,7 @@ mod palette;
 mod play;
 mod prefs;
 mod reference;
+mod rentry;
 mod saves;
 mod selection;
 mod setups;
@@ -673,6 +674,16 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("keyboard", |s| act_all(s, &[Action::ShortcutsOpen])),
+    // A page just published, with the Lists screen's ways to start fresh and share.
+    ("rentry", |s| {
+        let screen = layout::Screen::Lists;
+        act_all(s, &[Action::Screen { screen }]);
+        s.rentry.published = Some(rimstack_core::sources::rentry::Published {
+            url: "https://rentry.co/made-up-list".into(),
+            edit_code: "made-up-code".into(),
+        });
+        s.rentry.asking = true;
+    }),
     // The messages kept, after a few things happened; the status bar tells how the last start
     // went.
     ("messages", |s| {

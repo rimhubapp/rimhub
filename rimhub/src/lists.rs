@@ -447,6 +447,45 @@ fn listing(app: &App, ids: &[String]) -> String {
 }
 
 /// Handles the list actions for `App::run`.
+/// The load order as text, as it's copied and shared.
+pub fn order_listing(app: &App) -> String {
+    listing(app, &active_ids(app))
+}
+
+/// RimWorld's expansions in the order they came out; any newer one follows them.
+const EXPANSIONS: [&str; 5] = ["royalty", "ideology", "biotech", "anomaly", "odyssey"];
+const CORE: &str = "ludeon.rimworld";
+
+/// The game alone, or with the expansions installed, as the load order.
+fn start_fresh(app: &mut App, expansions: bool) -> Result<String, String> {
+    let found = by_id(app);
+    if !found.contains_key(CORE) {
+        return Err(crate::language::tr("The game itself isn't among these mods").into());
+    }
+    let mut ids = vec![CORE.to_owned()];
+    if expansions {
+        let mut official: Vec<&String> = found
+            .keys()
+            .filter(|id| id.starts_with("ludeon.rimworld."))
+            .collect();
+        official.sort_by_key(|id| {
+            let name = id.rsplit('.').next().unwrap_or_default();
+            let at = EXPANSIONS.iter().position(|known| *known == name);
+            (at.unwrap_or(EXPANSIONS.len()), (*id).clone())
+        });
+        ids.extend(official.into_iter().cloned());
+    }
+    if !use_ids(app, &ids) {
+        return Err(crate::language::tr("The load order is that already").into());
+    }
+    Ok(crate::language::tr(if expansions {
+        "The load order is now the game and its expansions. Undo brings the old one back"
+    } else {
+        "The load order is now the game alone. Undo brings the old one back"
+    })
+    .into())
+}
+
 pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     let waker = app.waker.clone();
     Ok(match action {
@@ -600,7 +639,11 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 n
             )
         }
+        Action::ListNew { expansions } => return start_fresh(app, *expansions),
         Action::ListImport { name, text } => {
+            if let Some(page) = rimstack_core::sources::rentry::link_id(text) {
+                return crate::rentry::import(app, name, page);
+            }
             let ids = share::ids_in(text);
             if ids.is_empty() {
                 return Err(crate::language::tr(
@@ -672,6 +715,37 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         }
         _ => return Err(crate::language::tr("Not a list action").into()),
     })
+}
+
+#[cfg(test)]
+mod fresh_tests {
+    use super::*;
+
+    #[test]
+    fn starting_over_takes_the_game_and_its_expansions_in_order() {
+        let mut a = App::demo();
+        let err = a.apply(&Action::ListNew { expansions: true }).unwrap_err();
+        assert!(err.contains("isn't among"), "{err}");
+        let mut named = |id: &str| {
+            let uid = a.mods.list(Side::Inactive)[0];
+            a.mods.set_id(uid, id);
+            a.apply(&Action::Activate {
+                name: format!("#{uid}"),
+            })
+            .unwrap();
+            uid
+        };
+        let biotech = named("Ludeon.RimWorld.Biotech");
+        let royalty = named("Ludeon.RimWorld.Royalty");
+        let core = named("Ludeon.RimWorld");
+        let before = a.mods.list(Side::Active).to_vec();
+        a.apply(&Action::ListNew { expansions: true }).unwrap();
+        assert_eq!(a.mods.list(Side::Active), [core, royalty, biotech]);
+        a.apply(&Action::Undo).unwrap();
+        assert_eq!(a.mods.list(Side::Active), before);
+        a.apply(&Action::ListNew { expansions: false }).unwrap();
+        assert_eq!(a.mods.list(Side::Active), [core]);
+    }
 }
 
 #[cfg(test)]

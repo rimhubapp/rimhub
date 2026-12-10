@@ -97,17 +97,32 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .child(save_button),
         )
         .child(
-            row().gap(8.0).wrap().children(rename).child(
-                Button::new(tr("Copy the load order as text"))
-                    .variant(ButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Small)
-                    .on_press_tx(|s: &mut App, tx| {
-                        act_copying(s, Action::ListExport { name: None }, tx)
-                    })
-                    .build(k)
-                    .key("lists-copy-order"),
-            ),
+            row()
+                .gap(8.0)
+                .wrap()
+                .children(rename)
+                .child(
+                    Button::new(tr("Copy the load order as text"))
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .on_press_tx(|s: &mut App, tx| {
+                            act_copying(s, Action::ListExport { name: None }, tx)
+                        })
+                        .build(k)
+                        .key("lists-copy-order"),
+                )
+                .child(
+                    quiet(
+                        "lists-share",
+                        tr("Share on Rentry.co"),
+                        Action::RentryAsk,
+                        k,
+                    )
+                    .help(tr("Publishes the load order as a public page at Rentry.co")),
+                ),
         )
+        .child(fresh(k))
+        .children(sharing(s, k))
         .children(super::reference::reference_row(s, k));
     let rows = s
         .lists
@@ -140,6 +155,118 @@ pub fn body(s: &App, k: &Kit) -> El {
             .child(el().w_full().h(1.0).fill(k.c.border_weak))
             .child(import(s, k))
             .scroll_bar(k),
+    )
+}
+
+fn quiet(key: &str, label: &str, action: Action, k: &Kit) -> El {
+    Button::new(label)
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .on_press_tx(move |s: &mut App, tx| act_copying(s, action.clone(), tx))
+        .build(k)
+        .key(key.to_owned())
+}
+
+/// Starting over from the game, which one Undo takes back.
+fn fresh(k: &Kit) -> El {
+    row()
+        .key("lists-new")
+        .gap(8.0)
+        .center_y()
+        .wrap()
+        .child(
+            text(tr("Start over with"))
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        )
+        .child(quiet(
+            "lists-new-game",
+            tr("Only the game"),
+            Action::ListNew { expansions: false },
+            k,
+        ))
+        .child(quiet(
+            "lists-new-expansions",
+            tr("The game and its expansions"),
+            Action::ListNew { expansions: true },
+            k,
+        ))
+}
+
+/// The question before publishing, and the page once it's made.
+fn sharing(s: &App, k: &Kit) -> Option<El> {
+    let says = |said: String| {
+        text(said)
+            .font(k.ty.small)
+            .color(k.c.text_base)
+            .w_full()
+            .wrap()
+    };
+    let card = col()
+        .key("lists-rentry")
+        .role("group")
+        .label(tr("Share on Rentry.co"))
+        .w_full()
+        .gap(6.0)
+        .padding(10.0)
+        .radius(8.0)
+        .border(1.0, k.c.border_weak);
+    if s.rentry.asking {
+        return Some(
+            card.child(says(
+                tr("The load order is published at a public link on Rentry.co that anyone who has it can open.")
+                    .into(),
+            ))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(
+                        Button::new(tr("Publish"))
+                            .variant(ButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut App| act(s, Action::RentryPublish))
+                            .build(k)
+                            .key("lists-rentry-publish"),
+                    )
+                    .child(quiet(
+                        "lists-rentry-cancel",
+                        tr("Cancel"),
+                        Action::RentryCancel,
+                        k,
+                    )),
+            ),
+        );
+    }
+    let page = s.rentry.published.as_ref()?;
+    Some(
+        card.child(says(page.url.clone()))
+            .child(says(tr!(
+                "Edit code: {} (it isn't kept after this)",
+                page.edit_code
+            )))
+            .child(
+                row()
+                    .gap(8.0)
+                    .wrap()
+                    .child(quiet(
+                        "lists-rentry-copy",
+                        tr("Copy link"),
+                        Action::RentryCopy { code: false },
+                        k,
+                    ))
+                    .child(quiet(
+                        "lists-rentry-code",
+                        tr("Copy edit code"),
+                        Action::RentryCopy { code: true },
+                        k,
+                    ))
+                    .child(quiet(
+                        "lists-rentry-close",
+                        tr("Close"),
+                        Action::RentryDismiss,
+                        k,
+                    )),
+            ),
     )
 }
 
@@ -285,7 +412,9 @@ fn missing(s: &App, k: &Kit) -> Option<El> {
 fn import(s: &App, k: &Kit) -> El {
     let has_text = !s.lists.paste.text.trim().is_empty();
     let area = TextArea::new(&s.lists.paste)
-        .placeholder(tr("Paste a list from RimHub, RimStack or RimSort here"))
+        .placeholder(tr(
+            "Paste a list from RimHub, RimStack or RimSort, or a Rentry.co link",
+        ))
         .label(tr("List to import"))
         .width(None)
         .rows(4)

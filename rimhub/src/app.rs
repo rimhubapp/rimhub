@@ -323,6 +323,20 @@ pub enum Action {
         name: String,
         text: String,
     },
+    /// Makes the load order the game alone, or the game and its expansions.
+    ListNew {
+        expansions: bool,
+    },
+    /// Says a Rentry.co page is public and waits for Publish.
+    RentryAsk,
+    RentryCancel,
+    RentryPublish,
+    /// Copies the published page's link, or the code that edits it.
+    RentryCopy {
+        #[serde(default)]
+        code: bool,
+    },
+    RentryDismiss,
     /// Compares the list `name` with the list `with`, or with the load order without one: what's
     /// only in each, in both, and loads in another place.
     ListCompare {
@@ -1161,6 +1175,7 @@ pub struct App {
     /// Menus asked for by key or action, the Keyboard page, repository pages being read.
     pub mod_menu: crate::mod_menu::State,
     pub shell: crate::shell::State,
+    pub rentry: crate::rentry::State,
     pub local_copy: Option<crate::local_copy::Pending>,
     /// Text waiting for the window to put on the clipboard.
     pub clipboard: Option<String>,
@@ -1336,6 +1351,7 @@ impl App {
             row_popup: None,
             mod_menu: Default::default(),
             shell: Default::default(),
+            rentry: Default::default(),
             local_copy: None,
             clipboard: None,
             game: None,
@@ -2076,7 +2092,13 @@ impl App {
             | Action::ListRename { .. }
             | Action::ListExport { .. }
             | Action::ListAdd { .. }
-            | Action::ListImport { .. } => return crate::lists::run(self, action),
+            | Action::ListImport { .. }
+            | Action::ListNew { .. } => return crate::lists::run(self, action),
+            Action::RentryAsk
+            | Action::RentryCancel
+            | Action::RentryPublish
+            | Action::RentryCopy { .. }
+            | Action::RentryDismiss => return crate::rentry::run(self, action),
             Action::ListCompare { .. }
             | Action::ListCompareClose
             | Action::ListCompareShowAll { .. }
@@ -2526,6 +2548,7 @@ impl App {
 
     fn poll_jobs(&mut self) -> bool {
         crate::language::install(self.settings.prefs.language.as_deref());
+        let shared = crate::rentry::poll(self);
         let (lists, said) = self.lists.poll(self.waker.as_ref());
         if let Some(said) = said {
             self.notice = said;
@@ -2534,7 +2557,7 @@ impl App {
         if let Some(said) = said {
             self.notice = said;
         }
-        let lists = lists | history;
+        let lists = lists | history | shared;
         let changed = crate::downloads::poll(self) | lists | self.poll_logs();
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves() | crate::live::poll(self);

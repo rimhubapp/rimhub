@@ -536,6 +536,16 @@ pub fn commands(s: &App) -> Vec<Entry> {
             }
         }
     }
+    for (expansions, label) in [
+        (false, say!("New list: only the game")),
+        (true, say!("New list: the game and its expansions")),
+    ] {
+        out.push(entry("Lists", label, &[], Action::ListNew { expansions }));
+    }
+    if s.rentry.web.is_some() {
+        let label = say!("Share on Rentry.co");
+        out.push(entry("Lists", label, &[], Action::RentryAsk));
+    }
     let name = None;
     out.push(entry(
         "Lists",
