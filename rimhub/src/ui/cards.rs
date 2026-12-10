@@ -51,11 +51,14 @@ pub fn group(title: &str, k: &Kit) -> El {
 }
 
 fn line(key: &str, label: &str, value: El, k: &Kit) -> El {
+    labelled(key, label, value.shrink().min_w(0.0), k)
+}
+
+fn labelled(key: &str, label: &str, value: El, k: &Kit) -> El {
     row()
         .key(key.to_owned())
         .w_full()
         .gap(12.0)
-        .center_y()
         .child(
             text(label.to_owned())
                 .font(k.ty.small)
@@ -63,11 +66,12 @@ fn line(key: &str, label: &str, value: El, k: &Kit) -> El {
                 .w(84.0)
                 .wrap(),
         )
-        .child(value.shrink().min_w(0.0))
+        .child(value)
 }
 
+/// A fact, in its label's size so the two share a baseline.
 fn value(said: String, k: &Kit) -> El {
-    text(said).font(k.ty.ui).color(k.c.text_base).wrap()
+    text(said).font(k.ty.small).color(k.c.text_base).wrap()
 }
 
 /// Contains, Code, Load time and Filed under: a compact grid, what a mod has no value for left out.
@@ -107,24 +111,31 @@ pub fn facts(s: &App, uid: u32, m: &Mod, read: Option<&Read>, k: &Kit) -> El {
         .help(tr(
             "RimHub files a mod by how other mods relate to it, what its folders hold and what its code does. A category chosen here is used instead.",
         ));
-    grid = grid.child(line(
-        "fact-filed",
-        tr("Filed under"),
-        row()
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .child(icon(icons::category(filed), 13.0).color(c))
-            .child(
-                text(name)
-                    .font(k.ty.ui)
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .truncate(),
-            )
-            .child(change),
-        k,
-    ));
+    grid = grid.child(
+        labelled(
+            "fact-filed",
+            tr("Filed under"),
+            row()
+                .grow(1.0)
+                .min_w(140.0)
+                .gap(6.0)
+                .center_y()
+                .child(icon(icons::category(filed), 13.0).color(c))
+                .child(
+                    text(name)
+                        .font(k.ty.small)
+                        .color(k.c.text_base)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(change),
+            k,
+        )
+        // Beside a button, the label sits at its middle. In a narrow panel the name and the
+        // button go under the label rather than being squeezed away.
+        .center_y()
+        .flex_wrap(),
+    );
     if open {
         let target = format!("#{uid}");
         let mut choices = row()

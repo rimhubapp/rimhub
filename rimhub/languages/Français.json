@@ -646,6 +646,7 @@
  "Mods that don't list RimWorld {} show as advisories again": "Les mods qui n'indiquent pas RimWorld {} apparaissent de nouveau comme avis",
  "Mods {}": "Mods {}",
  "ModsConfig.xml could not be read": "Impossible de lire ModsConfig.xml",
+ "More actions for this mod": "Autres actions pour ce mod",
  "More by whoever made it": "Plus du même auteur",
  "More load order actions": "Plus d'actions sur l'ordre de chargement",
  "Motion as the system has it": "Animations comme le système les définit",

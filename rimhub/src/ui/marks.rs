@@ -133,29 +133,6 @@ fn capital(words: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The note button in Details' action row.
-pub fn note_button(s: &App, uid: u32, k: &Kit) -> El {
-    let has = s.note_of(uid).is_some();
-    IconButton::new(&PENCIL)
-        .variant(IconButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
-        .label(if has {
-            tr("Edit your note")
-        } else {
-            tr("Write a note")
-        })
-        .on_press(move |s: &mut App| {
-            act(
-                s,
-                Action::NoteEdit {
-                    name: format!("#{uid}"),
-                },
-            )
-        })
-        .build(k)
-        .key("details-note-edit")
-}
-
 /// Under Details' badges: your note (or its editor), and one line when the mod is installed
 /// more than once. Nothing when there's neither.
 pub fn under_badges(s: &App, uid: u32, k: &Kit) -> Option<El> {

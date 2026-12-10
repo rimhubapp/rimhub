@@ -1097,3 +1097,41 @@ fn every_updates_section_is_laid_out_in_full_and_the_screen_scrolls_to_them() {
     assert!(add[1] >= list[1] + list[3], "adding comes after them");
     assert!(add[3] >= 400.0, "and keeps its height: {add:?}");
 }
+
+#[test]
+fn the_less_used_actions_of_a_mod_are_in_details_menu_even_when_narrow() {
+    let mut app = App::demo();
+    let uid = app
+        .mods
+        .list(Side::Active)
+        .iter()
+        .copied()
+        .find(|&u| {
+            crate::unsubscribe::available(&app, u)
+                && app.info(u).is_some_and(|i| i.workshop.is_some())
+        })
+        .unwrap();
+    app.apply(&crate::app::Action::Select {
+        name: format!("#{uid}"),
+    })
+    .unwrap();
+    let mut rt = Runtime::new(app, crate::ui::view, (720.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    // The arrows and the menu stay together, even when a long label sends them down.
+    let [up, more] = ["details-up", "details-more-trigger"].map(|key| rect(&rt, key));
+    assert!((up[1] - more[1]).abs() < 4.0, "{up:?} {more:?}");
+    assert!(more[0] + more[2] <= 720.0);
+    assert!(rt.find("details-folder").is_none());
+    rt.click("details-more-trigger");
+    rt.frame(2.0 / 60.0);
+    rt.settle_all();
+    for key in ["details-folder", "details-workshop", "details-unsubscribe"] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
+    rt.click("details-note-edit");
+    rt.frame(3.0 / 60.0);
+    assert_eq!(rt.state.notes.editing, Some(uid));
+    assert!(rt.state.menu.is_none());
+}
