@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "install": "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0",
+  "game": "1.6",
+  "game_build": "1.6.4633",
+  "rimhub": "0.1.1",
+  "answers": [
+    {
+      "package_id": "madeup.lights",
+      "workshop_id": null,
+      "mod_version": null,
+      "worked": false
+    },
+    {
+      "package_id": "madeup.roads",
+      "workshop_id": "2100000007",
+      "mod_version": "2.3.1",
+      "worked": true
+    }
+  ]
+}

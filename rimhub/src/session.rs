@@ -173,6 +173,8 @@ pub struct Given {
     pub answer: Answer,
     /// Empty when the mod lists none.
     pub mod_version: String,
+    /// Its Steam Workshop item, when it is one; empty otherwise.
+    pub workshop_id: String,
 }
 
 impl Draft {
@@ -429,6 +431,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .ok_or_else(|| tr("There is no finished game to answer about").to_owned())?;
             s.sessions.survey = Some(session);
             s.sessions.draft = Draft::default();
+            s.reports.reviewing = None;
             // A task of its own: it fills the window, with the layout kept for "Restore" and
             // for when it closes.
             if !s.layout.contains(&Panel::Survey) {
@@ -457,6 +460,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 return Err(tr("There is no survey open").into());
             }
             s.sessions.draft = Draft::default();
+            s.reports.reviewing = None;
             s.layout_changed();
             Ok(tr("Survey closed").into())
         }
@@ -466,7 +470,9 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .mods
                 .get(row.uid)
                 .map_or_else(String::new, |m| m.version.clone());
+            let workshop_id = crate::unsubscribe::workshop_id(s, row.uid).unwrap_or_default();
             let draft = &mut s.sessions.draft;
+            s.reports.reviewing = None;
             match answer {
                 Answer::Unknown => draft.answers.remove(&row.key),
                 _ => draft.answers.insert(
@@ -474,6 +480,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                     Given {
                         answer: *answer,
                         mod_version,
+                        workshop_id,
                     },
                 ),
             };

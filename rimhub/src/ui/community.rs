@@ -3,8 +3,10 @@
 
 use crate::language::tr;
 use crate::{tr, tr_n};
-use rune::{El, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Switch};
+use rune::{El, Tx, col, el, icon, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Switch, TextInput,
+};
 
 use super::settings::{hint, section, setting_row};
 use super::{act, icons, lucide};
@@ -52,13 +54,17 @@ pub fn settings(s: &App, k: &Kit) -> El {
             .label(tr("Ask after games"))
             .hide_label()
             .on_toggle(|s: &mut App| {
-                let on = !s.settings.prefs.ask_after_games;
-                act(s, Action::ReportsAsk { on })
+                // Turning it on shows the privacy note first.
+                match s.settings.prefs.ask_after_games {
+                    true => act(s, Action::ReportsAsk { on: false }),
+                    false => act(s, Action::ReportsNote),
+                }
             })
             .build(k)
             .key("settings-ask-after-games"),
         k,
     );
+    let sending = reports(s, k);
     let fetching = s.community.is_fetching();
     let any = Database::ALL.iter().any(|&d| s.community.has(d));
     let label = match (fetching, any) {
@@ -152,11 +158,124 @@ pub fn settings(s: &App, k: &Kit) -> El {
         ))
         .children(switches)
         .child(ask)
+        .child(sending)
         .child(row().gap(10.0).center_y().child(fetch))
         .children(problem)
         .children(unignore)
         .child(hint(yours, k))
         .children(import)
+}
+
+/// Where answers go, and the anonymous install ID they carry.
+fn reports(s: &App, k: &Kit) -> El {
+    let url = TextInput::new(&s.reports.url_edit)
+        .placeholder(tr("https://…"))
+        .label(tr("Reports server"))
+        .width(Some(260.0))
+        .on_edit(|s: &mut App| &mut s.reports.url_edit)
+        .on_submit(|s: &mut App, _: &mut Tx| {
+            let url = s.reports.url_edit.text.clone();
+            act(s, Action::ReportsUrl { url });
+        })
+        .build(k)
+        .key("settings-reports-url");
+    let server = setting_row(
+        tr("Reports server").into(),
+        tr(
+            "Where your answers go. Empty by default: with no address set, nothing is ever sent. Press Enter to use it.",
+        ),
+        url,
+        k,
+    );
+    let hash = s.reports.hash();
+    let shown = match &hash {
+        Some(hash) => hash.clone(),
+        None => tr("none yet: made when you first review answers").to_owned(),
+    };
+    let buttons = row()
+        .gap(6.0)
+        .flex_wrap()
+        .child(
+            Button::new(tr("Copy"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(hash.is_none())
+                .on_press(|s: &mut App| act(s, Action::ReportsInstallHash { copy: true }))
+                .build(k)
+                .key("settings-reports-copy")
+                .label(tr("Copy the install ID")),
+        )
+        .child(
+            Button::new(tr("Forget and delete my answers"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(hash.is_none() || s.reports.busy())
+                .on_press(|s: &mut App| act(s, Action::ReportsForgetInstall { delete_first: true }))
+                .build(k)
+                .key("settings-reports-forget-delete")
+                .help(tr(
+                    "Asks the server to delete the answers sent with this ID, then makes a new ID",
+                )),
+        )
+        .child(
+            Button::new(tr("Forget without deleting"))
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .disabled(hash.is_none() || s.reports.busy())
+                .on_press(|s: &mut App| {
+                    act(
+                        s,
+                        Action::ReportsForgetInstall {
+                            delete_first: false,
+                        },
+                    )
+                })
+                .build(k)
+                .key("settings-reports-forget")
+                .help(tr(
+                    "Makes a new ID. Answers sent before stay on the server until they age out",
+                )),
+        );
+    let waiting = s.reports.store.outbox.len();
+    let kept = (waiting > 0).then(|| {
+        hint(
+            tr_n!(
+                waiting,
+                "{} report is waiting to be sent",
+                "{} reports are waiting to be sent"
+            ),
+            k,
+        )
+    });
+    col()
+        .key("settings-reports")
+        .w_full()
+        .gap(8.0)
+        .child(server)
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    text(tr("Install ID"))
+                        .font(k.ty.ui)
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(shown)
+                        .key("settings-reports-hash")
+                        .font(k.ty.mono)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                )
+                .child(hint(
+                    tr("A random code made by this copy of RimHub, not linked to you. Name it if you ask for your answers to be deleted.")
+                        .to_owned(),
+                    k,
+                ))
+                .child(buttons),
+        )
+        .children(kept)
 }
 
 /// The mod suggested instead of `uid`: its name, the versions it's for, and the buttons that

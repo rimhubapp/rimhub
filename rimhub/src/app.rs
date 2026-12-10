@@ -998,6 +998,30 @@ pub enum Action {
     },
     /// Closes the open survey without sending anything.
     SurveyCancel,
+    /// Shows the privacy note, with a button that turns "Ask after games" on.
+    ReportsNote,
+    /// Sets the reports server's address (empty clears it: nothing is sent).
+    ReportsUrl {
+        url: String,
+    },
+    /// Builds the report for the open survey and shows exactly what would be sent.
+    SurveyPreview,
+    /// Leaves the review and goes back to the questions.
+    SurveyBack,
+    /// Sends what the review showed (or keeps it to send next time when the server can't be
+    /// reached). Only after `survey_preview` for this very draft.
+    SurveySend,
+    /// Makes a new install ID. With `delete_first`, asks the server to delete the answers sent
+    /// with the old one first, and keeps the old ID if it can't.
+    ReportsForgetInstall {
+        #[serde(default)]
+        delete_first: bool,
+    },
+    /// The anonymous install hash reports carry; `copy` also puts it on the clipboard.
+    ReportsInstallHash {
+        #[serde(default)]
+        copy: bool,
+    },
     /// Sets one mod's answer in the open survey: `worked`, `didnt` or `unknown` (the default).
     SurveyAnswer {
         #[serde(rename = "mod")]
@@ -1464,6 +1488,8 @@ pub struct App {
     pub live: crate::live::Live,
     /// Games started from RimHub, and the question asked when one ends.
     pub sessions: crate::session::Sessions,
+    /// Reports: the install key, the outbox and the way they are sent.
+    pub reports: crate::reports::Reports,
     /// A sort on show, waiting to be kept or dropped.
     pub sort: Option<sorting::Preview>,
     pub(crate) sort_files: sorting::FileRules,
@@ -1666,6 +1692,7 @@ impl App {
             saving: None,
             lists: Default::default(),
             sessions: Default::default(),
+            reports: Default::default(),
             history: journal_writers(),
             hub: Default::default(),
             palette: Default::default(),
@@ -2720,6 +2747,13 @@ impl App {
             | Action::SurveySearch { .. } => {
                 return crate::session::run(self, action);
             }
+            Action::ReportsNote
+            | Action::ReportsUrl { .. }
+            | Action::SurveyPreview
+            | Action::SurveyBack
+            | Action::SurveySend
+            | Action::ReportsForgetInstall { .. }
+            | Action::ReportsInstallHash { .. } => return crate::reports::run(self, action),
             Action::CommunityFetch
             | Action::DatabaseToggle { .. }
             | Action::ReplacementOpen { .. }
@@ -3055,6 +3089,7 @@ impl App {
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::textures::poll(self);
         let changed = changed | crate::community::poll(self);
+        let changed = changed | crate::reports::poll(self);
         let changed = changed | crate::hunt::poll(self);
         let changed = changed | crate::hidden::poll(self);
         let changed = changed | crate::copy_removal::poll(self);

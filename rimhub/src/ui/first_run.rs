@@ -492,8 +492,11 @@ fn community(s: &App, k: &Kit) -> Vec<El> {
             Checkbox::new(s.settings.prefs.ask_after_games)
                 .label(tr("Ask after games"))
                 .on_toggle(|s: &mut App| {
-                    let on = !s.settings.prefs.ask_after_games;
-                    act(s, Action::ReportsAsk { on })
+                    // Turning it on shows the privacy note first.
+                    match s.settings.prefs.ask_after_games {
+                        true => act(s, Action::ReportsAsk { on: false }),
+                        false => act(s, Action::ReportsNote),
+                    }
                 })
                 .build(k)
                 .key("first-ask-after-games"),
