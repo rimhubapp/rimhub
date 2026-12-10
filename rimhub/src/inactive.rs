@@ -57,6 +57,8 @@ pub fn label(key: Option<SortKey>) -> &'static str {
         Some(SortKey::Updated) => named("Updated"),
         Some(SortKey::Downloaded) => named("Date added"),
         Some(SortKey::Size) => named("Size"),
+        Some(SortKey::Activated) => named("Activated"),
+        Some(SortKey::Load) => named("Load time"),
         Some(_) => named("Other"),
     }
 }
@@ -64,8 +66,14 @@ pub fn label(key: Option<SortKey>) -> &'static str {
 /// Which way an order runs, in words: "A to Z", "newest first".
 pub fn way(key: SortKey, descending: bool) -> &'static str {
     match (key, descending) {
-        (SortKey::Updated | SortKey::Downloaded, true) => named("newest first"),
-        (SortKey::Updated | SortKey::Downloaded, false) => named("oldest first"),
+        (SortKey::Updated | SortKey::Downloaded | SortKey::Activated, true) => {
+            named("newest first")
+        }
+        (SortKey::Updated | SortKey::Downloaded | SortKey::Activated, false) => {
+            named("oldest first")
+        }
+        (SortKey::Load, true) => named("slowest first"),
+        (SortKey::Load, false) => named("fastest first"),
         (SortKey::Size, true) => named("largest first"),
         (SortKey::Size, false) => named("smallest first"),
         (_, false) => named("A to Z"),
@@ -120,7 +128,9 @@ fn value(m: &Mod, key: SortKey) -> Option<Value> {
         SortKey::Updated => m.updated.map(Value::Number),
         SortKey::Downloaded => m.downloaded.map(Value::Number),
         SortKey::Size => m.size.map(Value::Number),
-        _ => None,
+        SortKey::Activated => m.activated.map(Value::Number),
+        SortKey::Load => m.load_micros.map(|t| Value::Number(t.into())),
+        SortKey::Group => None,
     }
 }
 
@@ -265,8 +275,7 @@ pub fn see_all(app: &mut App) -> usize {
 /// code), so the orders and the filter's words have something to show.
 pub fn made_up_facts(all: &mut [Mod]) {
     const DAY: u64 = 24 * 3600;
-    // A fixed "now", so snapshots and tests are the same every run.
-    let now: u64 = 1_780_000_000;
+    let now = crate::columns::MADE_UP_NOW;
     for (i, m) in all.iter_mut().enumerate() {
         let n = i as u64;
         m.workshop = i % 5 != 0;
@@ -274,10 +283,15 @@ pub fn made_up_facts(all: &mut [Mod]) {
         m.git = i % 15 == 0;
         m.code = i % 3 == 0;
         m.downloaded = Some(now - (n * 7919 % 900) * DAY);
+        // Every 19th is in the made-up load order: only those have been loaded and timed.
+        if i % 19 == 0 {
+            m.activated = Some(now - (n * 331 % 200) * DAY);
+            m.load_micros = (i % 7 != 3).then(|| 4_000 + (n * 48_611 % 1_900_000) as u32);
+        }
         if m.workshop {
             m.updated = Some(now - (n * 104_729 % 1400) * DAY);
-            m.size = Some(40_000 + n * 2_654_435 % 180_000_000);
         }
+        m.size = Some(40_000 + n * 2_654_435 % 180_000_000);
     }
 }
 

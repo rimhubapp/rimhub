@@ -142,6 +142,9 @@ pub struct Mods {
     /// How the Inactive list is ordered: `None` by category under headings (the default), else
     /// by one of RimStack's keys, flat, each way (`true` is descending).
     inactive_by: Option<(SortKey, bool)>,
+    /// The load order *shown* by a column: view only, the order itself never changes (RimStack's
+    /// `show_by`). `None` shows it as it loads, under its headings.
+    active_by: Option<(SortKey, bool)>,
     /// Sets of mods the app worked out for a filter word or a mark (`is:new`, `has:note`,
     /// `in:list:<name>`, the reference list), by that word. See `crate::filter`.
     marked: HashMap<String, HashSet<u32>>,
@@ -184,6 +187,7 @@ impl Mods {
             searched: HashSet::new(),
             workshop_names: Default::default(),
             inactive_by: None,
+            active_by: None,
             marked: HashMap::new(),
             pending: HashMap::new(),
         };
@@ -1145,6 +1149,29 @@ impl Mods {
         }
     }
 
+    pub fn active_by(&self) -> Option<(SortKey, bool)> {
+        self.active_by
+    }
+
+    pub fn set_active_by(&mut self, order: Option<(SortKey, bool)>) {
+        if order != self.active_by {
+            self.active_by = order;
+            self.refresh();
+        }
+    }
+
+    /// Changes what's known about the installed mods (load times, sizes, dates): `learn` says
+    /// whether it changed a mod, and the rows are rebuilt only if any did.
+    pub fn learn(&mut self, mut learn: impl FnMut(u32, &mut Mod) -> bool) {
+        let mut changed = false;
+        for (uid, m) in self.all.iter_mut().enumerate() {
+            changed |= learn(uid as u32, m);
+        }
+        if changed {
+            self.refresh();
+        }
+    }
+
     /// Rebuilds both sides' rows: headings for each run of a category, hiding collapsed runs'
     /// mods and anything the filter leaves out.
     fn refresh(&mut self) {
@@ -1169,14 +1196,18 @@ impl Mods {
             let mut rows = Vec::new();
             let mut matched = 0;
             let list = &self.lists[side.index()];
-            // Ordered by a key, Inactive is one flat run, as RimStack shows it.
-            if side == Side::Inactive && self.inactive_by.is_some() {
-                rows.extend(
-                    list.iter()
-                        .copied()
-                        .filter(|&u| admits(side, u))
-                        .map(Row::Mod),
-                );
+            // Ordered by a key, a list is one flat run, as RimStack shows it. The load order
+            // itself stays as it is: only a copy of it is arranged.
+            let by = match side {
+                Side::Inactive => self.inactive_by,
+                Side::Active => self.active_by,
+            };
+            if by.is_some() {
+                let mut shown = list.clone();
+                if side == Side::Active {
+                    crate::inactive::arrange(&self.all, &mut shown, by);
+                }
+                rows.extend(shown.into_iter().filter(|&u| admits(side, u)).map(Row::Mod));
                 matched = rows.len();
                 built[side.index()] = (rows, matched);
                 continue;

@@ -3,6 +3,7 @@
 //! so an edit shows without a restart.
 
 use rimstack_core::base::translate::named;
+use rimstack_core::mods::list::SortKey;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime};
@@ -64,6 +65,10 @@ pub struct Prefs {
     /// The order of the load order's optional columns, as the player moved them
     /// (`ModColumn::ordered` fills in any left out); empty is the usual order.
     pub column_order: Vec<ModColumn>,
+    /// Optional columns the player turned on that start hidden (`ModColumn::starts_hidden`).
+    pub added_columns: Vec<ModColumn>,
+    /// Column widths the player dragged, in points; a column left out keeps its usual one.
+    pub column_widths: std::collections::BTreeMap<ModColumn, u16>,
     /// Workshop pages open in the Steam client rather than the browser.
     pub workshop_in_steam: bool,
     /// Confirmations the player said not to show again, by key (`confirm::SETTINGS`): their
@@ -87,27 +92,68 @@ pub struct Prefs {
     pub launch_arguments: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModColumn {
     Author,
     Version,
+    Load,
+    Updated,
+    Downloaded,
+    Activated,
+    Size,
     Dependencies,
 }
 
 impl ModColumn {
-    pub const ALL: [Self; 3] = [Self::Author, Self::Version, Self::Dependencies];
+    pub const ALL: [Self; 8] = [
+        Self::Author,
+        Self::Version,
+        Self::Load,
+        Self::Updated,
+        Self::Downloaded,
+        Self::Activated,
+        Self::Size,
+        Self::Dependencies,
+    ];
+
+    /// Not shown until the player asks: the table stays calm.
+    pub fn starts_hidden(self) -> bool {
+        matches!(
+            self,
+            Self::Updated | Self::Downloaded | Self::Activated | Self::Size
+        )
+    }
+
+    /// What a click on its heading orders the load order by; dependencies have no order.
+    pub fn sort_key(self) -> Option<SortKey> {
+        Some(match self {
+            Self::Author => SortKey::Author,
+            Self::Version => SortKey::Version,
+            Self::Load => SortKey::Load,
+            Self::Updated => SortKey::Updated,
+            Self::Downloaded => SortKey::Downloaded,
+            Self::Activated => SortKey::Activated,
+            Self::Size => SortKey::Size,
+            Self::Dependencies => return None,
+        })
+    }
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Author => "author",
             Self::Version => "version",
+            Self::Load => "load",
+            Self::Updated => "updated",
+            Self::Downloaded => "downloaded",
+            Self::Activated => "activated",
+            Self::Size => "size",
             Self::Dependencies => "dependencies",
         }
     }
 
     /// `order` with every column in it once: columns it leaves out follow in their usual place,
-    /// so a settings file from before columns moved, or a damaged one, still shows all three.
+    /// so a settings file from before columns moved, or a damaged one, still has them all.
     pub fn ordered(order: &[ModColumn]) -> Vec<ModColumn> {
         let mut out: Vec<ModColumn> = Vec::new();
         for &c in order.iter().chain(Self::ALL.iter()) {
@@ -122,6 +168,11 @@ impl ModColumn {
         match self {
             Self::Author => named("Author"),
             Self::Version => named("Version"),
+            Self::Load => named("Load time"),
+            Self::Updated => named("Updated"),
+            Self::Downloaded => named("Date added"),
+            Self::Activated => named("Activated"),
+            Self::Size => named("Size"),
             Self::Dependencies => named("Dependencies"),
         }
     }
@@ -137,7 +188,20 @@ pub enum Asked {
 
 impl Prefs {
     pub fn shows_column(&self, column: ModColumn) -> bool {
-        !self.hidden_columns.contains(&column)
+        match column.starts_hidden() {
+            true => self.added_columns.contains(&column),
+            false => !self.hidden_columns.contains(&column),
+        }
+    }
+
+    pub fn set_column(&mut self, column: ModColumn, on: bool) {
+        self.hidden_columns.retain(|&c| c != column);
+        self.added_columns.retain(|&c| c != column);
+        match (column.starts_hidden(), on) {
+            (true, true) => self.added_columns.push(column),
+            (false, false) => self.hidden_columns.push(column),
+            _ => {}
+        }
     }
 
     /// The optional columns shown, in the order the player put them.
@@ -245,6 +309,8 @@ impl Default for Prefs {
             mod_rows: ModRows::Compact,
             hidden_columns: Vec::new(),
             column_order: Vec::new(),
+            added_columns: Vec::new(),
+            column_widths: Default::default(),
             workshop_in_steam: false,
             not_asked: Vec::new(),
             dont_ask: Default::default(),
@@ -490,6 +556,8 @@ mod tests {
             mod_rows: ModRows::Large,
             hidden_columns: vec![ModColumn::Version],
             column_order: vec![ModColumn::Version, ModColumn::Author],
+            added_columns: vec![ModColumn::Size],
+            column_widths: [(ModColumn::Size, 80)].into_iter().collect(),
             workshop_in_steam: true,
             not_asked: vec![Asked::Recycle],
             dont_ask: ["unsubscribe".to_string()].into(),

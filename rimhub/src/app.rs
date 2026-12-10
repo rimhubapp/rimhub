@@ -218,6 +218,19 @@ pub enum Action {
         column: crate::prefs::ModColumn,
         on: bool,
     },
+    /// Shows the load order by a column, without changing it: `""` for the load order itself, or
+    /// `load`, `name`, `author`, `version`, `package`, `updated`, `downloaded`, `activated` or
+    /// `size`, with ` down` for the other way.
+    ActiveOrder {
+        by: String,
+    },
+    /// Sizes a column of the load order, in points; `null` gives it its usual width back.
+    ModColumnWidth {
+        column: crate::prefs::ModColumn,
+        width: Option<u16>,
+    },
+    /// Every column back to its usual width and place.
+    ModColumnsReset,
     /// Where Workshop pages open: the Steam client, or the browser.
     WorkshopDestination {
         steam: bool,
@@ -1187,6 +1200,8 @@ pub struct App {
     pub notes: crate::notes::Notes,
     /// What Details read off the selected mod's files.
     pub facts: crate::facts::Facts,
+    /// The load order's columns: what was measured for them.
+    pub columns: crate::columns::Columns,
     /// Change notes fetched for Details' "Latest changes" card.
     pub latest: crate::latest::Latest,
     /// Why the installed mods could not be read, when they could not (the made-up ones show).
@@ -1271,6 +1286,7 @@ impl App {
             hunt_keeper: Default::default(),
             notes: Default::default(),
             facts: Default::default(),
+            columns: Default::default(),
             latest: Default::default(),
             unread: None,
             hidden: Default::default(),
@@ -1450,6 +1466,18 @@ impl App {
     fn run_one(&mut self, action: &Action) -> Result<String, String> {
         if self.updates.closing() {
             return Err(tr("The update installer is starting").into());
+        }
+        // Shown by a column, a place in the list isn't a place in the load order.
+        if self.mods.active_by().is_some()
+            && matches!(
+                action,
+                Action::Nudge { .. }
+                    | Action::MoveBefore { .. }
+                    | Action::MoveAfter { .. }
+                    | Action::MoveModsBefore { .. }
+            )
+        {
+            return Err(tr("Go back to load order to move mods.").into());
         }
         // A sort on show was worked out from the list as it was: a change to the list drops it.
         let edits = matches!(
@@ -2016,6 +2044,9 @@ impl App {
             | Action::ListCompareClose
             | Action::ListCompareShowAll { .. }
             | Action::ListReference { .. } => return crate::reference::run(self, action),
+            Action::ActiveOrder { .. }
+            | Action::ModColumnWidth { .. }
+            | Action::ModColumnsReset => return crate::columns::run(self, action),
             Action::InactiveOrder { .. }
             | Action::NewSeen
             | Action::FilterRemove { .. }
@@ -2373,6 +2404,7 @@ impl App {
         if let Some(game) = &mut self.game {
             game.saved_ids = saved.ids;
             let backup = crate::game::backup_of(&game.config);
+            crate::columns::learn(self);
             return tr!(
                 "Saved ModsConfig.xml (the previous one is kept as {})",
                 backup.file_name().unwrap_or_default().to_string_lossy()
@@ -2460,6 +2492,7 @@ impl App {
         let changed = changed | self.poll_saves() | crate::live::poll(self);
         let changed = changed | crate::mod_updates::poll(self);
         let changed = changed | crate::facts::poll(self) | crate::latest::poll(self);
+        let changed = changed | crate::columns::poll(self);
         let changed = changed | crate::local_copy::poll(self);
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::textures::poll(self);
