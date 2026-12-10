@@ -482,7 +482,11 @@ pub fn describe(app: &App) -> Value {
                 {"do": "mod_settings_aside_ask"}, {"do": "mod_settings_aside"}, {"do": "mod_settings_aside_cancel"},
                 {"do": "original_list_use"},
                 {"do": "update_channel", "beta": true},
-                {"do": "update_every", "hours": 6}
+                {"do": "update_every", "hours": 6},
+                {"do": "reports_ask", "on": true},
+                {"do": "survey_open"},
+                {"do": "survey_dismiss", "never": false},
+                {"do": "survey_cancel"}
         ]),
     ) {
         all.extend(more);
@@ -704,6 +708,7 @@ pub fn describe(app: &App) -> Value {
         "gallery": crate::gallery::describe(app),
         "actions": actions,
         "community": crate::community::describe(app),
+        "sessions": crate::session::describe(app),
         "your_rules": crate::yours::describe(app),
         "notes": crate::notes::describe(app),
         "inactive": crate::inactive::describe(app),
@@ -740,9 +745,10 @@ pub fn describe(app: &App) -> Value {
                      "logs-problem-logged", "logs-problem-trace", "logs-wrap-trace", "logs-copy-trace",
                      "logs-since", "logs-since-expand", "logs-since-list", "logs-since-use", "logs-record-use", "logs-reread",
                      "logs-open-file", "logs-copy-path", "logs-wrap-lines", "logs-copy-selection", "logs-group-filter", "logs-more-<at>", "mod-context-item-copy-line"],
+            "session_banner": ["session-prompt", "session-prompt-said", "session-prompt-yes", "session-prompt-later", "session-prompt-never"],
             "first_run": ["first-run", "first-step-<n>", "first-title", "first-content", "first-back", "first-skip", "first-next",
                           "first-start", "first-found-<folder>", "first-folder-<folder>", "first-folder-<folder>-auto",
-                          "first-db-<database>", "first-sort-community", "first-themes", "first-layouts", "layout-<preset>", "first-text-size", "first-ui-scale", "first-nav"],
+                          "first-db-<database>", "first-ask-after-games", "first-sort-community", "first-themes", "first-layouts", "layout-<preset>", "first-text-size", "first-ui-scale", "first-nav"],
             "mod_settings": ["mod-settings-summary", "mod-settings-folder", "mod-settings-read", "mod-settings-filter-<all|off|not-installed>",
                              "mod-settings-list", "mod-settings-file-<file>", "mod-settings-copy-<file>", "mod-settings-aside-<file>", "confirm-mod-settings-aside", "details-tab-settings",
                              "details-settings", "details-settings-file-<file>", "details-settings-folder", "details-settings-copy",
@@ -750,7 +756,7 @@ pub fn describe(app: &App) -> Value {
             "saves": ["saves-summary", "saves-filter", "saves-read", "saves-open-folder", "saves-folder-all", "saves-folder-<folder>",
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],
-            "community": ["settings-community", "settings-community-fetch", "settings-db-rules", "settings-db-works-on", "settings-db-replacements", "settings-db-names", "settings-community-problem", "settings-yours-import"],
+            "community": ["settings-community", "settings-community-fetch", "settings-db-rules", "settings-db-works-on", "settings-db-replacements", "settings-db-names", "settings-ask-after-games", "settings-community-problem", "settings-yours-import"],
             "load_order": ["active-order-trigger", "active-columns-menu-trigger", "menu-active-order-<load-order|group|load|name|author|version|package|updated|downloaded|activated|size>", "menu-column-<author|version|load|updated|downloaded|activated|size|dependencies>", "menu-columns-reset", "active-column-place", "active-column-name", "active-column-<column>", "active-column-<column>-edge", "active-sorted", "active-order-reset"],
             "inactive": ["inactive-columns-menu-trigger", "inactive-column-name", "inactive-column-<column>", "inactive-column-<column>-edge", "inactive-tabs", "inactive-tab-all", "inactive-tab-new", "inactive-new-activate", "inactive-new-seen", "panel-<p>-strip", "filter-pills", "filter-pill-<n>", "filter-pills-clear", "inactive-reference", "menu-order-<category|name|author|version|package|updated|downloaded|size>",
                          "menu-word-<word, : as ->", "menu-word-reference", "menu-categories", "menu-new-seen", "menu-filter-clear",

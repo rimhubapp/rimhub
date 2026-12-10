@@ -481,8 +481,36 @@ fn community(s: &App, k: &Kit) -> Vec<El> {
                 )
         })
         .collect();
+    let ask = row()
+        .w_full()
+        .min_h(38.0)
+        .px(12.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            Checkbox::new(s.settings.prefs.ask_after_games)
+                .label(tr("Ask after games"))
+                .on_toggle(|s: &mut App| {
+                    let on = !s.settings.prefs.ask_after_games;
+                    act(s, Action::ReportsAsk { on })
+                })
+                .build(k)
+                .key("first-ask-after-games"),
+        )
+        .child(
+            text(tr(
+                "after a game you start here, ask whether its mods worked",
+            ))
+            .font(k.ty.ui)
+            .color(k.c.text_muted)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+        );
     vec![
         block(tr("Community data"), ticks, k),
+        block(tr("Telling other players"), vec![ask], k),
         block(
             tr("Where it comes from"),
             vec![

@@ -182,6 +182,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(chrome::top_bar(s, &k))
         .children(update::notice(s, &k))
         .children(play::reset_offer(s, &k))
+        .children(play::session_prompt(s, &k))
         .child(middle)
         .child(chrome::status_bar(s, &k));
     rune_kit::root(window, overlays)

@@ -43,6 +43,22 @@ pub fn settings(s: &App, k: &Kit) -> El {
             k,
         )
     });
+    let ask = setting_row(
+        tr("Ask after games").into(),
+        tr(
+            "After a game you started from RimHub ends, ask whether its mods worked. Nothing is sent without your say-so.",
+        ),
+        Switch::new(s.settings.prefs.ask_after_games)
+            .label(tr("Ask after games"))
+            .hide_label()
+            .on_toggle(|s: &mut App| {
+                let on = !s.settings.prefs.ask_after_games;
+                act(s, Action::ReportsAsk { on })
+            })
+            .build(k)
+            .key("settings-ask-after-games"),
+        k,
+    );
     let fetching = s.community.is_fetching();
     let any = Database::ALL.iter().any(|&d| s.community.has(d));
     let label = match (fetching, any) {
@@ -135,6 +151,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
             k,
         ))
         .children(switches)
+        .child(ask)
         .child(row().gap(10.0).center_y().child(fetch))
         .children(problem)
         .children(unignore)

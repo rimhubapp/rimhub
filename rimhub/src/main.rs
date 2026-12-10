@@ -59,6 +59,7 @@ mod reference;
 mod rentry;
 mod saves;
 mod selection;
+mod session;
 mod settings_screen;
 mod setups;
 mod shell;
@@ -1509,6 +1510,16 @@ pub const SCENES: &[Scene] = &[
                 Action::FindShowMods,
             ],
         )
+    }),
+    // A game started from RimHub just ended and "Ask after games" is on: the banner asks.
+    ("session-prompt", |s| {
+        let _ = s.apply(&Action::ReportsAsk { on: true });
+        s.sessions.prompt = Some(session::Session {
+            time: 1_000,
+            ids: vec!["ann.roads".into()],
+            ended: 1_100,
+            game: "1.6".into(),
+        });
     }),
     // Made-up community data downloaded, the works-on list switched off again.
     ("settings-community", |s| {

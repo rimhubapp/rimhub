@@ -45,6 +45,9 @@ struct Update {
     /// The list of the last launch RimHub recorded, when this update looked for it (the first
     /// one, and whenever the file's list changed); `Some(None)` when there is none.
     launch: Option<Option<Vec<String>>>,
+    /// When the game just appeared: the RimHub launch it belongs to, if it was started from
+    /// RimHub (`Some` only then).
+    started: Option<crate::session::Session>,
 }
 
 fn mark(path: &Path, hash: &mut DefaultHasher) {
@@ -164,6 +167,15 @@ fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>)
             reload &= library.is_none();
             // Looked for when the file's list is new to RimHub, and at the start: a game that
             // emptied it before RimHub opened is told then.
+            let started = (running_now && !was_running)
+                .then(|| {
+                    let launches = store
+                        .as_ref()
+                        .map(|s| rimstack_core::kept::launches::read(&s.file()))
+                        .unwrap_or_default();
+                    crate::session::started(&launches, crate::launches::now())
+                })
+                .flatten();
             let launch = (first || previous != config).then(|| last_launch(store.as_ref()));
             let told_launch = first && launch.as_ref().is_some_and(Option::is_some);
             if previous != config
@@ -183,6 +195,7 @@ fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>)
                         config: config.clone(),
                         running: running_now,
                         launch,
+                        started,
                     })
                     .is_err()
                 {
@@ -285,6 +298,13 @@ pub fn poll(app: &mut App) -> bool {
         .and_then(|w| w.updates.try_recv().ok())
     {
         app.live.running = update.running;
+        app.sessions.observe_at(
+            update.running,
+            update.started.clone(),
+            app.settings.prefs.ask_after_games,
+            crate::launches::now(),
+            &app.mods.current_game(),
+        );
         if app.live.saved_at.is_none_or(|saved| update.at >= saved) {
             app.live.unavailable = update.config.is_none();
             if let (Some(ids), Some(launch)) = (&update.config, update.launch) {

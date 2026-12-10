@@ -35,6 +35,9 @@ pub struct Prefs {
     pub check_updates: bool,
     /// Community databases switched off (RimStack's `databasesOff`): each is on unless listed.
     pub databases_off: Vec<crate::community::Database>,
+    /// After a game started from RimHub ends, ask whether its mods worked. Off until the player
+    /// turns it on (Settings, or the first run).
+    pub ask_after_games: bool,
     /// Mods whose replacement isn't suggested again, by the key the replacements list uses (the
     /// Workshop id; RimStack's `replacementsIgnored`).
     pub replacements_ignored: Vec<String>,
@@ -354,6 +357,7 @@ impl Default for Prefs {
             ignored_version: None,
             check_updates: false,
             databases_off: Vec::new(),
+            ask_after_games: false,
             replacements_ignored: Vec::new(),
             setup_done: false,
             folders: Default::default(),
@@ -638,6 +642,7 @@ mod tests {
             ignored_version: Some("1.6".into()),
             check_updates: false,
             databases_off: vec![crate::community::Database::WorksOn],
+            ask_after_games: true,
             replacements_ignored: vec!["1076950211".into()],
             setup_done: true,
             folders: crate::first_run::Folders {
