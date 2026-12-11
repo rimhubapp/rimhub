@@ -922,6 +922,14 @@ pub enum Action {
     /// Writes the setup into Progress Renderer's settings file: backed up, in History, refused
     /// while the game runs.
     TimelapseApply,
+    /// Uses the pictures of a run the player reloaded away from too, or leaves them out.
+    TimelapseKeepReloaded {
+        on: bool,
+    },
+    /// Looks in the `manually/` folders (pictures taken by hotkey) too, or leaves them out.
+    TimelapseIncludeManual {
+        on: bool,
+    },
     /// Opens the export dialog for a modpack (`.rhml`) of the load order: its list, where each
     /// mod comes from, and the settings files of the mods that are on.
     ModpackExportAsk,
@@ -2798,7 +2806,9 @@ impl App {
             | Action::TimelapsePreset { .. }
             | Action::TimelapseField { .. }
             | Action::TimelapseFramesFolder { .. }
-            | Action::TimelapseApply => {
+            | Action::TimelapseApply
+            | Action::TimelapseKeepReloaded { .. }
+            | Action::TimelapseIncludeManual { .. } => {
                 return crate::timelapse::run(self, action);
             }
             Action::ModSettingsScan

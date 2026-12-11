@@ -12,9 +12,10 @@ use super::{act, lucide};
 use crate::app::{Action, App};
 use crate::language::tr;
 use crate::timelapse::detect::{self, Fit, Found, Pr};
+use crate::timelapse::frames::{Colony, GameDate};
 use crate::timelapse::setup::{self, Basis, Format, HEIGHTS, INTERVALS, Preset, Setup};
 use crate::timelapse::{self, Read};
-use crate::tr;
+use crate::{tr, tr_n};
 
 /// The column's widest: a readable measure, centred.
 const COLUMN: f32 = 720.0;
@@ -51,6 +52,14 @@ pub fn body(s: &App, k: &Kit) -> El {
         )
         .child(pr_card(&pr, s, k))
         .children(pr.found().map(|found| setup_card(&pr, found, s, k)))
+        .children(
+            (pr.found().is_some()
+                || s.timelapse
+                    .found
+                    .as_ref()
+                    .is_some_and(|f| !f.colonies.is_empty()))
+            .then(|| colonies_card(s, k)),
+        )
         .child(mention(k));
     col()
         .key("timelapse")
@@ -437,7 +446,8 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
         .child(choose);
 
     // What it costs: the preset's guess, and what the file's own settings would make.
-    let estimate = setup::estimate(&setup, Basis::Aspect(1.0));
+    let (basis, from_frames) = timelapse::estimate_basis(s, &setup);
+    let estimate = setup::estimate(&setup, basis);
     let mut costs = col()
         .key("timelapse-estimate")
         .w_full()
@@ -453,6 +463,13 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
             ),
             k,
         ));
+    if from_frames {
+        costs = costs.child(note(
+            "timelapse-estimate-basis",
+            tr("Based on your last pictures").into(),
+            k,
+        ));
+    }
     if let Some(Read::Found {
         current: Ok(current),
         ..
@@ -559,4 +576,154 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
                 .children(take_back),
         );
     card("timelapse-setup-card", tr("Set up"), edit_all, body, k)
+}
+
+/// "5500–5506", or "5500" for one year.
+fn years(first: Option<GameDate>, last: Option<GameDate>) -> Option<String> {
+    let (first, last) = (first?, last?);
+    Some(match first.year == last.year {
+        true => first.year.to_string(),
+        false => format!("{}–{}", first.year, last.year),
+    })
+}
+
+/// One colony: what it is, how many pictures, how big; and what was left out and why.
+fn colony_row(c: &Colony, keep: bool, k: &Kit) -> El {
+    let frames = c.shown(keep).count();
+    let mut says = vec![c.title()];
+    says.extend(c.tile.as_ref().map(|t| tr!("tile {}", t)));
+    says.extend(years(c.first(keep), c.last(keep)));
+    says.push(tr_n!(frames, "{} frame", "{} frames"));
+    says.push(crate::textures::bytes_said(c.bytes(keep)));
+    let mut notes = col()
+        .key(format!("timelapse-colony-{}-notes", c.id))
+        .gap(2.0);
+    if c.older > 0 {
+        notes = notes.child(note(
+            &format!("timelapse-colony-{}-older", c.id),
+            tr!("Older re-renders ignored: {}", c.older),
+            k,
+        ));
+    }
+    if c.reloaded() > 0 {
+        notes = notes.child(note(
+            &format!("timelapse-colony-{}-reloaded", c.id),
+            tr!("From a run you reloaded: {}", c.reloaded()),
+            k,
+        ));
+    }
+    if c.undated > 0 {
+        notes = notes.child(note(
+            &format!("timelapse-colony-{}-undated", c.id),
+            tr!("Frames without a game date: {}", c.undated),
+            k,
+        ));
+    }
+    if c.over_cap > 0 {
+        notes = notes.child(note(
+            &format!("timelapse-colony-{}-over", c.id),
+            tr!("Frames past the limit, not listed: {}", c.over_cap),
+            k,
+        ));
+    }
+    let name = says.join(" · ");
+    col()
+        .key(format!("timelapse-colony-{}", c.id))
+        .role("group")
+        .label(name.clone())
+        .w_full()
+        .gap(2.0)
+        .py(4.0)
+        .child(
+            text(name)
+                .font(k.ty.small_medium)
+                .color(k.c.text_base)
+                .wrap(),
+        )
+        .child(notes)
+}
+
+fn toggle(key: &'static str, label: String, on: bool, to: Action, k: &Kit) -> El {
+    Button::new(label)
+        .variant(match on {
+            true => ButtonVariant::Neutral,
+            false => ButtonVariant::GhostMuted,
+        })
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App| act(s, to.clone()))
+        .build(k)
+        .key(key)
+        .a11y_selected(on)
+}
+
+fn colonies_card(s: &App, k: &Kit) -> El {
+    let t = &s.timelapse;
+    let keep = t.keep_reloaded;
+    let mut body = col().key("timelapse-colonies").w_full().gap(6.0);
+    match &t.found {
+        None => {
+            body = body.child(note(
+                "timelapse-looking",
+                tr("Looking for pictures…").into(),
+                k,
+            ))
+        }
+        Some(found) if found.colonies.is_empty() => {
+            body = body
+                .child(note(
+                    "timelapse-no-pictures",
+                    tr("No pictures yet. Play a few in-game days.").into(),
+                    k,
+                ))
+                .child(note(
+                    "timelapse-no-pictures-game",
+                    tr("In the game: Options → Mod settings → Progress Renderer → Enabled, JPG quality Manual.")
+                        .into(),
+                    k,
+                ));
+        }
+        Some(found) => {
+            for colony in &found.colonies {
+                body = body.child(colony_row(colony, keep, k));
+            }
+            if found.dropped > 0 {
+                body = body.child(note(
+                    "timelapse-dropped",
+                    tr!("Colonies past the limit, not listed: {}", found.dropped),
+                    k,
+                ));
+            }
+        }
+    }
+    let reloaded: usize = t
+        .found
+        .as_ref()
+        .map_or(0, |f| f.colonies.iter().map(Colony::reloaded).sum());
+    let mut switches = row().w_full().gap(6.0).flex_wrap();
+    if reloaded > 0 {
+        switches = switches.child(toggle(
+            "timelapse-keep-reloaded",
+            tr!("Use the {} pictures of a reloaded run", reloaded),
+            keep,
+            Action::TimelapseKeepReloaded { on: !keep },
+            k,
+        ));
+    }
+    switches = switches.child(toggle(
+        "timelapse-include-manual",
+        tr("Include the manually folders").into(),
+        t.include_manual,
+        Action::TimelapseIncludeManual {
+            on: !t.include_manual,
+        },
+        k,
+    ));
+    body = body.child(switches);
+    let end = t.is_scanning().then(|| {
+        text(tr("Looking…"))
+            .key("timelapse-scanning")
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+    });
+    card("timelapse-colonies-card", tr("Colonies"), end, body, k)
 }

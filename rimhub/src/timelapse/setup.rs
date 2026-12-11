@@ -334,7 +334,6 @@ pub enum Basis {
     /// Width over height, from the player's last pictures or 1:1.
     Aspect(f32),
     /// The median size of the newest pictures, which replaces the guess.
-    #[cfg_attr(not(test), allow(dead_code))]
     Frames(u64),
 }
 

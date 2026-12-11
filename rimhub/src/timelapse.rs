@@ -8,6 +8,7 @@
 //! `mod_settings::write::import`: backed up, journalled, taken back from History.
 
 pub mod detect;
+pub mod frames;
 pub mod setup;
 
 use std::path::{Path, PathBuf};
@@ -59,7 +60,14 @@ pub struct Timelapse {
     pub folders: Vec<PathBuf>,
     /// The journal entry of the last setup that landed, for its Take back.
     pub applied: Option<u64>,
+    /// What the last scan of the picture folders found, and the switches over it.
+    pub found: Option<frames::Found>,
+    /// Pictures of a run the player reloaded away from are used too.
+    pub keep_reloaded: bool,
+    /// The `manually/` folders are scanned too.
+    pub include_manual: bool,
     scanning: Option<Receiver<Scanned>>,
+    looking: Option<Receiver<frames::Found>>,
     /// The newest journal entry before the write in flight, and whether one is.
     mark: u64,
     applying: bool,
@@ -73,7 +81,11 @@ impl Default for Timelapse {
             file: None,
             folders: Vec::new(),
             applied: None,
+            found: None,
+            keep_reloaded: false,
+            include_manual: false,
             scanning: None,
+            looking: None,
             mark: 0,
             applying: false,
         }
@@ -82,7 +94,7 @@ impl Default for Timelapse {
 
 impl Timelapse {
     pub fn is_scanning(&self) -> bool {
-        self.scanning.is_some()
+        self.scanning.is_some() || self.looking.is_some()
     }
 }
 
@@ -168,9 +180,9 @@ fn start_scan(s: &mut App) {
         return;
     }
     let pr = detect::pr(s);
-    let Some(found) = pr.found() else { return };
-    let Source::Folder(config) = &s.mod_settings.source else {
-        return;
+    let (Some(found), Source::Folder(config)) = (pr.found(), &s.mod_settings.source) else {
+        // Nothing to read of the mod's, but pictures may be there all the same.
+        return start_frames(s);
     };
     let (config, name, own) = (
         Some(config.clone()),
@@ -193,6 +205,61 @@ fn start_scan(s: &mut App) {
 fn land(s: &mut App, scanned: Scanned) {
     s.timelapse.file = Some((scanned.name, scanned.file));
     s.timelapse.folders = scanned.folders;
+    // Where the pictures are depends on what the file says.
+    start_frames(s);
+}
+
+/// The folders to look for pictures in: RimHub's own, the one chosen, the one Progress
+/// Renderer's file names, and those remembered. Each once.
+fn roots(s: &App, own: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![setup::default_folder(Some(own))];
+    roots.extend(s.timelapse.chosen.clone());
+    if let Some((_, Read::Found { current: Ok(c), .. })) = &s.timelapse.file {
+        roots.extend(c.export_path.clone().map(PathBuf::from));
+    }
+    roots.extend(s.timelapse.folders.clone());
+    let mut once: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if !once.contains(&root) {
+            once.push(root);
+        }
+    }
+    once
+}
+
+/// Looks for pictures on a thread (in place when there is no window to wake). Made-up mods get
+/// made-up pictures; a window without a folder of its own looks nowhere.
+fn start_frames(s: &mut App) {
+    if s.timelapse.looking.is_some() {
+        return;
+    }
+    let Some(own) = s.mod_settings.own.clone() else {
+        if s.mod_settings.source == Source::MadeUp && detect::pr(s).found().is_some() {
+            s.timelapse.found = Some(frames::made_up());
+        }
+        return;
+    };
+    if !matches!(s.mod_settings.source, Source::Folder(_)) {
+        return;
+    }
+    let (roots, manual) = (roots(s, &own), s.timelapse.include_manual);
+    let work = move || {
+        let mut index = frames::Index::load(&own);
+        let found = frames::scan(&roots, manual, &mut index, frames::Limits::default());
+        index.save(&own);
+        found
+    };
+    match s.waker.clone() {
+        None => s.timelapse.found = Some(work()),
+        Some(waker) => {
+            let (send, receive) = channel();
+            std::thread::spawn(move || {
+                let _ = send.send(work());
+                waker();
+            });
+            s.timelapse.looking = Some(receive);
+        }
+    }
 }
 
 /// The screen has come into view: read what it needs once.
@@ -214,6 +281,17 @@ pub fn poll(s: &mut App) -> bool {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => s.timelapse.scanning = None,
+        }
+    }
+    if let Some(receive) = &s.timelapse.looking {
+        match receive.try_recv() {
+            Ok(found) => {
+                s.timelapse.looking = None;
+                s.timelapse.found = Some(found);
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => s.timelapse.looking = None,
         }
     }
     if s.timelapse.applying && s.mod_settings.writing.is_none() {
@@ -264,6 +342,23 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::TimelapseFramesFolder { path } => choose_folder(s, path),
         Action::TimelapseApply => apply(s),
+        Action::TimelapseKeepReloaded { on } => {
+            s.timelapse.keep_reloaded = *on;
+            Ok(match on {
+                true => tr("Pictures of a reloaded run are used too"),
+                false => tr("Pictures of a reloaded run are left out"),
+            }
+            .into())
+        }
+        Action::TimelapseIncludeManual { on } => {
+            s.timelapse.include_manual = *on;
+            start_frames(s);
+            Ok(match on {
+                true => tr("Looking in the manually folders too"),
+                false => tr("Leaving the manually folders out"),
+            }
+            .into())
+        }
         _ => unreachable!("only the timelapse actions reach here"),
     }
 }
@@ -328,6 +423,7 @@ fn choose_folder(s: &mut App, path: &str) -> Result<String, String> {
         remember(s);
     }
     s.timelapse.chosen = Some(path.clone());
+    start_frames(s);
     Ok(tr!("Pictures will go to {}", path.display()))
 }
 
@@ -401,6 +497,21 @@ fn make_folder(s: &App) {
     }
 }
 
+/// What the disk estimate goes by: the size of the player's own pictures when they were made
+/// at this height (their real size), else a guess from the shape of their last pictures.
+pub fn estimate_basis(s: &App, setup: &Setup) -> (setup::Basis, bool) {
+    let newest = s
+        .timelapse
+        .found
+        .as_ref()
+        .and_then(|f| frames::newest(&f.colonies, 20));
+    match newest {
+        Some((bytes, height, _)) if height == setup.height => (setup::Basis::Frames(bytes), true),
+        Some((_, _, aspect)) => (setup::Basis::Aspect(aspect), true),
+        None => (setup::Basis::Aspect(1.0), false),
+    }
+}
+
 /// The Take back of the last setup, when it can still be taken back.
 pub fn takeable(s: &App) -> Option<u64> {
     let entry = s.history.entry(s.timelapse.applied?)?;
@@ -411,7 +522,7 @@ pub fn takeable(s: &App) -> Option<u64> {
 pub fn describe(s: &App) -> Value {
     let pr = detect::pr(s);
     let setup = current_setup(s);
-    let estimate = setup::estimate(&setup, setup::Basis::Aspect(1.0));
+    let estimate = setup::estimate(&setup, estimate_basis(s, &setup).0);
     json!({
         "progress_renderer": pr.key(),
         "found": pr.found().map(|f| json!({
@@ -431,6 +542,22 @@ pub fn describe(s: &App) -> Value {
             "frames_per_year": estimate.frames_per_year,
         },
         "folders": s.timelapse.folders,
+        "scanning": s.timelapse.is_scanning(),
+        "keep_reloaded": s.timelapse.keep_reloaded,
+        "include_manual": s.timelapse.include_manual,
+        "pictures": s.timelapse.found.as_ref().map(|f| json!({
+            "looked_in": f.looked_in, "missing": f.missing, "dropped_colonies": f.dropped,
+            "colonies": f.colonies.iter().map(|c| json!({
+                "id": c.id, "seed": c.seed, "map": c.map, "name": c.name, "tile": c.tile,
+                "folder": c.folder,
+                "frames": c.shown(s.timelapse.keep_reloaded).count(),
+                "older_re_renders_ignored": c.older, "from_a_reloaded_run": c.reloaded(),
+                "without_a_date": c.undated, "over_the_limit": c.over_cap,
+                "first": c.first(s.timelapse.keep_reloaded).map(|d| d.said()),
+                "last": c.last(s.timelapse.keep_reloaded).map(|d| d.said()),
+                "bytes": c.bytes(s.timelapse.keep_reloaded),
+            })).collect::<Vec<_>>(),
+        })),
         "can_take_back": takeable(s),
     })
 }
@@ -705,5 +832,80 @@ mod tests {
         let why = s.apply(&Action::TimelapseApply).unwrap_err();
         assert!(why.contains("newer than RimHub knows"), "{why}");
         assert_eq!(std::fs::read(p.config.join(NAME)).unwrap(), other);
+    }
+
+    #[test]
+    fn a_scan_lists_the_pictures_of_every_folder_it_knows_and_never_touches_them() {
+        let p = place();
+        std::fs::write(p.config.join(NAME), six_keys()).unwrap();
+        let old = p.own.parent().unwrap().join("Desktop");
+        let make = |dir: &Path, day: u8, secs: u64| {
+            std::fs::create_dir_all(dir).unwrap();
+            let file = dir.join(format!("rimworld-Greenseed-5500-1-{day:02}-08-12345.jpg"));
+            std::fs::write(&file, b"x").unwrap();
+            let f = std::fs::File::options().write(true).open(&file).unwrap();
+            f.set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + secs),
+            )
+            .unwrap();
+        };
+        // RimHub's own folder, and the folder the file names (C:\Pictures\Greenhaven here is
+        // not there: it is reported missing), and a remembered one.
+        make(&p.own.join("timelapse/frames/Greenseed/tile-0,1"), 1, 1);
+        make(&old.join("Windseed/tile-0,2"), 1, 2);
+        save_folders(&p.own, std::slice::from_ref(&old));
+        let s = app(&p);
+        let found = s.timelapse.found.clone().unwrap();
+        assert_eq!(found.colonies.len(), 2);
+        assert!(found.missing.iter().any(|m| m.ends_with("Greenhaven")));
+        // Only the index was written, and only under RimHub's own folder.
+        assert!(frames::index_file(&p.own).is_file());
+        assert_eq!(
+            std::fs::read_dir(old.join("Windseed/tile-0,2"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn the_switches_change_what_is_shown_and_a_made_up_window_shows_made_up_colonies() {
+        let mut s = App::demo();
+        made_up_pr(&mut s, true);
+        s.apply(&Action::TimelapseScan).unwrap();
+        let found = s.timelapse.found.clone().unwrap();
+        let green = &found.colonies[0];
+        assert!(green.reloaded() > 0);
+        let shown = |s: &App| green.shown(s.timelapse.keep_reloaded).count();
+        let before = shown(&s);
+        s.apply(&Action::TimelapseKeepReloaded { on: true })
+            .unwrap();
+        assert_eq!(shown(&s), before + green.reloaded());
+        // Without the mod there are no made-up pictures to show.
+        let mut none = App::demo();
+        none.apply(&Action::TimelapseScan).unwrap();
+        assert!(none.timelapse.found.is_none());
+    }
+
+    #[test]
+    fn the_estimate_uses_the_players_pictures_when_they_were_made_at_this_height() {
+        let mut s = App::demo();
+        made_up_pr(&mut s, true);
+        s.apply(&Action::TimelapseScan).unwrap();
+        let mut setup = current_setup(&s);
+        setup.height = 1080;
+        assert!(matches!(
+            estimate_basis(&s, &setup),
+            (setup::Basis::Frames(_), true)
+        ));
+        setup.height = 2160;
+        assert!(matches!(
+            estimate_basis(&s, &setup),
+            (setup::Basis::Aspect(_), true)
+        ));
+        assert!(matches!(
+            estimate_basis(&App::demo(), &setup),
+            (setup::Basis::Aspect(_), false)
+        ));
     }
 }
