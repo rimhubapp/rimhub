@@ -543,8 +543,27 @@ pub fn release_settings(s: &App, k: &Kit) -> El {
             k,
         ));
     }
-    section.child(super::settings::hint(
+    section
+        .child(super::settings::setting_row(
+            tr("RimWorld news").into(),
+            tr("Shows Ludeon's announcements for RimWorld in the Hub, checked once a day at most."),
+            Switch::new(prefs.rimworld_news)
+                .label(tr("RimWorld news"))
+                .hide_label()
+                .on_toggle(|s: &mut App| {
+                    let on = !s.settings.prefs.rimworld_news;
+                    act(s, Action::HubNews { on })
+                })
+                .build(k)
+                .key("settings-rimworld-news"),
+            k,
+        ))
+        .child(super::settings::hint(
             tr("Turning these on sends each mod's repository owner and name to its Git host (GitHub, GitLab or Codeberg), with no account or token.").into(),
+            k,
+        ))
+        .child(super::settings::hint(
+            tr("Turning on RimWorld news asks Steam for the game's announcements and sends no key.").into(),
             k,
         ))
 }

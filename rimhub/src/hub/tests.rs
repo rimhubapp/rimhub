@@ -865,3 +865,43 @@ fn a_new_launch_rebuilds_a_since_last_launch_feed() {
         shown_ids(&a).len() < since.len() + 1 && !shown_ids(&a).contains(&"steam:1:1".to_string())
     );
 }
+
+#[test]
+fn an_applied_update_appears_in_the_feed_already_read_and_linked_to_the_mod() {
+    use crate::downloads::Kind;
+    use crate::mod_updates::remote::{Available, Via};
+    let (mut a, key) = app_with_items();
+    a.hub.items.clear();
+    let uid = a.mods.list(crate::model::Side::Active)[0];
+    let name = a.mods.get(uid).unwrap().name.clone();
+    let row = Available {
+        via: Via::Steam,
+        id: "9182736401".into(),
+        mod_id: None,
+        name: name.clone(),
+        active: true,
+        behind: 0,
+        have: 1_700_000_000,
+        now: 1_731_000_000,
+    };
+    crate::mod_updates::applied::log(&mut a, Kind::Item, &name, true, Some(&row), None);
+    let entry = a.history.kept.journal.last().unwrap().id;
+    let item = a
+        .hub
+        .items
+        .iter()
+        .find(|i| i.source == Source::You)
+        .unwrap();
+    assert_eq!(item.id, format!("you:{entry}"));
+    assert_eq!(item.mod_key.as_deref(), Some(key.as_str()));
+    assert_eq!(item.title, format!("You updated {name}"));
+    assert!(item.body.contains(" → "), "{}", item.body);
+    assert!(item.acts.contains(&Act::ShowInList));
+    assert!(!a.hub.is_unread(item), "the player did it: born read");
+    assert_eq!(a.hub.unread(), 0);
+
+    // A mod nobody can find has nothing to link to, so it leaves no item.
+    let before = a.hub.items.len();
+    crate::mod_updates::applied::log(&mut a, Kind::Item, "Nothing like it", true, None, None);
+    assert_eq!(a.hub.items.len(), before);
+}

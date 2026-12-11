@@ -364,6 +364,10 @@ pub enum Action {
     HubGitReleasesWorkshop {
         on: bool,
     },
+    /// Turns on asking Steam for RimWorld's own announcements, at most once a day (off until then).
+    HubNews {
+        on: bool,
+    },
     /// Checks the Hub's scope, or one installed mod by name.
     HubRefresh {
         #[serde(default)]
@@ -2404,6 +2408,7 @@ impl App {
             | Action::HubUpdate { .. }
             | Action::HubGitReleases { .. }
             | Action::HubGitReleasesWorkshop { .. }
+            | Action::HubNews { .. }
             | Action::HubForget => return crate::hub::run(self, action),
             Action::UseOutsideOrder => return crate::live::resolve(self, true),
             Action::KeepMyOrder => return crate::live::resolve(self, false),

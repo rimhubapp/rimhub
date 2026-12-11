@@ -93,6 +93,9 @@ pub struct Prefs {
     /// With `git_releases`, also asks about mods whose About page links to a Git repository
     /// (Workshop mods, mostly). Off until the player turns it on.
     pub git_releases_workshop: bool,
+    /// The Hub asks Steam for RimWorld's own announcements, once a day. Off until the player
+    /// turns it on: it isn't about their mods.
+    pub rimworld_news: bool,
     /// Minutes between two of those checks (RimStack's `updateEvery`), one of
     /// `mod_updates::remote::EVERY`.
     pub mod_check_minutes: u64,
@@ -389,6 +392,7 @@ impl Default for Prefs {
             mod_checks: false,
             git_releases: false,
             git_releases_workshop: false,
+            rimworld_news: false,
             mod_check_minutes: 10,
             launch_directly: None,
             launch_arguments: String::new(),
@@ -680,6 +684,7 @@ mod tests {
             mod_checks: true,
             git_releases: true,
             git_releases_workshop: true,
+            rimworld_news: true,
             mod_check_minutes: 30,
             launch_directly: Some(true),
             launch_arguments: "-popupwindow".into(),
@@ -704,7 +709,7 @@ mod tests {
         assert_eq!((old.logs_kept, old.update_hours), (10, 24));
         assert!(!old.mod_checks, "mod update checks wait to be turned on");
         assert!(
-            !old.git_releases && !old.git_releases_workshop,
+            !old.git_releases && !old.git_releases_workshop && !old.rimworld_news,
             "asking Git hosts waits to be turned on"
         );
         assert_eq!(old.mod_check_minutes, 10);

@@ -2669,5 +2669,12 @@
  "The player answers file is from a newer version of RimHub's server": "Файл с ответами игроков создан более новой версией сервера RimHub",
  "The player answers are for RimWorld {}, not {}": "Ответы игроков относятся к RimWorld {}, а не к {}",
  "The server said nothing changed, but nothing is kept": "Сервер сообщает, что ничего не изменилось, но сохранённого нет",
- "no connection to {}": "нет связи с {}"
+ "no connection to {}": "нет связи с {}",
+ "RimWorld news": "Новости RimWorld",
+ "Shows Ludeon's announcements for RimWorld in the Hub, checked once a day at most.": "Показывает в Хабе объявления Ludeon о RimWorld; проверяются не чаще раза в день.",
+ "Turning on RimWorld news asks Steam for the game's announcements and sends no key.": "Если включить новости RimWorld, у Steam запрашиваются объявления игры; ключ не отправляется.",
+ "Reading RimWorld news…": "Чтение новостей RimWorld…",
+ "RimWorld's own news is shown": "Новости RimWorld показываются",
+ "RimWorld's own news is no longer asked for": "Новости RimWorld больше не запрашиваются",
+ "You updated {}": "Вы обновили {}"
 }

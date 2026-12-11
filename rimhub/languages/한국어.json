@@ -2664,5 +2664,12 @@
  "The player answers file is from a newer version of RimHub's server": "더 새로운 버전의 RimHub 서버에서 만든 플레이어 응답 파일입니다",
  "The player answers are for RimWorld {}, not {}": "플레이어 응답은 RimWorld {}용이며 {}용이 아닙니다",
  "The server said nothing changed, but nothing is kept": "서버는 변경 사항이 없다고 하지만 저장된 데이터가 없습니다",
- "no connection to {}": "{}에 연결할 수 없음"
+ "no connection to {}": "{}에 연결할 수 없음",
+ "RimWorld news": "RimWorld 소식",
+ "Shows Ludeon's announcements for RimWorld in the Hub, checked once a day at most.": "Ludeon의 RimWorld 공지를 허브에 표시하며, 하루에 한 번까지만 확인합니다.",
+ "Turning on RimWorld news asks Steam for the game's announcements and sends no key.": "RimWorld 소식을 켜면 Steam에서 게임 공지를 가져오며, 키는 보내지 않습니다.",
+ "Reading RimWorld news…": "RimWorld 소식을 읽는 중…",
+ "RimWorld's own news is shown": "RimWorld 소식을 표시합니다",
+ "RimWorld's own news is no longer asked for": "RimWorld 소식을 더 이상 가져오지 않습니다",
+ "You updated {}": "{}을(를) 업데이트했습니다"
 }

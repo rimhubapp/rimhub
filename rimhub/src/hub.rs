@@ -15,6 +15,7 @@
 pub mod about;
 pub(crate) mod details;
 pub(crate) mod git;
+pub(crate) mod news;
 pub(crate) mod releases;
 pub mod steam;
 pub mod store;
@@ -205,6 +206,7 @@ pub struct Hub {
     pub steam: steam::Steam,
     git: git::Feed,
     releases: releases::Feed,
+    news: news::Feed,
     fetch: steam::Fetch,
     /// The About fingerprints of the last scan, by folded package id.
     pub about: BTreeMap<String, about::Fingerprint>,
@@ -307,7 +309,10 @@ impl Hub {
     }
 
     pub fn fetching(&self) -> bool {
-        self.view.fetching || self.git.refreshing || self.releases.refreshing
+        self.view.fetching
+            || self.git.refreshing
+            || self.releases.refreshing
+            || self.news.refreshing
     }
 
     /// Writes the parts that changed, on the writer's thread.
@@ -337,6 +342,15 @@ impl Hub {
                 fetch: Some(self.fetch.clone()),
                 ..store::Snapshot::default()
             });
+        }
+    }
+
+    /// Adds items the player did themselves: already read, so they never count as news.
+    pub fn add_read(&mut self, new: Vec<Item>) {
+        let ids: Vec<String> = new.iter().map(|i| i.id.clone()).collect();
+        self.add(new);
+        for id in ids {
+            mark_read(self, &id);
         }
     }
 
@@ -506,7 +520,7 @@ pub fn poll(app: &mut App) -> bool {
             changed |= app.hub.items.len() != before;
         }
     }
-    changed | steam::poll(app) | git::poll(app) | releases::poll(app)
+    changed | steam::poll(app) | git::poll(app) | releases::poll(app) | news::poll(app)
 }
 
 pub fn state(app: &App, item: &Item) -> State {
@@ -533,6 +547,7 @@ pub fn describe(app: &App) -> serde_json::Value {
             "title": i.title(), "unread": hub.is_unread(i), "state": state(app, i),
         })).collect::<Vec<_>>(),
         "releases": releases::describe(app),
+        "news": news::describe(app),
         "kept_in": hub.dir,
     })
 }
@@ -550,7 +565,8 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             }
             let git = git::refresh(app, name.as_deref())?;
             let releases = releases::refresh(app, name.as_deref())?;
-            let git = git.or(releases);
+            let news = news::refresh(app, name.as_deref())?;
+            let git = git.or(releases).or(news);
             if let Some(said) = &git
                 && (name.is_some()
                     || (!app.hub.view.sources.is_empty()
@@ -714,9 +730,10 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::HubGitReleases { on } => Ok(releases::set_switch(app, false, *on)),
         Action::HubGitReleasesWorkshop { on } => Ok(releases::set_switch(app, true, *on)),
+        Action::HubNews { on } => Ok(news::set_switch(app, *on)),
         Action::HubForget => {
             let count = hub.items.len();
-            if hub.fetching() || hub.git.busy() || hub.releases.busy() {
+            if hub.fetching() || hub.git.busy() || hub.releases.busy() || hub.news.busy() {
                 return Err(tr("Already fetching change notes.").into());
             }
             hub.items.clear();
@@ -851,6 +868,7 @@ pub fn made_up_feed(app: &mut App, now: u64) {
     app.hub.items = made_up_for(now, &ids(&active), &ids(&inactive));
     app.hub.seen.read_before = now.saturating_sub(40 * 3600);
     app.hub.seen.read.insert("about:made:1".into());
+    app.hub.seen.read.insert("you:made:1".into());
     app.hub.touch();
 }
 
@@ -908,6 +926,15 @@ Known issue: the tooltip on the new gizmo is cut off at small text sizes.",
             4,
             "Now supports 1.6",
             "",
+            vec![Act::ShowInList, Act::ShowDetails],
+        ),
+        item(
+            "you:made:1",
+            Source::You,
+            at(active, 4),
+            6,
+            "You updated this mod",
+            "Version 1.8 → 1.9",
             vec![Act::ShowInList, Act::ShowDetails],
         ),
         item(

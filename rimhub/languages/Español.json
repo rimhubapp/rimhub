@@ -2664,5 +2664,12 @@
  "The player answers file is from a newer version of RimHub's server": "El archivo de respuestas de jugadores es de una versión más reciente del servidor de RimHub",
  "The player answers are for RimWorld {}, not {}": "Las respuestas de jugadores son para RimWorld {}, no para {}",
  "The server said nothing changed, but nothing is kept": "El servidor dice que nada cambió, pero no hay nada guardado",
- "no connection to {}": "sin conexión con {}"
+ "no connection to {}": "sin conexión con {}",
+ "RimWorld news": "Noticias de RimWorld",
+ "Shows Ludeon's announcements for RimWorld in the Hub, checked once a day at most.": "Muestra en el Hub los anuncios de Ludeon sobre RimWorld, consultados como máximo una vez al día.",
+ "Turning on RimWorld news asks Steam for the game's announcements and sends no key.": "Al activar las noticias de RimWorld, se piden a Steam los anuncios del juego y no se envía ninguna clave.",
+ "Reading RimWorld news…": "Leyendo las noticias de RimWorld…",
+ "RimWorld's own news is shown": "Se muestran las noticias de RimWorld",
+ "RimWorld's own news is no longer asked for": "Ya no se piden las noticias de RimWorld",
+ "You updated {}": "Actualizaste {}"
 }
