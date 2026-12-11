@@ -468,6 +468,12 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         ),
         k,
     );
+    let tour_again = setting_row(
+        tr("Intro tour").into(),
+        tr("A walk through where things are, one callout at a time"),
+        small_button("settings-tour", "Take the tour", true, Action::TourStart, k),
+        k,
+    );
     let patch_hints = setting_row(
         tr("Patch hints").into(),
         tr("Use the mods' patch files to suggest load order"),
@@ -576,7 +582,8 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         .row(&["Customize layout…"], row().child(customize));
     let ease = group(Page::Appearance, "Ease of use", &lucide::LAYERS)
         .row(&["Motion", "Reduce motion"], motion)
-        .row(&["First-run setup", "Show again"], setup_again);
+        .row(&["First-run setup", "Show again"], setup_again)
+        .row(&["Intro tour", "Take the tour"], tour_again);
 
     let load_order = group(Page::LoadOrder, "Sorting and warnings", &lucide::LIST)
         .row(

@@ -42,6 +42,7 @@ mod stats;
 mod survey;
 pub mod textures;
 mod timelapse;
+mod tour;
 pub mod update;
 mod updates;
 pub mod workshop;
@@ -164,6 +165,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     play::overlay(s, &k, &mut overlays);
     hub::sources_overlay(s, &k, &mut overlays);
     shortcuts::overlay(s, &k, &mut overlays);
+    tour::overlay(s, cx.window_size(), &k, &mut overlays);
     shell::overlay(s, &k, &mut overlays);
     marks::group_overlay(s, &k, &mut overlays);
     let work = col()
@@ -178,7 +180,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .children((s.settings.prefs.nav == Nav::Rail).then(|| chrome::rail(s, &k)))
+        .children(
+            (s.settings.prefs.nav == Nav::Rail).then(|| tour::mark(s, chrome::rail(s, &k), "rail")),
+        )
         .child(work);
     let window = col()
         .key("window")

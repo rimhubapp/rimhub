@@ -46,6 +46,8 @@ pub struct Prefs {
     pub replacements_ignored: Vec<String>,
     /// The first run's steps were finished (RimStack's `setupDone`): they don't show again.
     pub setup_done: bool,
+    /// The intro tour was finished or skipped: it doesn't start by itself again.
+    pub tour_seen: bool,
     /// Game folders the player chose in the first run, in place of the ones found.
     pub folders: crate::first_run::Folders,
     /// A Steam Web API key is kept in the credential store (RimStack's `steamKeyKept`): the store
@@ -379,6 +381,7 @@ impl Default for Prefs {
             reports_url: String::new(),
             replacements_ignored: Vec::new(),
             setup_done: false,
+            tour_seen: false,
             folders: Default::default(),
             steam_key_kept: false,
             workshop_watched: Default::default(),
@@ -668,6 +671,7 @@ mod tests {
             reports_url: "https://reports.example".into(),
             replacements_ignored: vec!["1076950211".into()],
             setup_done: true,
+            tour_seen: true,
             folders: crate::first_run::Folders {
                 config: Some("D:/RimWorld config".into()),
                 ..Default::default()

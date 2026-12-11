@@ -70,8 +70,9 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         (false, true) => None,
         (false, false) => Some(header(s, p, k)),
     };
-    col()
-        .key(format!("panel-{}-card", p.key()))
+    let key = format!("panel-{}-card", p.key());
+    let card = col()
+        .key(key.clone())
         .role("region")
         .label(tr(p.title()))
         .w_full()
@@ -82,7 +83,8 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         .clip_rounded(0.0)
         .children(header)
         .children(super::inactive::strip(s, p, k))
-        .child(body.grow(1.0).min_h(0.0))
+        .child(body.grow(1.0).min_h(0.0));
+    super::tour::mark(s, card, &key)
 }
 
 fn count_of(s: &App, side: Side) -> String {
@@ -402,7 +404,7 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
         .children(filter)
         .children((!compact).then_some(undo))
         .children((!compact).then_some(redo))
-        .child(sort)
+        .child(super::tour::mark(s, sort, "sort"))
         .child(save)
         .child(menus::trigger(s, menus::MORE, more, k))
 }

@@ -1307,3 +1307,83 @@ fn stats_fit_900_px() {
         assert!(inside(rect(&rt, key), header), "{key} outside the header");
     }
 }
+
+/// Every tour step's callout (and its lit cut-out) stays inside the window, at the smallest
+/// window and at a normal one, and in every theme.
+#[test]
+fn tour_callouts_stay_inside_the_window() {
+    for size in [(900.0, 560.0), (1440.0, 880.0)] {
+        for theme in [
+            ThemeName::Midnight,
+            ThemeName::Daylight,
+            ThemeName::Contrast,
+        ] {
+            for at in 0..crate::tour::STEPS.len() {
+                let mut a = App::demo();
+                a.settings.prefs.theme = theme;
+                a.apply(&Action::TourStart).unwrap();
+                a.apply(&Action::TourStep { to: at }).unwrap();
+                let mut rt = runtime(a, size);
+                for n in 2..6 {
+                    rt.frame(n as f64 / 60.0);
+                }
+                let window = [0.0, 0.0, size.0, size.1];
+                let callout = rect(&rt, "tour-dialog");
+                assert!(
+                    inside(callout, window),
+                    "step {at} at {size:?}: callout {callout:?} leaves the window"
+                );
+                for key in ["tour-title", "tour-body", "tour-dots"] {
+                    assert!(
+                        inside(rect(&rt, key), callout),
+                        "step {at} at {size:?}: {key} spills out of the callout"
+                    );
+                }
+                let buttons = if at + 1 == crate::tour::STEPS.len() {
+                    "tour-done"
+                } else {
+                    "tour-next"
+                };
+                assert!(inside(rect(&rt, buttons), callout), "step {at}: {buttons}");
+                if let Some(lit) = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("tour-highlight"))
+                {
+                    assert!(
+                        inside(lit.rect, window),
+                        "step {at} at {size:?}: cut-out {:?} leaves the window",
+                        lit.rect
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A step whose anchor isn't on screen shows centred, with nothing lit.
+#[test]
+fn a_tour_step_with_no_anchor_centres_without_a_highlight() {
+    let mut a = App::demo();
+    a.apply(&Action::TourStart).unwrap();
+    // Navigation as tabs: the rail isn't drawn, and the Customize step's panel is on a screen
+    // the tour never visits; closing the load order's panel removes that step's anchor.
+    a.apply(&Action::Close {
+        panel: crate::layout::Panel::Active,
+    })
+    .unwrap();
+    a.apply(&Action::TourStep { to: 1 }).unwrap();
+    let mut rt = runtime(a, (1440.0, 880.0));
+    for n in 2..6 {
+        rt.frame(n as f64 / 60.0);
+    }
+    assert!(rt.state.tour.target().is_none());
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("tour-highlight"))
+    );
+    let callout = rect(&rt, "tour-dialog");
+    let centre = callout[0] + callout[2] / 2.0;
+    assert!((centre - 720.0).abs() < 2.0, "centred, at {centre}");
+}

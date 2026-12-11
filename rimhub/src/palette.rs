@@ -453,6 +453,12 @@ pub fn commands(s: &App) -> Vec<Entry> {
         &[],
         Action::FirstRunShow { step: Some(0) },
     ));
+    out.push(entry(
+        "Go to",
+        say!("Take the tour"),
+        &[],
+        Action::TourStart,
+    ));
     let layout = "Layout";
     if s.is_customizing() {
         out.push(entry(

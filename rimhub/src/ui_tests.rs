@@ -2377,3 +2377,76 @@ fn selecting_the_description_and_copying_gives_its_text() {
     assert!(copied.contains("Features"), "{copied:?}");
     assert!(copied.contains(LINK), "{copied:?}");
 }
+
+fn tour_runtime() -> Runtime<App> {
+    let mut a = app();
+    a.apply(&Action::TourStart).unwrap();
+    let mut rt = runtime(a);
+    // The anchors report where they were drawn on a frame, and the callout follows on the next.
+    for n in 2..6 {
+        rt.frame(n as f64 / 60.0);
+    }
+    rt
+}
+
+#[test]
+fn the_tour_points_at_the_rail_and_next_and_skip_work_by_click() {
+    let mut rt = tour_runtime();
+    assert_eq!(rt.state.tour.target().map(|(k, _)| k), Some("rail"));
+    rt.find("tour-highlight")
+        .expect("a cut-out around the rail");
+    rt.click("tour-next");
+    rt.frame(8.0 / 60.0);
+    assert_eq!(rt.state.tour.step, Some(1));
+    rt.click("tour-back");
+    rt.frame(9.0 / 60.0);
+    assert_eq!(rt.state.tour.step, Some(0));
+    rt.click("tour-skip");
+    rt.frame(10.0 / 60.0);
+    assert!(!rt.state.tour.is_on());
+    assert!(rt.state.settings.prefs.tour_seen);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("tour-dialog"))
+    );
+}
+
+#[test]
+fn the_tour_steps_with_arrow_keys_and_escape_skips() {
+    let mut rt = tour_runtime();
+    let key = |rt: &mut Runtime<App>, key, n: f64| {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        rt.frame(n / 60.0);
+    };
+    key(&mut rt, rune::Key::Right, 8.0);
+    assert_eq!(rt.state.tour.step, Some(1));
+    key(&mut rt, rune::Key::Left, 9.0);
+    assert_eq!(rt.state.tour.step, Some(0));
+    key(&mut rt, rune::Key::Escape, 10.0);
+    assert!(!rt.state.tour.is_on());
+    assert!(rt.state.settings.prefs.tour_seen);
+}
+
+#[test]
+fn the_last_step_says_done() {
+    let mut rt = tour_runtime();
+    let last = crate::tour::STEPS.len() - 1;
+    rt.update(|s, _| {
+        s.apply(&Action::TourStep { to: last }).unwrap();
+    });
+    rt.frame(8.0 / 60.0);
+    rt.frame(9.0 / 60.0);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("tour-next")),
+        "the last step has Done, not Next"
+    );
+    rt.click("tour-done");
+    rt.frame(10.0 / 60.0);
+    assert!(!rt.state.tour.is_on());
+}

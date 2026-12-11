@@ -421,6 +421,8 @@ pub fn start(s: &mut App) -> Result<String, String> {
     if s.game.is_some() && wanted && !s.community.is_fetching() {
         let _ = crate::community::run(s, &crate::app::Action::CommunityFetch);
     }
+    // The tour of the window follows, once, in a player's window.
+    crate::tour::start_after_setup(s);
     Ok(said)
 }
 
