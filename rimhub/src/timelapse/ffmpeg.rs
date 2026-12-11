@@ -620,6 +620,9 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             if s.timelapse.ffmpeg.getting.is_some() {
                 return Err(tr("Wait for the download to finish or stop it first").into());
             }
+            if super::export::running(s) {
+                return Err(tr("A video is being made with it. Stop that first.").into());
+            }
             let removed = remove_own(&data(s))?;
             s.timelapse.ffmpeg.status = Status::Unknown;
             detect_soon(s);

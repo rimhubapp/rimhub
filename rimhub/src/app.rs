@@ -1048,6 +1048,19 @@ pub enum Action {
     TimelapseFfmpegCancel,
     /// Deletes RimHub's own copy of FFmpeg, and nothing else.
     TimelapseFfmpegRemove,
+    /// Chooses the one folder videos are written to (`None`: RimHub's own `timelapse/videos`).
+    TimelapseOut {
+        path: Option<String>,
+    },
+    /// Makes the video of the open project (its format, speed, size and overlays), off the
+    /// window's thread.
+    TimelapseExport,
+    /// Stops the video being made; nothing is kept.
+    TimelapseExportCancel,
+    /// Opens the video last made.
+    TimelapseMadeOpen,
+    /// Shows the folder of the video last made.
+    TimelapseMadeShow,
     /// Opens the export dialog for a modpack (`.rhml`) of the load order: its list, where each
     /// mod comes from, and the settings files of the mods that are on.
     ModpackExportAsk,
@@ -1782,6 +1795,10 @@ fn journal_writers() -> crate::history::History {
     history.register(
         crate::mod_updates::applied::JOURNAL,
         crate::mod_updates::applied::take_back,
+    );
+    history.register(
+        crate::timelapse::export::JOURNAL,
+        crate::timelapse::export::take_back,
     );
     history.register(
         crate::mod_settings::write::JOURNAL,
@@ -2968,7 +2985,12 @@ impl App {
             | Action::TimelapseFfmpegPath { .. }
             | Action::TimelapseFfmpegGet
             | Action::TimelapseFfmpegCancel
-            | Action::TimelapseFfmpegRemove => {
+            | Action::TimelapseFfmpegRemove
+            | Action::TimelapseOut { .. }
+            | Action::TimelapseExport
+            | Action::TimelapseExportCancel
+            | Action::TimelapseMadeOpen
+            | Action::TimelapseMadeShow => {
                 return crate::timelapse::run(self, action);
             }
             Action::ModSettingsScan

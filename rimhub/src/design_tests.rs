@@ -1355,6 +1355,12 @@ fn the_timelapse_editor_fits_900_px_in_every_theme_and_every_control_is_keyed() 
             "timelapse-text-size-more",
             "timelapse-zoom-more",
             "timelapse-crop",
+            "timelapse-export-format-mp4",
+            "timelapse-export-format-gif",
+            "timelapse-export-choose-folder",
+            "timelapse-export-folder",
+            "timelapse-ffmpeg-find",
+            "timelapse-export-go",
         ] {
             let info = find(&rt, key);
             let r = info.rect;
@@ -1367,6 +1373,15 @@ fn the_timelapse_editor_fits_900_px_in_every_theme_and_every_control_is_keyed() 
         let card = rect(&rt, "timelapse-video-card");
         for key in ["timelapse-fps", "timelapse-nth", "timelapse-size-1080"] {
             assert!(inside(rect(&rt, key), card), "{theme:?}: {key}");
+        }
+        let export = rect(&rt, "timelapse-export-card");
+        for key in [
+            "timelapse-export-format-webm",
+            "timelapse-export-choose-folder",
+            "timelapse-ffmpeg-find",
+            "timelapse-export-go",
+        ] {
+            assert!(inside(rect(&rt, key), export), "{theme:?}: {key}");
         }
         // The transport row doesn't run past the main column.
         let main = rect(&rt, "timelapse-editor-main");

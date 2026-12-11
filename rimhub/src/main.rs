@@ -1040,6 +1040,13 @@ pub const SCENES: &[Scene] = &[
         timelapse::editor::made_up_project(s, 12);
         act_all(s, &[Action::TimelapseFfmpegFind]);
     }),
+    // A video half made: FFmpeg found, the bar part-way, a time left, and Cancel.
+    ("timelapse-export-running", |s| {
+        timelapse::made_up_pr(s, true);
+        act_all(s, &[Action::TimelapseScan]);
+        timelapse::editor::made_up_project(s, 12);
+        timelapse::export::made_up_running(s, 48, 120);
+    }),
     ("timelapse-no-pr", |s| act_all(s, &[Action::TimelapseScan])),
     // The setup card after a hand edit (the preset is Custom now).
     ("timelapse-setup", |s| {

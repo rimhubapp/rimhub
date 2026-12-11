@@ -1,16 +1,22 @@
 //! The editor's encoder section: whether FFmpeg is there, and the buttons to get it, find it
 //! again or remove RimHub's copy. Every control is an `Action`.
 
-use rune::{El, col, el, row, text};
+use std::time::Duration;
+
+use rune::{El, FileDialogOptions, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use super::cards::card;
 use super::timelapse::note;
+use super::timelapse_editor::{edit, pills};
 use super::{act, lucide};
 use crate::app::{Action, App};
 use crate::language::tr;
+use crate::timelapse::editor::Editor;
+use crate::timelapse::export::{self, Done};
 use crate::timelapse::ffmpeg::{self, Origin, Status};
-use crate::tr;
+use crate::timelapse::project::Format;
+use crate::{tr, tr_n};
 
 fn small(label: String, key: &'static str, to: Action, k: &Kit) -> El {
     Button::new(label)
@@ -180,13 +186,207 @@ pub(super) fn ffmpeg_row(s: &App, k: &Kit) -> El {
     body.child(buttons)
 }
 
-/// The section's card, for the editor's side column.
-pub(super) fn encoder_card(s: &App, k: &Kit) -> El {
-    card(
-        "timelapse-encoder-card",
-        tr("Video encoder"),
-        None,
-        ffmpeg_row(s, k),
-        k,
-    )
+/// "2 min" or "40 s": a time left, rounded up so it doesn't promise too much.
+fn span(d: Duration) -> String {
+    let s = d.as_secs() + 1;
+    match s {
+        0..=59 => tr!("{} s", s),
+        s => tr!("{} min", s.div_ceil(60)),
+    }
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The export section: format, where it goes, the encoder, and the run (or its result).
+pub(super) fn export_card(s: &App, ed: &Editor, k: &Kit) -> El {
+    let x = &s.timelapse.export;
+    let format = ed.project.format;
+    let formats = [Format::Mp4, Format::Webm, Format::Gif]
+        .into_iter()
+        .map(|f| {
+            let name = match f {
+                Format::Mp4 => "MP4",
+                Format::Webm => "WebM",
+                Format::Gif => "GIF",
+            };
+            (
+                export::extension(f).to_owned(),
+                name.to_owned(),
+                format == f,
+                edit(move |e| e.format = Some(f)),
+            )
+        })
+        .collect();
+    let mut body = col()
+        .gap(8.0)
+        .child(pills("export-format", tr("Format").into(), formats, k));
+    if format == Format::Gif {
+        body = body.child(note(
+            "timelapse-export-gif-note",
+            tr("GIFs are at most 720p and 600 pictures, so they stay small enough to share.")
+                .into(),
+            k,
+        ));
+    }
+    let chosen = s.settings.prefs.video_folder.is_some();
+    let folder = export::folder(s);
+    let mut where_ = row().w_full().gap(8.0).flex_wrap().child(
+        Button::new(tr("Choose folder…"))
+            .icon(&lucide::FOLDER)
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press_tx(|_: &mut App, tx: &mut Tx| {
+                let options = FileDialogOptions {
+                    title: tr("Choose the folder for videos").into(),
+                    ..FileDialogOptions::new()
+                };
+                tx.open_folder(options, |s: &mut App, picked, _: &mut Tx| {
+                    if let Ok(Some(path)) = picked {
+                        act(
+                            s,
+                            Action::TimelapseOut {
+                                path: Some(path.display().to_string()),
+                            },
+                        );
+                    }
+                });
+            })
+            .build(k)
+            .key("timelapse-export-choose-folder"),
+    );
+    if chosen {
+        where_ = where_.child(
+            Button::new(tr("Use RimHub's folder"))
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::TimelapseOut { path: None }))
+                .build(k)
+                .key("timelapse-export-default-folder"),
+        );
+    }
+    body = body
+        .child(note("timelapse-export-saved-to", tr("Saved to").into(), k))
+        .child(
+            text(folder.display().to_string())
+                .key("timelapse-export-folder")
+                .font(k.ty.small)
+                .color(k.c.text_strong)
+                .wrap(),
+        )
+        .child(where_)
+        .child(ffmpeg_row(s, k));
+    if let Some(run) = &x.running {
+        let p = &run.progress;
+        let says = match p.eta() {
+            Some(eta) => tr!(
+                "Picture {} of {}, about {} left",
+                p.done(),
+                p.total(),
+                span(eta)
+            ),
+            None => tr!("Picture {} of {}", p.done(), p.total()),
+        };
+        body = body
+            .child(
+                text(says.clone())
+                    .key("timelapse-export-says")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap(),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(bar("timelapse-export-progress", says, p.share(), k))
+                    .child(small(
+                        tr("Cancel").into(),
+                        "timelapse-export-cancel",
+                        Action::TimelapseExportCancel,
+                        k,
+                    )),
+            );
+    } else {
+        body = body.child(
+            Button::new(tr("Make the video"))
+                .icon(&lucide::DOWNLOAD)
+                .variant(ButtonVariant::Submit)
+                .on_press(|s: &mut App| act(s, Action::TimelapseExport))
+                .build(k)
+                .key("timelapse-export-go"),
+        );
+    }
+    match &x.done {
+        Some(Done::Made { made, skipped }) => {
+            let mut done = col().key("timelapse-export-done").w_full().gap(6.0).child(
+                text(tr!("Saved {}", file_name(&made.path)))
+                    .key("timelapse-export-saved")
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_strong)
+                    .wrap(),
+            );
+            if *skipped > 0 {
+                done = done.child(note(
+                    "timelapse-export-skipped",
+                    tr_n!(
+                        *skipped,
+                        "{} picture couldn't be read and was left out",
+                        "{} pictures couldn't be read and were left out"
+                    ),
+                    k,
+                ));
+            }
+            body = body.child(
+                done.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .flex_wrap()
+                        .child(
+                            Button::new(tr("Open file"))
+                                .icon(&lucide::EXTERNAL)
+                                .control_size(ControlSize::Small)
+                                .on_press(|s: &mut App| act(s, Action::TimelapseMadeOpen))
+                                .build(k)
+                                .key("timelapse-export-open"),
+                        )
+                        .child(
+                            Button::new(tr("Show in folder"))
+                                .icon(&lucide::FOLDER)
+                                .variant(ButtonVariant::GhostMuted)
+                                .control_size(ControlSize::Small)
+                                .on_press(|s: &mut App| act(s, Action::TimelapseMadeShow))
+                                .build(k)
+                                .key("timelapse-export-show"),
+                        ),
+                ),
+            );
+        }
+        Some(Done::Stopped) => {
+            body = body.child(note(
+                "timelapse-export-stopped",
+                tr("Stopped. Nothing was kept.").into(),
+                k,
+            ));
+        }
+        Some(Done::Failed(why)) => {
+            body = body.child(
+                text(why.clone())
+                    .key("timelapse-export-error")
+                    .font(k.ty.small)
+                    .color(k.c.danger.fg)
+                    .wrap(),
+            );
+        }
+        None => {}
+    }
+    if let Some(said) = &x.said {
+        body = body.child(note("timelapse-export-said", said.clone(), k));
+    }
+    card("timelapse-export-card", tr("Make the video"), None, body, k)
 }

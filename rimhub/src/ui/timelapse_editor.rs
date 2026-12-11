@@ -38,7 +38,7 @@ const SIDE: f32 = 340.0;
 const STRIP: usize = 11;
 const THUMB: (f32, f32) = (64.0, 36.0);
 
-fn edit(f: impl FnOnce(&mut Edit)) -> Action {
+pub(super) fn edit(f: impl FnOnce(&mut Edit)) -> Action {
     let mut e = Edit::default();
     f(&mut e);
     Action::TimelapseEdit { edit: e }
@@ -73,7 +73,12 @@ fn pill(key: String, label: String, on: bool, to: Action, k: &Kit) -> El {
 }
 
 /// A named group of pills, one on.
-fn pills(key: &str, label: String, items: Vec<(String, String, bool, Action)>, k: &Kit) -> El {
+pub(super) fn pills(
+    key: &str,
+    label: String,
+    items: Vec<(String, String, bool, Action)>,
+    k: &Kit,
+) -> El {
     let group = row()
         .key(format!("timelapse-{key}"))
         .role("radiogroup")
@@ -234,7 +239,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         .child(video_card(ed, k))
         .child(writing_card(ed, k))
         .child(framing_card(ed, colony, k))
-        .child(super::timelapse_export::encoder_card(s, k));
+        .child(super::timelapse_export::export_card(s, ed, k));
     let column = col()
         .key("timelapse-editor-column")
         .w_full()
