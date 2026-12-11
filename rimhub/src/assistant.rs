@@ -1,0 +1,12 @@
+//! The AI assistant core (ROADMAP 12, packages A1-A3): tools the model may call, what is sent
+//! and how it is redacted, and proposals the player approves. No network and no model backend
+//! live here yet; a backend (A4) calls [`tools::call`] and the pure builders.
+
+// The backends and the panel that call these come in later packages.
+#![allow(dead_code)]
+
+pub mod files;
+pub mod tools;
+
+#[cfg(test)]
+mod tools_tests;

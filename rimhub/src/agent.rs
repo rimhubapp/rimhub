@@ -875,6 +875,7 @@ pub fn describe(app: &App) -> Value {
                           "confirm-recycle-dont-ask", "confirm-recycle-ok", "confirm-recycle-cancel", "settings-ask-recycle"],
             "your_rules": ["details-yours", "details-yours-after", "details-yours-before", "details-yours-cancel", "details-yours-<n>", "details-yours-<n>-remove", "details-yours-<n>-fix", "issues-item-<n>-fix (your_order: move)"],
         },
+        "assistant_tools": crate::assistant::tools::describe(),
         "shortcuts": {
             "Ctrl/Cmd+K": "command palette (Up/Down move, Return runs, Escape closes)",
             "Ctrl/Cmd+F": "filter both mod lists",
