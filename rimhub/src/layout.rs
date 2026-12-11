@@ -459,6 +459,22 @@ pub fn closed(layout: &DockLayout<Panel>) -> Vec<Panel> {
 pub struct Workspace {
     pub screen: Screen,
     pub screens: BTreeMap<Screen, DockLayout<Panel>>,
+    /// The Hub's filters. Only `layout.json` carries them (`App::layout_changed` adds them):
+    /// setups and shared codes are about where panels sit, not what the player filtered. A
+    /// value this build can't read is dropped, not the whole layout with it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_filters"
+    )]
+    pub hub: Option<crate::hub::view::Filters>,
+}
+
+fn lenient_filters<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Option<crate::hub::view::Filters>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).ok().flatten())
 }
 
 /// A kept workspace, or a layout from before there were tabs (it becomes the Mods tab's).
@@ -472,6 +488,7 @@ pub fn parse_workspace(json: &str) -> Result<Workspace, String> {
     Ok(Workspace {
         screen: Screen::Mods,
         screens: BTreeMap::from([(Screen::Mods, mods)]),
+        hub: None,
     })
 }
 
@@ -624,9 +641,22 @@ mod tests {
         let w = Workspace {
             screen: Screen::Lists,
             screens,
+            hub: Some(crate::hub::view::Filters {
+                unread_only: true,
+                ..Default::default()
+            }),
         };
         let json = serde_json::to_string(&w).unwrap();
         assert_eq!(parse_workspace(&json).unwrap(), w);
+        // A filter this build can't read costs the filters, not the layout.
+        let mut value = serde_json::to_value(&w).unwrap();
+        value["hub"] = serde_json::json!({"sources": ["bogus"], "since": {"days": "x"}});
+        let lenient = parse_workspace(&value.to_string()).unwrap();
+        assert_eq!(
+            (lenient.hub, lenient.screens.len()),
+            (None, w.screens.len())
+        );
+        assert_eq!(lenient.screen, Screen::Lists);
         let old = parse_workspace(&to_json(&Preset::Focus.layout())).unwrap();
         assert_eq!(old.screen, Screen::Mods);
         assert_eq!(old.screens[&Screen::Mods], Preset::Focus.layout());

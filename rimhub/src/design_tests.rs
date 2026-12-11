@@ -808,27 +808,45 @@ fn hub_app() -> App {
     a
 }
 
+/// Where a key is laid out, if it is: the Hub's list builds only the rows it shows.
+fn laid_out(rt: &Runtime<App>, key: &str) -> Option<[f32; 4]> {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .map(|e| e.rect)
+}
+
+/// The rows of the feed that are laid out, with their items.
+fn hub_rows(rt: &Runtime<App>) -> Vec<(String, [f32; 4], bool)> {
+    let feed = crate::hub::view::feed(&rt.state);
+    feed.lines
+        .iter()
+        .filter_map(|line| match line {
+            crate::hub::view::Line::Item(i) => Some(&rt.state.hub.items[*i]),
+            _ => None,
+        })
+        .filter_map(|item| {
+            let key = format!("hub-row-{}", ui::hub::hash(&item.id));
+            laid_out(rt, &key).map(|r| (key, r, item.body().is_empty()))
+        })
+        .collect()
+}
+
 /// A row is a few lines, not a card: closed, it is at most about 120 points tall, and one with
 /// no note is shorter than 60, so a screenful holds many.
 #[test]
 fn hub_rows_stay_dense() {
-    let rt = runtime(hub_app(), (1440.0, 1600.0));
-    let feed = crate::hub::view::feed(&rt.state);
-    let mut rows = 0;
-    for line in &feed.lines {
-        let crate::hub::view::Line::Item(i) = line else {
-            continue;
-        };
-        let item = &rt.state.hub.items[*i];
-        let r = rect(&rt, &format!("hub-row-{}", ui::hub::hash(&item.id)));
-        let limit = if item.body().is_empty() { 60.0 } else { 120.0 };
-        assert!(r[3] <= limit, "{} is {} tall", item.id, r[3]);
-        rows += 1;
+    let rt = runtime(hub_app(), (900.0, 700.0));
+    let rows = hub_rows(&rt);
+    for (key, r, no_note) in &rows {
+        let limit = if *no_note { 60.0 } else { 120.0 };
+        assert!(r[3] <= limit, "{key} is {} tall", r[3]);
     }
-    assert!(rows >= 6, "{rows} rows laid out");
+    assert!(rows.len() >= 4, "{} rows laid out", rows.len());
 }
 
-/// Nothing in the Hub is clipped or overlapping at 900 points wide, closed or with a note open.
+/// Nothing in the Hub is clipped or overlapping at 900 points wide, closed or with a note open,
+/// and the list scrolls inside the window rather than growing past it.
 #[test]
 fn hub_fits_at_900_wide_and_beside_details() {
     for details in [false, true] {
@@ -844,23 +862,29 @@ fn hub_fits_at_900_wide_and_beside_details() {
             })
             .unwrap();
         }
-        let rt = runtime(a, (900.0, 1300.0));
+        let rt = runtime(a, (900.0, 700.0));
         let list = rect(&rt, "hub-list");
-        let win = [0.0, 0.0, 900.0, 1300.0];
+        let win = [0.0, 0.0, 900.0, 700.0];
         assert!(inside(list, win), "{list:?}");
-        let feed = crate::hub::view::feed(&rt.state);
-        for line in &feed.lines {
-            let crate::hub::view::Line::Item(i) = line else {
-                continue;
-            };
-            let key = format!("hub-row-{}", ui::hub::hash(&rt.state.hub.items[*i].id));
-            let row = rect(&rt, &key);
-            assert!(inside(row, list), "{key} {row:?} outside {list:?}");
+        let rows = hub_rows(&rt);
+        assert!(rows.len() >= 4, "{} rows laid out", rows.len());
+        for (key, row, _) in &rows {
+            // Rows past the list's edge are scrolled out; across, each sits inside it.
+            assert!(
+                row[0] >= list[0] - 0.5 && row[0] + row[2] <= list[0] + list[2] + 0.5,
+                "{key} {row:?} outside {list:?} across"
+            );
             for part in ["source", "when", "title", "menu"] {
                 let r = rect(&rt, &format!("{key}-{part}"));
-                assert!(inside(r, row), "{key}-{part} {r:?} outside {row:?}");
+                assert!(inside(r, *row), "{key}-{part} {r:?} outside {row:?}");
             }
         }
+        // It scrolls: the rows are taller together than the list that shows them.
+        let all = rect(&rt, "hub-rows");
+        assert!(
+            all[3] > list[3],
+            "{all:?} fits in {list:?}: nothing to scroll"
+        );
         let header = rect(&rt, "hub-header");
         for key in ["hub-mark-all", "hub-filters", "hub-summary"] {
             assert!(inside(rect(&rt, key), header), "{key} outside the header");

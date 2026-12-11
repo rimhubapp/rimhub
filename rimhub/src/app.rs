@@ -364,6 +364,14 @@ pub enum Action {
     HubGitReleasesWorkshop {
         on: bool,
     },
+    /// The hub: copies a news item's title and note.
+    HubCopy {
+        id: String,
+    },
+    /// Turns on asking Steam for RimWorld's own announcements, at most once a day (off until then).
+    HubNews {
+        on: bool,
+    },
     /// Checks the Hub's scope, or one installed mod by name.
     HubRefresh {
         #[serde(default)]
@@ -2414,6 +2422,8 @@ impl App {
             | Action::HubUpdate { .. }
             | Action::HubGitReleases { .. }
             | Action::HubGitReleasesWorkshop { .. }
+            | Action::HubNews { .. }
+            | Action::HubCopy { .. }
             | Action::HubForget => return crate::hub::run(self, action),
             Action::UseOutsideOrder => return crate::live::resolve(self, true),
             Action::KeepMyOrder => return crate::live::resolve(self, false),
@@ -3302,7 +3312,11 @@ impl App {
 
     pub fn layout_changed(&mut self) {
         if let Some(path) = &self.layout_path {
-            layout::save_in_background(path.clone(), &self.workspace());
+            let saved = layout::Workspace {
+                hub: Some(self.hub.view.filters()),
+                ..self.workspace()
+            };
+            layout::save_in_background(path.clone(), &saved);
         }
     }
 
@@ -3317,6 +3331,7 @@ impl App {
         layout::Workspace {
             screen: self.screen,
             screens,
+            hub: None,
         }
     }
 

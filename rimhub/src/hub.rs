@@ -15,6 +15,7 @@
 pub mod about;
 pub(crate) mod details;
 pub(crate) mod git;
+pub(crate) mod news;
 pub(crate) mod releases;
 pub mod steam;
 pub mod store;
@@ -166,6 +167,26 @@ pub struct Seen {
     /// Newest Workshop note encountered, by Workshop id.
     #[serde(default)]
     pub steam: BTreeMap<String, u64>,
+    /// Newest item held from the other fetched sources, by `held_key`: a repository's releases,
+    /// RimWorld's news. Something older than this that isn't in the feed was dropped (aged out,
+    /// cleared by a bound), so a source that lists its history again doesn't bring it back. A
+    /// release published later but dated before the newest held is skipped the same way.
+    #[serde(default)]
+    pub newest: BTreeMap<String, u64>,
+}
+
+/// What an item's newest-held time is kept under: its repository for a release, `news` for
+/// RimWorld's. The other sources keep their own marks (`steam`, the checkouts' heads, the About
+/// fingerprints).
+fn held_key(item: &Item) -> Option<String> {
+    match item.source {
+        Source::Release => {
+            let (repo, _) = item.id.strip_prefix("release:")?.rsplit_once(':')?;
+            Some(format!("release:{repo}"))
+        }
+        Source::RimWorld => Some("news".into()),
+        _ => None,
+    }
 }
 
 impl Seen {
@@ -205,6 +226,7 @@ pub struct Hub {
     pub steam: steam::Steam,
     git: git::Feed,
     releases: releases::Feed,
+    news: news::Feed,
     fetch: steam::Fetch,
     /// The About fingerprints of the last scan, by folded package id.
     pub about: BTreeMap<String, about::Fingerprint>,
@@ -272,14 +294,23 @@ impl Hub {
     }
 
     fn landed(&mut self, read: store::Loaded) {
+        // What was added before the files arrived (an update applied in the first moments) is
+        // kept beside what was read, with its read marks.
+        let early = std::mem::take(&mut self.items);
+        let early_read = std::mem::take(&mut self.seen.read);
         self.items = read.items;
+        let held: BTreeSet<String> = self.items.iter().map(|i| i.id.clone()).collect();
+        self.items
+            .extend(early.into_iter().filter(|i| !held.contains(&i.id)));
         self.seen = read.seen;
+        self.seen.read.extend(early_read);
         self.about = read.about;
         self.git.heads = read.git;
         self.fetch = read.fetch;
         self.view.checked = self.fetch.checked;
         self.waiting = false;
         self.start_week();
+        self.bounded();
         self.save(true, true, false);
     }
 
@@ -307,7 +338,10 @@ impl Hub {
     }
 
     pub fn fetching(&self) -> bool {
-        self.view.fetching || self.git.refreshing || self.releases.refreshing
+        self.view.fetching
+            || self.git.refreshing
+            || self.releases.refreshing
+            || self.news.refreshing
     }
 
     /// Writes the parts that changed, on the writer's thread.
@@ -340,6 +374,15 @@ impl Hub {
         }
     }
 
+    /// Adds items the player did themselves: already read, so they never count as news.
+    pub fn add_read(&mut self, new: Vec<Item>) {
+        let ids: Vec<String> = new.iter().map(|i| i.id.clone()).collect();
+        self.add(new);
+        for id in ids {
+            mark_read(self, &id);
+        }
+    }
+
     /// Adds items not already kept, within bounds.
     pub fn add(&mut self, new: Vec<Item>) {
         self.add_at(new, now(), false);
@@ -351,9 +394,13 @@ impl Hub {
     pub fn add_at(&mut self, new: Vec<Item>, at: u64, backfill: bool) {
         let known: BTreeSet<&str> = self.items.iter().map(|i| i.id.as_str()).collect();
         let window = at.saturating_sub(FIRST_UNREAD_DAYS * 86_400);
+        let newest = &self.seen.newest;
         let fresh: Vec<Item> = new
             .into_iter()
             .filter(|i| !known.contains(i.id.as_str()))
+            .filter(|i| {
+                held_key(i).is_none_or(|key| newest.get(&key).is_none_or(|held| i.time >= *held))
+            })
             .map(|mut i| {
                 i.added = if backfill && i.time < window {
                     i.time
@@ -365,6 +412,12 @@ impl Hub {
             .collect();
         if fresh.is_empty() {
             return;
+        }
+        for item in &fresh {
+            if let Some(key) = held_key(item) {
+                let held = self.seen.newest.entry(key).or_default();
+                *held = (*held).max(item.time);
+            }
         }
         if backfill {
             self.seen.read.extend(
@@ -506,7 +559,7 @@ pub fn poll(app: &mut App) -> bool {
             changed |= app.hub.items.len() != before;
         }
     }
-    changed | steam::poll(app) | git::poll(app) | releases::poll(app)
+    changed | steam::poll(app) | git::poll(app) | releases::poll(app) | news::poll(app)
 }
 
 pub fn state(app: &App, item: &Item) -> State {
@@ -533,6 +586,7 @@ pub fn describe(app: &App) -> serde_json::Value {
             "title": i.title(), "unread": hub.is_unread(i), "state": state(app, i),
         })).collect::<Vec<_>>(),
         "releases": releases::describe(app),
+        "news": news::describe(app),
         "kept_in": hub.dir,
     })
 }
@@ -550,7 +604,8 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             }
             let git = git::refresh(app, name.as_deref())?;
             let releases = releases::refresh(app, name.as_deref())?;
-            let git = git.or(releases);
+            let news = news::refresh(app, name.as_deref())?;
+            let git = git.or(releases).or(news);
             if let Some(said) = &git
                 && (name.is_some()
                     || (!app.hub.view.sources.is_empty()
@@ -617,11 +672,13 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         Action::HubScope { scope } => {
             hub.view.scope = scope.clone();
             hub.touch();
-            Ok(match scope {
+            let said = match scope {
                 view::Scope::Active => tr("Showing news of the load order").into(),
                 view::Scope::Installed => tr("Showing news of every installed mod").into(),
                 view::Scope::Mod { name } => tr!("Showing news of {}", name),
-            })
+            };
+            app.layout_changed();
+            Ok(said)
         }
         Action::HubSources { only } => {
             // A set in effect: the same kinds in any order, once each.
@@ -633,22 +690,27 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             }
             hub.view.sources = kinds;
             hub.touch();
-            Ok(match only.is_empty() {
+            let said = match only.is_empty() {
                 true => tr("Showing every kind of news").into(),
                 false => tr("Showing only the kinds you picked").into(),
-            })
+            };
+            app.layout_changed();
+            Ok(said)
         }
         Action::HubUnreadOnly { on } => {
             hub.view.unread_only = *on;
             hub.touch();
-            Ok(match on {
+            let said = match on {
                 true => tr("Showing only what's unread").into(),
                 false => tr("Showing read news too").into(),
-            })
+            };
+            app.layout_changed();
+            Ok(said)
         }
         Action::HubSince { since } => {
             hub.view.since = *since;
             hub.touch();
+            app.layout_changed();
             Ok(tr("Changed how far back the news goes").into())
         }
         Action::HubMore { id, open } => {
@@ -714,13 +776,30 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::HubGitReleases { on } => Ok(releases::set_switch(app, false, *on)),
         Action::HubGitReleasesWorkshop { on } => Ok(releases::set_switch(app, true, *on)),
+        Action::HubNews { on } => Ok(news::set_switch(app, *on)),
+        Action::HubCopy { id } => {
+            let item = hub
+                .items
+                .iter()
+                .find(|i| &i.id == id)
+                .ok_or(tr("That news item is no longer kept"))?;
+            let body = item.full_body();
+            let text = if body.is_empty() {
+                item.title()
+            } else {
+                format!("{}\n\n{body}", item.title())
+            };
+            app.clipboard = Some(text);
+            Ok(tr("Copied the text").into())
+        }
         Action::HubForget => {
             let count = hub.items.len();
-            if hub.fetching() || hub.git.busy() || hub.releases.busy() {
+            if hub.fetching() || hub.git.busy() || hub.releases.busy() || hub.news.busy() {
                 return Err(tr("Already fetching change notes.").into());
             }
             hub.items.clear();
             hub.seen.steam.clear();
+            hub.seen.newest.clear();
             hub.fetch.forget();
             hub.save(true, true, false);
             if let Some(writer) = &hub.writer {
@@ -851,6 +930,7 @@ pub fn made_up_feed(app: &mut App, now: u64) {
     app.hub.items = made_up_for(now, &ids(&active), &ids(&inactive));
     app.hub.seen.read_before = now.saturating_sub(40 * 3600);
     app.hub.seen.read.insert("about:made:1".into());
+    app.hub.seen.read.insert("you:made:1".into());
     app.hub.touch();
 }
 
@@ -908,6 +988,15 @@ Known issue: the tooltip on the new gizmo is cut off at small text sizes.",
             4,
             "Now supports 1.6",
             "",
+            vec![Act::ShowInList, Act::ShowDetails],
+        ),
+        item(
+            "you:made:1",
+            Source::You,
+            at(active, 4),
+            6,
+            "You updated this mod",
+            "Version 1.8 → 1.9",
             vec![Act::ShowInList, Act::ShowDetails],
         ),
         item(

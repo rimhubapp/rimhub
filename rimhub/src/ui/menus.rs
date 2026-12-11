@@ -104,6 +104,11 @@ pub fn open_wanted(s: &mut App, tx: &mut Tx) -> bool {
         }
         Wanted::Download(id) => row_more(s, wanted, format!("download-{id}-more"), tx),
         Wanted::Changed(uid) => row_more(s, wanted, format!("downloads-changed-more-{uid}"), tx),
+        Wanted::HubItem(hash) => {
+            if crate::mod_menu::hub_item(s, hash).is_some() {
+                row_more(s, wanted, format!("hub-row-{hash:08x}-menu"), tx);
+            }
+        }
         Wanted::LogLine(line) => {
             if let Some(key) = super::logs::line_key(s, line) {
                 line_context(s, line, key, tx);
@@ -127,7 +132,11 @@ fn glyph(id: &str) -> Option<&'static rune::Icon> {
         "page-steam" | "page-browser" | "replacement" => &lucide::EXTERNAL,
         "subscribe" | "git-update" | "requirements" => &lucide::DOWNLOAD,
         "warn-again" | "version-warn" => &lucide::ALERT,
-        "version-ignore" => &lucide::CHECK,
+        "version-ignore" | "hub-read" => &lucide::CHECK,
+        "hub-open" => &lucide::EXTERNAL,
+        "hub-show" => &lucide::SEARCH,
+        "hub-copy" => &lucide::COPY,
+        "hub-mute" => &lucide::EYE_OFF,
         "textures" => &lucide::IMAGE,
         "bin" => &lucide::TRASH,
         "group-remove" | "tag-off" => &lucide::X,
@@ -156,6 +165,7 @@ pub fn row_menu(
         Wanted::Replacement(uid) => crate::mod_menu::replacement_entries(s, uid),
         Wanted::Download(id) => crate::mod_menu::download_entries(s, id),
         Wanted::Changed(uid) => crate::mod_menu::changed_entries(uid),
+        Wanted::HubItem(hash) => crate::mod_menu::hub_entries(s, hash),
     };
     let close = |s: &mut App, tx: &mut Tx| {
         s.row_popup = None;
@@ -179,6 +189,7 @@ pub fn row_menu(
     let mut menu = Menu::new("mod-context")
         .label(match wanted {
             Wanted::LogLine(_) => tr("Log line menu"),
+            Wanted::HubItem(_) => tr("Hub row menu"),
             _ => tr("Mod menu"),
         })
         .min_width(match wanted {

@@ -43,6 +43,8 @@ pub enum Wanted {
     Replacement(u32),
     Download(u32),
     Changed(u32),
+    /// The ⋯ of a Hub row, by `ui::hub::hash_of` its item's id (places in `Hub::items` move).
+    HubItem(u32),
 }
 
 #[derive(Default)]
@@ -178,6 +180,72 @@ pub fn changed_entries(uid: u32) -> Vec<Entry> {
         tr("Change notes"),
         Action::ChangedOpenNotes { uid },
     )]
+}
+
+/// The item a Hub row's menu was opened for, which may have gone since.
+pub fn hub_item(s: &App, hash: u32) -> Option<&crate::hub::Item> {
+    s.hub
+        .items
+        .iter()
+        .find(|i| crate::ui::hub::hash_of(&i.id) == hash)
+}
+
+/// What a Hub row keeps behind its ⋯: read or unread, showing its mod, its link, copying its
+/// text, and muting its mod. One that has gone has no menu.
+pub fn hub_entries(s: &App, hash: u32) -> Vec<Entry> {
+    let Some(it) = hub_item(s, hash) else {
+        return Vec::new();
+    };
+    let unread = s.hub.is_unread(it);
+    let mut first = vec![item(
+        "hub-read",
+        if unread {
+            tr("Mark read")
+        } else {
+            tr("Mark unread")
+        },
+        Action::HubRead {
+            id: it.id.clone(),
+            read: unread,
+        },
+    )];
+    if let Some(uid) = it.mod_key.as_deref().and_then(|key| s.find(key)) {
+        first.push(item(
+            "hub-show",
+            tr("Show in list"),
+            Action::ModUpdatesShow {
+                name: format!("#{uid}"),
+            },
+        ));
+    }
+    let has_link = it.link.is_some()
+        || it
+            .acts
+            .iter()
+            .any(|a| matches!(a, crate::hub::Act::Open(_)));
+    if has_link {
+        first.push(item(
+            "hub-open",
+            tr("Open link"),
+            Action::HubOpen { id: it.id.clone() },
+        ));
+    }
+    first.push(item(
+        "hub-copy",
+        tr("Copy text"),
+        Action::HubCopy { id: it.id.clone() },
+    ));
+    let mute = it.mod_key.clone().map(|key| {
+        item(
+            "hub-mute",
+            tr("Mute this mod"),
+            Action::HubMute {
+                name: key,
+                muted: true,
+            },
+        )
+    });
+    joined(vec![first, mute.into_iter().collect()])
 }
 
 /// Groups joined by separators; empty groups are dropped.

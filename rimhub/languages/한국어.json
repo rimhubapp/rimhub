@@ -2676,5 +2676,17 @@
  "That change wouldn't read back as asked, so it was refused": "이 변경은 요청한 대로 읽히지 않아 거부되었습니다",
  "Added an item, not saved yet": "항목을 추가했습니다. 아직 저장하지 않았습니다",
  "Removed the item, not saved yet": "항목을 제거했습니다. 아직 저장하지 않았습니다",
- "Under categories and tags": "카테고리와 태그 아래"
+ "Under categories and tags": "카테고리와 태그 아래",
+ "RimWorld news": "RimWorld 소식",
+ "Shows Ludeon's announcements for RimWorld in the Hub, checked once a day at most.": "Ludeon의 RimWorld 공지를 허브에 표시하며, 하루에 한 번까지만 확인합니다.",
+ "Turning on RimWorld news asks Steam for the game's announcements and sends no key.": "RimWorld 소식을 켜면 Steam에서 게임 공지를 가져오며, 키는 보내지 않습니다.",
+ "Reading RimWorld news…": "RimWorld 소식을 읽는 중…",
+ "RimWorld's own news is shown": "RimWorld 소식을 표시합니다",
+ "RimWorld's own news is no longer asked for": "RimWorld 소식을 더 이상 가져오지 않습니다",
+ "You updated {}": "{}을(를) 업데이트했습니다",
+ "Mute this mod": "이 모드 알림 끄기",
+ "Open link": "링크 열기",
+ "Copy text": "텍스트 복사",
+ "Copied the text": "텍스트를 복사했습니다",
+ "Hub row menu": "허브 항목 메뉴"
 }

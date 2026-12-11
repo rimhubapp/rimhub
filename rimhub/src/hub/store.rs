@@ -170,6 +170,21 @@ pub fn prune_seen(seen: &mut Seen, items: &[Item], limits: &Limits) {
         })
         .map(|(std::cmp::Reverse(at), id)| (id, at))
         .collect();
+    let mut newest: Vec<_> = seen
+        .newest
+        .iter()
+        .map(|(key, at)| (std::cmp::Reverse(*at), key.clone()))
+        .collect();
+    newest.sort();
+    let mut bytes = 0;
+    seen.newest = newest
+        .into_iter()
+        .take_while(|(_, key)| {
+            bytes += key.len() + 24;
+            bytes <= limits.seen_bytes / 3
+        })
+        .map(|(std::cmp::Reverse(at), key)| (key, at))
+        .collect();
     let weight = |s: &Seen| -> usize {
         [&s.read, &s.unread, &s.muted]
             .iter()
@@ -177,6 +192,7 @@ pub fn prune_seen(seen: &mut Seen, items: &[Item], limits: &Limits) {
             .map(|id| id.len() + 4)
             .sum::<usize>()
             + s.steam.keys().map(|id| id.len() + 24).sum::<usize>()
+            + s.newest.keys().map(|key| key.len() + 24).sum::<usize>()
             + 64
     };
     if weight(seen) > limits.seen_bytes {

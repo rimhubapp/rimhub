@@ -32,6 +32,8 @@ pub struct Fetch {
     problem: Option<Problem>,
     /// What releases from Git hosts have learned (`releases.rs`).
     pub(super) releases: super::releases::Cache,
+    /// When RimWorld's news was last asked for (`news.rs`), so it is asked once a day.
+    pub(super) news_asked: u64,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

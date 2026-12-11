@@ -83,7 +83,10 @@ pub fn startup() -> App {
         app.restore_settings(settings);
         app.play.show_kept(&app.settings.prefs.launch_arguments);
         app.layout_path = layout::default_path();
-        if let Some(saved) = app.layout_path.as_deref().and_then(layout::load_workspace) {
+        if let Some(mut saved) = app.layout_path.as_deref().and_then(layout::load_workspace) {
+            if let Some(filters) = saved.hub.take() {
+                app.hub.view.restore(filters);
+            }
             app.restore_workspace(saved);
         }
     }
@@ -141,6 +144,7 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
     crate::mod_updates::attach(app, headless);
     crate::hub::steam::attach(app, headless);
     crate::hub::releases::attach(app, headless);
+    crate::hub::news::attach(app, headless);
     crate::rentry::attach(app, headless);
     crate::steamcmd::attach(app, headless);
     crate::community::attach(app, headless);
@@ -335,7 +339,7 @@ pub fn describe(app: &App) -> Value {
             {"do": "hub_more", "id": "about:example.tools:0000000000000001", "open": true},
             {"do": "hub_open", "id": "news:made-up"}, {"do": "hub_mute", "name": "Example Tools", "muted": true},
             {"do": "hub_forget"}, {"do": "hub_git_releases", "on": true},
-            {"do": "hub_git_releases_workshop", "on": true}, {"do": "hub_refresh"}, {"do": "hub_refresh", "name": active},
+            {"do": "hub_git_releases_workshop", "on": true}, {"do": "hub_news", "on": true}, {"do": "hub_copy", "id": "news:made-up"}, {"do": "hub_refresh"}, {"do": "hub_refresh", "name": active},
             {"do": "hub_update", "id": "steam:9182736401:1731000000"},
             {"do": "list_export", "name": "Medieval run"}, {"do": "list_export"},
             {"do": "list_import", "name": "From a friend", "text": "Harmony [brrainz.harmony][No url specified]"},

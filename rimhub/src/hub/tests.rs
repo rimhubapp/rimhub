@@ -865,3 +865,329 @@ fn a_new_launch_rebuilds_a_since_last_launch_feed() {
         shown_ids(&a).len() < since.len() + 1 && !shown_ids(&a).contains(&"steam:1:1".to_string())
     );
 }
+
+#[test]
+fn an_applied_update_appears_in_the_feed_already_read_and_linked_to_the_mod() {
+    use crate::downloads::Kind;
+    use crate::mod_updates::remote::{Available, Via};
+    let (mut a, key) = app_with_items();
+    a.hub.items.clear();
+    let uid = a.mods.list(crate::model::Side::Active)[0];
+    let name = a.mods.get(uid).unwrap().name.clone();
+    let row = Available {
+        via: Via::Steam,
+        id: "9182736401".into(),
+        mod_id: None,
+        name: name.clone(),
+        active: true,
+        behind: 0,
+        have: 1_700_000_000,
+        now: 1_731_000_000,
+    };
+    crate::mod_updates::applied::log(&mut a, Kind::Item, &name, true, Some(&row), None);
+    let item = a
+        .hub
+        .items
+        .iter()
+        .find(|i| i.source == Source::You)
+        .unwrap();
+    assert_eq!(item.id, format!("you:{key}:{}", item.time));
+    assert_eq!(item.mod_key.as_deref(), Some(key.as_str()));
+    assert_eq!(item.title, format!("You updated {name}"));
+    assert!(item.body.contains(" → "), "{}", item.body);
+    assert!(item.acts.contains(&Act::ShowInList));
+    assert!(!a.hub.is_unread(item), "the player did it: born read");
+    assert_eq!(a.hub.unread(), 0);
+
+    // A mod nobody can find has nothing to link to, so it leaves no item.
+    let before = a.hub.items.len();
+    crate::mod_updates::applied::log(&mut a, Kind::Item, "Nothing like it", true, None, None);
+    assert_eq!(a.hub.items.len(), before);
+}
+
+#[test]
+fn the_hub_filters_are_kept_in_layout_json_and_come_back() {
+    use view::{Filters, Scope, Since};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.json");
+    let mut a = feed_app();
+    a.layout_path = Some(path.clone());
+    a.apply(&Action::HubScope {
+        scope: Scope::Installed,
+    })
+    .unwrap();
+    a.apply(&Action::HubSources {
+        only: vec![Source::Steam, Source::About],
+    })
+    .unwrap();
+    a.apply(&Action::HubUnreadOnly { on: true }).unwrap();
+    a.apply(&Action::HubSince {
+        since: Since::Days(30),
+    })
+    .unwrap();
+    let kept = Filters {
+        scope: Scope::Installed,
+        sources: vec![Source::Steam, Source::About],
+        unread_only: true,
+        since: Since::Days(30),
+    };
+    assert_eq!(a.hub.view.filters(), kept);
+
+    // The writer waits for changes to settle; the last state is what reaches the disk.
+    let start = std::time::Instant::now();
+    let saved = loop {
+        let read = crate::layout::load_workspace(&path).and_then(|w| w.hub);
+        if read.as_ref() == Some(&kept) || start.elapsed() > std::time::Duration::from_secs(10) {
+            break read;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(saved, Some(kept.clone()));
+    let mut b = App::demo();
+    b.hub.view.restore(Filters {
+        scope: Scope::Mod { name: "x".into() },
+        ..Default::default()
+    });
+    assert_eq!(
+        b.hub.view.scope,
+        Scope::Active,
+        "a hand-edited one-mod scope"
+    );
+    b.hub.view.restore(saved.unwrap());
+    assert_eq!(b.hub.view.filters(), kept);
+
+    // A look at one mod is a way in, not a setting: it comes back as the load order.
+    a.apply(&Action::HubScope {
+        scope: Scope::Mod {
+            name: "test.mod".into(),
+        },
+    })
+    .unwrap();
+    assert_eq!(a.hub.view.filters().scope, Scope::Active);
+
+    // Setups and the state `--describe` shows never carry the filters.
+    assert_eq!(a.workspace().hub, None);
+    assert!(
+        !serde_json::to_string(&a.workspace())
+            .unwrap()
+            .contains("hub")
+    );
+    // A layout from before the filters were kept reads as none kept.
+    let old = crate::layout::parse_workspace(&serde_json::to_string(&a.workspace()).unwrap());
+    assert_eq!(old.unwrap().hub, None);
+}
+
+#[test]
+fn a_run_without_a_layout_file_keeps_no_filters() {
+    let mut a = feed_app();
+    assert!(a.layout_path.is_none(), "headless runs have no layout file");
+    a.apply(&Action::HubUnreadOnly { on: true }).unwrap();
+    assert!(a.hub.view.unread_only);
+}
+
+#[test]
+fn the_row_menu_marks_opens_and_mutes_through_actions() {
+    use crate::mod_menu::{Entry, hub_entries};
+    let mut a = feed_app();
+    let ids = |a: &App, at: u32| -> Vec<String> {
+        hub_entries(a, at)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Item(i) => Some(i.id),
+                _ => None,
+            })
+            .collect()
+    };
+    let steam = crate::ui::hub::hash_of("steam:1:1");
+    let steam_at = |a: &App| {
+        a.hub
+            .items
+            .iter()
+            .position(|i| i.id == "steam:1:1")
+            .unwrap()
+    };
+    assert_eq!(
+        ids(&a, steam),
+        ["hub-read", "hub-show", "hub-open", "hub-copy", "hub-mute"]
+    );
+    let about = crate::ui::hub::hash_of("about:made:1");
+    assert_eq!(
+        ids(&a, about),
+        ["hub-read", "hub-show", "hub-copy", "hub-mute"],
+        "no link, no Open link"
+    );
+    let news = crate::ui::hub::hash_of("news:made:1");
+    assert_eq!(
+        ids(&a, news),
+        ["hub-read", "hub-open", "hub-copy"],
+        "no mod: nothing to show or mute"
+    );
+    assert!(hub_entries(&a, 9999).is_empty());
+
+    let pick = |a: &App, at: u32, id: &str| -> Action {
+        hub_entries(a, at)
+            .into_iter()
+            .find_map(|e| match e {
+                Entry::Item(i) if i.id == id => Some(i.action),
+                _ => None,
+            })
+            .unwrap()
+    };
+    // Mark read, and the same entry then says Mark unread.
+    assert!(a.hub.is_unread(&a.hub.items[steam_at(&a)]));
+    a.apply(&pick(&a, steam, "hub-read")).unwrap();
+    assert!(!a.hub.is_unread(&a.hub.items[steam_at(&a)]));
+    let title = |a: &App| match &hub_entries(a, steam)[0] {
+        Entry::Item(i) => i.title.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(title(&a), "Mark unread");
+    a.apply(&pick(&a, steam, "hub-read")).unwrap();
+    assert!(a.hub.is_unread(&a.hub.items[steam_at(&a)]));
+    assert_eq!(title(&a), "Mark read");
+
+    // Open link opens the page and reads the item.
+    a.apply(&pick(&a, steam, "hub-open")).unwrap();
+    assert!(matches!(
+        a.opening.last(),
+        Some(crate::info::Opening::Page(_))
+    ));
+    assert!(!a.hub.is_unread(&a.hub.items[steam_at(&a)]));
+
+    // Copy text puts the title and note on the clipboard.
+    a.apply(&pick(&a, steam, "hub-copy")).unwrap();
+    let copied = a.clipboard.take().unwrap();
+    assert!(
+        copied.starts_with("Fixed a crash when drafting animals"),
+        "{copied}"
+    );
+
+    // The feed is added to while the menu is open: the menu still means the same item.
+    let key = a
+        .hub
+        .items
+        .iter()
+        .find(|i| i.id == "steam:1:1")
+        .unwrap()
+        .mod_key
+        .clone()
+        .unwrap();
+    let newer: Vec<Item> = (0..3)
+        .map(|n| Item {
+            time: NOW * 2 + n,
+            added: NOW * 2 + n,
+            mod_key: Some("someone.else".into()),
+            ..item(&format!("newer{n}"), "someone.else", 0, 0)
+        })
+        .collect();
+    a.hub.add_at(newer, NOW * 2, false);
+    let moved = a
+        .hub
+        .items
+        .iter()
+        .position(|i| i.id == "steam:1:1")
+        .unwrap();
+    assert_ne!(moved, 0, "the items moved down");
+    match pick(&a, steam, "hub-mute") {
+        Action::HubMute { name, .. } => assert_eq!(name, key),
+        other => panic!("{other:?}"),
+    }
+
+    // Mute hides the mod's items and takes them out of the count.
+    let before = a.hub.shown().count();
+    a.apply(&pick(&a, steam, "hub-mute")).unwrap();
+    assert!(a.hub.seen.muted.contains(&key));
+    assert!(a.hub.shown().count() < before);
+}
+
+#[test]
+fn newest_held_times_stop_a_dropped_release_or_news_item_coming_back() {
+    let at = |id: &str, source, age: u64| Item {
+        id: id.into(),
+        source,
+        mod_key: (source == Source::Release).then(|| "example.tools".into()),
+        time: NOW - age * DAY,
+        title: id.into(),
+        ..item(id, "example.tools", 0, 0)
+    };
+    let mut hub = Hub::default();
+    hub.add_at(
+        vec![
+            at("release:github.com/o/r:v2", Source::Release, 2),
+            at("release:github.com/o/r:v1", Source::Release, 20),
+            at("news:1", Source::RimWorld, 3),
+        ],
+        NOW,
+        true,
+    );
+    assert_eq!(hub.seen.newest["release:github.com/o/r"], NOW - 2 * DAY);
+    assert_eq!(hub.seen.newest["news"], NOW - 3 * DAY);
+    assert!(hub.seen.steam.is_empty(), "Workshop notes keep their own");
+
+    // Its items are dropped (aged out, say); the host lists the same history again.
+    hub.items.clear();
+    hub.add_at(
+        vec![
+            at("release:github.com/o/r:v1", Source::Release, 20),
+            at("release:github.com/o/r:v2", Source::Release, 2),
+            at("release:github.com/o/r:v3", Source::Release, 1),
+            at("news:0", Source::RimWorld, 30),
+            at("news:2", Source::RimWorld, 1),
+        ],
+        NOW,
+        true,
+    );
+    let ids: Vec<_> = hub.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids.len(),
+        3,
+        "only what is as new as the newest held, or newer: {ids:?}"
+    );
+    for id in [
+        "release:github.com/o/r:v2",
+        "release:github.com/o/r:v3",
+        "news:2",
+    ] {
+        assert!(ids.contains(&id), "{id} in {ids:?}");
+    }
+    assert_eq!(hub.seen.newest["release:github.com/o/r"], NOW - DAY);
+
+    // They are kept in seen.json, bounded with the rest, and a forget starts over.
+    let json = serde_json::to_string(&hub.seen).unwrap();
+    assert_eq!(serde_json::from_str::<Seen>(&json).unwrap(), hub.seen);
+    assert!(
+        serde_json::from_str::<Seen>("{\"read_before\":5}")
+            .unwrap()
+            .newest
+            .is_empty()
+    );
+    let mut many = hub.seen.clone();
+    for n in 0..20_000 {
+        many.newest.insert(format!("release:host/o/repo{n}"), n);
+    }
+    store::prune_seen(&mut many, &hub.items, &LIMITS);
+    assert!(many.newest.len() < 20_000);
+    assert!(many.newest.values().any(|t| *t == 19_999), "newest kept");
+}
+
+#[test]
+fn an_item_added_before_the_files_land_survives_the_landing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut hub = Hub::default();
+    hub.attach(Some(dir.path().to_path_buf()));
+    assert!(hub.waiting);
+    let mine = Item {
+        time: now(),
+        ..item("you:test.tools:1", "test.tools", 0, 0)
+    };
+    hub.add_read(vec![Item {
+        source: Source::You,
+        ..mine.clone()
+    }]);
+    assert_eq!(hub.items.len(), 1);
+    hub.landed(store::Loaded::default());
+    assert_eq!(hub.items.len(), 1, "kept beside what was read");
+    assert!(!hub.is_unread(&hub.items[0]), "and still read");
+    hub.settle();
+    assert_eq!(store::load(dir.path(), now()).items.len(), 1, "and written");
+}

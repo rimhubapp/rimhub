@@ -52,8 +52,18 @@ pub enum Notice {
     Failed(String),
 }
 
-/// The filters, which rows are open, and what the header says. Kept for the run: saving the
-/// filters in `layout.json` comes with the fetching packages.
+/// The filters the player set, as `layout.json` keeps them between runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Filters {
+    pub scope: Scope,
+    pub sources: Vec<Source>,
+    pub unread_only: bool,
+    pub since: Since,
+}
+
+/// The filters, which rows are open, and what the header says. Only the filters are kept
+/// (`Filters`); the rest is for the run.
 #[derive(Clone, Debug, Default)]
 pub struct View {
     pub scope: Scope,
@@ -68,6 +78,33 @@ pub struct View {
     pub checked: Option<u64>,
     /// A fetch is running (the rail says so while nothing is unread).
     pub fetching: bool,
+}
+
+impl View {
+    /// What `layout.json` keeps. Looking at one mod is a way in from elsewhere, not a setting:
+    /// it comes back as the load order.
+    pub fn filters(&self) -> Filters {
+        Filters {
+            scope: match &self.scope {
+                Scope::Mod { .. } => Scope::Active,
+                other => other.clone(),
+            },
+            sources: self.sources.clone(),
+            unread_only: self.unread_only,
+            since: self.since,
+        }
+    }
+
+    pub fn restore(&mut self, kept: Filters) {
+        // A file may say one mod (a hand edit, another build): that is never a setting.
+        self.scope = match kept.scope {
+            Scope::Mod { .. } => Scope::Active,
+            other => other,
+        };
+        self.sources = kept.sources;
+        self.unread_only = kept.unread_only;
+        self.since = kept.since;
+    }
 }
 
 /// What a day's rows are filed under.

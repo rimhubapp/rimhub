@@ -2676,5 +2676,17 @@
  "That change wouldn't read back as asked, so it was refused": "Ese cambio no se leería como se pidió, así que se rechazó",
  "Added an item, not saved yet": "Elemento añadido, aún sin guardar",
  "Removed the item, not saved yet": "Elemento quitado, aún sin guardar",
- "Under categories and tags": "Bajo categorías y etiquetas"
+ "Under categories and tags": "Bajo categorías y etiquetas",
+ "RimWorld news": "Noticias de RimWorld",
+ "Shows Ludeon's announcements for RimWorld in the Hub, checked once a day at most.": "Muestra en el Hub los anuncios de Ludeon sobre RimWorld, consultados como máximo una vez al día.",
+ "Turning on RimWorld news asks Steam for the game's announcements and sends no key.": "Al activar las noticias de RimWorld, se piden a Steam los anuncios del juego y no se envía ninguna clave.",
+ "Reading RimWorld news…": "Leyendo las noticias de RimWorld…",
+ "RimWorld's own news is shown": "Se muestran las noticias de RimWorld",
+ "RimWorld's own news is no longer asked for": "Ya no se piden las noticias de RimWorld",
+ "You updated {}": "Actualizaste {}",
+ "Mute this mod": "Silenciar este mod",
+ "Open link": "Abrir enlace",
+ "Copy text": "Copiar texto",
+ "Copied the text": "Texto copiado",
+ "Hub row menu": "Menú de la fila del Hub"
 }

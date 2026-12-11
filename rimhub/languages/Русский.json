@@ -2681,5 +2681,17 @@
  "That change wouldn't read back as asked, so it was refused": "Это изменение прочиталось бы не так, как задано, поэтому оно отклонено",
  "Added an item, not saved yet": "Элемент добавлен, пока не сохранено",
  "Removed the item, not saved yet": "Элемент убран, пока не сохранено",
- "Under categories and tags": "Под категориями и тегами"
+ "Under categories and tags": "Под категориями и тегами",
+ "RimWorld news": "Новости RimWorld",
+ "Shows Ludeon's announcements for RimWorld in the Hub, checked once a day at most.": "Показывает в Хабе объявления Ludeon о RimWorld; проверяются не чаще раза в день.",
+ "Turning on RimWorld news asks Steam for the game's announcements and sends no key.": "Если включить новости RimWorld, у Steam запрашиваются объявления игры; ключ не отправляется.",
+ "Reading RimWorld news…": "Чтение новостей RimWorld…",
+ "RimWorld's own news is shown": "Новости RimWorld показываются",
+ "RimWorld's own news is no longer asked for": "Новости RimWorld больше не запрашиваются",
+ "You updated {}": "Вы обновили {}",
+ "Mute this mod": "Заглушить этот мод",
+ "Open link": "Открыть ссылку",
+ "Copy text": "Копировать текст",
+ "Copied the text": "Текст скопирован",
+ "Hub row menu": "Меню строки Хаба"
 }

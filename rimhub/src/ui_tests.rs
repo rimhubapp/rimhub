@@ -2245,3 +2245,94 @@ fn a_hub_row_keeps_its_height_with_or_without_a_preview() {
         }
     }
 }
+
+fn hub_feed_app() -> App {
+    let mut a = app();
+    crate::hub::made_up_feed(&mut a, crate::launches::now());
+    a.apply(&Action::Screen {
+        screen: layout::Screen::Hub,
+    })
+    .unwrap();
+    a
+}
+
+/// The Hub in a window whose pop-up menus are drawn in it, as the real one's are.
+fn hub_popup_runtime(size: (f32, f32)) -> Runtime<App> {
+    let mut rt = rune::App::new(rune::AppSpec::new("test", size, hub_feed_app, ui::view))
+        .on_popup_menu(|s, request, _| s.row_popup = Some(request))
+        .in_window_popup_menus(true)
+        .headless_runtime(size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+#[test]
+fn a_hub_rows_menu_reads_opens_and_mutes_and_fits_the_window_at_900() {
+    let mut rt = hub_popup_runtime((900.0, 760.0));
+
+    // The ⋯ is the row's last control, at the window's right edge: its menu opens inside.
+    let row = row_key(&rt, "steam:1:1");
+    let dots = rect(&rt, &format!("{row}-menu"));
+    assert!(dots[0] + dots[2] <= 900.0, "{dots:?}");
+    rt.click(&format!("{row}-menu"));
+    rt.frame(2.0 / 60.0);
+    rt.frame(3.0 / 60.0);
+    for id in ["hub-read", "hub-open", "hub-mute"] {
+        let at = rect(&rt, &format!("mod-context-item-{id}"));
+        assert!(
+            at[0] >= 0.0 && at[1] >= 0.0 && at[0] + at[2] <= 900.0 && at[1] + at[3] <= 760.0,
+            "{id} {at:?} is clipped by the window"
+        );
+    }
+
+    // Mark read from the menu.
+    assert!(hub_unread(&rt, "steam:1:1"));
+    rt.click("mod-context-item-hub-read");
+    rt.frame(4.0 / 60.0);
+    assert!(!hub_unread(&rt, "steam:1:1"));
+    assert!(rt.find("mod-context-item-hub-read").is_none(), "it closed");
+
+    // Mute this mod hides the row.
+    rt.click(&format!("{row}-menu"));
+    rt.frame(5.0 / 60.0);
+    rt.frame(6.0 / 60.0);
+    rt.click("mod-context-item-hub-mute");
+    rt.frame(7.0 / 60.0);
+    rt.frame(8.0 / 60.0);
+    assert!(rt.find(&row).is_none(), "its news is hidden");
+    assert!(!rt.state.hub.seen.muted.is_empty());
+}
+
+#[test]
+fn a_hub_rows_menu_near_the_bottom_of_a_short_window_stays_inside_it() {
+    let mut rt = hub_popup_runtime((900.0, 520.0));
+    // The lowest row on show, whichever it is.
+    let feed = crate::hub::view::feed(&rt.state);
+    let lowest = feed
+        .lines
+        .iter()
+        .filter_map(|l| match l {
+            crate::hub::view::Line::Item(i) => Some(rt.state.hub.items[*i].id.clone()),
+            _ => None,
+        })
+        .filter_map(|id| {
+            let key = format!("hub-row-{}-menu", ui::hub::hash(&id));
+            rt.find(&key).map(|_| key)
+        })
+        .filter(|key| {
+            let at = rect(&rt, key);
+            at[1] + at[3] <= 480.0
+        })
+        .max_by(|a, b| rect(&rt, a)[1].total_cmp(&rect(&rt, b)[1]))
+        .unwrap();
+    rt.click(&lowest);
+    rt.frame(2.0 / 60.0);
+    rt.frame(3.0 / 60.0);
+    let at = rect(&rt, "mod-context-item-hub-mute");
+    assert!(
+        at[1] >= 0.0 && at[1] + at[3] <= 520.0 && at[0] + at[2] <= 900.0,
+        "{at:?} is clipped by the window"
+    );
+}

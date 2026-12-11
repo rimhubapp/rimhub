@@ -74,8 +74,11 @@ pub fn log(
         let Some(pulled) = pulled else {
             app.history
                 .log(JOURNAL, "download", tr!("Pulled {} from Git", title));
+            you_updated(app, title, row, None, "");
             return;
         };
+        let moved = format!("{} → {}", short(&pulled.from), short(&pulled.to));
+        let folder = pulled.folder.clone();
         let what = tr!(
             "Pulled {} from Git: {} → {}",
             title,
@@ -90,6 +93,7 @@ pub fn log(
         };
         let undo = serde_json::to_value(undo).unwrap_or_default();
         app.history.note(JOURNAL, "download", what, undo);
+        you_updated(app, title, row, Some(&folder), &moved);
         return;
     }
     let what = match (by_steam, row) {
@@ -103,6 +107,58 @@ pub fn log(
         (false, None) => tr!("Downloaded {} again with SteamCMD", title),
     };
     app.history.log(JOURNAL, "download", what);
+    let moved = row.map(from_to).unwrap_or_default();
+    you_updated(app, title, row, None, &moved);
+}
+
+/// The hub's "You updated X, old → new": already read, since the
+/// player did it, and about the mod so its row can show it in the list. An update whose mod can't
+/// be found has nothing to be linked to and leaves no item.
+fn you_updated(
+    app: &mut App,
+    title: &str,
+    row: Option<&Available>,
+    folder: Option<&Path>,
+    moved: &str,
+) {
+    let from_row = || {
+        let installed = app.game.as_ref()?.library.get(row?.mod_id?)?;
+        installed.key()
+    };
+    let from_folder = || {
+        let folder = folder?;
+        app.game
+            .as_ref()?
+            .library
+            .installed
+            .iter()
+            .find(|m| m.path == folder)?
+            .key()
+    };
+    let from_name = || {
+        let m = app.mods.get(app.find(title)?)?;
+        (!m.id.is_empty()).then(|| rimstack_core::rimworld::id::fold(&m.id))
+    };
+    let Some(key) = from_row().or_else(from_folder).or_else(from_name) else {
+        return;
+    };
+    let at = crate::launches::now();
+    // Named by the mod and the moment, not the journal's number: History renumbers its entries
+    // when its file lands, which would change this id or give it to another mod's.
+    app.hub.add_read(vec![crate::hub::Item {
+        id: format!("you:{key}:{at}"),
+        source: crate::hub::Source::You,
+        mod_key: Some(key),
+        time: at,
+        added: 0,
+        title: tr!("You updated {}", title),
+        body: moved.to_owned(),
+        link: None,
+        state: crate::hub::State::Installed,
+        acts: vec![crate::hub::Act::ShowInList, crate::hub::Act::ShowDetails],
+        changes: Vec::new(),
+        git: None,
+    }]);
 }
 
 /// Takes back a Git pull from the journal.
