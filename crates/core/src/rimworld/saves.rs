@@ -32,7 +32,7 @@ const HEADER_LIMIT: usize = 4 * 1024 * 1024;
 
 /// The file as the game wrote it, or as a mod compressed it: zstd or gzip, told
 /// by their first bytes.
-fn opened(path: &Path) -> std::io::Result<Box<dyn Read>> {
+pub fn opened(path: &Path) -> std::io::Result<Box<dyn Read>> {
     const ZSTD: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
     const GZIP: &[u8] = &[0x1f, 0x8b];
     let mut file = std::io::BufReader::new(std::fs::File::open(path)?);

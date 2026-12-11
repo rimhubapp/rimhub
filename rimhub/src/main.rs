@@ -67,6 +67,7 @@ mod settings_screen;
 mod setups;
 mod shell;
 mod sorting;
+mod stats;
 mod steamcmd;
 mod swipe;
 mod textures;
@@ -1261,6 +1262,54 @@ pub const SCENES: &[Scene] = &[
     }),
     ("first-run-start", |s| {
         act_all(s, &[Action::FirstRunShow { step: Some(4) }])
+    }),
+    // Made-up saves: four colonies (one with three saves, one with two), one that can't be read.
+    ("stats", |s| {
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Stats,
+                },
+                Action::StatsSelect {
+                    world: "Hollow Creek".into(),
+                },
+            ],
+        )
+    }),
+    // A world and a save left out, with the toggle on so they show.
+    ("stats-excluded", |s| {
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Stats,
+                },
+                Action::StatsExcludeWorld {
+                    world: "Glimmer Bay".into(),
+                    excluded: true,
+                },
+                Action::StatsExcludeSave {
+                    file: "Autosave-1".into(),
+                    excluded: true,
+                },
+                Action::StatsShowExcluded { show: true },
+                Action::StatsSelect {
+                    world: "Hollow Creek".into(),
+                },
+            ],
+        )
+    }),
+    // No saves in the folder.
+    ("stats-empty", |s| {
+        act_all(
+            s,
+            &[Action::Screen {
+                screen: layout::Screen::Stats,
+            }],
+        );
+        s.stats.read = Some(stats::Read::default());
+        s.stats.revision += 1;
     }),
     ("saves", |s| {
         act_all(

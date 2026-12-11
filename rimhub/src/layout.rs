@@ -33,6 +33,8 @@ pub enum Panel {
     Logs,
     /// The game's saves, each compared with the load order.
     Saves,
+    /// Playtime and colony facts per world, read from the saves; the mods they used.
+    Stats,
     /// Find in files: text searched for across mods' files.
     Find,
     /// The Workshop browser: search the Steam Workshop and queue downloads.
@@ -49,7 +51,7 @@ pub enum Panel {
 }
 
 impl Panel {
-    pub const ALL: [Panel; 17] = [
+    pub const ALL: [Panel; 18] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -61,6 +63,7 @@ impl Panel {
         Panel::Settings,
         Panel::Logs,
         Panel::Saves,
+        Panel::Stats,
         Panel::Find,
         Panel::Workshop,
         Panel::Hub,
@@ -84,6 +87,7 @@ impl Panel {
             Panel::Settings => named("Settings"),
             Panel::Logs => named("Logs"),
             Panel::Saves => named("Saves"),
+            Panel::Stats => named("Stats"),
             Panel::Find => named("Find in files"),
             Panel::Textures => named("Textures"),
             Panel::ModSettings => named("Mod settings"),
@@ -105,6 +109,7 @@ impl Panel {
             Panel::Settings => "settings",
             Panel::Logs => "logs",
             Panel::Saves => "saves",
+            Panel::Stats => "stats",
             Panel::Find => "find",
             Panel::Workshop => "workshop",
             Panel::Hub => "hub",
@@ -142,6 +147,9 @@ impl Panel {
             }
             Panel::Saves => named(
                 "The game's saves: which mods each used, and what's missing or different now.",
+            ),
+            Panel::Stats => named(
+                "Hours and facts per world, read from the saves, and the mods no save has used.",
             ),
             Panel::Find => named(
                 "Text searched for in mods' files: every match by mod and file, with the lines around it.",
@@ -315,6 +323,8 @@ pub enum Screen {
     Lists,
     Logs,
     Saves,
+    /// Playtime and colony facts per world, from the saves.
+    Stats,
     /// Find in files: not the top bar's Search (Ctrl+K), which finds commands and mods by name.
     Find,
     /// The Workshop browser.
@@ -331,13 +341,14 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 11] = [
+    pub const ALL: [Screen; 12] = [
         Screen::Mods,
         Screen::Hub,
         Screen::Downloads,
         Screen::Lists,
         Screen::Logs,
         Screen::Saves,
+        Screen::Stats,
         Screen::Find,
         Screen::Workshop,
         Screen::Textures,
@@ -345,13 +356,14 @@ impl Screen {
         Screen::Settings,
     ];
     /// The tabs drawn in the toolbar, in order; Ctrl+Tab steps through these.
-    pub const TABS: [Screen; 10] = [
+    pub const TABS: [Screen; 11] = [
         Screen::Mods,
         Screen::Hub,
         Screen::Downloads,
         Screen::Lists,
         Screen::Logs,
         Screen::Saves,
+        Screen::Stats,
         Screen::Find,
         Screen::Workshop,
         Screen::Textures,
@@ -367,6 +379,7 @@ impl Screen {
             Screen::Lists => named("Lists"),
             Screen::Logs => named("Logs"),
             Screen::Saves => named("Saves"),
+            Screen::Stats => named("Stats"),
             Screen::Find => named("Find in files"),
             Screen::Textures => named("Textures"),
             Screen::ModSettings => named("Mod settings"),
@@ -382,6 +395,7 @@ impl Screen {
             Screen::Lists => "lists",
             Screen::Logs => "logs",
             Screen::Saves => "saves",
+            Screen::Stats => "stats",
             Screen::Find => "find",
             Screen::Workshop => "workshop",
             Screen::Hub => "hub",
@@ -404,6 +418,7 @@ impl Screen {
             Screen::Logs => return DockLayout::single(Logs),
             // The list of saves and the selected one's comparison, side by side in one panel.
             Screen::Saves => return DockLayout::single(Saves),
+            Screen::Stats => return DockLayout::single(Stats),
             Screen::Find => return DockLayout::single(Find),
             Screen::Workshop => return DockLayout::single(Workshop),
             Screen::Hub => return DockLayout::single(Hub),
@@ -425,6 +440,7 @@ impl Panel {
             Panel::Settings => Screen::Settings,
             Panel::Logs => Screen::Logs,
             Panel::Saves => Screen::Saves,
+            Panel::Stats => Screen::Stats,
             Panel::Find => Screen::Find,
             Panel::Workshop => Screen::Workshop,
             Panel::Hub => Screen::Hub,

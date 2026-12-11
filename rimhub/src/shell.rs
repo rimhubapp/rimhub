@@ -105,6 +105,7 @@ pub fn tasks(app: &App) -> Vec<String> {
         (downloading, "Downloading mods"),
         (app.live.is_rereading(), "Reading the mod folders"),
         (app.saves.is_reading(), "Reading the saves"),
+        (app.stats.is_reading(), "Reading the saves for Stats"),
         (app.saves.backing.is_some(), "Backing up the newest save"),
         (app.logs.is_reading(), "Reading a log"),
         (app.rentry.busy(), "Waiting for Rentry.co"),

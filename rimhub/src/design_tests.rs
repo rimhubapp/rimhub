@@ -1245,3 +1245,65 @@ fn details_settings_stack_at_900_px() {
         }
     }
 }
+
+/// The Stats screen in the smallest window (900 x 560): the rail still holds every screen above
+/// Settings, nothing runs past the window's sides, and the cards and panels don't overlap whether
+/// they sit side by side or wrap under each other.
+#[test]
+fn stats_fit_900_px() {
+    let (w, h) = (900.0_f32, 560.0_f32);
+    let mut a = App::demo();
+    a.apply(&Action::Screen {
+        screen: Screen::Stats,
+    })
+    .unwrap();
+    let rt = runtime(a, (w, h));
+    // The rail: the last tab and Settings end above the status bar.
+    let status = 24.0;
+    for key in ["tab-stats", "tab-mod-settings", "settings-open"] {
+        let r = rect(&rt, key);
+        assert!(
+            r[1] + r[3] <= h - status + 0.5,
+            "{key} {r:?} runs under the status bar"
+        );
+    }
+    let keys = [
+        "stats-header",
+        "stats-cards",
+        "stats-hours",
+        "stats-worlds-count",
+        "stats-unused-count",
+        "stats-worlds",
+        "stats-detail",
+        "stats-top-mods",
+        "stats-unused",
+    ];
+    for key in keys {
+        let r = rect(&rt, key);
+        assert!(
+            r[0] >= -0.5 && r[0] + r[2] <= w + 0.5,
+            "{key} {r:?} leaves the window's width"
+        );
+        assert!(r[2] >= 150.0, "{key} {r:?} is squeezed");
+    }
+    let apart = |a: [f32; 4], b: [f32; 4]| {
+        a[0] + a[2] <= b[0] + 0.5
+            || b[0] + b[2] <= a[0] + 0.5
+            || a[1] + a[3] <= b[1] + 0.5
+            || b[1] + b[3] <= a[1] + 0.5
+    };
+    for pair in [
+        ("stats-hours", "stats-worlds-count"),
+        ("stats-worlds-count", "stats-unused-count"),
+        ("stats-worlds", "stats-detail"),
+        ("stats-top-mods", "stats-unused"),
+    ] {
+        let (a, b) = (rect(&rt, pair.0), rect(&rt, pair.1));
+        assert!(apart(a, b), "{} {a:?} overlaps {} {b:?}", pair.0, pair.1);
+    }
+    // The header's controls stay in the header.
+    let header = rect(&rt, "stats-header");
+    for key in ["stats-summary", "stats-show-excluded", "stats-read"] {
+        assert!(inside(rect(&rt, key), header), "{key} outside the header");
+    }
+}

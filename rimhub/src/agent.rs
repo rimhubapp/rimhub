@@ -189,6 +189,8 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
     crate::columns::attach(app, headless);
     // The game's Config folder: listed and read only for the installed game in a window.
     crate::mod_settings::attach(app, headless);
+    // The Stats record (exclusions and what each save said): a real window only.
+    crate::stats::attach(app, headless);
 }
 
 pub fn wants_describe() -> bool {
@@ -655,6 +657,14 @@ pub fn describe(app: &App) -> Value {
         {"do": "modpack_import_cancel"},
         {"do": "modpack_import_confirm"},
         {"do": "details_tab", "tab": "settings"},
+        {"do": "stats_read"},
+        {"do": "stats_stop"},
+        {"do": "stats_select", "world": "Colony name"},
+        {"do": "stats_exclude_world", "world": "Colony name", "excluded": true},
+        {"do": "stats_exclude_save", "file": "Autosave-1.rws", "excluded": true},
+        {"do": "stats_show_excluded", "show": true},
+        {"do": "stats_all_mods", "all": true},
+        {"do": "stats_show_mod", "name": "A mod's shown name"},
     ]);
     if let (Some(all), Value::Array(more)) = (actions.as_array_mut(), settings_files) {
         all.extend(more);
@@ -723,6 +733,7 @@ pub fn describe(app: &App) -> Value {
         })),
         "first_run": crate::first_run::describe(app),
         "saves": crate::saves::describe(app),
+        "stats": crate::stats::describe(app),
         "mod_settings": crate::mod_settings::describe(app),
         "mods_config": { "outside_order": app.live.outside.is_some(), "unavailable": app.live.unavailable },
         "play": {
@@ -788,6 +799,10 @@ pub fn describe(app: &App) -> Value {
                              "mod-settings-list", "mod-settings-file-<file>", "mod-settings-copy-<file>", "mod-settings-aside-<file>", "confirm-mod-settings-aside", "details-tab-settings",
                              "details-settings", "details-settings-file-<file>", "details-settings-folder", "details-settings-copy",
                              "details-settings-xml", "details-settings-problem"],
+            "stats": ["stats", "stats-summary", "stats-hours", "stats-worlds-count", "stats-saves-count", "stats-read", "stats-stop",
+                      "stats-show-excluded", "stats-list", "stats-world-<n>", "stats-world-<n>-exclude", "stats-detail", "stats-save-<n>-exclude",
+                      "stats-top-mods", "stats-unused", "stats-unused-<uid>", "stats-unused-<uid>-show", "stats-more", "stats-empty", "stats-empty-read",
+                      "stats-reading", "stats-unreadable"],
             "saves": ["saves-summary", "saves-filter", "saves-read", "saves-open-folder", "saves-folder-all", "saves-folder-<folder>",
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],

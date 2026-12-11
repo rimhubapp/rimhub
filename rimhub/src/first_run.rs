@@ -461,6 +461,7 @@ fn adopt(s: &mut App, game: Game) -> String {
     s.textures = Default::default();
     s.find = Default::default();
     s.saves = Default::default();
+    s.stats = Default::default();
     s.copies = Default::default();
     s.skipped.clear();
     s.setup_before = None;

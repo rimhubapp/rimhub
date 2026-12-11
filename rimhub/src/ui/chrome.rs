@@ -24,6 +24,7 @@ fn screen_glyph(screen: Screen) -> &'static Icon {
         Screen::Lists => &lucide::LIST,
         Screen::Logs => &lucide::SCROLL,
         Screen::Saves => &lucide::SAVE,
+        Screen::Stats => &lucide::BAR_CHART,
         Screen::Find => &lucide::TYPE,
         Screen::Workshop => &lucide::LIBRARY,
         Screen::Hub => &lucide::NEWSPAPER,
@@ -136,7 +137,7 @@ pub(crate) fn note(s: &App, screen: Screen, compact: bool) -> Option<Mark> {
         Screen::Workshop => s.workshop.searching.then(|| Mark::hint("…")),
         Screen::Textures => s.textures.is_running().then(|| Mark::hint("…")),
         Screen::Hub => super::hub::mark(s),
-        Screen::Lists | Screen::Saves | Screen::Settings => None,
+        Screen::Lists | Screen::Saves | Screen::Stats | Screen::Settings => None,
         Screen::ModSettings => (s.mod_settings.edit.is_some()).then(|| Mark::hint("•")),
     }
 }
@@ -279,8 +280,8 @@ pub fn rail(s: &App, k: &Kit) -> El {
             .a11y_selected(on)
             .focusable(true)
             .w(RAIL - 8.0)
-            // Eleven screens fit the shortest window (900x560) only at this height.
-            .h(42.0)
+            // Twelve screens (Settings at the foot) fit the shortest window (900x560) only at this height.
+            .h(38.0)
             .gap(3.0)
             .items_center()
             .justify_center()
