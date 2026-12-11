@@ -85,9 +85,26 @@ pub fn behind_by_git(checkout: &Path) -> Result<u64, String> {
     git::behind(checkout)
         .map(|n| n as u64)
         .map_err(|e| match git::installed() {
-            None => tr("Git isn't installed, so Git mods can't be checked for updates").into(),
-            Some(_) => tr!("Git couldn't reach the remote: {}", put(e.sentence())),
+            None => NO_GIT.into(),
+            Some(_) => format!("{UNREACHABLE}{}", put(e.sentence())),
         })
+}
+
+// A Git problem is kept as a code, not a sentence, so it reads in the language chosen when it's
+// shown rather than the one in use when the check ran. A saved sentence from before (no code)
+// is shown as it was written.
+const NO_GIT: &str = "git:missing";
+const UNREACHABLE: &str = "git:unreachable:";
+
+/// A kept problem as a sentence in the current language.
+pub fn problem_said(kept: &str) -> String {
+    if kept == NO_GIT {
+        tr("Git isn't installed, so Git mods can't be checked for updates").into()
+    } else if let Some(detail) = kept.strip_prefix(UNREACHABLE) {
+        tr!("Git couldn't reach the remote: {}", detail)
+    } else {
+        kept.into()
+    }
 }
 
 /// How an update would come.
@@ -1219,10 +1236,7 @@ pub fn made_up(app: &mut App) {
         unchecked.push(Unchecked {
             mod_id: Some(ModId::new(uid, 0)),
             name: name(uid),
-            problem: tr!(
-                "Git couldn't reach the remote: {}",
-                "Could not resolve host: example.org"
-            ),
+            problem: format!("{UNREACHABLE}Could not resolve host: example.org"),
         });
     }
     available.push(Available {

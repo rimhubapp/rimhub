@@ -218,7 +218,11 @@ fn sidebar(s: &App, k: &Kit) -> El {
         .padding(10.0)
         .gap(2.0)
         .border(1.0, k.c.border_weak)
-        .child(find.build(k).key("settings-find"))
+        .child(
+            find.build(k)
+                .key("settings-find")
+                .label(tr("Find a setting")),
+        )
         .child(el().h(6.0));
     for page in Page::ALL {
         let on = !finding && s.options.page == page;
@@ -606,7 +610,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
     let releases = whole(
         Page::Workshop,
         &[
-            "Release notes",
+            "Hub news",
             "Git releases",
             "Also ask about Workshop mods that link to Git",
         ],
@@ -619,7 +623,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         about_groups.push(whole(
             Page::About,
             &[
-                "Updates",
+                "RimHub updates",
                 "Check for updates automatically",
                 "Versions to look for",
                 "Stable",

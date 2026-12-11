@@ -255,12 +255,12 @@ fn block(title: &str, lines: Vec<El>, k: &Kit) -> El {
         .w_full()
         .gap(6.0)
         .mt(20.0)
-        .child(
+        .children((!title.is_empty()).then(|| {
             text(title.to_owned())
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted)
-                .ml(12.0),
-        )
+                .ml(12.0)
+        }))
         .child(card)
 }
 
@@ -515,7 +515,8 @@ fn community(s: &App, k: &Kit) -> Vec<El> {
             .truncate(),
         );
     vec![
-        block(tr("Community data"), ticks, k),
+        // The step's own heading is already "Community data".
+        block("", ticks, k),
         block(tr("Telling other players"), vec![ask], k),
         block(
             tr("Where it comes from"),

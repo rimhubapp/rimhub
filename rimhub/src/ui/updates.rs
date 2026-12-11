@@ -446,7 +446,7 @@ fn needs_you(s: &App, k: &Kit, uids: &HashMap<ModId, (u32, bool)>) -> Option<El>
             k,
             format!("downloads-needs-{}", body.len()),
             &u.name,
-            Some(tr!("Not checked: {}", u.problem)),
+            Some(tr!("Not checked: {}", remote::problem_said(&u.problem))),
             uid_of(u.mod_id),
             Some(k.c.danger.fg),
         ));
@@ -492,7 +492,10 @@ fn from_git(s: &App, k: &Kit, uids: &HashMap<ModId, (u32, bool)>) -> Option<El> 
     if open {
         for (n, c) in r.git.iter().enumerate() {
             let (said, tone) = match (&c.problem, c.behind) {
-                (Some(why), _) => (tr!("Not checked: {}", why), Some(k.c.danger.fg)),
+                (Some(why), _) => (
+                    tr!("Not checked: {}", remote::problem_said(why)),
+                    Some(k.c.danger.fg),
+                ),
                 (None, Some(0)) => (tr("Up to date").into(), None),
                 (None, Some(n)) => (
                     crate::tr_n!(
@@ -539,7 +542,7 @@ pub fn section(s: &App, k: &Kit) -> El {
     };
     let installed = rows.iter().filter(|i| i.row.via != Via::Watched).count();
     let check = || {
-        Button::new(tr("Check for updates"))
+        Button::new(tr("Check now"))
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(checking)
