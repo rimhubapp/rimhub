@@ -7,7 +7,7 @@ use crate::tr;
 use rimstack_core::base::markup::{self, Block, Kind};
 use rimstack_core::base::sizes;
 use rimstack_core::mods::list::Mod;
-use rune::{El, ScrollSpec, Span, SurfaceFit, Tx, col, el, icon, rich, row, text};
+use rune::{El, ScrollSpec, Span, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
     Menu, MenuItem, ScrollBar,
@@ -205,6 +205,8 @@ fn about(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
     let blocks = markup::blocks(&info.description);
     let description = col()
         .key("details-about-text")
+        // One selection across the paragraphs, as a page's text is.
+        .selection_group(true)
         .w_full()
         .gap(8.0)
         .children(blocks.is_empty().then(|| {
@@ -1294,10 +1296,17 @@ pub(super) fn block(b: &Block, k: &Kit) -> El {
 fn runs(b: &Block, k: &Kit) -> El {
     let mut content = String::new();
     let mut spans = Vec::new();
+    let mut links = Vec::new();
     for run in &b.runs {
         let start = content.len();
         content += &run.text;
-        if start == content.len() || !(run.bold || run.italic || run.link.is_some()) {
+        if start == content.len() {
+            continue;
+        }
+        if let Some(url) = &run.link {
+            links.push((start..content.len(), url.clone()));
+        }
+        if !(run.bold || run.italic) {
             continue;
         }
         let mut span = Span::new(start, content.len());
@@ -1307,12 +1316,9 @@ fn runs(b: &Block, k: &Kit) -> El {
         if run.italic {
             span = span.italic();
         }
-        if run.link.is_some() {
-            span = span.color(k.c.text_accent);
-        }
         spans.push(span);
     }
-    rich(content, spans)
+    super::links::linked(content, spans, links, k)
         .font(k.ty.ui)
         .color(k.c.text_base)
         .w_full()

@@ -560,6 +560,7 @@ pub fn describe(app: &App) -> Value {
             {"do": "tag_menu", "side": "active", "name": active},
             {"do": "tag_fold", "side": "active", "name": active},
             {"do": "tag_take_off", "side": "active", "name": active},
+            {"do": "open_link", "url": "https://example.com/page"},
             {"do": "mod_open_page", "name": active},
             {"do": "mod_workshop_page", "name": active, "steam": true},
             {"do": "mod_copy", "name": active, "what": "package_id"},

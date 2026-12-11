@@ -2699,5 +2699,7 @@
  "Unmute": "Riattiva",
  "Unmute {}": "Riattiva {}",
  "Showing the muted mods": "Mostro le mod silenziate",
- "Muted mods folded": "Mod silenziate chiuse"
+ "Muted mods folded": "Mod silenziate chiuse",
+ "Opened the link": "Link aperto",
+ "Only web and Steam links open from here": "Da qui si aprono solo link web e di Steam"
 }

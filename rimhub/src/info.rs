@@ -229,7 +229,8 @@ fn made_up_description(name: &str, uid: u32) -> String {
          [quote]If something looks wrong, check the log for red lines that name this mod \
          before reporting it.[/quote]\n\n[h2]Credits[/h2]\nTextures by the community, code by \
          the author. Translations welcome: send them in and they'll be added in the next \
-         update. This text runs long on purpose, to show how Details scrolls a long \
+         update. The made-up thread is at \
+         https://steamcommunity.com/sharedfiles/filedetails/?id=2000001. This text runs long on purpose, to show how Details scrolls a long \
          description without pushing its buttons out of reach."
     )
 }

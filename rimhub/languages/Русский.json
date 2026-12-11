@@ -2704,5 +2704,7 @@
  "Unmute": "Показать снова",
  "Unmute {}": "Показать снова {}",
  "Showing the muted mods": "Показаны скрытые моды",
- "Muted mods folded": "Список скрытых модов свёрнут"
+ "Muted mods folded": "Список скрытых модов свёрнут",
+ "Opened the link": "Ссылка открыта",
+ "Only web and Steam links open from here": "Отсюда открываются только веб-ссылки и ссылки Steam"
 }

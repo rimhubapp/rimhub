@@ -1418,6 +1418,11 @@ pub enum Action {
         side: Side,
         name: String,
     },
+    /// Follows a link in a description or a note: a Workshop item that's installed is shown in
+    /// the lists, anything else (web or Steam links only) opens in the browser or Steam.
+    OpenLink {
+        url: String,
+    },
     /// Opens the page the mod's author gave (a web link only).
     ModOpenPage {
         name: String,
@@ -2844,6 +2849,7 @@ impl App {
             Action::ModMenu { .. }
             | Action::TagMenu { .. }
             | Action::TagFold { .. }
+            | Action::OpenLink { .. }
             | Action::ModOpenPage { .. }
             | Action::ModWorkshopPage { .. }
             | Action::ModCopy { .. }
