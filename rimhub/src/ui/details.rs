@@ -52,7 +52,8 @@ pub fn details(s: &App, k: &Kit) -> El {
             .radius(6.0)
             .fill(sf.seg)
             .border(1.0, k.c.border_weak)
-            .center_y(),
+            .center_y()
+            .scroll_x(),
         |r, t| {
             let on = t == tab;
             let dot = (t == DetailsTab::Order).then_some(order_dot).flatten();
@@ -62,8 +63,9 @@ pub fn details(s: &App, k: &Kit) -> El {
                 .label(tr(t.label()))
                 .a11y_selected(on)
                 .focusable(true)
+                // Each tab keeps its whole word; a strip too narrow for them scrolls sideways.
                 .grow(1.0)
-                .min_w(0.0)
+                .shrink_by(0.0)
                 .h(26.0)
                 .px(5.0)
                 .gap(4.0)
@@ -74,7 +76,7 @@ pub fn details(s: &App, k: &Kit) -> El {
                     text(tr(t.label()))
                         .font(if on { k.ty.small_medium } else { k.ty.small })
                         .color(if on { k.c.text_strong } else { k.c.text_muted })
-                        .truncate(),
+                        .nowrap(),
                 )
                 .on_press(move |s: &mut App| act(s, Action::DetailsTab { tab: t }));
             item = if on {

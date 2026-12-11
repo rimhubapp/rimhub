@@ -954,3 +954,92 @@ fn hub_long_wide_notes_fit_their_rows_at_any_text_size() {
         );
     }
 }
+
+/// Panel titles and the Details tabs are never cut at the smallest window; other things in the
+/// header (the filter box, column headings) give way first.
+#[test]
+fn panel_titles_and_tabs_are_whole_at_900_px() {
+    use crate::layout::Panel;
+    let pills = Action::Filter {
+        text: "is:workshop has:code !is:outdated older:1 weapons".into(),
+    };
+    let states: [(&str, Vec<Action>); 3] = [
+        ("workbench", vec![]),
+        ("filter pills", vec![pills.clone()]),
+        (
+            "filter pills, Inactive closed",
+            vec![
+                Action::Close {
+                    panel: Panel::Inactive,
+                },
+                pills,
+            ],
+        ),
+    ];
+    for (name, actions) in states {
+        let mut app = App::demo();
+        for a in &actions {
+            app.apply(a).unwrap();
+        }
+        let rt = runtime(app, (900.0, 800.0));
+        let cut: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.text_cut)
+            .map(|e| format!("{:?} {:?}", e.key, e.text))
+            .collect();
+        let bad: Vec<&String> = cut
+            .iter()
+            .filter(|c| {
+                [
+                    "Inactive",
+                    "Load order",
+                    "Details",
+                    "About",
+                    "Files",
+                    "Settings",
+                    "Version",
+                ]
+                .iter()
+                .any(|t| c.contains(&format!("Some(\"{t}\")")))
+                    || c.contains("Filter")
+            })
+            .collect();
+        assert!(bad.is_empty(), "{name}: cut text {bad:?}\nall: {cut:?}");
+    }
+}
+
+/// At 900 px a failed download says why in full (it wraps), and plain downloads carry no
+/// "Download" chip taking room from it.
+#[test]
+fn download_rows_show_their_error_and_no_plain_chip_at_900_px() {
+    let mut a = App::demo();
+    crate::downloads::scene(&mut a);
+    a.apply(&Action::Screen {
+        screen: Screen::Downloads,
+    })
+    .unwrap();
+    let rt = runtime(a, (900.0, 800.0));
+    let lines: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("download-") && k.ends_with("-line"))
+        })
+        .collect();
+    assert!(!lines.is_empty(), "queue rows laid out");
+    for l in &lines {
+        assert!(!l.text_cut, "{:?} {:?} is cut", l.key, l.text);
+    }
+    assert!(
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .all(|e| e.text.as_deref() != Some("Download")
+                || e.key.as_deref().is_some_and(|k| !k.ends_with("-kind"))),
+        "a plain download row still has its chip"
+    );
+}

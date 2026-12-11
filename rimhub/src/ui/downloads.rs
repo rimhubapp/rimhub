@@ -1086,7 +1086,9 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak.alpha(0.5))
         .hover(k.c.hover)
-        .child(row().w(92.0).child(queue_chip(e, k)))
+        // A plain download needs no chip saying so; the rest (update, collection, unsubscribe)
+        // keep theirs.
+        .children(queue_chip(e, k).map(|chip| row().w(92.0).child(chip)))
         .child(
             col()
                 .gap(3.0)
@@ -1105,7 +1107,8 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
                         .font(k.ty.small)
                         .color(tone)
                         .w_full()
-                        .truncate(),
+                        .wrap()
+                        .max_lines(2),
                 )
                 .help(format!("{}\n{line}", e.title)),
         )
@@ -1116,17 +1119,19 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
 }
 
 /// What a queue row does, as a small muted chip.
-fn queue_chip(e: &Entry, k: &Kit) -> El {
+fn queue_chip(e: &Entry, k: &Kit) -> Option<El> {
     let said = match (e.kind, e.update) {
         (Kind::Unsubscribe, _) => Kind::Unsubscribe.label(),
         (_, true) => named("Update"),
         (Kind::Collection, _) => Kind::Collection.label(),
-        _ => named("Download"),
+        _ => return None,
     };
-    Badge::new(tr(said))
-        .variant(BadgeVariant::Subtle)
-        .build(k)
-        .key(format!("download-{}-kind", e.id))
+    Some(
+        Badge::new(tr(said))
+            .variant(BadgeVariant::Subtle)
+            .build(k)
+            .key(format!("download-{}-kind", e.id)),
+    )
 }
 
 fn source_line(e: &Entry) -> String {
