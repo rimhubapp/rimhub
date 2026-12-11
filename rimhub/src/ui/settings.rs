@@ -18,7 +18,7 @@ use crate::settings_screen::{LOGS_KEPT, Page, Place};
 use crate::theme::Theme;
 use rune_kit::shell::DockNode;
 
-const LINKS: [(&str, &str, &str); 3] = [
+const LINKS: [(&str, &str, &str); 4] = [
     (
         "settings-link-rimhub",
         "RimHub",
@@ -30,6 +30,11 @@ const LINKS: [(&str, &str, &str); 3] = [
         "https://github.com/TheForgotten69/RimStack",
     ),
     ("settings-link-lucide", "Lucide icons", "https://lucide.dev"),
+    (
+        "settings-link-inter",
+        "Inter font",
+        "https://rsms.me/inter/",
+    ),
 ];
 
 /// A run of rows under one heading, each with the words the search matches it by.

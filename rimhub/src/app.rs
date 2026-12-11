@@ -975,6 +975,67 @@ pub enum Action {
     TimelapseIncludeManual {
         on: bool,
     },
+    /// Starts a project over a colony's whole run (by id, seed, name or "seed/tile") and opens it.
+    TimelapseNew {
+        colony: String,
+    },
+    /// Opens a project (by id or name) in the editor.
+    TimelapseOpen {
+        project: String,
+    },
+    /// Leaves the editor for the projects; the last edits are saved first.
+    TimelapseClose,
+    /// `rename` (with `name`), `duplicate`, `delete` (the pictures stay) or `restore` the
+    /// project deleted last.
+    TimelapseProject {
+        op: String,
+        #[serde(default)]
+        project: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Applies a render preset (Share, Quick look, Best quality, Small GIF) to the open project.
+    TimelapseRenderPreset {
+        preset: crate::timelapse::project::RenderPreset,
+    },
+    /// Edits the open project: the range (`from`, `to`, `whole_run`), the speed (`nth`,
+    /// `per_year`, `max_frames`, `fps`, `hold`), the picture (`size`, `fit`, `format`, `zoom`,
+    /// `pan`) and the overlays (`date`, `date_form`, `date_corner`, `hour`, `name`, `name_text`,
+    /// `name_corner`, `style`, `text_size`, `year_pop`). The preset becomes Custom when a
+    /// render setting changes.
+    TimelapseEdit {
+        #[serde(flatten)]
+        edit: crate::timelapse::editor::Edit,
+    },
+    /// Leaves one picture (by file name) out of the video, or puts it back.
+    TimelapseLeaveOut {
+        frame: String,
+        out: bool,
+    },
+    /// Moves the playhead to picture `frame` of the video.
+    TimelapseSeek {
+        frame: usize,
+    },
+    /// Moves the playhead by `by` pictures, and pauses.
+    TimelapseStep {
+        by: i32,
+    },
+    /// Picks a picture (by file name) in the filmstrip; the playhead goes to it.
+    TimelapseFocus {
+        file: String,
+    },
+    /// Plays the preview, or pauses it.
+    TimelapsePlay {
+        on: bool,
+    },
+    /// Plays the preview over and over, or once.
+    TimelapseLoop {
+        on: bool,
+    },
+    /// Shrinks the project's pictures for the preview again.
+    TimelapsePrepare,
+    /// Stops shrinking pictures.
+    TimelapsePrepareCancel,
     /// Opens the export dialog for a modpack (`.rhml`) of the load order: its list, where each
     /// mod comes from, and the settings files of the mods that are on.
     ModpackExportAsk,
@@ -2876,7 +2937,21 @@ impl App {
             | Action::TimelapseFramesFolder { .. }
             | Action::TimelapseApply
             | Action::TimelapseKeepReloaded { .. }
-            | Action::TimelapseIncludeManual { .. } => {
+            | Action::TimelapseIncludeManual { .. }
+            | Action::TimelapseNew { .. }
+            | Action::TimelapseOpen { .. }
+            | Action::TimelapseClose
+            | Action::TimelapseProject { .. }
+            | Action::TimelapseRenderPreset { .. }
+            | Action::TimelapseEdit { .. }
+            | Action::TimelapseLeaveOut { .. }
+            | Action::TimelapseSeek { .. }
+            | Action::TimelapseStep { .. }
+            | Action::TimelapseFocus { .. }
+            | Action::TimelapsePlay { .. }
+            | Action::TimelapseLoop { .. }
+            | Action::TimelapsePrepare
+            | Action::TimelapsePrepareCancel => {
                 return crate::timelapse::run(self, action);
             }
             Action::ModSettingsScan

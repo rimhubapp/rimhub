@@ -1017,6 +1017,22 @@ pub const SCENES: &[Scene] = &[
         timelapse::made_up_pr(s, true);
         act_all(s, &[Action::TimelapseScan]);
     }),
+    // The editor over a made-up colony: pictures on disk, a project open part-way through, the
+    // colony's name written on it.
+    ("timelapse-editor", |s| {
+        timelapse::made_up_pr(s, true);
+        act_all(s, &[Action::TimelapseScan]);
+        timelapse::editor::made_up_project(s, 12);
+        act_all(
+            s,
+            &[Action::TimelapseEdit {
+                edit: timelapse::editor::Edit {
+                    name: Some(true),
+                    ..Default::default()
+                },
+            }],
+        );
+    }),
     ("timelapse-no-pr", |s| act_all(s, &[Action::TimelapseScan])),
     // The setup card after a hand edit (the preset is Custom now).
     ("timelapse-setup", |s| {
@@ -2572,6 +2588,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
                 | update_actions::window_effects(s, tx)
                 | mod_updates::remote::window_effects(s, tx)
                 | settings_screen::window_effects(s, tx)
+                | timelapse::editor::window_effects(s, tx)
         }),
         ..AppSpec::new(brand::NAME, size, agent::startup, ui::view)
     }
