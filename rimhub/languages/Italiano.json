@@ -2700,5 +2700,13 @@
  "Config": "Configurazione",
  "Mod config": "Configurazione delle mod",
  "Search mod config": "Cerca nella configurazione delle mod",
- "Open config folder": "Apri la cartella di configurazione"
+ "Open config folder": "Apri la cartella di configurazione",
+ "Sources": "Fonti",
+ "Choose which news the Hub reads": "Scegli quali novità legge l'Hub",
+ "Workshop links": "Link del Workshop",
+ "Changelogs of new releases of mods you keep as Git checkouts.": "Registri delle modifiche delle nuove versioni delle mod tenute come copie Git.",
+ "Also ask about Workshop mods whose About page links to Git.": "Chiedi anche delle mod del Workshop la cui pagina About rimanda a Git.",
+ "Ludeon's announcements for RimWorld, checked once a day at most.": "Gli annunci di Ludeon per RimWorld, controllati al massimo una volta al giorno.",
+ "Showing the sources of news": "Fonti delle novità mostrate",
+ "Sources of news closed": "Fonti delle novità chiuse"
 }

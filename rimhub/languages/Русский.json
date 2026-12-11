@@ -2705,5 +2705,13 @@
  "Config": "Конфигурация",
  "Mod config": "Конфигурация модов",
  "Search mod config": "Поиск по конфигурации модов",
- "Open config folder": "Открыть папку конфигурации"
+ "Open config folder": "Открыть папку конфигурации",
+ "Sources": "Источники",
+ "Choose which news the Hub reads": "Выберите, какие новости читает Hub",
+ "Workshop links": "Ссылки из Workshop",
+ "Changelogs of new releases of mods you keep as Git checkouts.": "Списки изменений новых релизов модов, которые вы держите как копии Git.",
+ "Also ask about Workshop mods whose About page links to Git.": "Также спрашивать о модах из Workshop, чья страница About ссылается на Git.",
+ "Ludeon's announcements for RimWorld, checked once a day at most.": "Объявления Ludeon о RimWorld, проверяются не чаще раза в сутки.",
+ "Showing the sources of news": "Показаны источники новостей",
+ "Sources of news closed": "Источники новостей закрыты"
 }

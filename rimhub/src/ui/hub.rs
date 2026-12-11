@@ -9,7 +9,8 @@ use std::borrow::Cow;
 
 use rune::{El, GrowthSpec, ScrollSpec, col, el, icon, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, Switch,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
+    ScrollBar, Switch,
 };
 
 use super::chrome::{Mark, Tone};
@@ -515,6 +516,7 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
                 )
                 .child(el().grow(1.0))
                 .children(muted_chip(s, k))
+                .child(sources_button(s, k))
                 .child(refresh(s, k))
                 .children((!s.hub.items.is_empty()).then(|| {
                     Button::new(tr("Mark all read"))
@@ -547,6 +549,98 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
                 .color(k.c.text_muted)
                 .truncate(),
         )
+}
+
+/// The "Sources" button: opens the switches for what the Hub reads (the same ones as Settings).
+fn sources_button(s: &App, k: &Kit) -> El {
+    let open = s.hub.view.sources_open;
+    let button = Button::new(tr("Sources"))
+        .icon(&lucide::FUNNEL)
+        .variant(if open {
+            ButtonVariant::Neutral
+        } else {
+            ButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App| act(s, Action::HubSourcesMenu { open: !open }))
+        .build(k)
+        .key("hub-sources")
+        .help(tr("Choose which news the Hub reads"));
+    Popover::new("hub-sources-popover")
+        .trigger(button)
+        .build_trigger(k)
+}
+
+/// The popover under the Sources button: Git releases, Workshop links and RimWorld news, each a
+/// switch that does what its Settings row does.
+pub fn sources_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    if !s.hub.view.sources_open {
+        return;
+    }
+    let prefs = &s.settings.prefs;
+    let line = |key: &str, label: String, hint: String, on: bool, press: fn(&mut App)| {
+        row()
+            .w_full()
+            .gap(12.0)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(text(label.clone()).font(k.ty.ui).color(k.c.text_strong))
+                    .child(text(hint).font(k.ty.small).color(k.c.text_muted).wrap()),
+            )
+            .child(
+                Switch::new(on)
+                    .label(label)
+                    .hide_label()
+                    .on_toggle(press)
+                    .build(k)
+                    .key(key.to_owned()),
+            )
+    };
+    let mut body = col().w_full().gap(10.0).child(line(
+        "hub-sources-git",
+        tr("Git releases").into(),
+        tr("Changelogs of new releases of mods you keep as Git checkouts.").into(),
+        prefs.git_releases,
+        |s| {
+            let on = !s.settings.prefs.git_releases;
+            act(s, Action::HubGitReleases { on })
+        },
+    ));
+    // Without Git releases nothing is asked, so the Workshop links have nothing to add to.
+    if prefs.git_releases {
+        body = body.child(line(
+            "hub-sources-workshop",
+            tr("Workshop links").into(),
+            tr("Also ask about Workshop mods whose About page links to Git.").into(),
+            prefs.git_releases_workshop,
+            |s| {
+                let on = !s.settings.prefs.git_releases_workshop;
+                act(s, Action::HubGitReleasesWorkshop { on })
+            },
+        ));
+    }
+    body = body.child(line(
+        "hub-sources-news",
+        tr("RimWorld news").into(),
+        tr("Ludeon's announcements for RimWorld, checked once a day at most.").into(),
+        prefs.rimworld_news,
+        |s| {
+            let on = !s.settings.prefs.rimworld_news;
+            act(s, Action::HubNews { on })
+        },
+    ));
+    Popover::new("hub-sources-popover")
+        .title(tr("Sources"))
+        .open(true)
+        .placement(Placement::BottomEnd)
+        .width(340.0)
+        .child(body)
+        .on_close(|s: &mut App| act(s, Action::HubSourcesMenu { open: false }))
+        .build_overlay(k, layer);
 }
 
 /// One calm line for the feed as a whole: offline, backing off, or a source that failed.

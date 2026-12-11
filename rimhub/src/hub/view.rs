@@ -78,6 +78,8 @@ pub struct View {
     pub checked: Option<u64>,
     /// The list of muted mods is unfolded under the header.
     pub muted_open: bool,
+    /// The Sources popover in the header is open.
+    pub sources_open: bool,
     /// A fetch is running (the rail says so while nothing is unread).
     pub fetching: bool,
 }

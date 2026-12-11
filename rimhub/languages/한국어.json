@@ -2700,5 +2700,13 @@
  "Config": "구성",
  "Mod config": "모드 구성",
  "Search mod config": "모드 구성 검색",
- "Open config folder": "구성 폴더 열기"
+ "Open config folder": "구성 폴더 열기",
+ "Sources": "소스",
+ "Choose which news the Hub reads": "허브가 읽을 소식을 고릅니다",
+ "Workshop links": "창작마당 링크",
+ "Changelogs of new releases of mods you keep as Git checkouts.": "Git 체크아웃으로 둔 모드의 새 릴리스 변경 내역입니다.",
+ "Also ask about Workshop mods whose About page links to Git.": "About 페이지가 Git을 가리키는 창작마당 모드도 확인합니다.",
+ "Ludeon's announcements for RimWorld, checked once a day at most.": "RimWorld에 대한 Ludeon의 공지이며 하루에 한 번까지만 확인합니다.",
+ "Showing the sources of news": "소식 소스를 표시합니다",
+ "Sources of news closed": "소식 소스를 닫았습니다"
 }

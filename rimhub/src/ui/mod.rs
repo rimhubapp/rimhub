@@ -159,6 +159,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     confirm::overlay(s, &k, &mut overlays);
     modpack::overlay(s, &k, &mut overlays);
     play::overlay(s, &k, &mut overlays);
+    hub::sources_overlay(s, &k, &mut overlays);
     shortcuts::overlay(s, &k, &mut overlays);
     shell::overlay(s, &k, &mut overlays);
     marks::group_overlay(s, &k, &mut overlays);
