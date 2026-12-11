@@ -2713,5 +2713,9 @@
  "Also ask about Workshop mods whose About page links to Git.": "Также спрашивать о модах из Workshop, чья страница About ссылается на Git.",
  "Ludeon's announcements for RimWorld, checked once a day at most.": "Объявления Ludeon о RimWorld, проверяются не чаще раза в сутки.",
  "Showing the sources of news": "Показаны источники новостей",
- "Sources of news closed": "Источники новостей закрыты"
+ "Sources of news closed": "Источники новостей закрыты",
+ "Supports {}: your game version, and the newest the mod lists": "Поддерживает {}: ваша версия игры и самая новая из указанных в моде",
+ "Newest game version the mod lists: {}": "Самая новая версия игры, указанная в моде: {}",
+ "Supports {}: your game version": "Поддерживает {}: ваша версия игры",
+ "Also lists RimWorld {}": "Также указана версия RimWorld {}"
 }

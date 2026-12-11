@@ -2709,5 +2709,9 @@
  "Also ask about Workshop mods whose About page links to Git.": "Interroger aussi les mods du Workshop dont la page About renvoie vers Git.",
  "Ludeon's announcements for RimWorld, checked once a day at most.": "Les annonces de Ludeon pour RimWorld, vérifiées au plus une fois par jour.",
  "Showing the sources of news": "Sources d'actualités affichées",
- "Sources of news closed": "Sources d'actualités fermées"
+ "Sources of news closed": "Sources d'actualités fermées",
+ "Supports {}: your game version, and the newest the mod lists": "Gère {} : votre version du jeu et la plus récente que le mod indique",
+ "Newest game version the mod lists: {}": "La version du jeu la plus récente que le mod indique : {}",
+ "Supports {}: your game version": "Gère {} : votre version du jeu",
+ "Also lists RimWorld {}": "Indique aussi RimWorld {}"
 }

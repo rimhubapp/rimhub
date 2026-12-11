@@ -2708,5 +2708,9 @@
  "Also ask about Workshop mods whose About page links to Git.": "About 페이지가 Git을 가리키는 창작마당 모드도 확인합니다.",
  "Ludeon's announcements for RimWorld, checked once a day at most.": "RimWorld에 대한 Ludeon의 공지이며 하루에 한 번까지만 확인합니다.",
  "Showing the sources of news": "소식 소스를 표시합니다",
- "Sources of news closed": "소식 소스를 닫았습니다"
+ "Sources of news closed": "소식 소스를 닫았습니다",
+ "Supports {}: your game version, and the newest the mod lists": "{} 지원: 사용 중인 게임 버전이며 모드가 밝힌 가장 최신 버전입니다",
+ "Newest game version the mod lists: {}": "모드가 밝힌 가장 최신 게임 버전: {}",
+ "Supports {}: your game version": "{} 지원: 사용 중인 게임 버전",
+ "Also lists RimWorld {}": "RimWorld {}도 지원한다고 밝힘"
 }
