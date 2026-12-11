@@ -7,8 +7,13 @@
 //! on a thread that `poll` lands. The settings file is written only by
 //! `mod_settings::write::import`: backed up, journalled, taken back from History.
 
+pub mod cache;
+pub mod compose;
 pub mod detect;
+pub mod editor;
 pub mod frames;
+pub mod playback;
+pub mod project;
 pub mod setup;
 
 use std::path::{Path, PathBuf};
@@ -66,6 +71,13 @@ pub struct Timelapse {
     pub keep_reloaded: bool,
     /// The `manually/` folders are scanned too.
     pub include_manual: bool,
+    /// The player's projects, newest first, and the one open in the editor.
+    pub projects: Vec<project::Project>,
+    pub editor: Option<editor::Editor>,
+    /// The project deleted last, for its Undo.
+    pub removed: Option<project::Project>,
+    projects_loaded: bool,
+    loading_projects: Option<Receiver<Vec<project::Project>>>,
     scanning: Option<Receiver<Scanned>>,
     looking: Option<Receiver<frames::Found>>,
     /// The newest journal entry before the write in flight, and whether one is.
@@ -84,6 +96,11 @@ impl Default for Timelapse {
             found: None,
             keep_reloaded: false,
             include_manual: false,
+            projects: Vec::new(),
+            editor: None,
+            removed: None,
+            projects_loaded: false,
+            loading_projects: None,
             scanning: None,
             looking: None,
             mark: 0,
@@ -267,6 +284,7 @@ pub fn wanted(s: &mut App) {
     if s.timelapse.file.is_none() {
         start_scan(s);
     }
+    editor::load_projects(s);
 }
 
 /// Lands a finished scan, and notices that a setup write has finished.
@@ -294,6 +312,7 @@ pub fn poll(s: &mut App) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => s.timelapse.looking = None,
         }
     }
+    changed |= editor::poll_projects(s) | editor::poll(s);
     if s.timelapse.applying && s.mod_settings.writing.is_none() {
         wrote(s);
         changed = true;
@@ -359,7 +378,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             }
             .into())
         }
-        _ => unreachable!("only the timelapse actions reach here"),
+        _ => editor::run(s, action),
     }
 }
 

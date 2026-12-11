@@ -32,7 +32,7 @@ const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
 const SLACK_MS: u64 = 2_000;
 
 /// A moment in the game. The quadrum is 1 to 4 (Aprimay, Jugust, Septober, Decembary).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct GameDate {
     pub year: u32,
     pub quadrum: u8,

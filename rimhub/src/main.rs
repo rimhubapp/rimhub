@@ -2563,6 +2563,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
                 | update_actions::window_effects(s, tx)
                 | mod_updates::remote::window_effects(s, tx)
                 | settings_screen::window_effects(s, tx)
+                | timelapse::editor::window_effects(s, tx)
         }),
         ..AppSpec::new(brand::NAME, size, agent::startup, ui::view)
     }
