@@ -33,6 +33,8 @@ const ACROSS: f32 = 12.0 * 2.0 + 8.0 + THUMB.0 + 10.0 * 2.0 + 12.0;
 const ADVANCE: f32 = 0.55;
 /// The note's font size at text scale 1.
 const NOTE_FONT: f32 = 13.0;
+/// The widest a row's note gets, in points: past this a line is tiring to read.
+const BODY_MAX: f32 = 720.0;
 
 /// The sizes a row's lines take at the text size and window width on show. Rows are
 /// `virtual_rows`, so their heights are worked out, not measured.
@@ -54,7 +56,8 @@ fn metrics(s: &App) -> Metrics {
     // Beside another panel the Hub has an unknown share of the window: take half.
     let share = if s.layout.panes().len() > 1 { 0.5 } else { 1.0 };
     let across = super::workshop::window_width(s) / prefs.ui_scale.max(0.5) * share;
-    let room = (across - ACROSS).max(120.0);
+    // The note is capped at BODY_MAX, so a wide window doesn't make it a very long line.
+    let room = (across - ACROSS).clamp(120.0, BODY_MAX);
     Metrics {
         group: 30.0 * fixed,
         line: 22.0 * fixed,
@@ -483,7 +486,7 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
         );
     let mut summary = vec![tr!("{} unread", feed.unread)];
     if let Some(at) = v.checked {
-        let ago = crate::launches::relative(at, crate::launches::now());
+        let ago = crate::launches::relative_week(at, crate::launches::now());
         summary.insert(0, tr!("Checked {}", ago));
     }
     if steam::fallback(s) {
@@ -553,7 +556,7 @@ fn notice(s: &App, k: &Kit) -> Option<El> {
         Notice::Offline => match v.checked {
             Some(at) => tr!(
                 "Offline · showing what was fetched {}",
-                crate::launches::relative(at, crate::launches::now())
+                crate::launches::relative_week(at, crate::launches::now())
             ),
             None => tr("Offline · showing what was fetched earlier").into(),
         },
@@ -805,11 +808,14 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
             .max_w(220.0)
             .min_w(0.0),
     };
-    let when = text(crate::launches::relative(item.time, crate::launches::now()))
-        .key(format!("hub-row-{key}-when"))
-        .font(k.ty.small)
-        .color(k.c.text_muted)
-        .help(crate::launches::moment(item.time));
+    let when = text(crate::launches::relative_week(
+        item.time,
+        crate::launches::now(),
+    ))
+    .key(format!("hub-row-{key}-when"))
+    .font(k.ty.small)
+    .color(k.c.text_muted)
+    .help(crate::launches::moment(item.time));
     let id = item.id.clone();
     let link = item.link.is_some() || item.acts.iter().any(|a| matches!(a, Act::Open(_)));
     let show = item.acts.contains(&Act::ShowInList) && mod_named.is_some();
@@ -935,6 +941,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
             .font(k.ty.small)
             .color(k.c.text_muted)
             .w_full()
+            .max_w(BODY_MAX)
             .pt(2.0)
             .wrap();
         lines = lines.child(if open {
