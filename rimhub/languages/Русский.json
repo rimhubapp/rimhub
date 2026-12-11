@@ -2693,5 +2693,12 @@
  "Open link": "Открыть ссылку",
  "Copy text": "Копировать текст",
  "Copied the text": "Текст скопирован",
- "Hub row menu": "Меню строки Хаба"
+ "Hub row menu": "Меню строки Хаба",
+ "{} muted": "Скрыто: {}",
+ "Mods whose news is hidden; unmute them here": "Моды, новости которых скрыты; верните их здесь",
+ "Muted mods": "Скрытые моды",
+ "Unmute": "Показать снова",
+ "Unmute {}": "Показать снова {}",
+ "Showing the muted mods": "Показаны скрытые моды",
+ "Muted mods folded": "Список скрытых модов свёрнут"
 }

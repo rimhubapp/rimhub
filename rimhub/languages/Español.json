@@ -2688,5 +2688,12 @@
  "Open link": "Abrir enlace",
  "Copy text": "Copiar texto",
  "Copied the text": "Texto copiado",
- "Hub row menu": "Menú de la fila del Hub"
+ "Hub row menu": "Menú de la fila del Hub",
+ "{} muted": "{} silenciados",
+ "Mods whose news is hidden; unmute them here": "Mods cuyas novedades están ocultas; reactívalas aquí",
+ "Muted mods": "Mods silenciados",
+ "Unmute": "Reactivar",
+ "Unmute {}": "Reactivar {}",
+ "Showing the muted mods": "Mostrando los mods silenciados",
+ "Muted mods folded": "Mods silenciados plegados"
 }

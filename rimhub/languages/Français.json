@@ -2689,5 +2689,12 @@
  "Open link": "Ouvrir le lien",
  "Copy text": "Copier le texte",
  "Copied the text": "Texte copié",
- "Hub row menu": "Menu de la ligne du Hub"
+ "Hub row menu": "Menu de la ligne du Hub",
+ "{} muted": "{} en sourdine",
+ "Mods whose news is hidden; unmute them here": "Mods dont les nouveautés sont masquées ; réactive-les ici",
+ "Muted mods": "Mods en sourdine",
+ "Unmute": "Réactiver",
+ "Unmute {}": "Réactiver {}",
+ "Showing the muted mods": "Mods en sourdine affichés",
+ "Muted mods folded": "Mods en sourdine repliés"
 }

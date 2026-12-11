@@ -254,5 +254,5 @@ fn an_announcement_without_a_title_is_called_rimworld_news() {
         {"gid": "7", "title": "  ", "url": "https://example.invalid", "date": 5, "contents": "x"}
     ]}})
     .to_string();
-    assert_eq!(parse(&json).unwrap()[0].title, "RimWorld news");
+    assert_eq!(parse(&json).unwrap()[0].title(), "RimWorld news");
 }

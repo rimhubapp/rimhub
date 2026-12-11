@@ -151,12 +151,12 @@ fn you_updated(
         mod_key: Some(key),
         time: at,
         added: 0,
-        title: tr!("You updated {}", title),
+        title: String::new(),
         body: moved.to_owned(),
         link: None,
         state: crate::hub::State::Installed,
         acts: vec![crate::hub::Act::ShowInList, crate::hub::Act::ShowDetails],
-        changes: Vec::new(),
+        changes: vec![crate::hub::about::Change::YouUpdated(title.to_owned())],
         git: None,
     }]);
 }

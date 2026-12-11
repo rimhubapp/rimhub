@@ -337,7 +337,7 @@ pub fn describe(app: &App) -> Value {
             {"do": "hub_sources", "only": ["about", "steam"]}, {"do": "hub_unread_only", "on": true},
             {"do": "hub_since", "since": {"days": 7}}, {"do": "hub_since", "since": "last_launch"},
             {"do": "hub_more", "id": "about:example.tools:0000000000000001", "open": true},
-            {"do": "hub_open", "id": "news:made-up"}, {"do": "hub_mute", "name": "Example Tools", "muted": true},
+            {"do": "hub_open", "id": "news:made-up"}, {"do": "hub_mute", "name": "Example Tools", "muted": true}, {"do": "hub_muted_list", "open": true},
             {"do": "hub_forget"}, {"do": "hub_git_releases", "on": true},
             {"do": "hub_git_releases_workshop", "on": true}, {"do": "hub_news", "on": true}, {"do": "hub_copy", "id": "news:made-up"}, {"do": "hub_refresh"}, {"do": "hub_refresh", "name": active},
             {"do": "hub_update", "id": "steam:9182736401:1731000000"},

@@ -2689,5 +2689,12 @@
  "Open link": "Link öffnen",
  "Copy text": "Text kopieren",
  "Copied the text": "Text kopiert",
- "Hub row menu": "Menü der Hub-Zeile"
+ "Hub row menu": "Menü der Hub-Zeile",
+ "{} muted": "{} stummgeschaltet",
+ "Mods whose news is hidden; unmute them here": "Mods, deren Neuigkeiten ausgeblendet sind; hier wieder einschalten",
+ "Muted mods": "Stummgeschaltete Mods",
+ "Unmute": "Einschalten",
+ "Unmute {}": "{} wieder einschalten",
+ "Showing the muted mods": "Stummgeschaltete Mods werden angezeigt",
+ "Muted mods folded": "Stummgeschaltete Mods eingeklappt"
 }
