@@ -84,6 +84,9 @@ pub fn cell(
             .font_features([(*b"tnum", 1)])
             .color(secondary(k, selected))
     };
+    if column == ModColumn::Tags {
+        return sized(tag_chips(m, selected, k), width).key(key);
+    }
     if !numeric(column) {
         let cell = number(said).truncate().key(key);
         return sized(cell, width);
@@ -107,6 +110,41 @@ pub fn cell(
         );
     }
     cell
+}
+
+/// A mod's tags as small chips in one line: the first (cut short if it must be) and "+N" for
+/// the rest, which the tooltip lists.
+fn tag_chips(m: &Mod, selected: bool, k: &Kit) -> El {
+    let Some(first) = m.tags.first() else {
+        return row()
+            .center_y()
+            .child(text("—").font(k.ty.small).color(secondary(k, selected)));
+    };
+    let chip = el()
+        .px(6.0)
+        .py(1.0)
+        .radius(4.0)
+        .fill(k.c.hover)
+        .shrink()
+        .min_w(0.0)
+        .child(
+            text(first.clone())
+                .font(k.ty.text_xsmall_medium)
+                .color(k.c.text_muted)
+                .truncate(),
+        );
+    let more = m.tags.len() - 1;
+    row()
+        .gap(4.0)
+        .center_y()
+        .label(m.tags.join(", "))
+        .help(m.tags.join(", "))
+        .child(chip)
+        .children((more > 0).then(|| {
+            text(format!("+{more}"))
+                .font(k.ty.text_xsmall)
+                .color(secondary(k, selected))
+        }))
 }
 
 fn arrow(down: bool, k: &Kit) -> El {

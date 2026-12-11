@@ -599,6 +599,26 @@ pub const SCENES: &[Scene] = &[
         s.mods.set_tags(&tags);
         columns_scene(s, "group");
     }),
+    // The Tags column on both lists: one tag, several (first and "+N"), and none.
+    ("load-order-tags", |s| {
+        let active = s.mods.list(model::Side::Active);
+        let inactive = s.mods.list(model::Side::Inactive);
+        let tag = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        s.mods.set_tags(&[
+            (active[2], tag(&["Tweaks"])),
+            (active[4], tag(&["Late game", "Raids", "Check"])),
+            (active[5], tag(&["Visuals", "Tweaks"])),
+            (inactive[0], tag(&["Tweaks"])),
+            (inactive[1], tag(&["Raids", "Late game"])),
+        ]);
+        act_all(
+            s,
+            &[Action::ModColumn {
+                column: prefs::ModColumn::Tags,
+                on: true,
+            }],
+        );
+    }),
     ("load-order-columns-menu", |s| {
         columns_scene(s, "load down");
         s.menu = Some("active-columns-menu");
