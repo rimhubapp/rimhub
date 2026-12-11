@@ -8,13 +8,13 @@ RimWorld loads mods top to bottom. Later mods override earlier ones for the same
 run in order. Wrong order causes unresolved references, failed patches and missing overrides.
 
 ## Canonical shape (top to bottom)
-1. **Core** (`Ludeon.RimWorld`) always first.
-2. **DLCs** in release order: Royalty, Ideology, Biotech, Anomaly, Odyssey. Only the ones the
-   player owns and activated. Many mods declare DLC requirements through `loadAfter`.
-3. **Harmony** (`brrainz.harmony`) and other **library / framework mods** that others depend on
-   (HugsLib, Vanilla Expanded Framework, Humanoid Alien Races, Combat Extended core when used...).
-   Harmony is a library, so it sits above the mods that use it. Some tools place it above Core;
-   both work, so do not "fix" that alone.
+1. **Harmony** (`brrainz.harmony`) goes at the very top, above Core. Its About.xml asks to
+   load before Core and the game's own sorter places it there.
+2. **Core** (`Ludeon.RimWorld`), then the **DLCs** in release order: Royalty, Ideology,
+   Biotech, Anomaly, Odyssey. Only the ones the player owns and activated.
+3. **Library / framework mods** that others depend on (HugsLib, Vanilla Expanded Framework,
+   Humanoid Alien Races, Combat Extended core when used...). They sit above the mods that use
+   them; their own `loadAfter`/`loadBefore` usually says so.
 4. **Content mods**: factions, items, animals, buildings, ideology memes.
 5. **Compatibility / patch mods**: patches that adapt mod A to mod B go after both A and B.
 6. **Late mods**: UI tweaks, performance mods, and mods that explicitly ask to be last.
