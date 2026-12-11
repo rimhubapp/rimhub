@@ -257,11 +257,12 @@ fn search(s: &App, k: &Kit) -> El {
             )
         });
     }
-    row()
-        .w_full()
-        .px(12.0)
-        .py(8.0)
-        .child(input.build(k).key("mod-settings-search"))
+    row().w_full().px(12.0).py(8.0).child(
+        input
+            .build(k)
+            .key("mod-settings-search")
+            .label(tr("Search mod settings")),
+    )
 }
 
 fn filters(s: &App, k: &Kit) -> El {
