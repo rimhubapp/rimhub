@@ -83,7 +83,7 @@ impl Place {
             Place::Selected => named("The selected mod"),
             Place::Local => named("Local mods"),
             Place::Workshop => named("Workshop mods"),
-            Place::Settings => named("Mod settings"),
+            Place::Settings => named("Mod config"),
         }
     }
 

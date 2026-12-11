@@ -78,7 +78,7 @@ impl DetailsTab {
             DetailsTab::About => named("About"),
             DetailsTab::Order => named("Load order"),
             DetailsTab::Files => named("Files"),
-            DetailsTab::Settings => named("Settings"),
+            DetailsTab::Settings => named("Config"),
         }
     }
 

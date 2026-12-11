@@ -83,7 +83,7 @@ fn read_button(s: &App, k: &Kit) -> El {
 }
 
 fn folder_button(s: &App, key: &'static str, k: &Kit) -> El {
-    Button::new(tr("Open Config folder"))
+    Button::new(tr("Open config folder"))
         .icon(&lucide::FOLDER)
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
@@ -237,8 +237,8 @@ pub fn body(s: &App, k: &Kit) -> El {
 
 fn search(s: &App, k: &Kit) -> El {
     let mut input = TextInput::new(&s.mod_settings.search)
-        .placeholder(tr("Search mod settings"))
-        .label(tr("Search mod settings"))
+        .placeholder(tr("Search mod config"))
+        .label(tr("Search mod config"))
         .leading_icon(&lucide::SEARCH)
         .width(None)
         .on_edit(|s: &mut App| &mut s.mod_settings.search)
@@ -261,7 +261,7 @@ fn search(s: &App, k: &Kit) -> El {
         input
             .build(k)
             .key("mod-settings-search")
-            .label(tr("Search mod settings")),
+            .label(tr("Search mod config")),
     )
 }
 
@@ -379,7 +379,7 @@ fn list(s: &App, k: &Kit) -> El {
     col()
         .key("mod-settings-list")
         .role("list")
-        .label(tr("Mod settings"))
+        .label(tr("Mod config"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -547,7 +547,7 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
         )
         .child(
             Button::new(match s.mod_settings.raw {
-                true => tr("Settings"),
+                true => tr("Config"),
                 false => tr("XML"),
             })
             .variant(ButtonVariant::GhostMuted)
@@ -854,7 +854,7 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
     col()
         .key(format!("{p}-settings"))
         .role("list")
-        .label(tr("Settings"))
+        .label(tr("Config"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)

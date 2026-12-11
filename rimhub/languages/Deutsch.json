@@ -279,7 +279,6 @@
  "Comparing each DDS with its PNG": "DDS-Dateien werden mit ihren PNGs verglichen",
  "Comparing with the slider": "Vergleich mit dem Schieberegler",
  "Comparison closed": "Vergleich geschlossen",
- "Configs": "Configs",
  "Configured: searching Steam with your key": "Steam-Suche mit deinem Schlüssel",
  "Confirm copying to Local": "Kopieren in den lokalen Ordner bestätigen",
  "Confirm moving {} mod to the Recycle Bin.": "Verschieben von {} Mod in den Papierkorb bestätigen.",
@@ -2127,7 +2126,6 @@
  "Opened the settings folder": "Einstellungsordner geöffnet",
  "Copied the path of {}": "Pfad von {} kopiert",
  "Read the settings folder again, after playing": "Den Einstellungsordner nach dem Spielen erneut lesen",
- "Open Config folder": "Config-Ordner öffnen",
  "Open the folder the game keeps settings in": "Den Ordner öffnen, in dem das Spiel Einstellungen speichert",
  "No mod has saved settings yet": "Noch kein Mod hat Einstellungen gespeichert",
  "The game makes a mod's file the first time you change its options in game.": "Das Spiel legt die Datei eines Mods an, wenn du zum ersten Mal seine Optionen im Spiel änderst.",
@@ -2295,7 +2293,6 @@
  "Save or discard the changes to {} first": "Sichere oder verwirf zuerst die Änderungen an {}",
  "Saved the settings of {}. Take back in History": "Einstellungen von {} gespeichert. Im Verlauf rückgängig machen",
  "Saving the settings of {}…": "Einstellungen von {} werden gespeichert…",
- "Search mod settings": "Mod-Einstellungen durchsuchen",
  "Searching mod settings for {}": "Mod-Einstellungen werden nach {} durchsucht",
  "Show the file's XML, read-only, or the settings again": "Das XML der Datei (schreibgeschützt) oder wieder die Einstellungen zeigen",
  "Showing every settings file": "Alle Einstellungsdateien werden gezeigt",
@@ -2700,5 +2697,9 @@
  "Unmute": "Einschalten",
  "Unmute {}": "{} wieder einschalten",
  "Showing the muted mods": "Stummgeschaltete Mods werden angezeigt",
- "Muted mods folded": "Stummgeschaltete Mods eingeklappt"
+ "Muted mods folded": "Stummgeschaltete Mods eingeklappt",
+ "Config": "Konfiguration",
+ "Mod config": "Mod-Konfiguration",
+ "Search mod config": "Mod-Konfiguration durchsuchen",
+ "Open config folder": "Konfigurationsordner öffnen"
 }

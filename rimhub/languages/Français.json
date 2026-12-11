@@ -280,7 +280,6 @@
  "Comparing each DDS with its PNG": "Comparaison des DDS avec leurs PNG",
  "Comparing with the slider": "Comparaison avec le curseur",
  "Comparison closed": "Comparaison fermée",
- "Configs": "Configs",
  "Configured: searching Steam with your key": "Recherche Steam avec votre clé",
  "Confirm copying to Local": "Confirmer la copie vers Local",
  "Confirm moving {} mod to the Recycle Bin.": "Confirmez le déplacement du mod {} vers la corbeille.",
@@ -2127,7 +2126,6 @@
  "Opened the settings folder": "Dossier des réglages ouvert",
  "Copied the path of {}": "Chemin de {} copié",
  "Read the settings folder again, after playing": "Relire le dossier des réglages après avoir joué",
- "Open Config folder": "Ouvrir le dossier Config",
  "Open the folder the game keeps settings in": "Ouvrir le dossier où le jeu garde les réglages",
  "No mod has saved settings yet": "Aucun mod n’a encore enregistré de réglages",
  "The game makes a mod's file the first time you change its options in game.": "Le jeu crée le fichier d’un mod la première fois que vous changez ses options en jeu.",
@@ -2295,7 +2293,6 @@
  "Save or discard the changes to {} first": "Enregistrez ou abandonnez d'abord les modifications de {}",
  "Saved the settings of {}. Take back in History": "Réglages de {} enregistrés. Annulable dans l'Historique",
  "Saving the settings of {}…": "Enregistrement des réglages de {}…",
- "Search mod settings": "Rechercher dans les réglages des mods",
  "Searching mod settings for {}": "Recherche de {} dans les réglages des mods",
  "Show the file's XML, read-only, or the settings again": "Afficher le XML du fichier (lecture seule) ou revenir aux réglages",
  "Showing every settings file": "Tous les fichiers de réglages sont affichés",
@@ -2700,5 +2697,9 @@
  "Unmute": "Réactiver",
  "Unmute {}": "Réactiver {}",
  "Showing the muted mods": "Mods en sourdine affichés",
- "Muted mods folded": "Mods en sourdine repliés"
+ "Muted mods folded": "Mods en sourdine repliés",
+ "Config": "Configuration",
+ "Mod config": "Configuration des mods",
+ "Search mod config": "Rechercher dans la configuration des mods",
+ "Open config folder": "Ouvrir le dossier de configuration"
 }

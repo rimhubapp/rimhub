@@ -238,7 +238,7 @@ fn rail_title(screen: Screen) -> &'static str {
     use rimstack_core::base::translate::named;
 
     let short = match screen {
-        Screen::ModSettings => return tr("Configs"),
+        Screen::ModSettings => return tr("Config"),
         Screen::Downloads => named("Downloads (rail)"),
         Screen::Saves => named("Saves (rail)"),
         Screen::Find => named("Find in files (rail)"),

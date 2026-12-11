@@ -279,7 +279,6 @@
  "Comparing each DDS with its PNG": "Сравнение файлов DDS с их PNG",
  "Comparing with the slider": "Сравнение со слайдером",
  "Comparison closed": "Сравнение закрыто",
- "Configs": "Конфиги",
  "Configured: searching Steam with your key": "Ключ настроен и используется для поиска в Steam",
  "Confirm copying to Local": "Подтвердите копирование в локальные моды",
  "Confirm moving {} mod to the Recycle Bin.": "Подтвердите перемещение мода {} в корзину.",
@@ -2131,7 +2130,6 @@
  "Opened the settings folder": "Папка настроек открыта",
  "Copied the path of {}": "Путь к {} скопирован",
  "Read the settings folder again, after playing": "Прочитать папку настроек заново после игры",
- "Open Config folder": "Открыть папку Config",
  "Open the folder the game keeps settings in": "Открыть папку, где игра хранит настройки",
  "No mod has saved settings yet": "Ни один мод ещё не сохранил настройки",
  "The game makes a mod's file the first time you change its options in game.": "Игра создаёт файл мода, когда вы впервые меняете его параметры в игре.",
@@ -2299,7 +2297,6 @@
  "Save or discard the changes to {} first": "Сначала сохраните или отбросьте изменения в {}",
  "Saved the settings of {}. Take back in History": "Настройки {} сохранены. Отменить можно в Истории",
  "Saving the settings of {}…": "Сохранение настроек {}…",
- "Search mod settings": "Поиск по настройкам модов",
  "Searching mod settings for {}": "Поиск {} в настройках модов",
  "Show the file's XML, read-only, or the settings again": "Показать XML файла (только чтение) или снова настройки",
  "Showing every settings file": "Показаны все файлы настроек",
@@ -2704,5 +2701,9 @@
  "Unmute": "Показать снова",
  "Unmute {}": "Показать снова {}",
  "Showing the muted mods": "Показаны скрытые моды",
- "Muted mods folded": "Список скрытых модов свёрнут"
+ "Muted mods folded": "Список скрытых модов свёрнут",
+ "Config": "Конфигурация",
+ "Mod config": "Конфигурация модов",
+ "Search mod config": "Поиск по конфигурации модов",
+ "Open config folder": "Открыть папку конфигурации"
 }

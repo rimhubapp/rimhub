@@ -86,7 +86,7 @@ impl Panel {
             Panel::Saves => named("Saves"),
             Panel::Find => named("Find in files"),
             Panel::Textures => named("Textures"),
-            Panel::ModSettings => named("Mod settings"),
+            Panel::ModSettings => named("Mod config"),
             Panel::Survey => named("Did it work?"),
         }
     }
@@ -369,7 +369,7 @@ impl Screen {
             Screen::Saves => named("Saves"),
             Screen::Find => named("Find in files"),
             Screen::Textures => named("Textures"),
-            Screen::ModSettings => named("Mod settings"),
+            Screen::ModSettings => named("Mod config"),
             Screen::Settings => named("Settings"),
         }
     }

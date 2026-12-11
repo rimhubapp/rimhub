@@ -279,7 +279,6 @@
  "Comparing each DDS with its PNG": "Confronto di ogni DDS con il relativo PNG",
  "Comparing with the slider": "Confronto con lo slider",
  "Comparison closed": "Confronto chiuso",
- "Configs": "Config.",
  "Configured: searching Steam with your key": "Chiave attiva: ricerca su Steam",
  "Confirm copying to Local": "Conferma copia in Locale",
  "Confirm moving {} mod to the Recycle Bin.": "Conferma lo spostamento di {} mod nel Cestino.",
@@ -2126,7 +2125,6 @@
  "Opened the settings folder": "Cartella delle impostazioni aperta",
  "Copied the path of {}": "Percorso di {} copiato",
  "Read the settings folder again, after playing": "Rileggi la cartella delle impostazioni dopo aver giocato",
- "Open Config folder": "Apri la cartella Config",
  "Open the folder the game keeps settings in": "Apri la cartella in cui il gioco tiene le impostazioni",
  "No mod has saved settings yet": "Nessuna mod ha ancora salvato impostazioni",
  "The game makes a mod's file the first time you change its options in game.": "Il gioco crea il file di una mod la prima volta che ne cambi le opzioni in gioco.",
@@ -2294,7 +2292,6 @@
  "Save or discard the changes to {} first": "Salva o scarta prima le modifiche a {}",
  "Saved the settings of {}. Take back in History": "Impostazioni di {} salvate. Annullabile in Cronologia",
  "Saving the settings of {}…": "Salvataggio delle impostazioni di {}…",
- "Search mod settings": "Cerca nelle impostazioni delle mod",
  "Searching mod settings for {}": "Ricerca di {} nelle impostazioni delle mod",
  "Show the file's XML, read-only, or the settings again": "Mostra l'XML del file (sola lettura) o torna alle impostazioni",
  "Showing every settings file": "Mostro tutti i file delle impostazioni",
@@ -2699,5 +2696,9 @@
  "Unmute": "Riattiva",
  "Unmute {}": "Riattiva {}",
  "Showing the muted mods": "Mostro le mod silenziate",
- "Muted mods folded": "Mod silenziate chiuse"
+ "Muted mods folded": "Mod silenziate chiuse",
+ "Config": "Configurazione",
+ "Mod config": "Configurazione delle mod",
+ "Search mod config": "Cerca nella configurazione delle mod",
+ "Open config folder": "Apri la cartella di configurazione"
 }

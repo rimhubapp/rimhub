@@ -280,7 +280,6 @@
  "Comparing each DDS with its PNG": "Porównywanie plików DDS z odpowiadającymi im PNG",
  "Comparing with the slider": "Porównanie z suwakiem",
  "Comparison closed": "Zamknięto porównanie",
- "Configs": "Konfig.",
  "Configured: searching Steam with your key": "Klucz zapisany: wyszukiwanie w Steam",
  "Confirm copying to Local": "Potwierdź kopiowanie do lokalnych",
  "Confirm moving {} mod to the Recycle Bin.": "Potwierdź przeniesienie moda {} do Kosza.",
@@ -2128,7 +2127,6 @@
  "Opened the settings folder": "Otwarto folder ustawień",
  "Copied the path of {}": "Skopiowano ścieżkę: {}",
  "Read the settings folder again, after playing": "Odczytaj folder ustawień ponownie po grze",
- "Open Config folder": "Otwórz folder Config",
  "Open the folder the game keeps settings in": "Otwórz folder, w którym gra trzyma ustawienia",
  "No mod has saved settings yet": "Żaden mod nie zapisał jeszcze ustawień",
  "The game makes a mod's file the first time you change its options in game.": "Gra tworzy plik moda, gdy po raz pierwszy zmienisz jego opcje w grze.",
@@ -2296,7 +2294,6 @@
  "Save or discard the changes to {} first": "Najpierw zapisz lub odrzuć zmiany w {}",
  "Saved the settings of {}. Take back in History": "Zapisano ustawienia {}. Cofnij w Historii",
  "Saving the settings of {}…": "Zapisywanie ustawień {}…",
- "Search mod settings": "Szukaj w ustawieniach modów",
  "Searching mod settings for {}": "Szukanie {} w ustawieniach modów",
  "Show the file's XML, read-only, or the settings again": "Pokaż XML pliku (tylko do odczytu) albo znów ustawienia",
  "Showing every settings file": "Pokazano wszystkie pliki ustawień",
@@ -2701,5 +2698,9 @@
  "Unmute": "Włącz ponownie",
  "Unmute {}": "Włącz ponownie {}",
  "Showing the muted mods": "Pokazano wyciszone mody",
- "Muted mods folded": "Zwinięto wyciszone mody"
+ "Muted mods folded": "Zwinięto wyciszone mody",
+ "Config": "Konfiguracja",
+ "Mod config": "Konfiguracja modów",
+ "Search mod config": "Szukaj w konfiguracji modów",
+ "Open config folder": "Otwórz folder konfiguracji"
 }
