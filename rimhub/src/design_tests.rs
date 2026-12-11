@@ -1013,3 +1013,78 @@ fn logs_fit_900_px() {
         y = r[1] + r[3];
     }
 }
+
+/// Details > Settings at 900 px: the panel is narrow, so each setting's control goes under its
+/// name, and nothing leaves the panel or lands on the text above it.
+#[test]
+fn details_settings_stack_at_900_px() {
+    use crate::workbench::DetailsTab;
+    let mut a = App::demo();
+    a.apply(&Action::ModSettingsScan).unwrap();
+    a.apply(&Action::Screen {
+        screen: Screen::Mods,
+    })
+    .unwrap();
+    a.layout.restore();
+    let uid = a.mods.list(Side::Active)[1];
+    a.apply(&Action::Select {
+        name: format!("#{uid}"),
+    })
+    .unwrap();
+    a.apply(&Action::DetailsTab {
+        tab: DetailsTab::Settings,
+    })
+    .unwrap();
+    let mut rt = runtime(a, (900.0, 800.0));
+    // The scan and the file's read land on threads; the narrow layout needs a frame after.
+    for i in 0..200 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rt.frame(2.0 + f64::from(i) / 60.0);
+        rt.settle_all();
+        if rt.find("details-settings-editor-rows").is_some() {
+            break;
+        }
+    }
+    rt.frame(10.0);
+    rt.settle_all();
+    rt.frame(11.0);
+    let panel = rect(&rt, "panel-details");
+    let all = rt.elements();
+    let named = |key: &str| {
+        all.iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+    };
+    let rows: Vec<_> = all
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| {
+            e.key
+                .as_deref()?
+                .strip_prefix("details-settings-editor-row-")
+        })
+        .collect();
+    assert!(!rows.is_empty(), "the made-up mod shows settings");
+    for path in rows {
+        let row = named(&format!("details-settings-editor-row-{path}")).unwrap();
+        // Sideways only: a list scrolls, so a row may run past the panel's foot.
+        assert!(
+            row[0] >= panel[0] - 0.5 && row[0] + row[2] <= panel[0] + panel[2] + 0.5,
+            "{path} {row:?} leaves the panel"
+        );
+        let set = format!("details-settings-editor-set-{path}");
+        // Group and list headings have no control.
+        let Some(control) = named(&set) else { continue };
+        assert!(inside(control, row), "{set} {control:?} outside {row:?}");
+        assert!(control[2] >= 100.0, "{set} {control:?} is squeezed");
+        // Under the name and the default, not beside them.
+        for above in ["default", "explain"] {
+            if let Some(r) = named(&format!("details-settings-editor-{above}-{path}")) {
+                assert!(
+                    control[1] >= r[1] + r[3] - 0.5,
+                    "{set} {control:?} sits on its {above} {r:?}"
+                );
+            }
+        }
+    }
+}

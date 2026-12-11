@@ -802,7 +802,8 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
     }
     let (name, key, kit) = (file.to_owned(), p.to_owned(), k.clone());
     let wording = worded(s, file, &sh);
-    let line = line_height(s, file, &sh);
+    let stacked = stacked(s);
+    let line = line_height(s, file, &sh, stacked);
     let rows = col()
         .key(format!("{p}-rows"))
         .w_full()
@@ -817,6 +818,7 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
             s.mod_settings.labels.rev,
             s.mod_settings.defaults.rev,
             s.mod_settings.only_changed,
+            stacked,
         ))
         .virtual_rows(
             sh.rows.len(),
@@ -832,7 +834,19 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
                 }
             },
             move |s: &App, i| match shown(s, &name).and_then(|sh| sh.rows.get(i).cloned()) {
-                Some(flat) => setting_row(s, &name, &key, &flat, (can, wording), line, &kit),
+                Some(flat) => setting_row(
+                    s,
+                    &name,
+                    &key,
+                    &flat,
+                    Look {
+                        can,
+                        wording,
+                        stacked,
+                        line,
+                    },
+                    &kit,
+                ),
                 None => el().h(line),
             },
         );
@@ -843,6 +857,11 @@ fn setting_rows(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .on_layout(|s: &mut App, rect: [f32; 4]| {
+            if (s.mod_settings.rows_w - rect[2]).abs() > 0.5 {
+                s.mod_settings.rows_w = rect[2];
+            }
+        })
         .scroll(ScrollSpec::default())
         .child(rows)
         .scroll_bar(k)
@@ -856,9 +875,35 @@ fn worded(s: &App, file: &str, sh: &Shown) -> bool {
 }
 
 /// Rows make room for an explanation when the mod has any.
-fn line_height(s: &App, file: &str, sh: &Shown) -> f32 {
-    let lines = usize::from(worded(s, file, sh)) + usize::from(sh.known);
+fn line_height(s: &App, file: &str, sh: &Shown, stacked: bool) -> f32 {
+    let (wording, known) = (worded(s, file, sh), sh.known);
+    if stacked {
+        // Name and key, the control under them, and the explanation (two lines) and default
+        // between when there are any.
+        return STACKED + if wording { 32.0 } else { 0.0 } + if known { 24.0 } else { 0.0 };
+    }
+    let lines = usize::from(wording) + usize::from(known);
     SETTING + (TALL - SETTING) * lines as f32
+}
+
+/// Below this width (the name, Changed, Reset and a 180 px field need about 450) the control goes under the setting's name instead of beside it.
+const STACK_BELOW: f32 = 460.0;
+/// A stacked line: name, key, and a 28 px control under them.
+const STACKED: f32 = 84.0;
+
+/// Whether the list is too narrow to hold a name and a control side by side.
+fn stacked(s: &App) -> bool {
+    let w = s.mod_settings.rows_w;
+    w > 0.0 && w < STACK_BELOW
+}
+
+/// How a setting's line is laid out, the same for every line of the list.
+#[derive(Clone, Copy)]
+struct Look {
+    can: bool,
+    wording: bool,
+    stacked: bool,
+    line: f32,
 }
 
 /// A muted pill, the mark of a setting whose saved value isn't its default.
@@ -873,16 +918,17 @@ fn changed_pill(key: String, k: &Kit) -> El {
         .child(text(tr("Changed")).font(k.ty.small).color(k.c.text_muted))
 }
 
-fn setting_row(
-    s: &App,
-    file: &str,
-    p: &str,
-    flat: &Flat,
-    (can, wording): (bool, bool),
-    line_h: f32,
-    k: &Kit,
-) -> El {
+fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -> El {
+    let Look {
+        can,
+        wording,
+        line: line_h,
+        ..
+    } = look;
     let r = &flat.row;
+    // Stacked: the name and its buttons on top, the explanation and default at the line's full
+    // width under them, the control last. Headings keep their single line.
+    let stack = look.stacked && !r.heading;
     let found = s.mod_settings.labels.of(file, &r.raw);
     let label = found
         .as_ref()
@@ -915,6 +961,24 @@ fn setting_row(
             .w_full()
             .truncate(),
     };
+    // Room for the mod's own wording of the setting, when something fills it.
+    let explain = wording.then(|| {
+        text(tip.clone().unwrap_or_default())
+            .key(format!("{p}-explain-{}", r.path))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .w_full()
+            .wrap()
+            .max_lines(2)
+    });
+    let default = flat.default.as_ref().map(|d| {
+        text(tr!("Default: {}", d.said))
+            .key(format!("{p}-default-{}", r.path))
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .w_full()
+            .truncate()
+    });
     let names = col()
         .grow(1.0)
         .min_w(0.0)
@@ -934,38 +998,34 @@ fn setting_row(
                 None => name,
             }
         })
-        .child(second)
-        // Room for the mod's own wording of the setting, when something fills it.
-        .children(wording.then(|| {
-            text(tip.clone().unwrap_or_default())
-                .key(format!("{p}-explain-{}", r.path))
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .w_full()
-                .wrap()
-                .max_lines(2)
-        }))
-        .children(flat.default.as_ref().map(|d| {
-            text(tr!("Default: {}", d.said))
-                .key(format!("{p}-default-{}", r.path))
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .w_full()
-                .truncate()
-        }));
-    let line = row()
-        .key(format!("{p}-row-{}", r.path))
-        .role("listitem")
-        .label(label.clone())
-        .w_full()
-        .h(line_h)
-        .pl(12.0 + 16.0 * r.depth as f32)
-        .pr(12.0)
-        .gap(8.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(dot)
-        .child(names);
+        .child(second);
+    let (names, below, default) = if stack {
+        (names, col().w_full().gap(1.0).children(explain), default)
+    } else {
+        (names.children(explain).children(default), col(), None)
+    };
+    let frame = if stack {
+        col().py(6.0).gap(4.0)
+    } else {
+        row().gap(8.0).center_y()
+    }
+    .key(format!("{p}-row-{}", r.path))
+    .role("listitem")
+    .label(label.clone())
+    .w_full()
+    .h(line_h)
+    .pl(12.0 + 16.0 * r.depth as f32)
+    .pr(12.0)
+    .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
+    // Stacked, the name and the buttons are a row of their own on top of the line.
+    let (frame, line) = if stack {
+        (
+            frame,
+            row().w_full().gap(8.0).center_y().child(dot).child(names),
+        )
+    } else {
+        (el(), frame.child(dot).child(names))
+    };
     // A list's entries come and go; the file is only changed by Save, and Discard undoes it.
     let remove = (can && r.removable).then(|| {
         let path = r.path.clone();
@@ -1020,13 +1080,44 @@ fn setting_row(
             .key(format!("{p}-reset-{}", r.path))
             .help(tr("Set this back to the mod's default; Save keeps it"))
     });
+    let control = control(s, file, p, flat, can, wrong.is_some(), k, stack);
+    if stack {
+        // The default, with its Changed pill and Reset beside it, so the name keeps its room.
+        let default = row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .children(default.map(|d| d.grow(1.0).min_w(0.0)))
+            .children(pill)
+            .children(reset);
+        return frame
+            .child(line.children(remove))
+            .children(wording.then_some(below))
+            .children(flat.default.is_some().then_some(default))
+            .child(control);
+    }
     line.children(pill)
         .children(reset)
-        .child(control(s, file, p, flat, can, wrong.is_some(), k))
+        .child(control)
         .children(remove)
 }
 
-fn control(s: &App, file: &str, p: &str, flat: &Flat, can: bool, bad: bool, k: &Kit) -> El {
+#[allow(clippy::too_many_arguments)]
+fn control(
+    s: &App,
+    file: &str,
+    p: &str,
+    flat: &Flat,
+    can: bool,
+    bad: bool,
+    k: &Kit,
+    stack: bool,
+) -> El {
+    // Stacked under its name, a field takes the whole line.
+    let field = match stack {
+        true => (s.mod_settings.rows_w - 40.0 - 16.0 * flat.row.depth as f32).max(60.0),
+        false => FIELD,
+    };
     let r = &flat.row;
     let (file, path) = (file.to_owned(), r.path.clone());
     let key = format!("{p}-set-{}", r.path);
@@ -1055,7 +1146,7 @@ fn control(s: &App, file: &str, p: &str, flat: &Flat, can: bool, bad: bool, k: &
             let (f, pa) = (file.clone(), path.clone());
             TextInput::new(&s.mod_settings.input)
                 .label(r.label.clone())
-                .width(Some(FIELD))
+                .width(Some(field))
                 .text_style(k.ty.ui)
                 .height(28.0)
                 .invalid(bad)
@@ -1086,7 +1177,7 @@ fn control(s: &App, file: &str, p: &str, flat: &Flat, can: bool, bad: bool, k: &
                 .key(key)
                 .role("textbox")
                 .label(format!("{}: {}", r.label, r.value))
-                .w(FIELD)
+                .w(field)
                 .h(28.0)
                 .px(8.0)
                 .center_y()
