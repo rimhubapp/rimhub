@@ -356,6 +356,14 @@ pub enum Action {
     },
     /// The hub: clears the kept items, not what's read or muted.
     HubForget,
+    /// Turns on asking GitHub, GitLab and Codeberg for the releases of Git mods (off until then).
+    HubGitReleases {
+        on: bool,
+    },
+    /// Also asks about Workshop mods whose About page links to a Git repository (off until then).
+    HubGitReleasesWorkshop {
+        on: bool,
+    },
     /// Checks the Hub's scope, or one installed mod by name.
     HubRefresh {
         #[serde(default)]
@@ -2394,6 +2402,8 @@ impl App {
             | Action::HubMute { .. }
             | Action::HubRefresh { .. }
             | Action::HubUpdate { .. }
+            | Action::HubGitReleases { .. }
+            | Action::HubGitReleasesWorkshop { .. }
             | Action::HubForget => return crate::hub::run(self, action),
             Action::UseOutsideOrder => return crate::live::resolve(self, true),
             Action::KeepMyOrder => return crate::live::resolve(self, false),

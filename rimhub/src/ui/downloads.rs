@@ -504,6 +504,51 @@ fn replacement_row(s: &App, item: Suggested, k: &Kit) -> El {
         ))
 }
 
+/// Settings' Release notes section: the two switches for asking Git hosts about releases, and
+/// what that sends.
+pub fn release_settings(s: &App, k: &Kit) -> El {
+    use rune_kit::Switch;
+
+    let prefs = &s.settings.prefs;
+    let mut section = super::settings::section(tr("Release notes"), &super::lucide::TAG, k)
+        .key("settings-releases")
+        .child(super::settings::setting_row(
+            tr("Git releases").into(),
+            tr("Shows the changelogs of new releases of mods you keep as Git checkouts in the Hub."),
+            Switch::new(prefs.git_releases)
+                .label(tr("Git releases"))
+                .hide_label()
+                .on_toggle(|s: &mut App| {
+                    let on = !s.settings.prefs.git_releases;
+                    act(s, Action::HubGitReleases { on })
+                })
+                .build(k)
+                .key("settings-git-releases"),
+            k,
+        ));
+    // Without the first switch nothing is asked, so the second has nothing to add to.
+    if prefs.git_releases {
+        section = section.child(super::settings::setting_row(
+            tr("Also ask about Workshop mods that link to Git").into(),
+            tr("Looks up the repository a mod's About page links to, when it names one."),
+            Switch::new(prefs.git_releases_workshop)
+                .label(tr("Also ask about Workshop mods that link to Git"))
+                .hide_label()
+                .on_toggle(|s: &mut App| {
+                    let on = !s.settings.prefs.git_releases_workshop;
+                    act(s, Action::HubGitReleasesWorkshop { on })
+                })
+                .build(k)
+                .key("settings-git-releases-workshop"),
+            k,
+        ));
+    }
+    section.child(super::settings::hint(
+            tr("Turning these on sends each mod's repository owner and name to its Git host (GitHub, GitLab or Codeberg), with no account or token.").into(),
+            k,
+        ))
+}
+
 /// Settings' Mod updates section: checks by themselves, how often, and the last check.
 pub fn update_settings(s: &App, k: &Kit) -> El {
     use crate::mod_updates::remote::{self, EVERY};

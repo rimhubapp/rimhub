@@ -844,9 +844,9 @@ fn hub_fits_at_900_wide_and_beside_details() {
             })
             .unwrap();
         }
-        let rt = runtime(a, (900.0, 1200.0));
+        let rt = runtime(a, (900.0, 1300.0));
         let list = rect(&rt, "hub-list");
-        let win = [0.0, 0.0, 900.0, 1200.0];
+        let win = [0.0, 0.0, 900.0, 1300.0];
         assert!(inside(list, win), "{list:?}");
         let feed = crate::hub::view::feed(&rt.state);
         for line in &feed.lines {

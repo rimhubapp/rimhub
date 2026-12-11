@@ -40,7 +40,7 @@ use crate::{tr, tr_n};
 /// The minutes a player may choose between two checks by themselves (RimStack's `UPDATE_EVERY`).
 pub const EVERY: [u64; 6] = [1, 5, 10, 15, 30, 60];
 /// The first check by itself waits this long after start, so start-up isn't slowed.
-const FIRST_WAIT: Duration = Duration::from_secs(20);
+pub(crate) const FIRST_WAIT: Duration = Duration::from_secs(20);
 /// Git is asked about at most this many checkouts in one check, a few at a time.
 const MOST_CHECKOUTS: usize = 200;
 const GIT_AT_ONCE: usize = 4;
