@@ -389,6 +389,74 @@ impl Doc {
         self.checked(text, list, parent.children.len() - 1)
     }
 
+    /// A new `<name>value</name>` as the last child of the settings block at `parent`, on a line
+    /// of its own in the file's form: the indent of the block's other settings (one tab deeper
+    /// than the block when it has none) and the file's line ending. The game's `Scribe` leaves
+    /// out every setting that is at its default, so a file often lacks the one to be set.
+    /// Nothing else changes by a byte.
+    pub fn insert_child(&self, parent: &str, name: &str, value: &str) -> Result<Doc, String> {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(tr!("{} isn't a setting's name", format!("{name:?}")));
+        }
+        let at = self
+            .find(parent)
+            // A block with settings, or one with nothing in it (`<x/>` or only whitespace).
+            .filter(|n| {
+                n.kind == Kind::Group
+                    || n.empty_tag
+                    || (n.children.is_empty() && n.value.trim().is_empty())
+            })
+            .ok_or_else(|| tr!("No settings block is at {}", parent))?;
+        if at.children.iter().any(|c| c.name == name) {
+            return Err(tr!("{} is there already", name));
+        }
+        let eol = if self.text.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        // The whitespace that starts the line `pos` is on, if nothing else does.
+        let indent_at = |pos: usize| -> Option<&str> {
+            let line = &self.text[..pos];
+            let start = line.rfind('\n').map_or(0, |n| n + 1);
+            let gap = &line[start..];
+            gap.chars().all(|c| c == ' ' || c == '\t').then_some(gap)
+        };
+        let outer = indent_at(at.range.start).unwrap_or_default();
+        let inner = at
+            .children
+            .first()
+            .and_then(|c| indent_at(c.range.start))
+            .map_or_else(|| format!("{outer}\t"), str::to_owned);
+        let new = format!("{eol}{inner}<{name}>{}</{name}>", escape(value));
+        let slice = &self.text[at.range.clone()];
+        let mut text = self.text.clone();
+        if at.empty_tag {
+            // `<ModSettings Class="x"/>` becomes a block with the one setting in it.
+            let open = slice[..slice.len() - 2].trim_end();
+            let tag = at.name.as_str();
+            text.replace_range(
+                at.range.clone(),
+                &format!("{open}>{new}{eol}{outer}</{tag}>"),
+            );
+        } else {
+            let close = at.range.start
+                + slice
+                    .rfind("</")
+                    .ok_or_else(|| tr("That block has no end"))?;
+            // After the last thing in the block, before the whitespace that leads to its end tag.
+            let end = close - self.gap_before(close).len();
+            text.insert_str(end, &new);
+        }
+        let mut out = Doc::build(self.bom, text, String::new())
+            .map_err(|_| tr("That change would leave the file unreadable, so it was refused"))?;
+        out.hash = self.hash.clone();
+        match out.find(&join(parent, name)) {
+            Some(n) if n.value == value => Ok(out),
+            _ => Err(tr("That value wouldn't read back as typed, so it was refused").into()),
+        }
+    }
+
     /// The whitespace just before `at`.
     fn gap_before(&self, at: usize) -> &str {
         let before = &self.text[..at];

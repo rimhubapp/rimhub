@@ -905,6 +905,23 @@ pub enum Action {
     TimelapseScan,
     /// Queues Progress Renderer and Harmony, which it needs, as Steam subscriptions.
     TimelapseGet,
+    /// Picks a capture preset for the setup (nothing is written until `TimelapseApply`).
+    TimelapsePreset {
+        preset: crate::timelapse::setup::Preset,
+    },
+    /// Sets one field of the setup: `interval` (hours), `time_of_day`, `format`, `quality`,
+    /// `height`, `smooth`. The preset becomes Custom.
+    TimelapseField {
+        key: String,
+        value: String,
+    },
+    /// Chooses the folder new pictures go to. The folder they went to before stays scanned.
+    TimelapseFramesFolder {
+        path: String,
+    },
+    /// Writes the setup into Progress Renderer's settings file: backed up, in History, refused
+    /// while the game runs.
+    TimelapseApply,
     /// Opens the export dialog for a modpack (`.rhml`) of the load order: its list, where each
     /// mod comes from, and the settings files of the mods that are on.
     ModpackExportAsk,
@@ -2360,6 +2377,9 @@ impl App {
                 if *screen == Screen::Textures {
                     crate::textures::wanted(self);
                 }
+                if *screen == Screen::Timelapse {
+                    crate::timelapse::wanted(self);
+                }
                 tr!("{} tab", tr(screen.title()))
             }
             Action::Open { panel } => {
@@ -2773,7 +2793,12 @@ impl App {
             | Action::SavesKeepList { .. }
             | Action::SavesOpenFolder
             | Action::SavesOpenBackups => return crate::saves::run(self, action),
-            Action::TimelapseScan | Action::TimelapseGet => {
+            Action::TimelapseScan
+            | Action::TimelapseGet
+            | Action::TimelapsePreset { .. }
+            | Action::TimelapseField { .. }
+            | Action::TimelapseFramesFolder { .. }
+            | Action::TimelapseApply => {
                 return crate::timelapse::run(self, action);
             }
             Action::ModSettingsScan
@@ -3173,6 +3198,7 @@ impl App {
         let changed = changed | crate::mod_menu::poll(self);
         let changed = changed | crate::settings_screen::poll(self);
         let changed = changed | crate::mod_settings::poll(self);
+        let changed = changed | crate::timelapse::poll(self);
         let changed = changed | crate::modpack::flow::poll(self);
         let changed = changed | crate::workshop::poll(self);
         let changed = changed | crate::gallery::poll(self);
