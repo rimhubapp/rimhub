@@ -266,7 +266,10 @@ fn joined(groups: Vec<Vec<Entry>>) -> Vec<Entry> {
 fn open_link(s: &mut App, url: &str) -> Result<String, String> {
     let url = url.trim();
     let lower = url.to_ascii_lowercase();
-    if !["https://", "http://", "steam://"]
+    // Link text comes from mod authors, so of Steam's own scheme only the page-opening forms
+    // are allowed: `steam://run/…`, `steam://install/…` and the like would act on the player's
+    // Steam client from a click on a description.
+    if !["https://", "http://", "steam://openurl/", "steam://url/"]
         .iter()
         .any(|p| lower.starts_with(p))
     {
@@ -1415,6 +1418,21 @@ mod tests {
             })
             .is_err()
         );
+        // Steam links that act on the client rather than open a page are refused.
+        for url in [
+            "steam://run/294100",
+            "steam://install/1",
+            "STEAM://uninstall/1",
+        ] {
+            assert!(
+                a.apply(&Action::OpenLink { url: url.into() }).is_err(),
+                "{url}"
+            );
+        }
+        a.apply(&Action::OpenLink {
+            url: "steam://url/CommunityFilePage/9".into(),
+        })
+        .unwrap();
         // An item that isn't installed opens its page.
         a.apply(&Action::OpenLink {
             url: "https://steamcommunity.com/sharedfiles/filedetails/?id=42".into(),
