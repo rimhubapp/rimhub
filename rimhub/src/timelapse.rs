@@ -11,6 +11,7 @@ pub mod cache;
 pub mod compose;
 pub mod detect;
 pub mod editor;
+pub mod ffmpeg;
 pub mod frames;
 pub mod playback;
 pub mod project;
@@ -74,6 +75,8 @@ pub struct Timelapse {
     /// The player's projects, newest first, and the one open in the editor.
     pub projects: Vec<project::Project>,
     pub editor: Option<editor::Editor>,
+    /// The encoder for MP4 and WebM: where it is, and the one-click download.
+    pub ffmpeg: ffmpeg::State,
     /// The project deleted last, for its Undo.
     pub removed: Option<project::Project>,
     projects_loaded: bool,
@@ -100,6 +103,7 @@ impl Default for Timelapse {
             include_manual: false,
             projects: Vec::new(),
             editor: None,
+            ffmpeg: ffmpeg::State::default(),
             removed: None,
             projects_loaded: false,
             writer: None,
@@ -288,6 +292,7 @@ pub fn wanted(s: &mut App) {
         start_scan(s);
     }
     editor::load_projects(s);
+    ffmpeg::wanted(s);
 }
 
 /// Lands a finished scan, and notices that a setup write has finished.
@@ -315,7 +320,7 @@ pub fn poll(s: &mut App) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => s.timelapse.looking = None,
         }
     }
-    changed |= editor::poll_projects(s) | editor::poll(s);
+    changed |= editor::poll_projects(s) | editor::poll(s) | ffmpeg::poll(s);
     if s.timelapse.applying && s.mod_settings.writing.is_none() {
         wrote(s);
         changed = true;
@@ -381,6 +386,11 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             }
             .into())
         }
+        Action::TimelapseFfmpegFind
+        | Action::TimelapseFfmpegPath { .. }
+        | Action::TimelapseFfmpegGet
+        | Action::TimelapseFfmpegCancel
+        | Action::TimelapseFfmpegRemove => ffmpeg::run(s, action),
         _ => editor::run(s, action),
     }
 }

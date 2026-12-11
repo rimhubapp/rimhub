@@ -146,6 +146,7 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
     crate::hub::releases::attach(app, headless);
     crate::hub::news::attach(app, headless);
     crate::rentry::attach(app, headless);
+    crate::timelapse::ffmpeg::attach(app, headless);
     crate::steamcmd::attach(app, headless);
     crate::community::attach(app, headless);
     crate::reports::attach(app, headless);
@@ -647,6 +648,8 @@ pub fn describe(app: &App) -> Value {
         {"do": "timelapse_focus", "file": "<file name>"},
         {"do": "timelapse_play", "on": true}, {"do": "timelapse_loop", "on": true},
         {"do": "timelapse_prepare"}, {"do": "timelapse_prepare_cancel"},
+        {"do": "timelapse_ffmpeg_find"}, {"do": "timelapse_ffmpeg_path", "path": "D:\\Tools\\ffmpeg.exe"},
+        {"do": "timelapse_ffmpeg_get"}, {"do": "timelapse_ffmpeg_cancel"}, {"do": "timelapse_ffmpeg_remove"},
         {"do": "mod_settings_scan"},
         {"do": "mod_settings_filter", "show": "not_installed"},
         {"do": "mod_settings_show", "file": "Mod_<folder>_<Class>.xml"},
@@ -829,7 +832,8 @@ pub fn describe(app: &App) -> Value {
             "timelapse": ["timelapse-get-pr", "timelapse-pr", "timelapse-show-pr", "timelapse-mention-2026", "timelapse-setup", "timelapse-preset-<smooth-daily|detailed|high-quality|light-on-disk>",
                           "timelapse-field-<interval|time-of-day|format|quality|height|smooth>", "timelapse-field-<key>-less", "timelapse-field-<key>-more", "timelapse-frames-folder",
                           "timelapse-choose-folder", "timelapse-estimate", "timelapse-apply", "timelapse-take-back", "timelapse-edit-all", "timelapse-in-game",
-                          "timelapse-colonies", "timelapse-colony-<id>", "timelapse-colony-<id>-notes", "timelapse-keep-reloaded", "timelapse-include-manual", "timelapse-no-pictures"],
+                          "timelapse-colonies", "timelapse-colony-<id>", "timelapse-colony-<id>-notes", "timelapse-keep-reloaded", "timelapse-include-manual", "timelapse-no-pictures",
+                          "timelapse-encoder-card", "timelapse-ffmpeg", "timelapse-ffmpeg-says", "timelapse-ffmpeg-get", "timelapse-ffmpeg-find", "timelapse-ffmpeg-remove", "timelapse-ffmpeg-cancel", "timelapse-ffmpeg-progress"],
             "saves": ["saves-summary", "saves-filter", "saves-read", "saves-open-folder", "saves-folder-all", "saves-folder-<folder>",
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],

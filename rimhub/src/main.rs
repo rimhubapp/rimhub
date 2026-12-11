@@ -1033,6 +1033,13 @@ pub const SCENES: &[Scene] = &[
             }],
         );
     }),
+    // The editor with no FFmpeg anywhere: the encoder card offers the download.
+    ("timelapse-ffmpeg-missing", |s| {
+        timelapse::made_up_pr(s, true);
+        act_all(s, &[Action::TimelapseScan]);
+        timelapse::editor::made_up_project(s, 12);
+        act_all(s, &[Action::TimelapseFfmpegFind]);
+    }),
     ("timelapse-no-pr", |s| act_all(s, &[Action::TimelapseScan])),
     // The setup card after a hand edit (the preset is Custom now).
     ("timelapse-setup", |s| {

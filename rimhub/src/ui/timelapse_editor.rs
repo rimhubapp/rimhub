@@ -233,7 +233,8 @@ pub fn body(s: &App, k: &Kit) -> El {
         .gap(10.0)
         .child(video_card(ed, k))
         .child(writing_card(ed, k))
-        .child(framing_card(ed, colony, k));
+        .child(framing_card(ed, colony, k))
+        .child(super::timelapse_export::encoder_card(s, k));
     let column = col()
         .key("timelapse-editor-column")
         .w_full()

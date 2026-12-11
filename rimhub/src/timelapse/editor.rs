@@ -196,7 +196,7 @@ pub fn remove_fallback() {
 }
 
 /// RimHub's own folder, or a throwaway one when there is none (a run without a real data folder).
-fn data(s: &App) -> PathBuf {
+pub(super) fn data(s: &App) -> PathBuf {
     s.mod_settings.own.clone().unwrap_or_else(|| {
         clear_stale_fallbacks();
         FALLBACK_USED.store(true, std::sync::atomic::Ordering::Relaxed);

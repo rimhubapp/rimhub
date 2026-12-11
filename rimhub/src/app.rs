@@ -1036,6 +1036,18 @@ pub enum Action {
     TimelapsePrepare,
     /// Stops shrinking pictures.
     TimelapsePrepareCancel,
+    /// Looks for FFmpeg again: RimHub's copy, the chosen path, then the PATH.
+    TimelapseFfmpegFind,
+    /// Points RimHub at an FFmpeg program by its full path (`None` forgets the choice).
+    TimelapseFfmpegPath {
+        path: Option<String>,
+    },
+    /// Downloads RimHub's own copy of FFmpeg (Windows): checked against a pinned checksum.
+    TimelapseFfmpegGet,
+    /// Stops that download.
+    TimelapseFfmpegCancel,
+    /// Deletes RimHub's own copy of FFmpeg, and nothing else.
+    TimelapseFfmpegRemove,
     /// Opens the export dialog for a modpack (`.rhml`) of the load order: its list, where each
     /// mod comes from, and the settings files of the mods that are on.
     ModpackExportAsk,
@@ -2951,7 +2963,12 @@ impl App {
             | Action::TimelapsePlay { .. }
             | Action::TimelapseLoop { .. }
             | Action::TimelapsePrepare
-            | Action::TimelapsePrepareCancel => {
+            | Action::TimelapsePrepareCancel
+            | Action::TimelapseFfmpegFind
+            | Action::TimelapseFfmpegPath { .. }
+            | Action::TimelapseFfmpegGet
+            | Action::TimelapseFfmpegCancel
+            | Action::TimelapseFfmpegRemove => {
                 return crate::timelapse::run(self, action);
             }
             Action::ModSettingsScan
