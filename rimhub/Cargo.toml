@@ -37,6 +37,8 @@ sha2 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # The settings editor's view of a file; edits are byte-range splices into the original text.
 roxmltree = "0.21"
+# Stats read big saves as a stream, one pass, without holding the file; the version the UI stack already uses.
+quick-xml = "0.41"
 sys-locale = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 base64 = "0.23"

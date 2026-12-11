@@ -829,6 +829,37 @@ pub enum Action {
     },
     /// Opens the game's saves folder (a window only; headless runs queue it).
     SavesOpenFolder,
+    /// Reads the saves for the Stats screen again (unchanged saves come from the cache) and
+    /// shows it.
+    StatsRead,
+    /// Stops a running read after the save it is on; what was read is kept.
+    StatsStop,
+    /// Selects a world on the Stats screen, by its colony's name or its key.
+    StatsSelect {
+        world: String,
+    },
+    /// Leaves a world out of Stats (all its saves), or counts it again.
+    StatsExcludeWorld {
+        world: String,
+        excluded: bool,
+    },
+    /// Leaves one save out of Stats (by file name), or counts it again.
+    StatsExcludeSave {
+        file: String,
+        excluded: bool,
+    },
+    /// Shows the worlds and saves left out of Stats too.
+    StatsShowExcluded {
+        show: bool,
+    },
+    /// Lists every most-used and unused mod, not the first few.
+    StatsAllMods {
+        all: bool,
+    },
+    /// Shows a mod Stats lists in the Mods screen's lists.
+    StatsShowMod {
+        name: String,
+    },
     /// Lists the game's mod settings files again and shows the Mod settings panel (made-up mods
     /// get made-up files).
     ModSettingsScan,
@@ -1565,6 +1596,8 @@ pub struct App {
     pub wants_game: bool,
     /// The Saves screen: the game's saves read off the window's thread, compared with the list.
     pub saves: crate::saves::Saves,
+    /// The Stats screen: playtime and colony facts from the saves, grouped into worlds.
+    pub stats: crate::stats::Stats,
     /// The game's mod settings files, listed and read off the window's thread; never written.
     pub mod_settings: crate::mod_settings::ModSettings,
     /// `.rhml` modpacks: the export and import dialogs.
@@ -1747,6 +1780,7 @@ impl App {
             first_run: None,
             wants_game: false,
             saves: Default::default(),
+            stats: Default::default(),
             mod_settings: Default::default(),
             modpack: Default::default(),
             find: Default::default(),
@@ -2347,6 +2381,9 @@ impl App {
                 if *screen == Screen::Saves {
                     crate::saves::wanted(self);
                 }
+                if *screen == Screen::Stats {
+                    crate::stats::wanted(self);
+                }
                 if *screen == Screen::Workshop {
                     crate::workshop::wanted(self);
                 }
@@ -2766,6 +2803,14 @@ impl App {
             | Action::SavesKeepList { .. }
             | Action::SavesOpenFolder
             | Action::SavesOpenBackups => return crate::saves::run(self, action),
+            Action::StatsRead
+            | Action::StatsStop
+            | Action::StatsSelect { .. }
+            | Action::StatsExcludeWorld { .. }
+            | Action::StatsExcludeSave { .. }
+            | Action::StatsShowExcluded { .. }
+            | Action::StatsAllMods { .. }
+            | Action::StatsShowMod { .. } => return crate::stats::run(self, action),
             Action::ModSettingsScan
             | Action::ModSettingsFilter { .. }
             | Action::ModSettingsShow { .. }
@@ -3141,6 +3186,7 @@ impl App {
         let changed = crate::downloads::poll(self) | lists | self.poll_logs();
         let changed = changed | crate::update_actions::poll(self);
         let changed = changed | self.poll_saves() | crate::live::poll(self);
+        let changed = changed | crate::stats::poll(self);
         let changed = changed | crate::mod_updates::poll(self);
         let changed = changed | self.poll_sort() | crate::facts::poll(self);
         let changed = changed | crate::columns::poll(self);

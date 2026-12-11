@@ -3580,6 +3580,7 @@ dependencies = [
  "keyring-core",
  "minisign-verify 0.3.0",
  "proc-macro2",
+ "quick-xml",
  "rimstack-core",
  "roxmltree",
  "rune",

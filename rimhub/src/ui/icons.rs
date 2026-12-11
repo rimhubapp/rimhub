@@ -90,6 +90,7 @@ pub fn panel(p: crate::layout::Panel) -> &'static Icon {
         Panel::Downloads => &lucide::DOWNLOAD,
         Panel::Logs => &lucide::SCROLL,
         Panel::Saves => &lucide::SAVE,
+        Panel::Stats => &lucide::BAR_CHART,
         Panel::ModSettings => &lucide::WRENCH,
         Panel::Survey => &lucide::CHECK,
         Panel::Hub => &lucide::NEWSPAPER,
