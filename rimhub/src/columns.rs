@@ -62,7 +62,7 @@ const BATCH: usize = 64;
 fn width_of(column: ModColumn) -> (Option<f32>, f32) {
     match column {
         ModColumn::Author => (None, 48.0),
-        ModColumn::Version => (Some(60.0), 40.0),
+        ModColumn::Version => (Some(60.0), 54.0),
         ModColumn::Load => (Some(56.0), 44.0),
         ModColumn::Updated | ModColumn::Downloaded | ModColumn::Activated => (Some(96.0), 56.0),
         ModColumn::Size => (Some(60.0), 48.0),
@@ -161,6 +161,18 @@ pub fn shown(app: &App, side: Side) -> Fit {
 
 pub fn compact_active_header(app: &App) -> bool {
     app.columns.room[Side::Active.index()] < 440.0
+        // Its issues chip and hunt chip are wide: undo and redo go before the title is cut.
+        || (app.columns.room[Side::Active.index()] < 500.0 && has_header_chips(app))
+}
+
+fn has_header_chips(app: &App) -> bool {
+    let (errors, advisories) = app.issues();
+    app.hunt.is_some() || !errors.is_empty() || !advisories.is_empty()
+}
+
+/// Whether `side`'s header is too narrow for the filter's hint: the box shrinks to its magnifier.
+pub fn narrow_header(app: &App, side: Side) -> bool {
+    app.columns.room[side.index()] < 420.0
 }
 
 pub fn now(app: &App) -> u64 {

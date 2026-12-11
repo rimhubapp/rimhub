@@ -112,10 +112,18 @@ fn title(t: &str, k: &Kit) -> El {
         .font(k.ty.ui_medium)
         .color(k.c.text_strong)
         .truncate()
+        // A title is the last thing in a header to give way: the filter box, chips and column
+        // headings shrink first.
+        .shrink_by(0.02)
 }
 
 fn count(c: String, k: &Kit) -> El {
-    text(c).font(k.ty.small).color(k.c.text_muted)
+    // The count gives way before the title does.
+    text(c)
+        .font(k.ty.small)
+        .color(k.c.text_muted)
+        .truncate()
+        .shrink_by(2.0)
 }
 
 fn header(s: &App, p: Panel, k: &Kit) -> El {
@@ -147,11 +155,13 @@ fn header(s: &App, p: Panel, k: &Kit) -> El {
 
 /// The filter both lists share: in Inactive's header, or the load order's when Inactive is
 /// closed. Ctrl+F reaches it from anywhere on the Mods screen.
-pub fn filter(s: &App, k: &Kit) -> El {
+pub fn filter(s: &App, narrow: bool, k: &Kit) -> El {
     // With terms already in the filter (shown as pills under the header), typing adds to them.
-    let placeholder = match s.filter_pills.is_empty() {
-        true => tr("Filter mods (Ctrl+F)"),
-        false => tr("Add to the filter (Ctrl+F)"),
+    // In a narrow header the box shrinks to its magnifier, so no hint is left to be cut.
+    let placeholder = match (narrow, s.filter_pills.is_empty()) {
+        (true, _) => "",
+        (false, true) => tr("Filter mods (Ctrl+F)"),
+        (false, false) => tr("Add to the filter (Ctrl+F)"),
     };
     let mut input = TextInput::new(&s.filter)
         .placeholder(placeholder)
@@ -196,7 +206,16 @@ fn inactive_header(s: &App, key: String, k: &Kit) -> El {
         .child(title(tr("Inactive"), k))
         .child(count(count_of(s, Side::Inactive), k).key("inactive-count"))
         .child(el().w(4.0))
-        .child(filter(s, k).grow(1.0).min_w(60.0))
+        .child(
+            filter(s, crate::columns::narrow_header(s, Side::Inactive), k)
+                .grow(1.0)
+                .shrink_by(4.0)
+                .min_w(if crate::columns::narrow_header(s, Side::Inactive) {
+                    34.0
+                } else {
+                    60.0
+                }),
+        )
         .children(super::inactive::reference_chip(s, k))
         .child(super::inactive::order_trigger(s, k))
         .child(menus::trigger(s, menus::CATEGORIES, categories, k))
@@ -362,11 +381,15 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
         .on_press(|s: &mut App| menus::toggle(s, menus::MORE))
         .build(k);
     // Without Inactive beside it, the shared filter lives here.
-    let filter =
-        (!s.layout.contains(&Panel::Inactive)).then(|| filter(s, k).w(200.0).shrink().min_w(48.0));
+    let filter = (!s.layout.contains(&Panel::Inactive)).then(|| {
+        filter(s, compact, k)
+            .w(200.0)
+            .shrink_by(4.0)
+            .min_w(if compact { 34.0 } else { 48.0 })
+    });
     bar(key, k)
         .gap(4.0)
-        .child(title(tr("Load order"), k).shrink().min_w(0.0))
+        .child(title(tr("Load order"), k))
         .child(count(count_of(s, Side::Active), k).key("active-count"))
         .children(issues.map(|i| el().pl(4.0).child(i)))
         .children(super::hunt::chip(s, k).map(|c| el().pl(4.0).child(c)))
@@ -480,7 +503,7 @@ fn grip_bar(s: &App, p: Panel, k: &Kit) -> El {
         .help(tr(p.blurb()))
         .child(icon(&icons::GRIP, 14.0).color(k.c.icon_muted))
         .child(icon(icons::panel(p), 14.0).color(k.c.icon_muted))
-        .child(title(tr(p.title()), k).shrink())
+        .child(title(tr(p.title()), k))
         .child(el().grow(1.0))
         .child(max)
         .child(close)
