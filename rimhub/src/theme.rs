@@ -324,18 +324,24 @@ impl Theme {
         let sf = self.surfaces();
         let mut k = if self.high_contrast {
             let mut k = Kit::from_palette_focus(seed, PaletteFocus::Accent);
-            // Secondary text and edges move most of the way to the text colour.
+            // Secondary text and edges move most of the way to the text colour, in steps a
+            // reader can tell apart: name, then key or label, then description, then hint.
             let toward = |t: f32| mix(self.bg, self.fg, t);
-            k.c.text_muted = self.fg;
-            k.c.text_faint = toward(0.84);
-            k.c.text_weak = k.c.text_muted;
-            k.c.icon_muted = self.fg;
+            k.c.text_muted = toward(0.80);
+            k.c.text_faint = toward(0.62);
+            // Placeholders sit well below the typed value (full strength) but still read.
+            k.c.text_weak = toward(0.46);
+            k.c.icon_muted = k.c.text_muted;
             k.c.icon_faint = k.c.text_faint;
             k.c.icon_weaker = k.c.text_faint;
-            k.c.border_weak = toward(0.70);
+            k.c.border_weak = toward(0.50);
             k.c.border_base = toward(0.85);
             k.c.border_strong = self.fg;
             k.c.std_border = toward(0.85);
+            // The chosen segment or pill is a different surface from the ones beside it, not
+            // only a thinner outline: the groove is raised grey, the chosen pill lighter still.
+            k.c.layer_01 = toward(0.06);
+            k.c.layer_02 = toward(0.16);
             k.c.hover = self.fg.alpha(0.16);
             k.c.pressed = self.fg.alpha(0.24);
             k
@@ -430,8 +436,30 @@ impl Theme {
         k.c.submit_highlight = Color::WHITE.alpha(0.18);
         k.c.submit_hover = Color::WHITE.alpha(0.12);
         k.c.contrast_pressed = Color::BLACK.alpha(0.16);
+        // Helper text and hints keep 4.5:1 on every surface they sit on; the track of a switch
+        // that is off keeps 3:1 against the page, so it never reads as part of it.
+        let surfaces = [sf.win, sf.panel, sf.seg];
+        k.c.text_faint = at_least(k.c.text_faint, self.fg, &surfaces, 4.5);
+        k.c.text_weak = at_least(k.c.text_weak, self.fg, &surfaces, 4.5);
+        if !self.is_dark() || self.high_contrast {
+            k.c.layer_04 = at_least(k.c.layer_04, self.fg, &[sf.win, sf.panel], 3.0);
+        }
         k
     }
+}
+
+fn ratio(a: Color, b: Color) -> f32 {
+    let (a, b) = (a.luminance(), b.luminance());
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `colour`, moved toward `to` just far enough to reach `want`:1 against every one of `on`.
+fn at_least(colour: Color, to: Color, on: &[Color], want: f32) -> Color {
+    let worst = |c: Color| on.iter().map(|&bg| ratio(c, bg)).fold(f32::MAX, f32::min);
+    (0..=40)
+        .map(|i| mix(colour, to, i as f32 / 40.0))
+        .find(|&c| worst(c) >= want)
+        .unwrap_or(to)
 }
 
 /// `t` of the way from `a` to `b`, in linear light.

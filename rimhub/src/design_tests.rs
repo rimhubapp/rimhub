@@ -1043,3 +1043,71 @@ fn download_rows_show_their_error_and_no_plain_chip_at_900_px() {
         "a plain download row still has its chip"
     );
 }
+
+/// Helper text and the off state of a switch read in every built-in theme, and the chosen
+/// segment, the chosen pill and a typed value stand apart from what sits beside them.
+#[test]
+fn faint_text_switches_segments_and_placeholders_keep_contrast_in_every_theme() {
+    for name in ThemeName::BUILT_IN {
+        let theme = Theme::built_in(name);
+        crate::theme::install(&theme, 1.0);
+        let k = theme.kit();
+        let sf = theme.surfaces();
+        for (label, bg) in [("win", sf.win), ("panel", sf.panel), ("seg", sf.seg)] {
+            for (what, fg) in [("text_faint", k.c.text_faint), ("text_weak", k.c.text_weak)] {
+                let ratio = contrast(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{name:?} {what} on {label} contrast {ratio:.2}:1 < 4.5:1"
+                );
+            }
+        }
+        // A switch that is off: its track against the page, and its knob against the track.
+        for (label, bg) in [("win", sf.win), ("panel", sf.panel)] {
+            if theme.is_dark() && !theme.high_contrast {
+                continue;
+            }
+            let track = contrast(k.c.layer_04, bg);
+            assert!(
+                track >= 3.0,
+                "{name:?} off switch track on {label} contrast {track:.2}:1 < 3:1"
+            );
+        }
+        let knob = contrast(k.c.knob, k.c.layer_04);
+        assert!(
+            knob >= 1.5,
+            "{name:?} off switch knob on its track contrast {knob:.2}:1 < 1.5:1"
+        );
+        // A placeholder reads as a hint, not a value: clearly dimmer than typed text.
+        let (hint, value) = (
+            contrast(k.c.text_weak, sf.win),
+            contrast(k.c.text_strong, sf.win),
+        );
+        assert!(
+            value / hint >= 1.25,
+            "{name:?} placeholder {hint:.2}:1 too close to a value {value:.2}:1"
+        );
+        // The chosen segment (window colour with a strong edge) against the groove it sits in,
+        // and the chosen pill against an unchosen one.
+        let seg = contrast(k.c.bg_base, k.c.layer_01);
+        if theme.high_contrast {
+            assert!(
+                seg >= 2.0,
+                "{name:?} chosen segment vs its groove {seg:.2}:1 < 2:1"
+            );
+            let pill = contrast(k.c.layer_02, sf.win);
+            assert!(
+                pill >= 1.5,
+                "{name:?} chosen pill vs the page {pill:.2}:1 < 1.5:1"
+            );
+            let (muted, faint) = (
+                contrast(k.c.text_muted, sf.win),
+                contrast(k.c.text_faint, sf.win),
+            );
+            assert!(
+                muted / faint >= 1.1,
+                "{name:?} description {faint:.2}:1 too close to label {muted:.2}:1"
+            );
+        }
+    }
+}
