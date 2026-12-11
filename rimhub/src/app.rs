@@ -901,6 +901,10 @@ pub enum Action {
     ModSettingsDiscard,
     /// Writes the unsaved changes through the backed-up, journalled write path.
     ModSettingsSave,
+    /// Reads Progress Renderer's state again and shows the Timelapse screen.
+    TimelapseScan,
+    /// Queues Progress Renderer and Harmony, which it needs, as Steam subscriptions.
+    TimelapseGet,
     /// Opens the export dialog for a modpack (`.rhml`) of the load order: its list, where each
     /// mod comes from, and the settings files of the mods that are on.
     ModpackExportAsk,
@@ -1567,6 +1571,8 @@ pub struct App {
     pub saves: crate::saves::Saves,
     /// The game's mod settings files, listed and read off the window's thread; never written.
     pub mod_settings: crate::mod_settings::ModSettings,
+    /// The Timelapse screen: Progress Renderer, its setup, and the frames it made.
+    pub timelapse: crate::timelapse::Timelapse,
     /// `.rhml` modpacks: the export and import dialogs.
     pub modpack: crate::modpack::flow::Modpack,
     /// Find in files: a search of mods' files off the window's thread, and its results.
@@ -1748,6 +1754,7 @@ impl App {
             wants_game: false,
             saves: Default::default(),
             mod_settings: Default::default(),
+            timelapse: Default::default(),
             modpack: Default::default(),
             find: Default::default(),
             textures: Default::default(),
@@ -2766,6 +2773,9 @@ impl App {
             | Action::SavesKeepList { .. }
             | Action::SavesOpenFolder
             | Action::SavesOpenBackups => return crate::saves::run(self, action),
+            Action::TimelapseScan | Action::TimelapseGet => {
+                return crate::timelapse::run(self, action);
+            }
             Action::ModSettingsScan
             | Action::ModSettingsFilter { .. }
             | Action::ModSettingsShow { .. }

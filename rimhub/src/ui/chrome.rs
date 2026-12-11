@@ -29,6 +29,7 @@ fn screen_glyph(screen: Screen) -> &'static Icon {
         Screen::Hub => &lucide::NEWSPAPER,
         Screen::Textures => &lucide::IMAGE,
         Screen::ModSettings => &lucide::WRENCH,
+        Screen::Timelapse => &lucide::CLOCK,
         Screen::Settings => &lucide::SETTINGS,
     }
 }
@@ -138,6 +139,7 @@ pub(crate) fn note(s: &App, screen: Screen, compact: bool) -> Option<Mark> {
         Screen::Hub => super::hub::mark(s),
         Screen::Lists | Screen::Saves | Screen::Settings => None,
         Screen::ModSettings => (s.mod_settings.edit.is_some()).then(|| Mark::hint("•")),
+        Screen::Timelapse => None,
     }
 }
 

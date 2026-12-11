@@ -40,6 +40,7 @@ mod shell;
 mod shortcuts;
 mod survey;
 pub mod textures;
+mod timelapse;
 pub mod update;
 mod updates;
 pub mod workshop;

@@ -71,6 +71,7 @@ mod steamcmd;
 mod swipe;
 mod textures;
 mod theme;
+mod timelapse;
 mod ui;
 mod unsubscribe;
 mod update;
@@ -1009,6 +1010,12 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    // Timelapse with Progress Renderer in the load order; and without it.
+    ("timelapse", |s| {
+        timelapse::made_up_pr(s, true);
+        act_all(s, &[Action::TimelapseScan]);
+    }),
+    ("timelapse-no-pr", |s| act_all(s, &[Action::TimelapseScan])),
     ("mod-settings-off", |s| {
         let show = mod_settings::Filter::Off;
         act_all(s, &[Action::ModSettingsFilter { show }])

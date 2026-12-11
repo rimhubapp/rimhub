@@ -626,6 +626,7 @@ pub fn describe(app: &App) -> Value {
         all.extend(logs);
     }
     let settings_files = json!([
+        {"do": "timelapse_scan"}, {"do": "timelapse_get"},
         {"do": "mod_settings_scan"},
         {"do": "mod_settings_filter", "show": "not_installed"},
         {"do": "mod_settings_show", "file": "Mod_<folder>_<Class>.xml"},
@@ -725,6 +726,7 @@ pub fn describe(app: &App) -> Value {
         "first_run": crate::first_run::describe(app),
         "saves": crate::saves::describe(app),
         "mod_settings": crate::mod_settings::describe(app),
+        "timelapse": crate::timelapse::describe(app),
         "mods_config": { "outside_order": app.live.outside.is_some(), "unavailable": app.live.unavailable },
         "play": {
             "before_play_open": app.play.open,
@@ -789,6 +791,7 @@ pub fn describe(app: &App) -> Value {
                              "mod-settings-list", "mod-settings-file-<file>", "mod-settings-copy-<file>", "mod-settings-aside-<file>", "confirm-mod-settings-aside", "details-tab-settings",
                              "details-settings", "details-settings-file-<file>", "details-settings-folder", "details-settings-copy",
                              "details-settings-xml", "details-settings-problem"],
+            "timelapse": ["timelapse-get-pr", "timelapse-pr", "timelapse-show-pr", "timelapse-mention-2026"],
             "saves": ["saves-summary", "saves-filter", "saves-read", "saves-open-folder", "saves-folder-all", "saves-folder-<folder>",
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],
