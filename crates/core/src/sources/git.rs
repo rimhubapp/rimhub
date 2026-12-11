@@ -277,6 +277,38 @@ pub fn upstream(mod_root: &Path) -> Result<String> {
     )
 }
 
+/// Whether the commit a tag names is part of the checkout's `HEAD`, read from what is already
+/// there. `None` when the checkout has no such tag (it was not fetched, or the name is not one
+/// Git would take as a plain tag).
+pub fn tag_in_head(mod_root: &Path, tag: &str) -> Option<bool> {
+    let plain = !tag.is_empty()
+        && tag.len() <= 128
+        && !tag.contains("..")
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-/".contains(&b));
+    if !plain {
+        return None;
+    }
+    let tagged = format!("refs/tags/{tag}^{{commit}}");
+    ran(
+        local_history(mod_root)
+            .ok()?
+            .args(["rev-parse", "--verify", "--quiet", &tagged]),
+        crate::base::program::LOCAL,
+    )
+    .ok()?;
+    Some(
+        ran(
+            local_history(mod_root)
+                .ok()?
+                .args(["merge-base", "--is-ancestor", &tagged, "HEAD"]),
+            crate::base::program::LOCAL,
+        )
+        .is_ok(),
+    )
+}
+
 pub struct Commit {
     pub time: u64,
     pub merge: bool,

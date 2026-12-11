@@ -240,6 +240,7 @@ pub(crate) fn pulled(app: &mut App, pulled: &Pulled) {
         to: pulled.to.clone(),
     };
     app.hub.git.pulls.push(pull);
+    super::releases::scanned(app);
     if let Some(wake) = &app.waker {
         wake();
     }
@@ -268,6 +269,18 @@ fn for_uid(app: &App, uid: u32) -> Option<(ModId, Checkout)> {
     Some((id, Checkout::of(app.game.as_ref()?.library.get(id)?)?))
 }
 
+/// The mods a Refresh of `scope` is about.
+pub(super) fn scope_uids(app: &App, scope: &Scope) -> Result<Vec<u32>, String> {
+    Ok(match scope {
+        Scope::Mod { name } => vec![app.named(name)?],
+        Scope::Active => app.mods.list(Side::Active).to_vec(),
+        Scope::Installed => [Side::Active, Side::Inactive]
+            .into_iter()
+            .flat_map(|side| app.mods.list(side).iter().copied())
+            .collect(),
+    })
+}
+
 pub(super) fn refresh(app: &mut App, name: Option<&str>) -> Result<Option<String>, String> {
     let scope = if let Some(name) = name {
         Scope::Mod {
@@ -279,14 +292,7 @@ pub(super) fn refresh(app: &mut App, name: Option<&str>) -> Result<Option<String
         }
         app.hub.view.scope.clone()
     };
-    let uids = match scope {
-        Scope::Mod { name } => vec![app.named(&name)?],
-        Scope::Active => app.mods.list(Side::Active).to_vec(),
-        Scope::Installed => [Side::Active, Side::Inactive]
-            .into_iter()
-            .flat_map(|side| app.mods.list(side).iter().copied())
-            .collect(),
-    };
+    let uids = scope_uids(app, &scope)?;
     let eligible: BTreeSet<_> = uids
         .into_iter()
         .filter_map(|uid| for_uid(app, uid).map(|(_, checkout)| checkout))

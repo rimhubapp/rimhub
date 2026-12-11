@@ -1,6 +1,7 @@
 pub mod browse;
 pub mod changes;
 pub mod downloads;
+pub mod forge;
 pub mod git;
 pub mod maintenance;
 pub mod previews;

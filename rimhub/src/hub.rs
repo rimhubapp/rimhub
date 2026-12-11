@@ -15,6 +15,7 @@
 pub mod about;
 pub(crate) mod details;
 pub(crate) mod git;
+pub(crate) mod releases;
 pub mod steam;
 pub mod store;
 pub mod view;
@@ -203,6 +204,7 @@ pub struct Hub {
     pub seen: Seen,
     pub steam: steam::Steam,
     git: git::Feed,
+    releases: releases::Feed,
     fetch: steam::Fetch,
     /// The About fingerprints of the last scan, by folded package id.
     pub about: BTreeMap<String, about::Fingerprint>,
@@ -305,7 +307,7 @@ impl Hub {
     }
 
     pub fn fetching(&self) -> bool {
-        self.view.fetching || self.git.refreshing
+        self.view.fetching || self.git.refreshing || self.releases.refreshing
     }
 
     /// Writes the parts that changed, on the writer's thread.
@@ -485,6 +487,7 @@ pub fn poll(app: &mut App) -> bool {
     if app.hub.rescan && !app.hub.waiting {
         app.hub.rescan = false;
         git::scanned(app);
+        releases::scanned(app);
         if let Some(game) = &app.game {
             let mut mods: Vec<(String, &rimstack_core::rimworld::about::About)> = Vec::new();
             let mut unreadable = Vec::new();
@@ -503,7 +506,7 @@ pub fn poll(app: &mut App) -> bool {
             changed |= app.hub.items.len() != before;
         }
     }
-    changed | steam::poll(app) | git::poll(app)
+    changed | steam::poll(app) | git::poll(app) | releases::poll(app)
 }
 
 pub fn state(app: &App, item: &Item) -> State {
@@ -529,6 +532,7 @@ pub fn describe(app: &App) -> serde_json::Value {
             "id": i.id, "source": i.source, "mod": i.mod_key, "time": i.time,
             "title": i.title(), "unread": hub.is_unread(i), "state": state(app, i),
         })).collect::<Vec<_>>(),
+        "releases": releases::describe(app),
         "kept_in": hub.dir,
     })
 }
@@ -545,6 +549,8 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 return Err(tr("Already fetching change notes.").into());
             }
             let git = git::refresh(app, name.as_deref())?;
+            let releases = releases::refresh(app, name.as_deref())?;
+            let git = git.or(releases);
             if let Some(said) = &git
                 && (name.is_some()
                     || (!app.hub.view.sources.is_empty()
@@ -563,10 +569,14 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             let item = hub
                 .items
                 .iter()
-                .find(|i| &i.id == id && i.source == Source::Commit)
+                .find(|i| &i.id == id && matches!(i.source, Source::Commit | Source::Release))
                 .cloned();
             if let Some(item) = item {
-                git::update(app, id, &item)
+                if item.source == Source::Release {
+                    releases::update(app, id, &item)
+                } else {
+                    git::update(app, id, &item)
+                }
             } else {
                 steam::update(app, id)
             }
@@ -702,9 +712,11 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             }
             .into())
         }
+        Action::HubGitReleases { on } => Ok(releases::set_switch(app, false, *on)),
+        Action::HubGitReleasesWorkshop { on } => Ok(releases::set_switch(app, true, *on)),
         Action::HubForget => {
             let count = hub.items.len();
-            if hub.fetching() || hub.git.busy() {
+            if hub.fetching() || hub.git.busy() || hub.releases.busy() {
                 return Err(tr("Already fetching change notes.").into());
             }
             hub.items.clear();
@@ -913,8 +925,24 @@ Known issue: the tooltip on the new gizmo is cut off at small text sizes.",
             at(active, 3),
             24 * 3,
             "v2.3: \"Winter update\"",
-            "",
+            "Snow now settles on the roofs of the winter barn.
+- Fixed the tooltip width
+- Added Korean",
             page(),
+        ),
+        item(
+            "release:made:2",
+            Source::Release,
+            at(active, 1),
+            48,
+            "v1.9",
+            "Added a signpost for the north road.
+- Updated the Polish texts",
+            vec![
+                Act::ShowDetails,
+                Act::Update,
+                Act::Open("https://example.invalid/releases".into()),
+            ],
         ),
         item(
             "news:made:1",
@@ -943,6 +971,9 @@ Known issue: the tooltip on the new gizmo is cut off at small text sizes.",
             smaller: 1,
             details: String::new(),
         });
+    }
+    if let Some(release) = items.iter_mut().find(|i| i.id == "release:made:2") {
+        release.state = State::Pending;
     }
     items.retain(|i| i.mod_key.is_some() || i.source == Source::RimWorld);
     items

@@ -87,6 +87,12 @@ pub struct Prefs {
     /// asked about Workshop ids and Git about each checkout. Off until the player turns it on,
     /// since RimHub uses the network only when asked.
     pub mod_checks: bool,
+    /// The Hub asks GitHub, GitLab and Codeberg for the releases of Git checkouts. Off until the
+    /// player turns it on, since it sends repository names to those hosts.
+    pub git_releases: bool,
+    /// With `git_releases`, also asks about mods whose About page links to a Git repository
+    /// (Workshop mods, mostly). Off until the player turns it on.
+    pub git_releases_workshop: bool,
     /// Minutes between two of those checks (RimStack's `updateEvery`), one of
     /// `mod_updates::remote::EVERY`.
     pub mod_check_minutes: u64,
@@ -381,6 +387,8 @@ impl Default for Prefs {
             not_asked: Vec::new(),
             dont_ask: Default::default(),
             mod_checks: false,
+            git_releases: false,
+            git_releases_workshop: false,
             mod_check_minutes: 10,
             launch_directly: None,
             launch_arguments: String::new(),
@@ -670,6 +678,8 @@ mod tests {
             not_asked: vec![Asked::Recycle],
             dont_ask: ["unsubscribe".to_string()].into(),
             mod_checks: true,
+            git_releases: true,
+            git_releases_workshop: true,
             mod_check_minutes: 30,
             launch_directly: Some(true),
             launch_arguments: "-popupwindow".into(),
@@ -693,6 +703,10 @@ mod tests {
         assert!(!old.check_updates, "update checks wait to be turned on");
         assert_eq!((old.logs_kept, old.update_hours), (10, 24));
         assert!(!old.mod_checks, "mod update checks wait to be turned on");
+        assert!(
+            !old.git_releases && !old.git_releases_workshop,
+            "asking Git hosts waits to be turned on"
+        );
         assert_eq!(old.mod_check_minutes, 10);
         assert!(
             old.asks(Asked::Recycle),

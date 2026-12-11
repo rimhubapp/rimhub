@@ -603,6 +603,16 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         super::downloads::update_settings(s, k),
     );
 
+    let releases = whole(
+        Page::Workshop,
+        &[
+            "Release notes",
+            "Git releases",
+            "Also ask about Workshop mods that link to Git",
+        ],
+        super::downloads::release_settings(s, k),
+    );
+
     let mut about_groups = vec![whole(Page::About, &["About", "Version"], about(k))];
     // At the top of the page instead while there's an update to offer.
     if s.updates.available.is_none() || !s.options.find.text.trim().is_empty() {
@@ -633,6 +643,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         community,
         workshop_key,
         mod_updates,
+        releases,
     ];
     all.extend(misbehaves(s, k));
     all.extend(about_groups);

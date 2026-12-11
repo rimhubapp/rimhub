@@ -30,6 +30,8 @@ pub struct Fetch {
     last_asked: u64,
     refused_until: u64,
     problem: Option<Problem>,
+    /// What releases from Git hosts have learned (`releases.rs`).
+    pub(super) releases: super::releases::Cache,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -56,10 +58,12 @@ impl Fetch {
             };
             self.pages.remove(&id);
         }
+        self.releases.bound();
     }
 
     pub fn forget(&mut self) {
         self.pages.clear();
+        self.releases.forget();
     }
 }
 
