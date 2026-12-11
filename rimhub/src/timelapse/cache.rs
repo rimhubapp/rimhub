@@ -69,6 +69,11 @@ impl Progress {
         self.finished.load(Ordering::Relaxed)
     }
 
+    /// Cancelled before it was done.
+    pub fn stopped(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed) && !self.finished()
+    }
+
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -379,5 +384,59 @@ mod tests {
         // Under both bounds, nothing is touched.
         assert_eq!(prune(&root, "now", u64::MAX, 8), 0);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Times the cache over a folder of real pictures (read only): set `RIMHUB_TIMING_DIR`, run
+    /// with `--ignored --nocapture`. Shrunk copies go to a temporary folder.
+    #[test]
+    #[ignore = "needs a folder of real pictures"]
+    fn timing_over_a_real_folder() {
+        let Ok(dir) = std::env::var("RIMHUB_TIMING_DIR") else {
+            return;
+        };
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "jpg"))
+            .collect();
+        files.sort();
+        files.truncate(40);
+        let own = temp("timing-own");
+        let items: Vec<Item> = files
+            .iter()
+            .map(|f| {
+                let (w, h) = image::image_dimensions(f).unwrap();
+                let name = f.file_name().unwrap().to_string_lossy().into_owned();
+                Item {
+                    dst: path_of(&root(&own), "timing", &name, 1),
+                    file: name,
+                    src: f.clone(),
+                    pixels: u64::from(w) * u64::from(h),
+                }
+            })
+            .collect();
+        let workers = items.iter().map(|i| workers_for(i.pixels)).min().unwrap();
+        let started = std::time::Instant::now();
+        let progress = start(items.clone(), &own, "timing", None);
+        while !progress.finished() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let took = started.elapsed();
+        println!(
+            "{} pictures, {} workers, {:.1} s in all, {:.2} s per picture, {} missing",
+            items.len(),
+            workers,
+            took.as_secs_f32(),
+            took.as_secs_f32() / items.len() as f32,
+            progress.missing().len()
+        );
+        let bytes: u64 = items
+            .iter()
+            .filter_map(|i| std::fs::metadata(&i.dst).ok())
+            .map(|m| m.len())
+            .sum();
+        println!("cache {} KiB for {} pictures", bytes / 1024, items.len());
+        let _ = std::fs::remove_dir_all(own);
     }
 }

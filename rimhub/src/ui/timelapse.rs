@@ -20,7 +20,7 @@ use crate::{tr, tr_n};
 /// The column's widest: a readable measure, centred.
 const COLUMN: f32 = 720.0;
 
-fn note(key: &str, says: String, k: &Kit) -> El {
+pub(super) fn note(key: &str, says: String, k: &Kit) -> El {
     text(says)
         .key(key.to_owned())
         .font(k.ty.small)
@@ -29,6 +29,9 @@ fn note(key: &str, says: String, k: &Kit) -> El {
 }
 
 pub fn body(s: &App, k: &Kit) -> El {
+    if s.timelapse.editor.is_some() {
+        return super::timelapse_editor::body(s, k);
+    }
     let pr = detect::pr(s);
     let column = col()
         .key("timelapse-column")
@@ -59,6 +62,10 @@ pub fn body(s: &App, k: &Kit) -> El {
                     .as_ref()
                     .is_some_and(|f| !f.colonies.is_empty()))
             .then(|| colonies_card(s, k)),
+        )
+        .children(
+            (!s.timelapse.projects.is_empty() || s.timelapse.removed.is_some())
+                .then(|| projects_card(s, k)),
         )
         .child(mention(k));
     col()
@@ -643,7 +650,7 @@ fn colony_row(c: &Colony, keep: bool, k: &Kit) -> El {
         .child(notes)
 }
 
-fn toggle(key: &'static str, label: String, on: bool, to: Action, k: &Kit) -> El {
+pub(super) fn toggle(key: &'static str, label: String, on: bool, to: Action, k: &Kit) -> El {
     Button::new(label)
         .variant(match on {
             true => ButtonVariant::Neutral,
@@ -684,7 +691,24 @@ fn colonies_card(s: &App, k: &Kit) -> El {
         }
         Some(found) => {
             for colony in &found.colonies {
-                body = body.child(colony_row(colony, keep, k));
+                let id = colony.id.clone();
+                body = body.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(colony_row(colony, keep, k).grow(1.0))
+                        .child(
+                            Button::new(tr("New project"))
+                                .control_size(ControlSize::Small)
+                                .disabled(colony.shown(keep).next().is_none())
+                                .on_press(move |s: &mut App| {
+                                    act(s, Action::TimelapseNew { colony: id.clone() })
+                                })
+                                .build(k)
+                                .key(format!("timelapse-colony-{}-new", colony.id)),
+                        ),
+                );
             }
             if found.dropped > 0 {
                 body = body.child(note(
@@ -726,4 +750,107 @@ fn colonies_card(s: &App, k: &Kit) -> El {
             .color(k.c.text_faint)
     });
     card("timelapse-colonies-card", tr("Colonies"), end, body, k)
+}
+
+/// The player's projects: open one, copy it, or delete it (its pictures stay).
+fn projects_card(s: &App, k: &Kit) -> El {
+    let mut body = col().key("timelapse-projects").w_full().gap(6.0);
+    for p in &s.timelapse.projects {
+        let colony = s
+            .timelapse
+            .found
+            .as_ref()
+            .and_then(|f| f.colonies.iter().find(|c| c.id == p.colony))
+            .map_or_else(|| tr("Pictures not found").to_owned(), Colony::title);
+        let button = |key: &'static str, label: String, to: Action, variant: ButtonVariant| {
+            Button::new(label)
+                .variant(variant)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| act(s, to.clone()))
+                .build(k)
+                .key(format!("timelapse-project-{}-{key}", p.id))
+        };
+        let op = |op: &str| Action::TimelapseProject {
+            op: op.into(),
+            project: p.id.clone(),
+            name: None,
+        };
+        body = body.child(
+            row()
+                .key(format!("timelapse-project-{}", p.id))
+                .role("group")
+                .label(p.name.clone())
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .py(2.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(160.0)
+                        .child(
+                            text(p.name.clone())
+                                .font(k.ty.small_medium)
+                                .color(k.c.text_base)
+                                .wrap(),
+                        )
+                        .child(note(
+                            &format!("timelapse-project-{}-colony", p.id),
+                            colony,
+                            k,
+                        )),
+                )
+                .child(button(
+                    "open",
+                    tr("Open").into(),
+                    Action::TimelapseOpen {
+                        project: p.id.clone(),
+                    },
+                    ButtonVariant::Neutral,
+                ))
+                .child(button(
+                    "duplicate",
+                    tr("Copy").into(),
+                    op("duplicate"),
+                    ButtonVariant::GhostMuted,
+                ))
+                .child(button(
+                    "delete",
+                    tr("Delete").into(),
+                    op("delete"),
+                    ButtonVariant::GhostMuted,
+                )),
+        );
+    }
+    if let Some(gone) = &s.timelapse.removed {
+        body = body.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(note(
+                    "timelapse-project-deleted",
+                    tr!("Deleted {}. The pictures are untouched.", gone.name),
+                    k,
+                ))
+                .child(
+                    Button::new(tr("Undo"))
+                        .control_size(ControlSize::Small)
+                        .on_press(|s: &mut App| {
+                            act(
+                                s,
+                                Action::TimelapseProject {
+                                    op: "restore".into(),
+                                    project: String::new(),
+                                    name: None,
+                                },
+                            )
+                        })
+                        .build(k)
+                        .key("timelapse-project-restore"),
+                ),
+        );
+    }
+    card("timelapse-projects-card", tr("Projects"), None, body, k)
 }

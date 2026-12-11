@@ -77,6 +77,8 @@ pub struct Editor {
     forward: bool,
     known: Option<(usize, bool)>,
     cache_seen: usize,
+    data: PathBuf,
+    per_year: Option<f32>,
 }
 
 impl Editor {
@@ -102,7 +104,19 @@ impl Editor {
             forward: true,
             known: None,
             cache_seen: 0,
+            data: PathBuf::new(),
+            per_year: None,
         }
+    }
+
+    /// RimHub's own folder, where the preview cache is.
+    pub fn cache_data(&self) -> PathBuf {
+        self.data.clone()
+    }
+
+    /// Pictures per in-game year in the range, if the pictures have dates.
+    pub fn per_year(&self) -> Option<f32> {
+        self.per_year
     }
 
     /// The video's size in pixels.
@@ -283,7 +297,8 @@ pub fn save_in(s: &App, now: Instant) -> Option<std::time::Duration> {
 /// Chooses the pictures, aims the ring at them, and (when the choice changed) restarts the
 /// preview cache over them.
 pub fn refresh(s: &mut App) {
-    let root = cache::root(&data(s));
+    let own = data(s);
+    let root = cache::root(&own);
     let windowed = windowed(s);
     let t = &mut s.timelapse;
     let (Some(ed), Some(found)) = (t.editor.as_mut(), t.found.as_ref()) else {
@@ -293,6 +308,7 @@ pub fn refresh(s: &mut App) {
         ed.sel = Selection::default();
         return;
     };
+    ed.data = own;
     let sel = project::select(&ed.project, colony, &ed.gone);
     let changed = sel != ed.sel;
     ed.sel = sel;
@@ -300,6 +316,8 @@ pub fn refresh(s: &mut App) {
     let first_frame = ed.sel.play.first().map(|&i| &colony.frames[i]);
     ed.source = first_frame.map_or((0, 0), |f| (f.w, f.h));
     let first = colony.first(ed.project.keep_abandoned);
+    let (a, b) = range_dates(Some(colony), &ed.sel);
+    ed.per_year = project::per_year(a, b, ed.sel.play.len());
     let fps = ed.project.fps;
     let mut since_year = 0usize;
     let mut year = None;
@@ -666,17 +684,22 @@ fn range_dates(colony: Option<&Colony>, sel: &Selection) -> (Option<GameDate>, O
     (dates.clone().next(), dates.next_back())
 }
 
-/// "412 pictures, 17 s at 24 fps": what the video comes to.
-pub fn summary(s: &App) -> String {
-    let Some(ed) = s.timelapse.editor.as_ref() else {
-        return String::new();
-    };
+/// "412 frames, 17 s at 24 fps": what the video comes to.
+pub fn summary_of(ed: &Editor) -> String {
     tr!(
         "{} frames, {} s at {} fps",
         ed.sel.play.len(),
         format!("{:.0}", ed.project.seconds(ed.sel.play.len()).ceil()),
         ed.project.fps
     )
+}
+
+pub fn summary(s: &App) -> String {
+    s.timelapse
+        .editor
+        .as_ref()
+        .map(summary_of)
+        .unwrap_or_default()
 }
 
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
@@ -987,7 +1010,6 @@ pub fn poll_projects(s: &mut App) -> bool {
 /// Real small pictures on disk for the first made-up colony, so scenes and tests have something
 /// to shrink and play. A frame every `every` of the made-up colony, each a gradient that turns
 /// from spring green to autumn gold with the years. Returns the folder.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn made_up_pictures(s: &mut App, every: usize) -> PathBuf {
     let dir = data(s).join("made-up-frames");
     let _ = std::fs::create_dir_all(&dir);
@@ -1027,6 +1049,21 @@ pub fn made_up_pictures(s: &mut App, every: usize) -> PathBuf {
         }
     }
     dir
+}
+
+/// Scenes and tests: the made-up colony's pictures on disk and a project open over them, the
+/// playhead part-way in. Returns whether there was a colony to open.
+pub fn made_up_project(s: &mut App, every: usize) -> bool {
+    s.show(crate::layout::Screen::Timelapse);
+    if s.timelapse.found.is_none() {
+        s.timelapse.found = Some(super::frames::made_up());
+    }
+    made_up_pictures(s, every);
+    let Some(colony) = s.timelapse.found.as_ref().map(|f| f.colonies[0].id.clone()) else {
+        return false;
+    };
+    s.apply(&Action::TimelapseNew { colony }).is_ok()
+        && s.apply(&Action::TimelapseSeek { frame: 14 }).is_ok()
 }
 
 #[cfg(test)]

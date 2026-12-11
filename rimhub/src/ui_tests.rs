@@ -2377,3 +2377,103 @@ fn selecting_the_description_and_copying_gives_its_text() {
     assert!(copied.contains("Features"), "{copied:?}");
     assert!(copied.contains(LINK), "{copied:?}");
 }
+
+/// A pointer drag on a control with `on_drag`: press, move in steps, release.
+fn slide(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) {
+    let mut t = 2.0;
+    rt.pointer_down(from.0, from.1);
+    rt.frame(t / 60.0);
+    for step in 1..=4 {
+        t += 1.0;
+        let f = step as f32 / 4.0;
+        rt.pointer_move(from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+        rt.frame(t / 60.0);
+    }
+    rt.pointer_up(to.0, to.1);
+    rt.frame((t + 1.0) / 60.0);
+}
+
+/// A made-up colony with real small pictures, a project open over it, in the window.
+fn timelapse_runtime(name: &str, size: (f32, f32)) -> Runtime<App> {
+    let mut a = app();
+    a.mod_settings.own = Some(
+        std::env::temp_dir().join(format!("rimhub-ui-timelapse-{name}-{}", std::process::id())),
+    );
+    assert!(crate::timelapse::editor::made_up_project(&mut a, 12));
+    let mut rt = Runtime::new(a, ui::view, size, Env::new(true, 1.0));
+    rt.on_key = Some(ui::on_key);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+#[test]
+fn dragging_the_scrub_bar_moves_the_playhead_and_the_keys_play_and_step() {
+    let mut rt = timelapse_runtime("scrub", SIZE);
+    let total = rt.state.timelapse.editor.as_ref().unwrap().sel.play.len();
+    let [x, y, w, h] = rect(&rt, "timelapse-scrub");
+    slide(&mut rt, (x + 4.0, y + h / 2.0), (x + w / 2.0, y + h / 2.0));
+    let at = rt.state.timelapse.editor.as_ref().unwrap().play.at;
+    let middle = (total - 1) / 2;
+    assert!(at.abs_diff(middle) <= 2, "{at} near {middle} of {total}");
+    // The arrows step, Home and End jump, Space plays and pauses.
+    let now = |rt: &Runtime<App>| rt.state.timelapse.editor.as_ref().unwrap().play.at;
+    press(&mut rt, rune::Key::Home, rune::Mods::default());
+    assert_eq!(now(&rt), 0);
+    press(&mut rt, rune::Key::Right, rune::Mods::default());
+    assert_eq!(now(&rt), 1);
+    press(&mut rt, rune::Key::Left, rune::Mods::default());
+    assert_eq!(now(&rt), 0);
+    press(&mut rt, rune::Key::End, rune::Mods::default());
+    assert_eq!(now(&rt), total - 1);
+    press(&mut rt, rune::Key::Text(" ".into()), rune::Mods::default());
+    assert!(rt.state.timelapse.editor.as_ref().unwrap().play.playing);
+    press(&mut rt, rune::Key::Text(" ".into()), rune::Mods::default());
+    assert!(!rt.state.timelapse.editor.as_ref().unwrap().play.playing);
+    // The buttons are keyed and do the same.
+    rt.click("timelapse-play");
+    rt.frame(0.5);
+    assert!(rt.state.timelapse.editor.as_ref().unwrap().play.playing);
+}
+
+#[test]
+fn dragging_the_picture_pans_the_crop_and_the_range_bar_moves_its_nearer_end() {
+    let mut rt = timelapse_runtime("crop", SIZE);
+    rt.state
+        .apply(&Action::TimelapseEdit {
+            edit: crate::timelapse::editor::Edit {
+                zoom: Some(2.0),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    rt.frame(0.5);
+    let before = rt.state.timelapse.editor.as_ref().unwrap().project.view;
+    let [x, y, w, h] = rect(&rt, "timelapse-preview");
+    slide(
+        &mut rt,
+        (x + w / 2.0, y + h / 2.0),
+        (x + w / 2.0 + 60.0, y + h / 2.0),
+    );
+    let after = rt.state.timelapse.editor.as_ref().unwrap().project.view;
+    assert!(
+        after.x < before.x,
+        "dragging right moves the view left: {before:?} {after:?}"
+    );
+    // The range bar: a press and drag near the right end moves the end back.
+    let [x, y, w, h] = rect(&rt, "timelapse-range");
+    slide(
+        &mut rt,
+        (x + w - 6.0, y + h / 2.0),
+        (x + w * 0.6, y + h / 2.0),
+    );
+    let p = &rt.state.timelapse.editor.as_ref().unwrap().project;
+    assert!(
+        p.to.is_some() && p.from.is_none(),
+        "{:?} {:?}",
+        p.from,
+        p.to
+    );
+    assert!(rt.state.timelapse.editor.as_ref().unwrap().sel.play.len() < 35);
+}

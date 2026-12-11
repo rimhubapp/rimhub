@@ -1307,3 +1307,69 @@ fn stats_fit_900_px() {
         assert!(inside(rect(&rt, key), header), "{key} outside the header");
     }
 }
+
+#[test]
+fn the_timelapse_editor_fits_900_px_in_every_theme_and_every_control_is_keyed() {
+    use crate::theme::ThemeName;
+    for theme in [
+        ThemeName::Midnight,
+        ThemeName::RimhubLight,
+        ThemeName::Contrast,
+    ] {
+        let mut a = App::demo();
+        a.mod_settings.own = Some(std::env::temp_dir().join(format!(
+            "rimhub-design-timelapse-{theme:?}-{}",
+            std::process::id()
+        )));
+        assert!(crate::timelapse::editor::made_up_project(&mut a, 12));
+        a.settings.prefs.theme = theme;
+        let size = (900.0, 1500.0);
+        let rt = runtime(a, size);
+        let column = rect(&rt, "timelapse-editor-column");
+        assert!(
+            column[0] >= -0.5 && column[0] + column[2] <= size.0 + 0.5,
+            "{theme:?}: {column:?}"
+        );
+        for key in [
+            "timelapse-back",
+            "timelapse-preview",
+            "timelapse-play",
+            "timelapse-step-prev",
+            "timelapse-step-next",
+            "timelapse-loop",
+            "timelapse-scrub",
+            "timelapse-strip",
+            "timelapse-leave-out",
+            "timelapse-range",
+            "timelapse-from-here",
+            "timelapse-to-here",
+            "timelapse-fps-less",
+            "timelapse-nth-more",
+            "timelapse-hold-more",
+            "timelapse-render-preset-share",
+            "timelapse-size-1080",
+            "timelapse-fit-cover",
+            "timelapse-date",
+            "timelapse-name",
+            "timelapse-style-plaque",
+            "timelapse-text-size-more",
+            "timelapse-zoom-more",
+            "timelapse-crop",
+        ] {
+            let info = find(&rt, key);
+            let r = info.rect;
+            assert!(
+                r[0] >= -0.5 && r[0] + r[2] <= size.0 + 0.5 && r[2] > 0.0 && r[3] > 0.0,
+                "{theme:?}: {key} {r:?}"
+            );
+        }
+        // Nothing in the side column is clipped by the card around it.
+        let card = rect(&rt, "timelapse-video-card");
+        for key in ["timelapse-fps", "timelapse-nth", "timelapse-size-1080"] {
+            assert!(inside(rect(&rt, key), card), "{theme:?}: {key}");
+        }
+        // The transport row doesn't run past the main column.
+        let main = rect(&rt, "timelapse-editor-main");
+        assert!(inside(rect(&rt, "timelapse-transport"), main), "{theme:?}");
+    }
+}
