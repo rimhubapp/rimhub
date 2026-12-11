@@ -73,11 +73,17 @@ fn metrics_key(s: &App) -> (u32, u32) {
 
 /// A short stable stand-in for an item's id in element keys (ids hold colons and paths).
 pub fn hash(id: &str) -> String {
+    format!("{:08x}", hash_of(id))
+}
+
+/// The number behind `hash`: what a row's menu names its item by, since the items' places move
+/// whenever the feed is added to.
+pub fn hash_of(id: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for b in id.bytes() {
         h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
     }
-    format!("{h:08x}")
+    h
 }
 
 /// The rail's mark: how many unread items the load order's mods have.
@@ -788,6 +794,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
     }
     {
         let said = tr!("More actions for {}", who);
+        let hash = hash_of(&item.id);
         actions = actions.child(
             IconButton::new(&lucide::ELLIPSIS)
                 .variant(IconButtonVariant::Neutral)
@@ -797,7 +804,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
                 .build(k)
                 .key(format!("hub-row-{key}-menu"))
                 .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
-                    s.mod_menu.wanted = Some(crate::mod_menu::Wanted::HubItem(at));
+                    s.mod_menu.wanted = Some(crate::mod_menu::Wanted::HubItem(hash));
                     super::open_pending(s, tx);
                 }),
         );

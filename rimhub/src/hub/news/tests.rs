@@ -228,3 +228,31 @@ fn a_filter_that_hides_rimworld_news_or_a_named_mod_does_not_ask() {
     assert_eq!(refresh(&mut app, None).unwrap(), None);
     assert_eq!(ask.count(), 0);
 }
+
+#[test]
+fn a_refresh_while_a_request_is_in_flight_asks_once_and_a_future_time_is_due() {
+    let ask = Canned::new(Ok(canned_json()));
+    let mut app = app(Some(ask.clone()));
+    app.settings.prefs.rimworld_news = true;
+    app.hub.news.request = true;
+    assert_eq!(refresh(&mut app, None).unwrap(), None, "already asked for");
+    poll(&mut app);
+    assert_eq!(ask.count(), 1);
+    // The clock went back: a kept time in the future doesn't hold the news off.
+    app.hub.fetch.news_asked = now() + 5 * DAY;
+    assert!(due(&app));
+    // A request that waited behind another finds the day's ask made and drops out.
+    app.hub.fetch.news_asked = now();
+    app.hub.news.request = true;
+    poll(&mut app);
+    assert_eq!(ask.count(), 1);
+}
+
+#[test]
+fn an_announcement_without_a_title_is_called_rimworld_news() {
+    let json = serde_json::json!({"appnews": {"newsitems": [
+        {"gid": "7", "title": "  ", "url": "https://example.invalid", "date": 5, "contents": "x"}
+    ]}})
+    .to_string();
+    assert_eq!(parse(&json).unwrap()[0].title, "RimWorld news");
+}

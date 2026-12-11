@@ -885,14 +885,13 @@ fn an_applied_update_appears_in_the_feed_already_read_and_linked_to_the_mod() {
         now: 1_731_000_000,
     };
     crate::mod_updates::applied::log(&mut a, Kind::Item, &name, true, Some(&row), None);
-    let entry = a.history.kept.journal.last().unwrap().id;
     let item = a
         .hub
         .items
         .iter()
         .find(|i| i.source == Source::You)
         .unwrap();
-    assert_eq!(item.id, format!("you:{entry}"));
+    assert_eq!(item.id, format!("you:{key}:{}", item.time));
     assert_eq!(item.mod_key.as_deref(), Some(key.as_str()));
     assert_eq!(item.title, format!("You updated {name}"));
     assert!(item.body.contains(" → "), "{}", item.body);
@@ -945,6 +944,15 @@ fn the_hub_filters_are_kept_in_layout_json_and_come_back() {
     };
     assert_eq!(saved, Some(kept.clone()));
     let mut b = App::demo();
+    b.hub.view.restore(Filters {
+        scope: Scope::Mod { name: "x".into() },
+        ..Default::default()
+    });
+    assert_eq!(
+        b.hub.view.scope,
+        Scope::Active,
+        "a hand-edited one-mod scope"
+    );
     b.hub.view.restore(saved.unwrap());
     assert_eq!(b.hub.view.filters(), kept);
 
@@ -981,7 +989,7 @@ fn a_run_without_a_layout_file_keeps_no_filters() {
 fn the_row_menu_marks_opens_and_mutes_through_actions() {
     use crate::mod_menu::{Entry, hub_entries};
     let mut a = feed_app();
-    let ids = |a: &App, at: usize| -> Vec<String> {
+    let ids = |a: &App, at: u32| -> Vec<String> {
         hub_entries(a, at)
             .into_iter()
             .filter_map(|e| match e {
@@ -990,38 +998,33 @@ fn the_row_menu_marks_opens_and_mutes_through_actions() {
             })
             .collect()
     };
-    let steam = a
-        .hub
-        .items
-        .iter()
-        .position(|i| i.id == "steam:1:1")
-        .unwrap();
-    assert_eq!(ids(&a, steam), ["hub-read", "hub-open", "hub-mute"]);
-    let about = a
-        .hub
-        .items
-        .iter()
-        .position(|i| i.id == "about:made:1")
-        .unwrap();
+    let steam = crate::ui::hub::hash_of("steam:1:1");
+    let steam_at = |a: &App| {
+        a.hub
+            .items
+            .iter()
+            .position(|i| i.id == "steam:1:1")
+            .unwrap()
+    };
+    assert_eq!(
+        ids(&a, steam),
+        ["hub-read", "hub-show", "hub-open", "hub-copy", "hub-mute"]
+    );
+    let about = crate::ui::hub::hash_of("about:made:1");
     assert_eq!(
         ids(&a, about),
-        ["hub-read", "hub-mute"],
+        ["hub-read", "hub-show", "hub-copy", "hub-mute"],
         "no link, no Open link"
     );
-    let news = a
-        .hub
-        .items
-        .iter()
-        .position(|i| i.id == "news:made:1")
-        .unwrap();
+    let news = crate::ui::hub::hash_of("news:made:1");
     assert_eq!(
         ids(&a, news),
-        ["hub-read", "hub-open"],
-        "no mod, nothing to mute"
+        ["hub-read", "hub-open", "hub-copy"],
+        "no mod: nothing to show or mute"
     );
     assert!(hub_entries(&a, 9999).is_empty());
 
-    let pick = |a: &App, at: usize, id: &str| -> Action {
+    let pick = |a: &App, at: u32, id: &str| -> Action {
         hub_entries(a, at)
             .into_iter()
             .find_map(|e| match e {
@@ -1031,16 +1034,16 @@ fn the_row_menu_marks_opens_and_mutes_through_actions() {
             .unwrap()
     };
     // Mark read, and the same entry then says Mark unread.
-    assert!(a.hub.is_unread(&a.hub.items[steam]));
+    assert!(a.hub.is_unread(&a.hub.items[steam_at(&a)]));
     a.apply(&pick(&a, steam, "hub-read")).unwrap();
-    assert!(!a.hub.is_unread(&a.hub.items[steam]));
+    assert!(!a.hub.is_unread(&a.hub.items[steam_at(&a)]));
     let title = |a: &App| match &hub_entries(a, steam)[0] {
         Entry::Item(i) => i.title.clone(),
         _ => unreachable!(),
     };
     assert_eq!(title(&a), "Mark unread");
     a.apply(&pick(&a, steam, "hub-read")).unwrap();
-    assert!(a.hub.is_unread(&a.hub.items[steam]));
+    assert!(a.hub.is_unread(&a.hub.items[steam_at(&a)]));
     assert_eq!(title(&a), "Mark read");
 
     // Open link opens the page and reads the item.
@@ -1049,10 +1052,48 @@ fn the_row_menu_marks_opens_and_mutes_through_actions() {
         a.opening.last(),
         Some(crate::info::Opening::Page(_))
     ));
-    assert!(!a.hub.is_unread(&a.hub.items[steam]));
+    assert!(!a.hub.is_unread(&a.hub.items[steam_at(&a)]));
+
+    // Copy text puts the title and note on the clipboard.
+    a.apply(&pick(&a, steam, "hub-copy")).unwrap();
+    let copied = a.clipboard.take().unwrap();
+    assert!(
+        copied.starts_with("Fixed a crash when drafting animals"),
+        "{copied}"
+    );
+
+    // The feed is added to while the menu is open: the menu still means the same item.
+    let key = a
+        .hub
+        .items
+        .iter()
+        .find(|i| i.id == "steam:1:1")
+        .unwrap()
+        .mod_key
+        .clone()
+        .unwrap();
+    let newer: Vec<Item> = (0..3)
+        .map(|n| Item {
+            time: NOW * 2 + n,
+            added: NOW * 2 + n,
+            mod_key: Some("someone.else".into()),
+            ..item(&format!("newer{n}"), "someone.else", 0, 0)
+        })
+        .collect();
+    a.hub.add_at(newer, NOW * 2, false);
+    let moved = a
+        .hub
+        .items
+        .iter()
+        .position(|i| i.id == "steam:1:1")
+        .unwrap();
+    assert_ne!(moved, 0, "the items moved down");
+    match pick(&a, steam, "hub-mute") {
+        Action::HubMute { name, .. } => assert_eq!(name, key),
+        other => panic!("{other:?}"),
+    }
 
     // Mute hides the mod's items and takes them out of the count.
-    let key = a.hub.items[steam].mod_key.clone().unwrap();
     let before = a.hub.shown().count();
     a.apply(&pick(&a, steam, "hub-mute")).unwrap();
     assert!(a.hub.seen.muted.contains(&key));
@@ -1127,4 +1168,26 @@ fn newest_held_times_stop_a_dropped_release_or_news_item_coming_back() {
     store::prune_seen(&mut many, &hub.items, &LIMITS);
     assert!(many.newest.len() < 20_000);
     assert!(many.newest.values().any(|t| *t == 19_999), "newest kept");
+}
+
+#[test]
+fn an_item_added_before_the_files_land_survives_the_landing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut hub = Hub::default();
+    hub.attach(Some(dir.path().to_path_buf()));
+    assert!(hub.waiting);
+    let mine = Item {
+        time: now(),
+        ..item("you:test.tools:1", "test.tools", 0, 0)
+    };
+    hub.add_read(vec![Item {
+        source: Source::You,
+        ..mine.clone()
+    }]);
+    assert_eq!(hub.items.len(), 1);
+    hub.landed(store::Loaded::default());
+    assert_eq!(hub.items.len(), 1, "kept beside what was read");
+    assert!(!hub.is_unread(&hub.items[0]), "and still read");
+    hub.settle();
+    assert_eq!(store::load(dir.path(), now()).items.len(), 1, "and written");
 }

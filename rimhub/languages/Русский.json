@@ -2678,5 +2678,8 @@
  "RimWorld's own news is no longer asked for": "Новости RimWorld больше не запрашиваются",
  "You updated {}": "Вы обновили {}",
  "Mute this mod": "Заглушить этот мод",
- "Open link": "Открыть ссылку"
+ "Open link": "Открыть ссылку",
+ "Copy text": "Копировать текст",
+ "Copied the text": "Текст скопирован",
+ "Hub row menu": "Меню строки Хаба"
 }

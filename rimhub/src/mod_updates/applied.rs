@@ -72,10 +72,9 @@ pub fn log(
     let from_to = |row: &Available| format!("{} → {}", stamp(row.have), stamp(row.now));
     if kind == Kind::Git {
         let Some(pulled) = pulled else {
-            let id = app
-                .history
+            app.history
                 .log(JOURNAL, "download", tr!("Pulled {} from Git", title));
-            you_updated(app, id, title, row, None, "");
+            you_updated(app, title, row, None, "");
             return;
         };
         let moved = format!("{} → {}", short(&pulled.from), short(&pulled.to));
@@ -93,8 +92,8 @@ pub fn log(
             made_up: app.game.is_none(),
         };
         let undo = serde_json::to_value(undo).unwrap_or_default();
-        let id = app.history.note(JOURNAL, "download", what, undo);
-        you_updated(app, id, title, row, Some(&folder), &moved);
+        app.history.note(JOURNAL, "download", what, undo);
+        you_updated(app, title, row, Some(&folder), &moved);
         return;
     }
     let what = match (by_steam, row) {
@@ -107,17 +106,16 @@ pub fn log(
         (false, Some(row)) => tr!("Updated {} with SteamCMD: {}", title, from_to(row)),
         (false, None) => tr!("Downloaded {} again with SteamCMD", title),
     };
-    let id = app.history.log(JOURNAL, "download", what);
+    app.history.log(JOURNAL, "download", what);
     let moved = row.map(from_to).unwrap_or_default();
-    you_updated(app, id, title, row, None, &moved);
+    you_updated(app, title, row, None, &moved);
 }
 
-/// The hub's "You updated X, old → new" for the journal entry `id`: already read, since the
+/// The hub's "You updated X, old → new": already read, since the
 /// player did it, and about the mod so its row can show it in the list. An update whose mod can't
 /// be found has nothing to be linked to and leaves no item.
 fn you_updated(
     app: &mut App,
-    id: u64,
     title: &str,
     row: Option<&Available>,
     folder: Option<&Path>,
@@ -145,8 +143,10 @@ fn you_updated(
         return;
     };
     let at = crate::launches::now();
+    // Named by the mod and the moment, not the journal's number: History renumbers its entries
+    // when its file lands, which would change this id or give it to another mod's.
     app.hub.add_read(vec![crate::hub::Item {
-        id: format!("you:{id}"),
+        id: format!("you:{key}:{at}"),
         source: crate::hub::Source::You,
         mod_key: Some(key),
         time: at,

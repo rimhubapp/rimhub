@@ -2673,5 +2673,8 @@
  "RimWorld's own news is no longer asked for": "Ya no se piden las noticias de RimWorld",
  "You updated {}": "Actualizaste {}",
  "Mute this mod": "Silenciar este mod",
- "Open link": "Abrir enlace"
+ "Open link": "Abrir enlace",
+ "Copy text": "Copiar texto",
+ "Copied the text": "Texto copiado",
+ "Hub row menu": "Menú de la fila del Hub"
 }

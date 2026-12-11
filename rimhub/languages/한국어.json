@@ -2673,5 +2673,8 @@
  "RimWorld's own news is no longer asked for": "RimWorld 소식을 더 이상 가져오지 않습니다",
  "You updated {}": "{}을(를) 업데이트했습니다",
  "Mute this mod": "이 모드 알림 끄기",
- "Open link": "링크 열기"
+ "Open link": "링크 열기",
+ "Copy text": "텍스트 복사",
+ "Copied the text": "텍스트를 복사했습니다",
+ "Hub row menu": "허브 항목 메뉴"
 }

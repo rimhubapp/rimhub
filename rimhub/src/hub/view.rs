@@ -96,7 +96,11 @@ impl View {
     }
 
     pub fn restore(&mut self, kept: Filters) {
-        self.scope = kept.scope;
+        // A file may say one mod (a hand edit, another build): that is never a setting.
+        self.scope = match kept.scope {
+            Scope::Mod { .. } => Scope::Active,
+            other => other,
+        };
         self.sources = kept.sources;
         self.unread_only = kept.unread_only;
         self.since = kept.since;

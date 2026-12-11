@@ -108,7 +108,10 @@ fn read(entry: &serde_json::Value) -> Option<Item> {
         return None;
     }
     let text = |name: &str| entry.get(name).and_then(|v| v.as_str()).unwrap_or_default();
-    let title: String = text("title").trim().chars().take(160).collect();
+    let mut title: String = text("title").trim().chars().take(160).collect();
+    if title.is_empty() {
+        title = tr("RimWorld news").into();
+    }
     let mut body = markup::blocks(text("contents"))
         .iter()
         .map(markup::Block::text)
@@ -134,7 +137,9 @@ fn read(entry: &serde_json::Value) -> Option<Item> {
 }
 
 fn due(app: &App) -> bool {
-    now().saturating_sub(app.hub.fetch.news_asked) >= EVERY
+    let asked = app.hub.fetch.news_asked;
+    // A time in the future means the clock went back: ask rather than wait for it to catch up.
+    asked > now() || now() - asked >= EVERY
 }
 
 /// The Hub's Refresh: reads the news when the switch is on and the day's wait is over.
@@ -142,6 +147,7 @@ pub(super) fn refresh(app: &mut App, name: Option<&str>) -> Result<Option<String
     if !app.settings.prefs.rimworld_news
         || app.hub.news.ask.is_none()
         || name.is_some()
+        || app.hub.news.busy()
         || (!app.hub.view.sources.is_empty() && !app.hub.view.sources.contains(&Source::RimWorld))
         || !due(app)
     {
@@ -209,7 +215,7 @@ pub(super) fn poll(app: &mut App) -> bool {
         }
         _ => {}
     }
-    if !std::mem::take(&mut app.hub.news.request) {
+    if !std::mem::take(&mut app.hub.news.request) || !due(app) {
         app.hub.news.refreshing = false;
         return changed;
     }

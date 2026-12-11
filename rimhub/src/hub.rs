@@ -169,7 +169,8 @@ pub struct Seen {
     pub steam: BTreeMap<String, u64>,
     /// Newest item held from the other fetched sources, by `held_key`: a repository's releases,
     /// RimWorld's news. Something older than this that isn't in the feed was dropped (aged out,
-    /// cleared by a bound), so a source that lists its history again doesn't bring it back.
+    /// cleared by a bound), so a source that lists its history again doesn't bring it back. A
+    /// release published later but dated before the newest held is skipped the same way.
     #[serde(default)]
     pub newest: BTreeMap<String, u64>,
 }
@@ -293,14 +294,23 @@ impl Hub {
     }
 
     fn landed(&mut self, read: store::Loaded) {
+        // What was added before the files arrived (an update applied in the first moments) is
+        // kept beside what was read, with its read marks.
+        let early = std::mem::take(&mut self.items);
+        let early_read = std::mem::take(&mut self.seen.read);
         self.items = read.items;
+        let held: BTreeSet<String> = self.items.iter().map(|i| i.id.clone()).collect();
+        self.items
+            .extend(early.into_iter().filter(|i| !held.contains(&i.id)));
         self.seen = read.seen;
+        self.seen.read.extend(early_read);
         self.about = read.about;
         self.git.heads = read.git;
         self.fetch = read.fetch;
         self.view.checked = self.fetch.checked;
         self.waiting = false;
         self.start_week();
+        self.bounded();
         self.save(true, true, false);
     }
 
@@ -767,6 +777,21 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         Action::HubGitReleases { on } => Ok(releases::set_switch(app, false, *on)),
         Action::HubGitReleasesWorkshop { on } => Ok(releases::set_switch(app, true, *on)),
         Action::HubNews { on } => Ok(news::set_switch(app, *on)),
+        Action::HubCopy { id } => {
+            let item = hub
+                .items
+                .iter()
+                .find(|i| &i.id == id)
+                .ok_or(tr("That news item is no longer kept"))?;
+            let body = item.full_body();
+            let text = if body.is_empty() {
+                item.title()
+            } else {
+                format!("{}\n\n{body}", item.title())
+            };
+            app.clipboard = Some(text);
+            Ok(tr("Copied the text").into())
+        }
         Action::HubForget => {
             let count = hub.items.len();
             if hub.fetching() || hub.git.busy() || hub.releases.busy() || hub.news.busy() {

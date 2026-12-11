@@ -364,6 +364,10 @@ pub enum Action {
     HubGitReleasesWorkshop {
         on: bool,
     },
+    /// The hub: copies a news item's title and note.
+    HubCopy {
+        id: String,
+    },
     /// Turns on asking Steam for RimWorld's own announcements, at most once a day (off until then).
     HubNews {
         on: bool,
@@ -2409,6 +2413,7 @@ impl App {
             | Action::HubGitReleases { .. }
             | Action::HubGitReleasesWorkshop { .. }
             | Action::HubNews { .. }
+            | Action::HubCopy { .. }
             | Action::HubForget => return crate::hub::run(self, action),
             Action::UseOutsideOrder => return crate::live::resolve(self, true),
             Action::KeepMyOrder => return crate::live::resolve(self, false),
