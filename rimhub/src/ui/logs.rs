@@ -37,6 +37,22 @@ const CULPRIT: f32 = 50.0;
 const TRACE_SHOWN: usize = 60;
 /// The selected problem's pane.
 const PROBLEM: f32 = 340.0;
+/// The error list's width, and the least the log itself may be given before the problem moves
+/// from beside it to under it.
+const GROUPS: f32 = 300.0;
+const GROUPS_NARROW: f32 = 250.0;
+const VIEWER_LEAST: f32 = 340.0;
+
+/// Whether the window is too narrow for the log beside both the list and the problem pane.
+fn narrow(s: &App) -> bool {
+    let scale = s.settings.prefs.ui_scale.max(0.5);
+    let side = if s.logs.history.len() == 0 {
+        0.0
+    } else {
+        super::launches::WIDTH
+    };
+    super::workshop::window_width(s) / scale - side - GROUPS - PROBLEM < VIEWER_LEAST
+}
 /// How much of a line a wrapped row shows; the detail strip shows the rest.
 const WRAPPED_CHARS: usize = 2_000;
 /// Rows a Page Up or Page Down moves.
@@ -174,20 +190,27 @@ pub fn body(s: &App, k: &Kit) -> El {
         .children(launches);
     let main = match s.logs.record_shown() {
         Some(launch) => main.child(super::launches::record(s, launch, k)),
-        None => main
-            .child(groups(s, loaded, k))
-            .child(
-                col()
-                    .key("logs-right")
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h_full()
-                    .min_h(0.0)
-                    .child(filter_bar(s, loaded, k))
-                    .child(lines(s, k))
-                    .child(detail(s, loaded, k)),
-            )
-            .child(problem(s, loaded, k)),
+        None => {
+            let narrow = narrow(s);
+            let right = col()
+                .key("logs-right")
+                .grow(1.0)
+                .min_w(300.0)
+                .h_full()
+                .min_h(0.0)
+                .child(filter_bar(s, loaded, k, narrow))
+                .child(lines(s, k))
+                .child(detail(s, loaded, k));
+            // Beside the log when there's room; otherwise under it, at the log's width.
+            let (right, beside) = if narrow {
+                (right.child(problem(s, loaded, k, true)), None)
+            } else {
+                (right, Some(problem(s, loaded, k, false)))
+            };
+            main.child(groups(s, loaded, k, narrow))
+                .child(right)
+                .children(beside)
+        }
     };
     col()
         .key("logs")
@@ -424,7 +447,7 @@ fn hunt(s: &App, k: &Kit) -> Option<El> {
     })
 }
 
-fn groups(s: &App, loaded: &Loaded, k: &Kit) -> El {
+fn groups(s: &App, loaded: &Loaded, k: &Kit, narrow: bool) -> El {
     let view = s.logs.view;
     let mods = loaded.culprits.iter().filter(|c| c.name.is_some()).count();
     let picker = SegmentedControl::new(
@@ -458,14 +481,14 @@ fn groups(s: &App, loaded: &Loaded, k: &Kit) -> El {
             .grow(1.0)
             .min_h(0.0)
             .children(since(s, k))
-            .children((!loaded.groups.is_empty()).then(|| group_filter(s, k)))
+            .children((!loaded.groups.is_empty()).then(|| group_filter(s, k, narrow)))
             .children(narrowed(s, k))
             .child(group_list(s, loaded, k)),
         View::Mods => culprit_list(s, loaded, k),
     };
     col()
         .key("logs-groups-side")
-        .w(300.0)
+        .w(if narrow { GROUPS_NARROW } else { GROUPS })
         .h_full()
         .min_h(0.0)
         .border(1.0, k.c.border_weak)
@@ -599,12 +622,12 @@ fn since(s: &App, k: &Kit) -> Option<El> {
 }
 
 /// Narrows the error groups by their first line or the mods they point at.
-fn group_filter(s: &App, k: &Kit) -> El {
+fn group_filter(s: &App, k: &Kit, narrow: bool) -> El {
     let mut builder = TextInput::new(&s.logs.group_filter)
         .placeholder(tr("Filter by text or mod"))
         .label(tr("Filter by text or mod"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
-        .width(Some(282.0))
+        .width(Some(if narrow { GROUPS_NARROW } else { GROUPS } - 18.0))
         .on_edit(|s: &mut App| &mut s.logs.group_filter)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.logs.group_filter.text.clone();
@@ -931,12 +954,12 @@ fn group_row(s: &App, at: usize, k: &Kit) -> El {
     r
 }
 
-fn filter_bar(s: &App, loaded: &Loaded, k: &Kit) -> El {
+fn filter_bar(s: &App, loaded: &Loaded, k: &Kit, narrow: bool) -> El {
     let mut builder = TextInput::new(&s.logs.filter)
         .placeholder(tr("Filter the log"))
         .label(tr("Filter the log"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
-        .width(Some(240.0))
+        .width(Some(if narrow { 150.0 } else { 240.0 }))
         .on_edit(|s: &mut App| &mut s.logs.filter)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.logs.filter.text.clone();
@@ -974,13 +997,16 @@ fn filter_bar(s: &App, loaded: &Loaded, k: &Kit) -> El {
         .gap(12.0)
         .center_y()
         .child(input)
-        .child(
-            text(said)
-                .key("logs-shown")
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .shrink()
-                .truncate(),
+        // Narrow, the header already says how many lines there are: only a filter's count stays.
+        .children(
+            (!narrow || s.logs.is_filtering() || !s.logs.filter.text.is_empty()).then(|| {
+                text(said)
+                    .key("logs-shown")
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .shrink()
+                    .truncate()
+            }),
         )
         .child(el().grow(1.0))
         .child({
@@ -1298,16 +1324,18 @@ fn section(words: &str, key: &str, k: &Kit) -> El {
 /// The selected problem, as RimStack shows it beside its errors: its title, how often and
 /// first where, the way to it in the log and a report to paste, the mods it points at, the line
 /// logged and its stack trace.
-fn problem(s: &App, loaded: &Loaded, k: &Kit) -> El {
+fn problem(s: &App, loaded: &Loaded, k: &Kit, under: bool) -> El {
     let pane = col()
         .key("logs-problem")
         .role("region")
         .label(tr("Selected problem"))
-        .w(PROBLEM)
-        .h_full()
-        .min_h(0.0)
         .border(1.0, k.c.border_weak)
         .scroll(ScrollSpec::default());
+    let pane = if under {
+        pane.w_full().h(200.0)
+    } else {
+        pane.w(PROBLEM).h_full().min_h(0.0)
+    };
     let Some(g) = s.logs.group.and_then(|at| loaded.groups.get(at)) else {
         return pane.child(
             col().w_full().padding(16.0).child(

@@ -276,6 +276,9 @@ pub struct ModSettings {
     pub defaults: defaults::Slot,
     /// Only the settings that differ from their defaults are listed.
     pub only_changed: bool,
+    /// How wide the settings list was last laid out (0 until it has been), so a narrow panel
+    /// can put each setting's control under its name.
+    pub rows_w: f32,
 }
 
 impl ModSettings {
