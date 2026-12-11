@@ -201,30 +201,47 @@ pub fn verdict_tone(v: Verdict, k: &Kit) -> rune::Color {
     }
 }
 
-/// "Considered working by 83% of players (10/12) on 1.7": the figure as help text, or, for a mod
-/// that lists the game yet is under 50%, the warning that a patch may have broken it.
-pub fn players_help(claim: &Claim, game: &str) -> Option<String> {
-    let (figure, _) = claim.pill()?;
-    let (percent, counts) = (figure.percent(), figure.counts());
+fn players_summary(claim: &Claim<'_>, game: &str) -> Option<String> {
+    let figure = claim.figure?.figure;
+    let percent = figure.percent();
     Some(match claim.level {
-        Level::Lists => tr!(
-            "Only {}% of players ({}) say it works on {}",
+        Level::Lists if percent < crate::model::LISTED_BUT_LOW => tr!(
+            "Only {}% of players ({}/{}) say it works on RimWorld {}",
             percent,
-            counts,
+            figure.yes,
+            figure.total,
+            game
+        ),
+        Level::Players if Verdict::of(figure) == Verdict::Bad => tr!(
+            "Broken for {}% of players ({}/{}) on RimWorld {}",
+            100 - percent,
+            figure.total - figure.yes,
+            figure.total,
             game
         ),
         _ => tr!(
-            "Considered working by {}% of players ({}) on {}",
+            "Considered working by {}% of players ({}/{}) on RimWorld {}",
             percent,
-            counts,
+            figure.yes,
+            figure.total,
             game
         ),
     })
 }
 
+fn players_basis(selected: crate::players::Selected<'_>) -> String {
+    use crate::players::Basis;
+    let date = selected.date;
+    match selected.basis {
+        Basis::Version(version) => tr!("Mod version {}, as of {}", version, date),
+        Basis::Recent(days) => tr!("Recent answers ({}-day window), as of {}", days, date),
+        Basis::Overall => tr!("Before its latest update, as of {}", date),
+    }
+}
+
 /// The row's pill for what players say: the share, coloured by the figure, with the figure in
 /// its help text. Nothing when players have no say for this mod.
-pub fn players_pill(uid: u32, claim: &Claim, game: &str, k: &Kit) -> Option<El> {
+pub fn players_pill(uid: u32, claim: &Claim<'_>, game: &str, k: &Kit) -> Option<El> {
     let (figure, verdict) = claim.pill()?;
     let tone = verdict_tone(verdict, k);
     Some(
@@ -239,7 +256,8 @@ pub fn players_pill(uid: u32, claim: &Claim, game: &str, k: &Kit) -> Option<El> 
                     .font(k.ty.text_xsmall_medium)
                     .color(tone),
             )
-            .help(players_help(claim, game)?),
+            .help(players_summary(claim, game)?)
+            .help_row(players_basis(claim.figure?)),
     )
 }
 
@@ -256,18 +274,16 @@ pub fn players_card(s: &App, m: &Mod, k: &Kit) -> Option<El> {
         |text_: String, tone: rune::Color| text(text_).font(k.ty.ui).color(tone).wrap().w_full();
     let mut body = col().w_full().gap(6.0);
     if heard || claim.figure.is_some() {
-        body = body.child(match claim.figure {
-            Some(f) => line(
-                tr!(
-                    "Players: considered working by {}% ({}) on {}",
-                    f.percent(),
-                    f.counts(),
-                    game.clone()
-                ),
-                verdict_tone(Verdict::of(f), k),
-            ),
-            None => line(tr("Players: not enough answers yet").into(), k.c.text_muted),
-        });
+        if let (Some(selected), Some(summary)) = (claim.figure, players_summary(&claim, &game)) {
+            body = body
+                .child(line(summary, verdict_tone(Verdict::of(selected.figure), k)))
+                .child(line(players_basis(selected), k.c.text_muted).key("details-players-basis"));
+        } else {
+            body = body.child(line(
+                tr("Players: not enough answers yet").into(),
+                k.c.text_muted,
+            ));
+        }
     }
     if claim.on_list {
         body = body.child(line(

@@ -162,21 +162,20 @@ pub fn check(r: &Report) -> Result<(), String> {
         {
             return bad(format!("workshop_id of answer {n}"));
         }
-        if a.mod_version.as_deref().is_some_and(|v| {
-            v.is_empty()
-                || v.chars().count() > 64
-                || v.chars().any(char::is_control)
-                || v != v.trim()
-        }) {
+        if a.mod_version.as_deref().is_some_and(|v| !valid_version(v)) {
             return bad(format!("mod_version of answer {n}"));
         }
     }
     Ok(())
 }
 
+pub fn valid_version(v: &str) -> bool {
+    !v.is_empty() && v.chars().count() <= 64 && !v.chars().any(char::is_control) && v == v.trim()
+}
+
 /// A mod's `modVersion` as a report carries it: trimmed, printable, at most 64 characters, and
 /// `None` when nothing is left.
-fn clean_version(v: &str) -> Option<String> {
+pub fn clean_version(v: &str) -> Option<String> {
     let v: String = v
         .chars()
         .filter(|c| !c.is_control())

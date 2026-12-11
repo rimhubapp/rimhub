@@ -788,10 +788,9 @@ pub const SCENES: &[Scene] = &[
             ],
         );
         let best = s.mods.list(model::Side::Active).iter().copied().find(|&u| {
-            s.mods.get(u).is_some_and(|m| {
-                s.mods.figure(m).is_some_and(|f| f.percent() >= 70)
-                    && s.mods.is_outdated(&m.latest_game)
-            })
+            s.mods
+                .get(u)
+                .is_some_and(|m| s.mods.players_say_works(m) && s.mods.is_outdated(&m.latest_game))
         });
         if let Some(uid) = best {
             act_all(
@@ -799,6 +798,40 @@ pub const SCENES: &[Scene] = &[
                 &[Action::Select {
                     name: format!("#{uid}"),
                 }],
+            );
+        }
+    }),
+    // A local mark and a red player pill can coexist on the same mod.
+    ("reports-marked", |s| {
+        act_all(
+            s,
+            &[
+                Action::DatabaseToggle {
+                    database: community::Database::Reports,
+                    on: true,
+                },
+                Action::CommunityFetch,
+            ],
+        );
+        let broken = s.mods.list(model::Side::Active).iter().copied().find(|&u| {
+            s.mods.get(u).is_some_and(|m| {
+                s.mods
+                    .version_claim(m)
+                    .pill()
+                    .is_some_and(|(_, verdict)| verdict == model::Verdict::Bad)
+            })
+        });
+        if let Some(uid) = broken {
+            let name = format!("#{uid}");
+            act_all(
+                s,
+                &[
+                    Action::ModVersionIgnore {
+                        mods: vec![name.clone()],
+                        on: true,
+                    },
+                    Action::Select { name },
+                ],
             );
         }
     }),

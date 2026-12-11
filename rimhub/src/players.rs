@@ -1,10 +1,7 @@
 //! What other players say works: the aggregate file (works-on.md sections 7 and 8).
 //!
-//! `GET <reports_url>/v1/aggregates/<game>` answers `{ "schema": 1, "game": "1.6", "generated":
-//! "…", "min_answers": 3, "mods": { "author.modname": [worked, worked + didn't work] } }`. This
-//! reads it: refusing what isn't right (a file over 32 MiB, a garbled one, a `schema` it doesn't
-//! know, another game's), dropping mods under the threshold and, when asked, every mod that isn't
-//! installed, so only installed mods' figures stay in memory.
+//! Schema 2 of `GET <reports_url>/v1/aggregates/<game>` carries dated overall, recent and
+//! per-mod-version counts. Parsing checks the schema and caps and can retain only installed mods.
 //!
 //! **Kept** as `<data>/RimHub/reports-<game>.json.gz`: the gzip bytes the server sent, with the
 //! ETag it gave them in the gzip header's comment, so the two can never part. A fetch sends
@@ -22,9 +19,11 @@ use crate::language::tr;
 use crate::tr;
 
 /// `schema` in the aggregate file.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 /// The threshold when the file doesn't say (works-on.md section 7: the file's value rules).
 pub const MIN_ANSWERS: u32 = 3;
+/// The server retains at most this many version buckets per mod and game.
+pub const MAX_VERSIONS: usize = 5;
 /// A file bigger than this (as sent, and as unpacked) is refused.
 pub const MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// The aggregate is fetched on its own at most this often (seconds); asking fetches at once.
@@ -48,10 +47,42 @@ impl Figure {
         let share = (u64::from(self.yes) * 100 + u64::from(self.total) / 2) / u64::from(self.total);
         share.min(100) as u32
     }
+}
 
-    /// "10/12": how the figure's help text counts.
-    pub fn counts(self) -> String {
-        format!("{}/{}", self.yes, self.total)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Basis<'a> {
+    Version(&'a str),
+    Recent(u32),
+    Overall,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selected<'a> {
+    pub figure: Figure,
+    pub basis: Basis<'a>,
+    pub date: chrono::NaiveDate,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct Figures {
+    overall: Dated,
+    // Require the field while allowing null when nobody answered in the window.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    recent: Option<Dated>,
+    versions: HashMap<String, Dated>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+struct Dated(u32, u32, chrono::NaiveDate);
+
+impl Dated {
+    fn select<'a>(self, basis: Basis<'a>, min: u32) -> Option<Selected<'a>> {
+        let Self(yes, total, date) = self;
+        (total >= min).then_some(Selected {
+            figure: Figure { yes, total },
+            basis,
+            date,
+        })
     }
 }
 
@@ -62,17 +93,21 @@ pub struct Aggregate {
     pub generated: Option<String>,
     /// Authoritative for display: a mod with fewer answers shows no figure.
     pub min_answers: u32,
+    pub recent_days: u32,
     /// By `rule_key` (folded package ID).
-    pub figures: HashMap<String, Figure>,
+    figures: HashMap<String, Figures>,
 }
 
 impl Aggregate {
-    /// The figure for a mod, when it has enough answers.
-    pub fn figure(&self, key: &str) -> Option<Figure> {
-        self.figures
-            .get(key)
-            .copied()
-            .filter(|f| f.total >= self.min_answers.max(1))
+    /// Prefer the installed version, then recent answers, then all answers.
+    pub fn figure(&self, key: &str, version: &str) -> Option<Selected<'_>> {
+        let figures = self.figures.get(key)?;
+        let min = self.min_answers.max(1);
+        crate::reports::clean_version(version)
+            .and_then(|v| figures.versions.get_key_value(&v))
+            .and_then(|(v, f)| f.select(Basis::Version(v), min))
+            .or_else(|| figures.recent?.select(Basis::Recent(self.recent_days), min))
+            .or_else(|| figures.overall.select(Basis::Overall, min))
     }
 
     pub fn len(&self) -> usize {
@@ -85,13 +120,19 @@ impl Aggregate {
 }
 
 #[derive(Deserialize)]
+struct Header {
+    schema: u64,
+}
+
+#[derive(Deserialize)]
 struct Raw {
     game: String,
     #[serde(default)]
     generated: Option<String>,
     #[serde(default)]
     min_answers: Option<u32>,
-    mods: HashMap<String, (u32, u32)>,
+    recent_days: u32,
+    mods: HashMap<String, Figures>,
 }
 
 /// Reads an aggregate for `game`. `keep`: the mods worth holding (installed ones); `None` keeps
@@ -105,17 +146,16 @@ pub fn parse(
         return Err(tr("The player answers file is too big to read").into());
     }
     let garbled = || tr("The player answers file isn't one RimHub can read");
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| garbled())?;
-    match value.get("schema").and_then(serde_json::Value::as_u64) {
-        Some(n) if n == u64::from(SCHEMA) => {}
-        Some(_) => {
-            return Err(
-                tr("The player answers file is from a newer version of RimHub's server").into(),
-            );
-        }
-        None => return Err(garbled().into()),
+    let header: Header = serde_json::from_slice(bytes).map_err(|_| garbled())?;
+    if header.schema != u64::from(SCHEMA) {
+        let message = if header.schema > u64::from(SCHEMA) {
+            tr("The player answers file is from a newer version of RimHub's server")
+        } else {
+            garbled()
+        };
+        return Err(message.into());
     }
-    let raw: Raw = serde_json::from_value(value).map_err(|_| garbled())?;
+    let raw: Raw = serde_json::from_slice(bytes).map_err(|_| garbled())?;
     if raw.game != game {
         return Err(tr!(
             "The player answers are for RimWorld {}, not {}",
@@ -123,21 +163,41 @@ pub fn parse(
             game
         ));
     }
+    if raw.recent_days == 0 {
+        return Err(garbled().into());
+    }
     let min_answers = raw.min_answers.unwrap_or(MIN_ANSWERS).max(1);
     let mut figures = HashMap::new();
-    for (id, (yes, total)) in raw.mods {
-        if yes > total {
+    for (id, entry) in raw.mods {
+        let overall = entry.overall;
+        let valid_subset = |f: &Dated| {
+            f.0 <= f.1
+                && f.1 > 0
+                && f.0 <= overall.0
+                && f.1 <= overall.1
+                && f.1 - f.0 <= overall.1 - overall.0
+                && f.2 <= overall.2
+        };
+        if overall.0 > overall.1
+            || entry.recent.as_ref().is_some_and(|f| !valid_subset(f))
+            || entry.versions.len() > MAX_VERSIONS
+            || entry
+                .versions
+                .iter()
+                .any(|(version, f)| !crate::reports::valid_version(version) || !valid_subset(f))
+        {
             return Err(garbled().into());
         }
-        if total < min_answers || keep.is_some_and(|k| !k.contains(&id)) {
+        if overall.1 < min_answers || keep.is_some_and(|k| !k.contains(&id)) {
             continue;
         }
-        figures.insert(id, Figure { yes, total });
+        figures.insert(id, entry);
     }
     Ok(Aggregate {
         game: raw.game,
         generated: raw.generated,
         min_answers,
+        recent_days: raw.recent_days,
         figures,
     })
 }
@@ -304,68 +364,90 @@ mod tests {
     #[test]
     fn the_golden_aggregate_parses_and_its_figures_are_the_servers() {
         let a = parse(GOOD.as_bytes(), "1.6", None).unwrap();
-        assert_eq!(a.min_answers, 3);
+        assert_eq!((a.min_answers, a.recent_days), (3, 90));
         assert_eq!(a.generated.as_deref(), Some("2026-12-10T14:03:00Z"));
-        assert_eq!(
-            a.figure("madeup.roads"),
-            Some(Figure { yes: 10, total: 12 })
-        );
-        assert_eq!(a.figure("madeup.roads").unwrap().percent(), 83);
-        assert_eq!(
-            a.figure("madeup.lights"),
-            Some(Figure { yes: 2, total: 10 })
-        );
-        // Under the file's threshold: the server doesn't send it, and a file that does is hidden.
-        assert_eq!(a.figure("madeup.rare"), None);
-        assert_eq!(a.len(), 4);
+        let selected = a.figure("madeup.roads", "2.3").unwrap();
+        assert_eq!(selected.figure, Figure { yes: 10, total: 12 });
+        assert_eq!(selected.basis, Basis::Version("2.3"));
+        assert_eq!(selected.date.to_string(), "2026-12-03");
+        assert_eq!(a.len(), 5);
     }
 
     #[test]
     fn only_installed_mods_are_held() {
         let a = parse(GOOD.as_bytes(), "1.6", Some(&keys(&["madeup.roads"]))).unwrap();
         assert_eq!(a.len(), 1);
-        assert!(a.figure("madeup.roads").is_some());
+        assert!(a.figure("madeup.roads", "").is_some());
     }
 
     #[test]
     fn the_files_threshold_beats_the_constant() {
-        let file = |min: &str| {
-            format!(r#"{{"schema":1,{min}"game":"1.6","mods":{{"a.b":[1,4],"c.d":[3,5]}}}}"#)
-        };
-        let five = parse(file(r#""min_answers":5,"#).as_bytes(), "1.6", None).unwrap();
-        assert_eq!((five.len(), five.min_answers), (1, 5));
-        // No threshold in the file: the constant is the fallback.
-        let none = parse(file("").as_bytes(), "1.6", None).unwrap();
-        assert_eq!((none.len(), none.min_answers), (2, MIN_ANSWERS));
-        // N under the threshold shows no figure even when the map holds it.
-        let mut held = none.clone();
-        held.min_answers = 5;
-        assert_eq!(held.figure("a.b"), None);
-        assert!(held.figure("c.d").is_some());
+        let mut file: serde_json::Value = serde_json::from_str(GOOD).unwrap();
+        file["min_answers"] = 13.into();
+        let parsed =
+            |file: &serde_json::Value| parse(file.to_string().as_bytes(), "1.6", None).unwrap();
+        let higher = parsed(&file);
+        assert_eq!((higher.len(), higher.min_answers), (3, 13));
+        assert_eq!(
+            higher.figure("madeup.roads", "2.3").unwrap().basis,
+            Basis::Recent(90)
+        );
+        assert_eq!(higher.figure("madeup.murals", "1.4"), None);
+        file.as_object_mut().unwrap().remove("min_answers");
+        assert_eq!(parsed(&file).min_answers, MIN_ANSWERS);
     }
 
     #[test]
     fn garbled_unknown_and_oversized_files_are_refused() {
         for (bytes, why) in [
-            (&b"not json"[..], "isn't one RimHub can read"),
-            (br#"{"schema":1,"game":"1.6"}"#, "isn't one RimHub can read"),
+            (&b"not json"[..], "isn't one"),
+            (br#"{"schema":2,"game":"1.6"}"#, "isn't one"),
             (
-                br#"{"schema":1,"game":"1.6","mods":{"a.b":[5,2]}}"#,
+                br#"{"schema":1,"game":"1.6","mods":{"madeup.roads":[5,7]}}"#,
                 "isn't one",
             ),
             (
-                br#"{"schema":1,"game":"1.6","mods":{"a.b":"x"}}"#,
+                br#"{"schema":2,"game":"1.6","recent_days":90,"mods":{"madeup.roads":"x"}}"#,
                 "isn't one",
             ),
             (br#"{"game":"1.6","mods":{}}"#, "isn't one"),
-            (br#"{"schema":2,"game":"1.6","mods":{}}"#, "newer version"),
-            (br#"{"schema":1,"game":"1.7","mods":{}}"#, "not 1.6"),
+            (br#"{"schema":3,"game":"1.6","mods":{}}"#, "newer version"),
+            (
+                br#"{"schema":2,"game":"1.7","recent_days":90,"mods":{}}"#,
+                "not 1.6",
+            ),
         ] {
             let err = parse(bytes, "1.6", None).unwrap_err();
             assert!(err.contains(why), "{err}");
         }
         let big = vec![b' '; MAX_BYTES as usize + 1];
         assert!(parse(&big, "1.6", None).unwrap_err().contains("too big"));
+    }
+
+    #[test]
+    fn invalid_buckets_and_oversized_version_maps_are_refused() {
+        use serde_json::json;
+        let golden: serde_json::Value = serde_json::from_str(GOOD).unwrap();
+        for (field, invalid) in [
+            ("overall", json!([5, 2, "2026-12-03"])),
+            ("recent", json!([2, 3, "2026-02-30"])),
+            ("recent", json!([11, 12, "2026-12-03"])),
+            ("versions", json!({" ": [1, 2, "2026-12-03"]})),
+            ("versions", json!({"2.3": [1, 2, "2026-12-06"]})),
+            (
+                "versions",
+                json!({"1": [1, 2, "2026-10-03"], "2": [1, 2, "2026-10-03"],
+                "3": [1, 2, "2026-10-03"], "4": [1, 2, "2026-10-03"],
+                "5": [1, 2, "2026-10-03"], "6": [1, 2, "2026-10-03"]}),
+            ),
+        ] {
+            let mut file = golden.clone();
+            file["mods"]["madeup.roads"][field] = invalid;
+            assert!(
+                parse(file.to_string().as_bytes(), "1.6", None).is_err(),
+                "{file}"
+            );
+        }
     }
 
     fn gzip(text: &str) -> Vec<u8> {
@@ -437,7 +519,7 @@ mod tests {
         let Reply::Fresh(first) = fetch(&base, "1.6", Some(&file), None).unwrap() else {
             panic!("a 200 is fresh");
         };
-        assert_eq!(first.len(), 4);
+        assert_eq!(first.len(), 5);
         // Kept with its ETag, and read back the same.
         let (kept, etag) = read_kept(&file, "1.6", None).unwrap();
         assert_eq!(
@@ -488,7 +570,7 @@ mod tests {
             (
                 "200 OK",
                 String::new(),
-                br#"{"schema":1,"game":"1.7","mods":{}}"#.to_vec(),
+                br#"{"schema":2,"game":"1.7","recent_days":90,"mods":{}}"#.to_vec(),
             ),
         ];
         let n = replies.len();
@@ -498,7 +580,7 @@ mod tests {
         }
         assert_eq!(std::fs::read(&file).unwrap(), before);
         let (kept, etag) = read_kept(&file, "1.6", None).unwrap();
-        assert_eq!((kept.len(), etag.as_deref()), (4, Some("\"v1\"")));
+        assert_eq!((kept.len(), etag.as_deref()), (5, Some("\"v1\"")));
         let seen = thread.join().unwrap();
         assert_eq!(seen.len(), n);
         assert!(

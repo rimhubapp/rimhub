@@ -38,7 +38,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # The settings editor's view of a file; edits are byte-range splices into the original text.
 roxmltree = "0.21"
 sys-locale = "0.3"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 base64 = "0.23"
 getrandom = "0.4"
 cargo-packager-updater = { version = "0.2.3", default-features = false }
