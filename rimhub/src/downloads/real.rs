@@ -42,6 +42,16 @@ pub struct Real {
 }
 
 impl Real {
+    #[cfg(test)]
+    pub(crate) fn for_test(paths: Paths, home: PathBuf) -> Self {
+        Self {
+            paths,
+            own: home.join("data"),
+            home,
+            copies: None,
+        }
+    }
+
     /// The game found as the rest of RimHub finds it: the folders the player chose in the first
     /// run (`overrides`) first, then the `RIMSTACK_*` variables, then what's detected.
     pub fn detect(overrides: &paths::Overrides) -> Option<Real> {

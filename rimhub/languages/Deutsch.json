@@ -1,4 +1,11 @@
 {
+ "{} commit · pulled": "{} Commit · eingespielt",
+ "{} commits · pulled": "{} Commits · eingespielt",
+ "{} commit · pending": "{} Commit · ausstehend",
+ "{} commits · pending": "{} Commits · ausstehend",
+ "and {} smaller commit": "und {} kleinerer Commit",
+ "and {} smaller commits": "und {} kleinere Commits",
+ "Reading Git commits…": "Git-Commits werden gelesen…",
  "Refresh": "Aktualisieren",
  "Check now": "Jetzt prüfen",
  "Fetching change notes…": "Änderungsnotizen werden abgerufen…",

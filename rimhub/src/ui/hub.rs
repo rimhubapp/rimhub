@@ -82,7 +82,7 @@ pub fn hash(id: &str) -> String {
 pub(super) fn mark(s: &App) -> Option<Mark> {
     let n = view::feed(s).rail;
     if n == 0 {
-        return s.hub.view.fetching.then(|| Mark {
+        return s.hub.fetching().then(|| Mark {
             text: "…".into(),
             tone: Tone::Accent,
             pill: false,
@@ -192,10 +192,14 @@ fn row_height(s: &App, line: Line) -> f32 {
     let mut h = PAD * 2.0 + m.line + m.title;
     if !body.is_empty() {
         let open = s.hub.view.open.contains(&item.id);
-        let all = open_lines(&body, &m);
-        let lines = if open { all } else { all.min(CLOSED_LINES) };
+        let full = item.full_body();
+        let lines = if open {
+            open_lines(&full, &m)
+        } else {
+            open_lines(&body, &m).min(CLOSED_LINES)
+        };
         h += 2.0 + lines as f32 * m.body_line;
-        if long(&body, &m) {
+        if full != body || long(&body, &m) {
             h += m.more;
         }
     }
@@ -273,7 +277,7 @@ pub(super) fn show(s: &mut App, scope: Scope, since: Since) {
 }
 
 fn refresh(s: &App, k: &Kit) -> El {
-    Button::new(if s.hub.view.fetching {
+    Button::new(if s.hub.fetching() {
         tr("Fetching…")
     } else if s.hub.items.is_empty() {
         tr("Check now")
@@ -283,7 +287,7 @@ fn refresh(s: &App, k: &Kit) -> El {
     .icon(&lucide::REFRESH)
     .variant(ButtonVariant::Neutral)
     .control_size(ControlSize::Small)
-    .disabled(s.hub.view.fetching)
+    .disabled(s.hub.fetching())
     .on_press(|s: &mut App| act(s, Action::HubRefresh { name: None }))
     .build(k)
     .key("hub-refresh")
@@ -718,7 +722,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
     let link = item.link.is_some() || item.acts.iter().any(|a| matches!(a, Act::Open(_)));
     let show = item.acts.contains(&Act::ShowInList) && mod_named.is_some();
     let mut actions = row().gap(4.0).center_y();
-    let state = steam::state(s, item);
+    let state = crate::hub::state(s, item);
     if state == State::Pending && item.acts.contains(&Act::Update) {
         let id = id.clone();
         let sent =
@@ -836,10 +840,11 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         .h(m.title)
         .truncate();
     let note = item.body();
+    let full = item.full_body();
     let open = s.hub.view.open.contains(&item.id);
     let mut lines = col().grow(1.0).min_w(0.0).gap(0.0).child(top).child(title);
     if !note.is_empty() {
-        let body = text(note.clone())
+        let body = text(if open { full.clone() } else { note.clone() })
             .key(format!("hub-row-{key}-body"))
             .font(k.ty.small)
             .color(k.c.text_muted)
@@ -851,7 +856,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         } else {
             body.max_lines(CLOSED_LINES)
         });
-        if long(&note, &m) {
+        if full != note || long(&note, &m) {
             let id = id.clone();
             lines = lines.child(
                 row().h(m.more).items_end().child(

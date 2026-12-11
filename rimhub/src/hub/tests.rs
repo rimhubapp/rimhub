@@ -134,6 +134,7 @@ fn item(id: &str, key: &str, age_days: u64, body: usize) -> Item {
         time: NOW - age_days * DAY,
         added: NOW - age_days * DAY,
         changes: vec![],
+        git: None,
         title: id.into(),
         body: "b".repeat(body),
         link: None,

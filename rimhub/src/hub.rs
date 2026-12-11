@@ -14,6 +14,7 @@
 //! replace the file with less. Headless runs and made-up mods keep the feed for the run only.
 pub mod about;
 pub(crate) mod details;
+pub(crate) mod git;
 pub mod steam;
 pub mod store;
 pub mod view;
@@ -97,11 +98,16 @@ pub struct Item {
     /// items already kept. The first is the title, the rest lead the body.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<about::Change>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<git::Summary>,
 }
 
 impl Item {
     /// The title, in the language on screen.
     pub fn title(&self) -> String {
+        if let Some(summary) = &self.git {
+            return summary.title(self.state);
+        }
         if self.source == Source::Steam && self.title.is_empty() {
             return tr("No note written").to_owned();
         }
@@ -112,11 +118,32 @@ impl Item {
 
     /// The body, in the language on screen: the sentences after the first, then `body`.
     pub fn body(&self) -> String {
+        if let Some(summary) = &self.git {
+            return [
+                (!self.body.is_empty()).then(|| self.body.clone()),
+                summary.folded(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        }
         let mut lines: Vec<String> = self.changes.iter().skip(1).map(|c| c.said()).collect();
         if !self.body.is_empty() {
             lines.push(self.body.clone());
         }
         lines.join("\n")
+    }
+
+    pub fn full_body(&self) -> String {
+        let mut body = self.body();
+        if let Some(summary) = &self.git
+            && !summary.details.is_empty()
+        {
+            body.push_str("\n\n");
+            body.push_str(&summary.details);
+        }
+        body
     }
 }
 
@@ -175,6 +202,7 @@ pub struct Hub {
     pub items: Vec<Item>,
     pub seen: Seen,
     pub steam: steam::Steam,
+    git: git::Feed,
     fetch: steam::Fetch,
     /// The About fingerprints of the last scan, by folded package id.
     pub about: BTreeMap<String, about::Fingerprint>,
@@ -245,6 +273,7 @@ impl Hub {
         self.items = read.items;
         self.seen = read.seen;
         self.about = read.about;
+        self.git.heads = read.git;
         self.fetch = read.fetch;
         self.view.checked = self.fetch.checked;
         self.waiting = false;
@@ -273,6 +302,10 @@ impl Hub {
 
     pub fn unread(&self) -> usize {
         self.shown().filter(|i| self.is_unread(i)).count()
+    }
+
+    pub fn fetching(&self) -> bool {
+        self.view.fetching || self.git.refreshing
     }
 
     /// Writes the parts that changed, on the writer's thread.
@@ -418,6 +451,9 @@ impl Hub {
 /// A library was just read: compare it with the last scan once the fingerprints are loaded.
 pub fn scanned(app: &mut App) {
     app.hub.rescan = true;
+    if let Some(wake) = &app.waker {
+        wake();
+    }
 }
 
 /// Lands a finished read, runs a waiting scan, and reports whether anything changed.
@@ -448,6 +484,7 @@ pub fn poll(app: &mut App) -> bool {
     }
     if app.hub.rescan && !app.hub.waiting {
         app.hub.rescan = false;
+        git::scanned(app);
         if let Some(game) = &app.game {
             let mut mods: Vec<(String, &rimstack_core::rimworld::about::About)> = Vec::new();
             let mut unreadable = Vec::new();
@@ -466,7 +503,15 @@ pub fn poll(app: &mut App) -> bool {
             changed |= app.hub.items.len() != before;
         }
     }
-    changed | steam::poll(app)
+    changed | steam::poll(app) | git::poll(app)
+}
+
+pub fn state(app: &App, item: &Item) -> State {
+    if item.source == Source::Commit {
+        git::state(app, item)
+    } else {
+        steam::state(app, item)
+    }
 }
 
 /// What `--describe` says.
@@ -478,11 +523,11 @@ pub fn describe(app: &App) -> serde_json::Value {
         "unread": hub.unread(),
         "muted": hub.seen.muted,
         "read_before": hub.seen.read_before,
-        "fetching": hub.view.fetching,
+        "fetching": hub.fetching(),
         "checked": hub.view.checked,
         "newest": hub.shown().take(20).map(|i| json!({
             "id": i.id, "source": i.source, "mod": i.mod_key, "time": i.time,
-            "title": i.title(), "unread": hub.is_unread(i), "state": steam::state(app, i),
+            "title": i.title(), "unread": hub.is_unread(i), "state": state(app, i),
         })).collect::<Vec<_>>(),
         "kept_in": hub.dir,
     })
@@ -495,8 +540,37 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     }
     let hub = &mut app.hub;
     match action {
-        Action::HubRefresh { name } => steam::refresh(app, name.as_deref()),
-        Action::HubUpdate { id } => steam::update(app, id),
+        Action::HubRefresh { name } => {
+            if app.hub.fetching() {
+                return Err(tr("Already fetching change notes.").into());
+            }
+            let git = git::refresh(app, name.as_deref())?;
+            if let Some(said) = &git
+                && (name.is_some()
+                    || (!app.hub.view.sources.is_empty()
+                        && !app.hub.view.sources.contains(&Source::Steam)))
+            {
+                return Ok(said.clone());
+            }
+            let steam = steam::refresh(app, name.as_deref());
+            if app.hub.view.fetching {
+                steam
+            } else {
+                git.map_or(steam, Ok)
+            }
+        }
+        Action::HubUpdate { id } => {
+            let item = hub
+                .items
+                .iter()
+                .find(|i| &i.id == id && i.source == Source::Commit)
+                .cloned();
+            if let Some(item) = item {
+                git::update(app, id, &item)
+            } else {
+                steam::update(app, id)
+            }
+        }
         Action::HubRead { id, read } => {
             let item = hub
                 .items
@@ -630,7 +704,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::HubForget => {
             let count = hub.items.len();
-            if hub.view.fetching {
+            if hub.fetching() || hub.git.busy() {
                 return Err(tr("Already fetching change notes.").into());
             }
             hub.items.clear();
@@ -703,6 +777,7 @@ pub fn made_up(now: u64) -> Vec<Item> {
         time: now.saturating_sub(hours * 3600),
         added: now.saturating_sub(hours * 3600),
         changes: Vec::new(),
+        git: None,
         title: title.into(),
         body: body.into(),
         link: None,
@@ -731,6 +806,7 @@ pub fn made_up(now: u64) -> Vec<Item> {
             time: now.saturating_sub(24 * 40 * 3600),
             added: now.saturating_sub(24 * 40 * 3600),
             changes: Vec::new(),
+            git: None,
             title: "A made-up bit of news".into(),
             body: String::new(),
             link: Some("https://example.invalid/news".into()),
@@ -781,6 +857,7 @@ pub fn made_up_for(now: u64, active: &[String], inactive: &[String]) -> Vec<Item
                 time: hours(h),
                 added: hours(h),
                 changes: Vec::new(),
+                git: None,
                 title: title.into(),
                 body: body.into(),
                 link: acts.iter().find_map(|a| match a {
@@ -826,8 +903,8 @@ Known issue: the tooltip on the new gizmo is cut off at small text sizes.",
             Source::Commit,
             at(active, 2),
             30,
-            "3 commits · pulled",
-            "Fix tooltip width · Update Polish · and 1 smaller commit",
+            "",
+            "Fix tooltip width · Update Polish",
             vec![Act::ShowDetails],
         ),
         item(
@@ -858,6 +935,15 @@ Known issue: the tooltip on the new gizmo is cut off at small text sizes.",
             page(),
         ),
     ];
+    if let Some(commit) = items.iter_mut().find(|i| i.source == Source::Commit) {
+        commit.state = State::Installed;
+        commit.git = Some(git::Summary {
+            checkout: "made".into(),
+            count: 3,
+            smaller: 1,
+            details: String::new(),
+        });
+    }
     items.retain(|i| i.mod_key.is_some() || i.source == Source::RimWorld);
     items
 }

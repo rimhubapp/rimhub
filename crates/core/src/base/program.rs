@@ -32,7 +32,7 @@ fn without_window(_command: &mut Command) {}
 
 type Gathered = Arc<(Mutex<Vec<u8>>, AtomicBool)>;
 
-fn collected(pipe: Option<impl Read + Send + 'static>) -> Gathered {
+fn collected(pipe: Option<impl Read + Send + 'static>, max: usize) -> Gathered {
     let gathered: Gathered = Arc::default();
     let into = gathered.clone();
     std::thread::spawn(move || {
@@ -41,7 +41,11 @@ fn collected(pipe: Option<impl Read + Send + 'static>) -> Gathered {
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) => break,
-                    Ok(read) => into.0.held().extend_from_slice(&chunk[..read]),
+                    Ok(read) => {
+                        let mut bytes = into.0.held();
+                        let kept = read.min(max.saturating_sub(bytes.len()));
+                        bytes.extend_from_slice(&chunk[..kept]);
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
@@ -55,6 +59,11 @@ fn collected(pipe: Option<impl Read + Send + 'static>) -> Gathered {
 /// Its stdin is empty. Past `limit` the program is killed, not what it started,
 /// and the error is `TimedOut`.
 pub fn run(command: &mut Command, limit: Duration) -> std::io::Result<Output> {
+    run_capped(command, limit, usize::MAX)
+}
+
+/// Keep only the first `max` bytes of each stream, draining the rest so the child can exit.
+pub fn run_capped(command: &mut Command, limit: Duration, max: usize) -> std::io::Result<Output> {
     crate::base::waits::slow(&format!(
         "the program {}",
         command.get_program().to_string_lossy()
@@ -65,8 +74,8 @@ pub fn run(command: &mut Command, limit: Duration) -> std::io::Result<Output> {
         .stderr(Stdio::piped())
         .spawn()?;
     let (stdout, stderr) = (
-        collected(child.stdout.take()),
-        collected(child.stderr.take()),
+        collected(child.stdout.take(), max),
+        collected(child.stderr.take(), max),
     );
     let started = Instant::now();
     let mut pause = Duration::from_millis(1);
