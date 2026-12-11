@@ -787,6 +787,16 @@ pub enum Action {
     /// Ends the first run for good: the game it found is read in, and the community data fetched
     /// when it's wanted.
     FirstRunStart,
+    /// Starts the intro tour at its first step (Settings, Ctrl+K "Take the tour").
+    TourStart,
+    /// Shows step `to` (0-based) of the tour.
+    TourStep {
+        to: usize,
+    },
+    /// Leaves the tour; it isn't shown by itself again.
+    TourSkip,
+    /// Ends the tour after its last step.
+    TourDone,
     /// Starts a mod hunt: about half of the load order's suspects are switched off (in RimHub's
     /// list only; Save writes it), to find the mod that breaks the game by halves.
     HuntStart,
@@ -1685,6 +1695,8 @@ pub struct App {
     pub logs: crate::logs::Logs,
     /// The first run's steps while they show, in place of the whole window.
     pub first_run: Option<crate::first_run::FirstRun>,
+    /// The intro tour's step and where its anchors were drawn.
+    pub tour: crate::tour::Tour,
     /// The run was asked for the installed game (a release window, `--installed`), found or not:
     /// the setup then looks on the disk rather than making folders up.
     pub wants_game: bool,
@@ -1874,6 +1886,7 @@ impl App {
             )),
             logs: Default::default(),
             first_run: None,
+            tour: Default::default(),
             wants_game: false,
             saves: Default::default(),
             stats: Default::default(),
@@ -2857,6 +2870,10 @@ impl App {
                 crate::first_run::folder(self, *folder, path.clone())?
             }
             Action::FirstRunStart => crate::first_run::start(self)?,
+            Action::TourStart => crate::tour::start(self)?,
+            Action::TourStep { to } => crate::tour::step(self, *to)?,
+            Action::TourSkip => crate::tour::skip(self)?,
+            Action::TourDone => crate::tour::done(self)?,
             Action::SettingsClose => {
                 if self.screen != Screen::Settings {
                     return Err(tr("Settings is not open").into());
