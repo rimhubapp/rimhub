@@ -42,6 +42,7 @@ mod stats;
 mod survey;
 pub mod textures;
 mod timelapse;
+mod tour;
 pub mod update;
 mod updates;
 pub mod workshop;
@@ -138,6 +139,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(f) = &s.first_run {
         return rune_kit::root(first_run::body(s, f, &k), Vec::new());
     }
+    s.tour.built.borrow_mut().clear();
     let mut overlays = Vec::new();
     menus::overlays(s, &k, &mut overlays);
     if let Some(request) = &s.row_popup {
@@ -178,7 +180,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .children((s.settings.prefs.nav == Nav::Rail).then(|| chrome::rail(s, &k)))
+        .children(
+            (s.settings.prefs.nav == Nav::Rail).then(|| tour::mark(s, chrome::rail(s, &k), "rail")),
+        )
         .child(work);
     let window = col()
         .key("window")
@@ -191,6 +195,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(play::session_prompt(s, &k))
         .child(middle)
         .child(chrome::status_bar(s, &k));
+    // After the tree, so the anchors it drew are known.
+    tour::overlay(s, cx.window_size(), &k, &mut overlays);
     rune_kit::root(window, overlays)
 }
 
@@ -304,6 +310,11 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     use rune::Key;
     // The setup has the whole window: the workbench's keys wait until Start.
     if s.first_run.is_some() {
+        return false;
+    }
+    // The tour is modal: its own keys (Escape, arrows) are the callout's, and no shortcut
+    // reaches the window beneath it.
+    if s.tour.is_on() {
         return false;
     }
     // The picture viewer is over everything: its keys, and nothing beneath it moves.

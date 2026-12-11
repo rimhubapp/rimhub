@@ -73,6 +73,7 @@ mod swipe;
 mod textures;
 mod theme;
 mod timelapse;
+mod tour;
 mod ui;
 mod unsubscribe;
 mod update;
@@ -1275,6 +1276,14 @@ pub const SCENES: &[Scene] = &[
         act_all(s, &[Action::FirstRunShow { step: Some(0) }])
     }),
     ("first-run-missing", |s| first_run::begin_missing(s, 0)),
+    // The intro tour: its first step, the load order's, and Play's (snap it at --size 900x560).
+    ("tour-1", |s| act_all(s, &[Action::TourStart])),
+    ("tour-4", |s| {
+        act_all(s, &[Action::TourStart, Action::TourStep { to: 3 }])
+    }),
+    ("tour-900", |s| {
+        act_all(s, &[Action::TourStart, Action::TourStep { to: 4 }])
+    }),
     ("first-run-community", |s| {
         act_all(s, &[Action::FirstRunShow { step: Some(1) }])
     }),

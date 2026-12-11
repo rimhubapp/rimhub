@@ -231,7 +231,7 @@ fn tabs(s: &App, k: &Kit) -> El {
             } else {
                 tab.fill(clear(sf.ctl_hi)).hover(k.c.hover)
             };
-            r.child(tab)
+            r.child(super::tour::mark(s, tab, &format!("tab-{}", screen.key())))
         },
     )
 }
@@ -313,7 +313,7 @@ pub fn rail(s: &App, k: &Kit) -> El {
         } else {
             cell.fill(clear(sf.ctl_hi)).hover(k.c.hover)
         };
-        cell
+        super::tour::mark(s, cell, &format!("tab-{}", screen.key()))
     };
     let open = s.screen == Screen::Settings;
     col()
@@ -341,7 +341,8 @@ pub fn rail(s: &App, k: &Kit) -> El {
                 .scroll(ScrollSpec::default())
                 .children(Screen::TABS.map(item)),
         )
-        .child(
+        .child(super::tour::mark(
+            s,
             item(Screen::Settings)
                 .key("settings-open")
                 .on_press(move |s: &mut App| {
@@ -354,7 +355,8 @@ pub fn rail(s: &App, k: &Kit) -> El {
                         },
                     )
                 }),
-        )
+            "settings-open",
+        ))
 }
 
 /// `List: <name> ▾`: the list in use, opening the kept lists to load and the Lists screen.
@@ -459,6 +461,7 @@ fn play(s: &App, k: &Kit) -> El {
                 crate::brand::NAME
             ),
         });
+    let btn = super::tour::mark(s, btn, "play");
     if blockers == 0 {
         return btn;
     }
@@ -551,7 +554,7 @@ pub fn top_bar(s: &App, k: &Kit) -> El {
         } else {
             btn.fill(clear(sf.ctl_hi)).hover(k.c.hover)
         };
-        btn
+        super::tour::mark(s, btn, "settings-open")
     });
     row()
         .key("toolbar")
@@ -731,7 +734,7 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
         .color(k.c.warning.fg)
     };
     let customize = (!s.is_customizing()).then(|| {
-        Button::new(tr("Layout"))
+        let layout = Button::new(tr("Layout"))
             .icon(&lucide::LAYOUT)
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
@@ -740,7 +743,8 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
             .key("customize")
             .help(tr(
                 "Customize the layout: move, close and dock panels, or pick a preset",
-            ))
+            ));
+        super::tour::mark(s, layout, "customize")
     });
     row()
         .key("status")
