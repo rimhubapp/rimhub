@@ -113,6 +113,9 @@ impl Item {
         if self.source == Source::Steam && self.title.is_empty() {
             return tr("No note written").to_owned();
         }
+        if self.source == Source::RimWorld && self.title.is_empty() {
+            return tr("RimWorld news").to_owned();
+        }
         self.changes
             .first()
             .map_or_else(|| self.title.clone(), about::Change::said)
@@ -765,12 +768,25 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 hub.seen.muted.remove(&key)
             };
             if changed {
+                if hub.seen.muted.is_empty() {
+                    hub.view.muted_open = false;
+                }
                 hub.save(false, true, false);
+                hub.touch();
             }
             Ok(if *muted {
                 tr("Muted; its news is hidden")
             } else {
                 tr("Unmuted; its news is shown again")
+            }
+            .into())
+        }
+        Action::HubMutedList { open } => {
+            hub.view.muted_open = *open && !hub.seen.muted.is_empty();
+            hub.touch();
+            Ok(match hub.view.muted_open {
+                true => tr("Showing the muted mods"),
+                false => tr("Muted mods folded"),
             }
             .into())
         }
@@ -1065,6 +1081,8 @@ Known issue: the tooltip on the new gizmo is cut off at small text sizes.",
         release.state = State::Pending;
     }
     items.retain(|i| i.mod_key.is_some() || i.source == Source::RimWorld);
+    // The list above groups by kind; the store keeps newest first.
+    items.sort_by_key(|i| std::cmp::Reverse(i.time));
     items
 }
 

@@ -893,7 +893,7 @@ fn an_applied_update_appears_in_the_feed_already_read_and_linked_to_the_mod() {
         .unwrap();
     assert_eq!(item.id, format!("you:{key}:{}", item.time));
     assert_eq!(item.mod_key.as_deref(), Some(key.as_str()));
-    assert_eq!(item.title, format!("You updated {name}"));
+    assert_eq!(item.title(), format!("You updated {name}"));
     assert!(item.body.contains(" → "), "{}", item.body);
     assert!(item.acts.contains(&Act::ShowInList));
     assert!(!a.hub.is_unread(item), "the player did it: born read");
@@ -1190,4 +1190,74 @@ fn an_item_added_before_the_files_land_survives_the_landing() {
     assert!(!hub.is_unread(&hub.items[0]), "and still read");
     hub.settle();
     assert_eq!(store::load(dir.path(), now()).items.len(), 1, "and written");
+}
+
+#[test]
+fn a_mute_can_be_listed_and_undone_and_the_message_offers_it() {
+    let (mut a, key) = app_with_items();
+    assert!(view::muted(&a).is_empty());
+    a.apply(&Action::HubMute {
+        name: key.clone(),
+        muted: true,
+    })
+    .unwrap();
+    let offer = a.shell.history.front().and_then(|t| t.offer.clone());
+    assert_eq!(
+        offer,
+        Some(Action::HubMute {
+            name: key.clone(),
+            muted: false
+        })
+    );
+    let muted = view::muted(&a);
+    assert_eq!(muted.len(), 1);
+    assert_eq!(muted[0].0, key);
+    a.apply(&Action::HubMutedList { open: true }).unwrap();
+    assert!(a.hub.view.muted_open);
+    // Taking the offer back unmutes and folds the list, which has nothing left to show.
+    a.apply(&offer.unwrap()).unwrap();
+    assert!(a.hub.seen.muted.is_empty());
+    assert!(!a.hub.view.muted_open);
+    a.apply(&Action::HubMutedList { open: true }).unwrap();
+    assert!(!a.hub.view.muted_open, "nothing muted, nothing to list");
+}
+
+#[test]
+fn the_feed_is_newest_first_whatever_order_the_store_holds() {
+    let (mut a, _) = app_with_items();
+    a.hub.seen.read_before = 0;
+    a.hub.items.reverse();
+    a.hub.touch();
+    let feed = view::feed(&a);
+    let times: Vec<u64> = feed
+        .lines
+        .iter()
+        .filter_map(|l| match l {
+            view::Line::Item(i) => Some(a.hub.items[*i].time),
+            _ => None,
+        })
+        .collect();
+    assert!(times.len() >= 2);
+    assert!(times.windows(2).all(|w| w[0] >= w[1]), "{times:?}");
+}
+
+#[test]
+fn your_own_update_is_kept_as_data_and_older_feeds_still_load() {
+    let item = Item {
+        changes: vec![Change::YouUpdated("Example".into())],
+        title: String::new(),
+        source: Source::You,
+        ..item("you:x:1", "x", 1, 0)
+    };
+    assert!(item.title.is_empty());
+    assert_eq!(item.title(), "You updated Example");
+    let json = serde_json::to_string(&item).unwrap();
+    let back: Item = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, item);
+    // A feed written before this kept the sentence itself as the title.
+    let mut old = item.clone();
+    old.changes.clear();
+    old.title = "You updated Example".into();
+    let old: Item = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+    assert_eq!(old.title(), "You updated Example");
 }

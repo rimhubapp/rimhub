@@ -2691,5 +2691,12 @@
  "Uses the mods' patch files to suggest load order": "모드의 패치 파일로 로드 순서를 제안합니다",
  "Shows the confirmation first, with what it will do": "먼저 확인 창을 띄워 어떤 작업을 하는지 보여 줍니다",
  "Turning this on sends each mod's repository owner and name to its Git host (GitHub, GitLab or Codeberg), with no account or token.": "이 옵션을 켜면 각 모드의 저장소 소유자와 이름이 해당 Git 호스트(GitHub, GitLab 또는 Codeberg)로 전송되며, 계정이나 토큰은 필요 없습니다.",
- "Asks Steam about your Workshop mods and SteamCMD copies and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check now.": "Steam에서 창작마당 모드와 SteamCMD 사본을 확인하고, Git에서 Mods 폴더의 각 복제본을 확인합니다. 이 기능을 켜거나 지금 확인을 누를 때만 네트워크를 사용합니다."
+ "Asks Steam about your Workshop mods and SteamCMD copies and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check now.": "Steam에서 창작마당 모드와 SteamCMD 사본을 확인하고, Git에서 Mods 폴더의 각 복제본을 확인합니다. 이 기능을 켜거나 지금 확인을 누를 때만 네트워크를 사용합니다.",
+ "{} muted": "{}개 숨김",
+ "Mods whose news is hidden; unmute them here": "소식을 숨긴 모드입니다. 여기서 다시 표시할 수 있습니다",
+ "Muted mods": "숨긴 모드",
+ "Unmute": "숨김 해제",
+ "Unmute {}": "{} 숨김 해제",
+ "Showing the muted mods": "숨긴 모드를 표시합니다",
+ "Muted mods folded": "숨긴 모드 목록을 접었습니다"
 }

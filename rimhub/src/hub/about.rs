@@ -125,6 +125,8 @@ pub enum Change {
     Description,
     Renamed(String),
     NewId(String),
+    /// "You updated <mod>": the player's own update, said when shown.
+    YouUpdated(String),
 }
 
 impl Change {
@@ -143,6 +145,7 @@ impl Change {
             Change::Description => tr("Description changed").to_string(),
             Change::Renamed(old) => tr!("Renamed from {}", old),
             Change::NewId(old) => tr!("New package id (was {})", old),
+            Change::YouUpdated(name) => tr!("You updated {}", name),
         }
     }
 
@@ -150,7 +153,7 @@ impl Change {
     pub fn matters(&self) -> bool {
         !matches!(
             self,
-            Change::Version(..) | Change::Description | Change::Renamed(_)
+            Change::Version(..) | Change::Description | Change::Renamed(_) | Change::YouUpdated(_)
         )
     }
 }

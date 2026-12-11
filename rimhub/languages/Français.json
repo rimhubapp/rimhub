@@ -2692,5 +2692,12 @@
  "Uses the mods' patch files to suggest load order": "Utilise les fichiers de patch des mods pour suggérer l’ordre de chargement",
  "Shows the confirmation first, with what it will do": "Affiche d’abord la confirmation, avec ce qui va se passer",
  "Turning this on sends each mod's repository owner and name to its Git host (GitHub, GitLab or Codeberg), with no account or token.": "Une fois activé, le propriétaire et le nom du dépôt de chaque mod sont envoyés à son hébergeur Git (GitHub, GitLab ou Codeberg), sans compte ni jeton.",
- "Asks Steam about your Workshop mods and SteamCMD copies and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check now.": "Interroge Steam sur les mods du Workshop et les copies SteamCMD, et Git sur chaque dépôt du dossier Mods. RimHub utilise le réseau pour la recherche automatique si elle est activée, ou quand vous appuyez sur Vérifier maintenant."
+ "Asks Steam about your Workshop mods and SteamCMD copies and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check now.": "Interroge Steam sur les mods du Workshop et les copies SteamCMD, et Git sur chaque dépôt du dossier Mods. RimHub utilise le réseau pour la recherche automatique si elle est activée, ou quand vous appuyez sur Vérifier maintenant.",
+ "{} muted": "{} en sourdine",
+ "Mods whose news is hidden; unmute them here": "Mods dont les nouveautés sont masquées ; réactive-les ici",
+ "Muted mods": "Mods en sourdine",
+ "Unmute": "Réactiver",
+ "Unmute {}": "Réactiver {}",
+ "Showing the muted mods": "Mods en sourdine affichés",
+ "Muted mods folded": "Mods en sourdine repliés"
 }

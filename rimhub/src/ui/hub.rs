@@ -222,6 +222,9 @@ pub fn body(s: &App, k: &Kit) -> El {
         .h_full()
         .min_h(0.0)
         .child(header(s, &feed, k));
+    if let Some(list) = muted_list(s, k) {
+        c = c.child(list);
+    }
     if let Some(chip) = notice(s, k) {
         c = c.child(chip);
     }
@@ -298,6 +301,78 @@ fn refresh(s: &App, k: &Kit) -> El {
     .on_press(|s: &mut App| act(s, Action::HubRefresh { name: None }))
     .build(k)
     .key("hub-refresh")
+}
+
+/// "N muted": opens the list of muted mods, the only place a mute can be undone from the Hub.
+fn muted_chip(s: &App, k: &Kit) -> Option<El> {
+    let n = s.hub.seen.muted.len();
+    (n > 0).then(|| {
+        let open = s.hub.view.muted_open;
+        Button::new(tr!("{} muted", n))
+            .icon(&lucide::EYE_OFF)
+            .variant(if open {
+                ButtonVariant::Neutral
+            } else {
+                ButtonVariant::GhostMuted
+            })
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| act(s, Action::HubMutedList { open: !open }))
+            .build(k)
+            .key("hub-muted")
+            .help(tr("Mods whose news is hidden; unmute them here"))
+    })
+}
+
+/// The muted mods, each with an Unmute button, when the chip has unfolded them.
+fn muted_list(s: &App, k: &Kit) -> Option<El> {
+    if !s.hub.view.muted_open {
+        return None;
+    }
+    let mods = view::muted(s);
+    if mods.is_empty() {
+        return None;
+    }
+    Some(
+        row()
+            .key("hub-muted-list")
+            .w_full()
+            .px(12.0)
+            .py(6.0)
+            .gap(8.0)
+            .flex_wrap()
+            .center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+            .child(
+                text(tr("Muted mods"))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            )
+            .children(mods.into_iter().map(|(key, name)| {
+                let press = key.clone();
+                row()
+                    .key(format!("hub-muted-{key}"))
+                    .gap(6.0)
+                    .center_y()
+                    .child(text(name.clone()).font(k.ty.small).color(k.c.text_base))
+                    .child(
+                        Button::new(tr("Unmute"))
+                            .variant(ButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |s: &mut App| {
+                                act(
+                                    s,
+                                    Action::HubMute {
+                                        name: press.clone(),
+                                        muted: false,
+                                    },
+                                )
+                            })
+                            .build(k)
+                            .key(format!("hub-unmute-{key}"))
+                            .label(tr!("Unmute {}", name)),
+                    )
+            })),
+    )
 }
 
 fn header(s: &App, feed: &Feed, k: &Kit) -> El {
@@ -436,8 +511,9 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
                         .truncate(),
                 )
                 .child(el().grow(1.0))
-                .children((!s.hub.items.is_empty()).then(|| refresh(s, k)))
-                .child(
+                .children(muted_chip(s, k))
+                .child(refresh(s, k))
+                .children((!s.hub.items.is_empty()).then(|| {
                     Button::new(tr("Mark all read"))
                         .icon(&lucide::CHECK)
                         .variant(ButtonVariant::Neutral)
@@ -446,8 +522,8 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
                         .on_press(|s: &mut App| act(s, Action::HubReadAll))
                         .build(k)
                         .key("hub-mark-all")
-                        .help(tr("Mark what's shown here as read")),
-                ),
+                        .help(tr("Mark what's shown here as read"))
+                })),
         )
         .child(
             row()
@@ -512,6 +588,16 @@ fn notice(s: &App, k: &Kit) -> Option<El> {
                     .wrap()
                     .shrink()
                     .min_w(0.0),
+            )
+            .child(el().grow(1.0))
+            .child(
+                Button::new(tr("Try again"))
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .disabled(s.hub.fetching())
+                    .on_press(|s: &mut App| act(s, Action::HubRefresh { name: None }))
+                    .build(k)
+                    .key("hub-notice-retry"),
             ),
     )
 }
@@ -529,7 +615,6 @@ fn none(s: &App, feed: &Feed, k: &Kit) -> El {
             ),
             k,
         ).child(row().gap(8.0)
-            .child(refresh(s, k))
             .child(Button::new(tr("Settings"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
@@ -758,7 +843,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
     if link {
         let id = id.clone();
         actions = actions.child(
-            Button::new(tr("Open"))
+            Button::new(tr("Open link"))
                 .icon(&lucide::EXTERNAL)
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)

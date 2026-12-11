@@ -354,6 +354,10 @@ pub enum Action {
         name: String,
         muted: bool,
     },
+    /// The hub: shows or folds the list of muted mods, where each can be unmuted.
+    HubMutedList {
+        open: bool,
+    },
     /// The hub: clears the kept items, not what's read or muted.
     HubForget,
     /// Turns on asking GitHub, GitLab and Codeberg for the releases of Git mods (off until then).
@@ -1876,6 +1880,15 @@ impl App {
             {
                 newest.offer = None;
             }
+            // Muting a mod can be taken back from the message, as the load order can.
+            if let (Action::HubMute { name, muted: true }, Ok(_)) = (action, &said)
+                && let Some(newest) = self.shell.history.front_mut()
+            {
+                newest.offer = Some(Action::HubMute {
+                    name: name.clone(),
+                    muted: false,
+                });
+            }
         }
         self.notice = said?;
         Ok(())
@@ -2418,6 +2431,7 @@ impl App {
             | Action::HubMore { .. }
             | Action::HubOpen { .. }
             | Action::HubMute { .. }
+            | Action::HubMutedList { .. }
             | Action::HubRefresh { .. }
             | Action::HubUpdate { .. }
             | Action::HubGitReleases { .. }

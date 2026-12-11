@@ -108,10 +108,7 @@ fn read(entry: &serde_json::Value) -> Option<Item> {
         return None;
     }
     let text = |name: &str| entry.get(name).and_then(|v| v.as_str()).unwrap_or_default();
-    let mut title: String = text("title").trim().chars().take(160).collect();
-    if title.is_empty() {
-        title = tr("RimWorld news").into();
-    }
+    let title: String = text("title").trim().chars().take(160).collect();
     let mut body = markup::blocks(text("contents"))
         .iter()
         .map(markup::Block::text)

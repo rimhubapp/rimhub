@@ -76,6 +76,8 @@ pub struct View {
     pub notice: Option<Notice>,
     /// When the sources were last asked, seconds since 1970; `None` before the first time.
     pub checked: Option<u64>,
+    /// The list of muted mods is unfolded under the header.
+    pub muted_open: bool,
     /// A fetch is running (the rail says so while nothing is unread).
     pub fetching: bool,
 }
@@ -227,6 +229,26 @@ fn names(app: &App) -> HashMap<String, Named> {
     out
 }
 
+/// The muted mods as (folded package id, shown name), by name. A mod that isn't installed any
+/// more shows its package id.
+pub fn muted(app: &App) -> Vec<(String, String)> {
+    let names = names(app);
+    let mut out: Vec<(String, String)> = app
+        .hub
+        .seen
+        .muted
+        .iter()
+        .map(|key| {
+            let name = names
+                .get(key)
+                .map_or_else(|| key.clone(), |n| n.name.clone());
+            (key.clone(), name)
+        })
+        .collect();
+    out.sort_by_key(|(_, name)| name.to_lowercase());
+    out
+}
+
 /// The filter's predicate as it is now, for "Mark all read".
 pub fn pass(app: &App) -> Pass {
     Pass::new(app, &names(app))
@@ -259,7 +281,12 @@ fn build(app: &App) -> Feed {
     let mut lines = Vec::new();
     let (mut unread, mut matching) = (0, 0);
     let mut at: Option<Group> = None;
-    for (i, item) in hub.items.iter().enumerate() {
+    // Newest first whatever order the store holds: sources add in their own order, and the
+    // day groups below need items of a day to sit together.
+    let mut order: Vec<usize> = (0..hub.items.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(hub.items[i].time));
+    for i in order {
+        let item = &hub.items[i];
         if hub.seen.is_muted(item) || !pass.shows(item) {
             continue;
         }

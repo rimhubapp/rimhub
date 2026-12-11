@@ -2691,5 +2691,12 @@
  "Uses the mods' patch files to suggest load order": "Usa os arquivos de patch dos mods para sugerir a ordem de carregamento",
  "Shows the confirmation first, with what it will do": "Mostra primeiro a confirmação, com o que ela fará",
  "Turning this on sends each mod's repository owner and name to its Git host (GitHub, GitLab or Codeberg), with no account or token.": "Ao ativar, o proprietário e o nome do repositório de cada mod são enviados ao host Git (GitHub, GitLab ou Codeberg), sem conta nem token.",
- "Asks Steam about your Workshop mods and SteamCMD copies and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check now.": "Consulta o Steam sobre mods do Workshop e cópias do SteamCMD, e o Git sobre repositórios na pasta Mods. RimHub usa a rede só com a opção ativa ou quando você usa Verificar agora."
+ "Asks Steam about your Workshop mods and SteamCMD copies and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check now.": "Consulta o Steam sobre mods do Workshop e cópias do SteamCMD, e o Git sobre repositórios na pasta Mods. RimHub usa a rede só com a opção ativa ou quando você usa Verificar agora.",
+ "{} muted": "{} silenciados",
+ "Mods whose news is hidden; unmute them here": "Mods cujas novidades estão ocultas; reative-os aqui",
+ "Muted mods": "Mods silenciados",
+ "Unmute": "Reativar",
+ "Unmute {}": "Reativar {}",
+ "Showing the muted mods": "Mostrando os mods silenciados",
+ "Muted mods folded": "Mods silenciados recolhidos"
 }

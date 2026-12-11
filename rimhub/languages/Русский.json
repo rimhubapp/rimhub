@@ -2696,5 +2696,12 @@
  "Uses the mods' patch files to suggest load order": "Использует файлы патчей модов, чтобы предложить порядок загрузки",
  "Shows the confirmation first, with what it will do": "Сначала показывает подтверждение с описанием действия",
  "Turning this on sends each mod's repository owner and name to its Git host (GitHub, GitLab or Codeberg), with no account or token.": "При включении владелец и имя репозитория каждого мода отправляются его Git-хосту (GitHub, GitLab или Codeberg), без учётной записи и токена.",
- "Asks Steam about your Workshop mods and SteamCMD copies and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check now.": "Steam проверяет моды Мастерской и копии SteamCMD, Git — копии в папке Mods. RimHub обращается к сети при включённой настройке или по кнопке «Проверить сейчас»."
+ "Asks Steam about your Workshop mods and SteamCMD copies and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check now.": "Steam проверяет моды Мастерской и копии SteamCMD, Git — копии в папке Mods. RimHub обращается к сети при включённой настройке или по кнопке «Проверить сейчас».",
+ "{} muted": "Скрыто: {}",
+ "Mods whose news is hidden; unmute them here": "Моды, новости которых скрыты; верните их здесь",
+ "Muted mods": "Скрытые моды",
+ "Unmute": "Показать снова",
+ "Unmute {}": "Показать снова {}",
+ "Showing the muted mods": "Показаны скрытые моды",
+ "Muted mods folded": "Список скрытых модов свёрнут"
 }
