@@ -397,9 +397,7 @@ fn a_checkout_git_cannot_reach_is_listed_as_not_checked() {
     let r = &app.mod_updates.remote.report;
     assert_eq!(r.unchecked.len(), 1);
     assert!(
-        r.unchecked[0]
-            .problem
-            .starts_with("Git couldn't reach the remote"),
+        r.unchecked[0].problem.starts_with("git:unreachable:"),
         "{}",
         r.unchecked[0].problem
     );
