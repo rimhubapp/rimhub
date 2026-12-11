@@ -912,10 +912,13 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
     .help(crate::launches::moment(item.time));
     let id = item.id.clone();
     let link = item.link.is_some() || item.acts.iter().any(|a| matches!(a, Act::Open(_)));
-    let show = item.acts.contains(&Act::ShowInList) && mod_named.is_some();
+    // Git rows name ShowDetails but not ShowInList; both mean the mod's row in the list.
+    let show = (item.acts.contains(&Act::ShowInList) || item.acts.contains(&Act::ShowDetails))
+        && mod_named.is_some();
     let mut actions = row().gap(4.0).center_y();
     let state = crate::hub::state(s, item);
-    if state == State::Pending && item.acts.contains(&Act::Update) {
+    let update = state == State::Pending && item.acts.contains(&Act::Update);
+    if update {
         let id = id.clone();
         let sent =
             steam::identity(item).is_some_and(|(wid, _)| s.mod_updates.remote.asked.contains(wid));
@@ -925,7 +928,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
             } else {
                 tr("Update")
             })
-            .variant(ButtonVariant::Neutral)
+            .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Small)
             .disabled(sent)
             .on_press(move |s: &mut App| act(s, Action::HubUpdate { id: id.clone() }))
@@ -945,7 +948,11 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         actions = actions.child(
             Button::new(tr("Open link"))
                 .icon(&lucide::EXTERNAL)
-                .variant(ButtonVariant::GhostMuted)
+                .variant(if update || show {
+                    ButtonVariant::Ghost
+                } else {
+                    ButtonVariant::Submit
+                })
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| act(s, Action::HubOpen { id: id.clone() }))
                 .build(k)
@@ -956,7 +963,11 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         let uid = *uid;
         actions = actions.child(
             Button::new(tr("Show in list"))
-                .variant(ButtonVariant::Neutral)
+                .variant(if update {
+                    ButtonVariant::Ghost
+                } else {
+                    ButtonVariant::Submit
+                })
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| {
                     act(
