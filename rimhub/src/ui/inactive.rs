@@ -83,8 +83,10 @@ pub fn order_menu(s: &App, m: Menu) -> Menu {
             {
                 item = item.shortcut(tr(inactive::way(key, down)));
             }
-            if key.is_none() || key == Some(SortKey::Group) {
+            if key.is_none() {
                 item = item.description(tr("Under headings"));
+            } else if key == Some(SortKey::Group) {
+                item = item.description(tr("Under categories and tags"));
             }
             m.item(item)
         })

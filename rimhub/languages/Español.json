@@ -2675,5 +2675,6 @@
  "A list keeps at least one item here": "Aquí una lista conserva al menos un elemento",
  "That change wouldn't read back as asked, so it was refused": "Ese cambio no se leería como se pidió, así que se rechazó",
  "Added an item, not saved yet": "Elemento añadido, aún sin guardar",
- "Removed the item, not saved yet": "Elemento quitado, aún sin guardar"
+ "Removed the item, not saved yet": "Elemento quitado, aún sin guardar",
+ "Under categories and tags": "Bajo categorías y etiquetas"
 }

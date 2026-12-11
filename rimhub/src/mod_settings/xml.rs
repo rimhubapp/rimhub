@@ -281,22 +281,60 @@ impl Doc {
         out
     }
 
-    /// How many leaves hold something other than `other`'s.
+    /// The lists whose number of items differs from `other`'s, outermost first, each with whether
+    /// it has fewer now. Their items' paths no longer say which item is which, so a list that
+    /// changed length counts as one change and shows no per-item marks.
+    pub fn reshaped(&self, other: &Doc) -> Vec<(String, bool)> {
+        fn go(n: &Node, other: &Doc, out: &mut Vec<(String, bool)>) {
+            if n.kind == Kind::List
+                && let Some(was) = other.find(&n.path).filter(|o| o.kind == Kind::List)
+                && was.children.len() != n.children.len()
+            {
+                out.push((n.path.clone(), n.children.len() < was.children.len()));
+                return;
+            }
+            n.children.iter().for_each(|c| go(c, other, out));
+        }
+        let mut out = Vec::new();
+        go(&self.root, other, &mut out);
+        out
+    }
+
+    /// How many changes there are from `other`: leaves holding something else, and each list that
+    /// has more or fewer items. Never 0 for a document that renders differently.
     pub fn changes_from(&self, other: &Doc) -> usize {
         let before: HashMap<&str, &str> = other
             .leaves()
             .into_iter()
             .map(|n| (n.path.as_str(), n.value.as_str()))
             .collect();
-        let now: std::collections::HashSet<&str> =
-            self.leaves().into_iter().map(|n| n.path.as_str()).collect();
-        // A removed item counts too, though no leaf of the new text says so.
-        let gone = before.keys().filter(|p| !now.contains(**p)).count();
-        gone + self
+        let lists = self.reshaped(other);
+        let inside = |path: &str| {
+            lists.iter().find(|(l, _)| {
+                path.strip_prefix(l.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        let leaves = self
             .leaves()
             .into_iter()
-            .filter(|n| before.get(n.path.as_str()) != Some(&n.value.as_str()))
-            .count()
+            .filter(|n| match inside(&n.path) {
+                // Items after a removed one moved: their paths mean other items now.
+                Some((_, true)) => false,
+                // New items are the list's one change; the old ones are compared as before.
+                Some((_, false)) => {
+                    before.contains_key(n.path.as_str())
+                        && before.get(n.path.as_str()) != Some(&n.value.as_str())
+                }
+                None => before.get(n.path.as_str()) != Some(&n.value.as_str()),
+            })
+            .count();
+        let n = leaves + lists.len();
+        if n == 0 && self.render() != other.render() {
+            1
+        } else {
+            n
+        }
     }
 
     /// A copy of the list's last item put after it, with the same indentation: the new item is
@@ -310,12 +348,25 @@ impl Doc {
         let last = at.children.last().ok_or_else(|| tr("This list is empty"))?;
         let copy = self.text[last.range.clone()].to_owned();
         let sep = self.gap_before(last.range.start).to_owned();
+        // After a comment that follows the item on its line, so the comment stays with its item.
+        let line = self.text[last.range.end..]
+            .split('\n')
+            .next()
+            .unwrap_or_default()
+            .trim_end();
+        let after = match line.trim_start() {
+            c if c.starts_with("<!--") && c.ends_with("-->") && c.matches("<!--").count() == 1 => {
+                line.len()
+            }
+            _ => 0,
+        };
         let mut text = self.text.clone();
-        text.insert_str(last.range.end, &format!("{sep}{copy}"));
+        text.insert_str(last.range.end + after, &format!("{sep}{copy}"));
         self.checked(text, list, at.children.len() + 1)
     }
 
-    /// The item at `item` (an `li` of a list) taken out, with the line it sat on.
+    /// The item at `item` (an `li` of a list) taken out, with the line it sat on. A comment that
+    /// follows it on the same line stays behind.
     pub fn remove_item(&self, item: &str) -> Result<Doc, String> {
         let (list, _) = item
             .rsplit_once('/')
@@ -574,8 +625,8 @@ pub struct Row {
     /// A group, list or dictionary's own line; its entries follow it.
     pub heading: bool,
     pub count: usize,
-    /// The row is an entry of a list, so it can be taken out; a list's own row can take one in.
-    pub in_list: bool,
+    /// The row is an entry of a list with another besides it, so it can be taken out.
+    pub removable: bool,
 }
 
 impl Doc {
@@ -586,7 +637,7 @@ impl Doc {
             depth: usize,
             label: String,
             raw: String,
-            in_list: bool,
+            siblings: usize,
             out: &mut Vec<Row>,
         ) {
             let heading = !n.kind.is_leaf();
@@ -600,7 +651,7 @@ impl Doc {
                 editable: n.text.is_some() || n.empty_tag,
                 heading,
                 count: n.children.len(),
-                in_list,
+                removable: siblings > 1,
             });
             for (i, c) in n.children.iter().enumerate() {
                 let (label, raw) = match (&n.kind, &c.key) {
@@ -608,20 +659,24 @@ impl Doc {
                     (_, Some(key)) => (key.clone(), "key".to_owned()),
                     _ => (readable(&c.name), c.name.clone()),
                 };
-                go(c, depth + 1, label, raw, n.kind == Kind::List, out);
+                go(
+                    c,
+                    depth + 1,
+                    label,
+                    raw,
+                    if n.kind == Kind::List {
+                        n.children.len()
+                    } else {
+                        0
+                    },
+                    out,
+                );
             }
         }
         let top = self.top();
         let mut out = Vec::new();
         if top.kind.is_leaf() {
-            go(
-                top,
-                0,
-                readable(&top.name),
-                top.name.clone(),
-                false,
-                &mut out,
-            );
+            go(top, 0, readable(&top.name), top.name.clone(), 0, &mut out);
         } else {
             for (i, c) in top.children.iter().enumerate() {
                 let (label, raw) = match (&top.kind, &c.key) {
@@ -629,7 +684,18 @@ impl Doc {
                     (_, Some(key)) => (key.clone(), "key".to_owned()),
                     _ => (readable(&c.name), c.name.clone()),
                 };
-                go(c, 0, label, raw, top.kind == Kind::List, &mut out);
+                go(
+                    c,
+                    0,
+                    label,
+                    raw,
+                    if top.kind == Kind::List {
+                        top.children.len()
+                    } else {
+                        0
+                    },
+                    &mut out,
+                );
             }
         }
         out

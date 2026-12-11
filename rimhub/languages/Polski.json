@@ -2677,5 +2677,6 @@
  "A list keeps at least one item here": "Lista zachowuje tu co najmniej jeden element",
  "That change wouldn't read back as asked, so it was refused": "Ta zmiana nie odczytałaby się tak, jak trzeba, więc ją odrzucono",
  "Added an item, not saved yet": "Dodano element, jeszcze nie zapisano",
- "Removed the item, not saved yet": "Usunięto element, jeszcze nie zapisano"
+ "Removed the item, not saved yet": "Usunięto element, jeszcze nie zapisano",
+ "Under categories and tags": "Pod kategoriami i tagami"
 }

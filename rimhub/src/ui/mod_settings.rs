@@ -967,7 +967,7 @@ fn setting_row(
         .child(dot)
         .child(names);
     // A list's entries come and go; the file is only changed by Save, and Discard undoes it.
-    let remove = (can && r.in_list).then(|| {
+    let remove = (can && r.removable).then(|| {
         let path = r.path.clone();
         IconButton::new(&lucide::MINUS)
             .variant(IconButtonVariant::GhostMuted)

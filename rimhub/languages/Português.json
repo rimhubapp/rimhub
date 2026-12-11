@@ -2667,7 +2667,7 @@
  "no connection to {}": "sem conexão com {}",
  "Remove {}": "Remover {}",
  "Add an item to {}": "Adicionar um item a {}",
- "Remove this item; Save keeps it, Discard brings it back": "Remover este item; Guardar mantém, Descartar traz de volta",
+ "Remove this item; Save keeps it, Discard brings it back": "Remover este item; Salvar mantém, Descartar traz de volta",
  "Add an item, a copy of the last one to change": "Adicionar um item, uma cópia do último para alterar",
  "No list is at {}": "Não há nenhuma lista em {}",
  "This list is empty": "Esta lista está vazia",
@@ -2675,5 +2675,6 @@
  "A list keeps at least one item here": "Aqui uma lista mantém pelo menos um item",
  "That change wouldn't read back as asked, so it was refused": "Essa alteração não seria lida como pedido, por isso foi recusada",
  "Added an item, not saved yet": "Item adicionado, ainda não guardado",
- "Removed the item, not saved yet": "Item removido, ainda não guardado"
+ "Removed the item, not saved yet": "Item removido, ainda não guardado",
+ "Under categories and tags": "Sob categorias e etiquetas"
 }

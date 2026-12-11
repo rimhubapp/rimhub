@@ -95,6 +95,8 @@ pub fn said(order: Option<(SortKey, bool)>) -> String {
 pub fn then(now: Option<(SortKey, bool)>, key: Option<SortKey>) -> String {
     match key {
         None => String::new(),
+        // Group has no way round: picking it again keeps it.
+        Some(SortKey::Group) => columns::kept(Some((SortKey::Group, false))),
         key => columns::kept(columns::pressed(now, key).or(key.map(|k| (k, false)))),
     }
 }
@@ -106,6 +108,7 @@ pub fn parse(by: &str) -> Result<Option<(SortKey, bool)>, String> {
         return Ok(None);
     }
     match columns::from_kept(&by) {
+        Some((SortKey::Group, _)) => Ok(Some((SortKey::Group, false))),
         Some((key, down)) if KEYS.contains(&key) => Ok(Some((key, down))),
         _ => Err(format!(
             "The Inactive list can't be ordered by {by:?}: try group, name, author, version, package, \

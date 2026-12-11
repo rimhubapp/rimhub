@@ -1546,6 +1546,13 @@ fn inactive_group_order_keeps_headings() {
             .iter()
             .any(|r| matches!(r, Row::Header { .. }))
     );
+    // Group has no direction, and picking it again keeps it.
+    let group = Some((SortKey::Group, false));
+    assert_eq!(crate::inactive::parse("group down").unwrap(), group);
+    assert_eq!(
+        crate::inactive::parse(&crate::inactive::then(group, Some(SortKey::Group))).unwrap(),
+        group
+    );
     // The Order menu is built from these keys.
     assert!(crate::inactive::KEYS.contains(&SortKey::Group));
 }
