@@ -139,6 +139,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(f) = &s.first_run {
         return rune_kit::root(first_run::body(s, f, &k), Vec::new());
     }
+    s.tour.built.borrow_mut().clear();
     let mut overlays = Vec::new();
     menus::overlays(s, &k, &mut overlays);
     if let Some(request) = &s.row_popup {
@@ -165,7 +166,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     play::overlay(s, &k, &mut overlays);
     hub::sources_overlay(s, &k, &mut overlays);
     shortcuts::overlay(s, &k, &mut overlays);
-    tour::overlay(s, cx.window_size(), &k, &mut overlays);
     shell::overlay(s, &k, &mut overlays);
     marks::group_overlay(s, &k, &mut overlays);
     let work = col()
@@ -195,6 +195,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(play::session_prompt(s, &k))
         .child(middle)
         .child(chrome::status_bar(s, &k));
+    // After the tree, so the anchors it drew are known.
+    tour::overlay(s, cx.window_size(), &k, &mut overlays);
     rune_kit::root(window, overlays)
 }
 
@@ -308,6 +310,11 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     use rune::Key;
     // The setup has the whole window: the workbench's keys wait until Start.
     if s.first_run.is_some() {
+        return false;
+    }
+    // The tour is modal: its own keys (Escape, arrows) are the callout's, and no shortcut
+    // reaches the window beneath it.
+    if s.tour.is_on() {
         return false;
     }
     // The picture viewer is over everything: its keys, and nothing beneath it moves.

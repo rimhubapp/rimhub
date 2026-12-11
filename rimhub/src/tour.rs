@@ -116,6 +116,9 @@ pub struct Tour {
     pub step: Option<usize>,
     /// Where the current step's anchors were drawn, by key.
     pub rects: HashMap<String, [f32; 4]>,
+    /// The anchors the latest view built: a rect only counts while its element is still drawn
+    /// (a screen switch, a navigation change or a closed panel takes the anchor away).
+    pub built: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
 impl Tour {
@@ -134,7 +137,7 @@ impl Tour {
         step.anchors.iter().find_map(|key| {
             self.rects
                 .get(*key)
-                .filter(|r| r[2] > 0.0 && r[3] > 0.0)
+                .filter(|r| r[2] > 0.0 && r[3] > 0.0 && self.built.borrow().contains(*key))
                 .map(|r| (*key, *r))
         })
     }
@@ -146,7 +149,11 @@ pub fn start(s: &mut App) -> Result<String, String> {
         return Err(tr("Finish the setup first").into());
     }
     s.show(Screen::Mods);
-    s.tour.rects.clear();
+    // Starting again at the step already on show keeps what was drawn: an anchor that hasn't
+    // moved doesn't report itself twice.
+    if s.tour.step != Some(0) {
+        s.tour.rects.clear();
+    }
     s.tour.step = Some(0);
     Ok(tr("Tour started").into())
 }
@@ -158,7 +165,9 @@ pub fn step(s: &mut App, to: usize) -> Result<String, String> {
     if to >= STEPS.len() {
         return Err(tr("The tour has no such step").into());
     }
-    s.tour.rects.clear();
+    if s.tour.step != Some(to) {
+        s.tour.rects.clear();
+    }
     s.tour.step = Some(to);
     Ok(tr(STEPS[to].title).to_owned())
 }
@@ -190,7 +199,8 @@ pub fn done(s: &mut App) -> Result<String, String> {
 
 /// After the first run's Start: in a player's window, and only once.
 pub fn start_after_setup(s: &mut App) {
-    if s.waker.is_some() && !s.settings.prefs.tour_seen {
+    // Only for a game that was found: a made-up window mustn't mark the real install's tour seen.
+    if s.waker.is_some() && s.game.is_some() && !s.settings.prefs.tour_seen {
         let _ = start(s);
     }
 }

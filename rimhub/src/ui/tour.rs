@@ -20,6 +20,7 @@ pub fn mark(s: &App, el: El, key: &str) -> El {
     if !s.tour.wants(key) {
         return el;
     }
+    s.tour.built.borrow_mut().insert(key.to_owned());
     let key = key.to_owned();
     el.on_drawn_layout(move |s: &mut App, rect: [f32; 4]| {
         s.tour.rects.insert(key.clone(), rect);

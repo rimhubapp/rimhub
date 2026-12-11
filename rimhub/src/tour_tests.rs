@@ -56,13 +56,43 @@ fn never_starts_by_itself_in_headless_runs_or_once_seen() {
     assert!(!a.tour.is_on(), "seen already");
 }
 
-#[test]
-fn follows_the_first_runs_start_in_a_window() {
+fn with_game() -> App {
     let mut a = app();
+    a.game = Some(crate::game::Game::at(
+        std::env::temp_dir().join("rimhub-tour-ModsConfig.xml"),
+        Default::default(),
+    ));
     a.waker = Some(Arc::new(|| {}));
+    a
+}
+
+#[test]
+fn follows_the_first_runs_start_in_a_window_with_a_game() {
+    let mut a = with_game();
     start_after_setup(&mut a);
     assert!(a.tour.is_on(), "a window that hasn't seen it starts it");
     assert!(a.tour.target().is_none(), "nothing drawn yet: centred");
+}
+
+#[test]
+fn a_made_up_window_never_starts_it() {
+    let mut a = app();
+    a.waker = Some(Arc::new(|| {}));
+    start_after_setup(&mut a);
+    assert!(!a.tour.is_on());
+    assert!(!a.settings.prefs.tour_seen);
+}
+
+#[test]
+fn staying_on_a_step_keeps_where_its_anchor_was_drawn() {
+    let mut a = app();
+    a.apply(&Action::TourStart).unwrap();
+    a.tour.rects.insert("rail".into(), [0.0, 40.0, 60.0, 500.0]);
+    a.apply(&Action::TourStart).unwrap();
+    a.apply(&Action::TourStep { to: 0 }).unwrap();
+    assert!(a.tour.rects.contains_key("rail"));
+    a.apply(&Action::TourStep { to: 1 }).unwrap();
+    assert!(a.tour.rects.is_empty(), "another step starts clean");
 }
 
 #[test]

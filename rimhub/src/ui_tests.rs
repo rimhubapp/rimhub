@@ -2450,3 +2450,28 @@ fn the_last_step_says_done() {
     rt.frame(10.0 / 60.0);
     assert!(!rt.state.tour.is_on());
 }
+
+#[test]
+fn shortcuts_stay_out_of_the_tour_and_a_gone_anchor_is_not_lit() {
+    let mut rt = tour_runtime();
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Command('k'),
+        mods: rune::Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(8.0 / 60.0);
+    assert!(!rt.state.palette.open, "Ctrl+K waits for the tour");
+    // The rail goes away with a change to tabs: its rect must not stay lit.
+    assert_eq!(rt.state.tour.target().map(|(k, _)| k), Some("rail"));
+    rt.update(|s, _| {
+        s.apply(&Action::Navigation {
+            nav: crate::prefs::Nav::Tabs,
+        })
+        .unwrap();
+    });
+    rt.frame(9.0 / 60.0);
+    rt.frame(10.0 / 60.0);
+    assert_ne!(rt.state.tour.target().map(|(k, _)| k), Some("rail"));
+}

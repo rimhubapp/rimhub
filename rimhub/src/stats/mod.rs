@@ -121,16 +121,61 @@ impl Stored {
     }
 }
 
-/// Writes `json` beside its final place and renames it, so a crash leaves the old file.
+/// Writes `json` beside its final place and renames it, so a crash leaves the old file. The
+/// temporary name is unique per write, so no two writes ever share one.
 fn write_file(path: &Path, json: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WRITES: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
     std::fs::write(&tmp, json)?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+type WriteJob = Box<dyn FnOnce() -> Vec<u8> + Send>;
+
+/// Writes waiting for their turn, newest per file, and the files a writer thread is working on.
+/// One thread per file at a time, writing only the newest pending job: an earlier change can
+/// never land after a later one, and a burst of changes costs one write.
+#[derive(Default)]
+struct Pending {
+    jobs: std::collections::HashMap<PathBuf, WriteJob>,
+    running: std::collections::HashSet<PathBuf>,
+}
+
+static WRITER: std::sync::Mutex<Option<Pending>> = std::sync::Mutex::new(None);
+
+/// Queues `job` (which makes the file's bytes) to be written to `path` on a writer thread.
+fn write_in_background(path: PathBuf, job: WriteJob) {
+    let mut guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let pending = guard.get_or_insert_with(Pending::default);
+    pending.jobs.insert(path.clone(), job);
+    if !pending.running.insert(path.clone()) {
+        return;
+    }
+    std::thread::spawn(move || {
+        loop {
+            let job = {
+                let mut guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+                let pending = guard.get_or_insert_with(Pending::default);
+                match pending.jobs.remove(&path) {
+                    Some(job) => job,
+                    None => {
+                        pending.running.remove(&path);
+                        return;
+                    }
+                }
+            };
+            if let Err(why) = write_file(&path, &job()) {
+                eprintln!("rimhub: the stats record wasn't kept: {why}");
+            }
+        }
+    });
 }
 
 /// A save is a candidate: its place and what the folder says of it.
@@ -507,14 +552,11 @@ impl Stats {
             _ => self.cache.clone(),
         };
         let (saves, worlds) = (self.excluded_saves.clone(), self.excluded_worlds.clone());
-        let job = move || {
-            let json = Stored::json(&saves, &worlds, &entries);
-            if let Err(why) = write_file(&path, &json) {
-                eprintln!("rimhub: the stats record wasn't kept: {why}");
-            }
-        };
         // Exclusions are tiny and the player waits on nothing, but the cache may be megabytes.
-        std::thread::spawn(job);
+        write_in_background(
+            path,
+            Box::new(move || Stored::json(&saves, &worlds, &entries)),
+        );
     }
 
     /// The worlds and sums for what's read, worked out again only when the saves, exclusions or
