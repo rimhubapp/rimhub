@@ -257,6 +257,7 @@ pub(crate) fn after_check(app: &mut App, paths: &BTreeSet<String>) {
         .filter(|c| !app.hub.seen.muted.contains(&c.package))
         .map(|c| c.key);
     app.hub.git.refresh.extend(eligible);
+    super::releases::scanned(app);
     if !app.hub.git.refresh.is_empty()
         && let Some(wake) = &app.waker
     {

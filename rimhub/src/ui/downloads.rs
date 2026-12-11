@@ -510,7 +510,7 @@ pub fn release_settings(s: &App, k: &Kit) -> El {
     use rune_kit::Switch;
 
     let prefs = &s.settings.prefs;
-    super::settings::section(tr("Release notes"), &super::lucide::TAG, k)
+    let mut section = super::settings::section(tr("Release notes"), &super::lucide::TAG, k)
         .key("settings-releases")
         .child(super::settings::setting_row(
             tr("Git releases").into(),
@@ -525,8 +525,10 @@ pub fn release_settings(s: &App, k: &Kit) -> El {
                 .build(k)
                 .key("settings-git-releases"),
             k,
-        ))
-        .child(super::settings::setting_row(
+        ));
+    // Without the first switch nothing is asked, so the second has nothing to add to.
+    if prefs.git_releases {
+        section = section.child(super::settings::setting_row(
             tr("Also ask about Workshop mods that link to Git").into(),
             tr("Looks up the repository a mod's About page links to, when it names one."),
             Switch::new(prefs.git_releases_workshop)
@@ -539,8 +541,9 @@ pub fn release_settings(s: &App, k: &Kit) -> El {
                 .build(k)
                 .key("settings-git-releases-workshop"),
             k,
-        ))
-        .child(super::settings::hint(
+        ));
+    }
+    section.child(super::settings::hint(
             tr("Turning these on sends each mod's repository owner and name to its Git host (GitHub, GitLab or Codeberg), with no account or token.").into(),
             k,
         ))

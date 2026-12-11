@@ -67,6 +67,8 @@ pub(super) struct Kept {
     modified: Option<String>,
     /// The checkout's `HEAD` and upstream then; empty for a repository known by a link.
     tip: String,
+    /// The folded package id of the mod it was asked for.
+    package: String,
 }
 
 /// How much a host said it would still answer.
@@ -221,12 +223,7 @@ impl Ask for Web {
                 .limit(1024 * 1024)
                 .read_to_string()
             {
-                Ok(json) => Answer::List {
-                    releases: forge::parse(repo.kind, &json),
-                    etag,
-                    modified,
-                    rate,
-                },
+                Ok(json) => ok_answer(repo.kind, &json, etag, modified, rate),
                 Err(_) => Answer::Offline,
             },
             304 => Answer::Unchanged(rate),
@@ -234,6 +231,28 @@ impl Ask for Web {
             400..=499 | 301 | 302 | 307 | 308 => Answer::Missing(rate),
             _ => Answer::Offline,
         }
+    }
+}
+
+/// A 200 that is a list of releases. Anything else (an HTML error page, say) is a failure, so
+/// it neither empties what is held nor keeps a validator.
+fn ok_answer(
+    kind: forge::Kind,
+    json: &str,
+    etag: Option<String>,
+    modified: Option<String>,
+    rate: forge::Rate,
+) -> Answer {
+    if !json.trim_start().starts_with('[')
+        || serde_json::from_str::<serde_json::Value>(json).is_err()
+    {
+        return Answer::Offline;
+    }
+    Answer::List {
+        releases: forge::parse(kind, json),
+        etag,
+        modified,
+        rate,
     }
 }
 
@@ -280,9 +299,17 @@ fn candidates(app: &App, only: Option<&BTreeSet<String>>) -> Vec<Candidate> {
                 });
             }
             let about = installed.about.as_ref().ok()?;
+            // Whole words, so a GitLab group path stays whole.
             let link = (with_links
                 && installed.source != rimstack_core::rimworld::paths::Source::Official)
-                .then(|| git::links_in(about.url.as_deref()?).into_iter().next())
+                .then(|| {
+                    about
+                        .url
+                        .as_deref()?
+                        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '<' | '>'))
+                        .find_map(forge::Repo::from_url)
+                        .map(|repo| repo.page())
+                })
                 .flatten()?;
             Some(Candidate {
                 path: None,
@@ -383,8 +410,9 @@ struct Job {
     cache: Cache,
     /// Ask the hosts (otherwise only look at tags).
     asking: bool,
-    /// Every installed mod is a candidate, so repositories not among them are forgotten.
-    whole: bool,
+    /// On a run over every mod: the package ids installed, so repositories of mods that are gone
+    /// are forgotten. A mod only muted or not asked about right now keeps its wait.
+    installed: Option<BTreeSet<String>>,
 }
 
 struct Held {
@@ -428,7 +456,7 @@ impl Known {
                         head.as_deref().unwrap_or_default(),
                         upstream.as_deref().unwrap_or_default()
                     ),
-                    behind: head.is_some() && upstream.is_some() && head != upstream,
+                    behind: git::commits_behind(path).is_ok_and(|n| n > 0),
                     path: c.path,
                 })
             }
@@ -498,7 +526,7 @@ fn run(job: Job, ask: Option<&dyn Ask>, at: u64) -> Found {
         held,
         cache,
         asking,
-        whole,
+        installed,
     } = job;
     // A checkout says more than a link does, so it names the repository first.
     candidates.sort_by_key(|c| c.path.is_none());
@@ -537,6 +565,7 @@ fn run(job: Job, ask: Option<&dyn Ask>, at: u64) -> Found {
         let kept = found.cache.repos.entry(key.clone()).or_default();
         kept.asked = at;
         kept.tip = known[i].tip.clone();
+        kept.package = known[i].package.clone();
         match outcome {
             Outcome::List(mut list, etag, modified) => {
                 kept.etag = etag;
@@ -557,9 +586,11 @@ fn run(job: Job, ask: Option<&dyn Ask>, at: u64) -> Found {
             }
         }
     }
-    if whole && !known.is_empty() {
-        let keys: BTreeSet<String> = known.iter().map(|k| k.repo.key()).collect();
-        found.cache.repos.retain(|key, _| keys.contains(key));
+    if let Some(installed) = &installed {
+        found
+            .cache
+            .repos
+            .retain(|_, kept| kept.package.is_empty() || installed.contains(&kept.package));
     }
     found.cache.bound();
     for (i, k) in known.iter().enumerate() {
@@ -582,7 +613,11 @@ fn run(job: Job, ask: Option<&dyn Ask>, at: u64) -> Found {
                 None => State::Info,
                 Some(path) => match git::tag_in_head(path, tag) {
                     Some(true) => State::Installed,
-                    Some(false) => State::Pending,
+                    // Pending only if an update would bring it in: it is in the upstream.
+                    Some(false) if git::tag_reaches(path, tag, "@{upstream}") == Some(true) => {
+                        State::Pending
+                    }
+                    Some(false) => State::Info,
                     None if n == 0 && k.behind => State::Pending,
                     None => State::Info,
                 },
@@ -786,7 +821,14 @@ pub(super) fn poll(app: &mut App) -> bool {
             .collect(),
         cache: app.hub.fetch.releases.clone(),
         asking,
-        whole: only.is_none(),
+        installed: only.is_none().then(|| {
+            app.game
+                .iter()
+                .flat_map(|g| g.library.installed.iter())
+                .filter(|m| !m.leftover)
+                .filter_map(|m| m.key())
+                .collect()
+        }),
     };
     let ask = app.hub.releases.ask.clone().filter(|_| asking);
     let (tx, rx) = channel();
@@ -800,7 +842,8 @@ pub(super) fn poll(app: &mut App) -> bool {
             wake();
         }
     };
-    if app.waker.is_some() {
+    // The network never runs on the calling thread: inline only for local work or in tests.
+    if app.waker.is_some() || (app.hub.releases.ask.is_some() && asking && !cfg!(test)) {
         std::thread::spawn(worker);
     } else {
         worker();

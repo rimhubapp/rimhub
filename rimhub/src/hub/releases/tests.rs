@@ -1,6 +1,6 @@
 use super::*;
 use rimstack_core::rimworld::paths::Paths;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::super::steam;
@@ -258,7 +258,7 @@ fn job(candidates: Vec<Candidate>, cache: Cache) -> Job {
         held: Vec::new(),
         cache,
         asking: true,
-        whole: true,
+        installed: None,
     }
 }
 
@@ -458,10 +458,9 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ran.status.success(), "git {args:?}: {ran:?}");
 }
 
-#[test]
-fn a_tag_in_head_is_installed_a_tag_beyond_it_is_pending() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("Tools");
+/// A checkout of `Tools` whose `main` tracks the local branch `up`.
+fn tracking(dir: &Path) -> PathBuf {
+    let folder = dir.join("Tools");
     about(&folder, "test.tools", None);
     git(&folder, &["init", "-q", "-b", "main"]);
     git(
@@ -478,38 +477,162 @@ fn a_tag_in_head_is_installed_a_tag_beyond_it_is_pending() {
     git(&folder, &["tag", "v1"]);
     git(&folder, &["commit", "-q", "--allow-empty", "-m", "Second"]);
     git(&folder, &["tag", "v2"]);
-    git(&folder, &["checkout", "-q", "HEAD~1"]);
+    git(&folder, &["branch", "up"]);
+    git(&folder, &["config", "branch.main.remote", "."]);
+    git(&folder, &["config", "branch.main.merge", "refs/heads/up"]);
+    folder
+}
+
+fn tag_states(folder: &Path, tags: &[(&str, u64)]) -> BTreeMap<String, State> {
     let held = |tag: &str, age: u64| Held {
         id: format!("release:github.com/example/tools:{tag}"),
         key: "github.com/example/tools".into(),
         tag: tag.into(),
         time: now() - age * DAY,
     };
-    let candidate = Candidate {
-        path: Some(folder.clone()),
-        link: None,
-        package: "test.tools".into(),
-    };
     let found = run(
         Job {
-            candidates: vec![candidate],
-            held: vec![held("v2", 1), held("v1", 5), held("v0", 9)],
+            candidates: vec![Candidate {
+                path: Some(folder.to_path_buf()),
+                link: None,
+                package: "test.tools".into(),
+            }],
+            held: tags.iter().map(|(t, a)| held(t, *a)).collect(),
             cache: Cache::default(),
             asking: false,
-            whole: false,
+            installed: None,
         },
         None,
         now(),
     );
-    let state = |tag: &str| found.states[&format!("release:github.com/example/tools:{tag}")];
-    assert_eq!(state("v1"), State::Installed);
-    assert_eq!(state("v2"), State::Pending);
+    assert!(found.cache.asked.is_empty(), "looking at tags asks nobody");
+    found
+        .states
+        .into_iter()
+        .map(|(id, state)| (id.rsplit(':').next().unwrap().to_owned(), state))
+        .collect()
+}
+
+#[test]
+fn a_tag_in_head_is_installed_and_one_the_upstream_would_bring_is_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tracking(dir.path());
+    // v3 sits on a side branch the upstream doesn't have.
+    git(&folder, &["checkout", "-q", "-b", "side"]);
+    git(&folder, &["commit", "-q", "--allow-empty", "-m", "Side"]);
+    git(&folder, &["tag", "v3"]);
+    git(&folder, &["checkout", "-q", "main"]);
+    git(&folder, &["reset", "-q", "--hard", "HEAD~1"]);
+    let states = tag_states(&folder, &[("v3", 0), ("v2", 1), ("v1", 5), ("v0", 9)]);
+    assert_eq!(states["v1"], State::Installed);
+    assert_eq!(states["v2"], State::Pending, "in the upstream, not in HEAD");
     assert_eq!(
-        state("v0"),
+        states["v3"],
+        State::Info,
+        "known, but on another branch: an update would not bring it, so no Update button"
+    );
+    assert_eq!(
+        states["v0"],
         State::Info,
         "never fetched, and not the newest"
     );
-    assert!(found.cache.asked.is_empty(), "looking at tags asks nobody");
+}
+
+#[test]
+fn a_checkout_that_is_ahead_or_diverged_is_not_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tracking(dir.path());
+    // Behind by one: an unfetched newest tag may be waiting.
+    git(&folder, &["reset", "-q", "--hard", "HEAD~1"]);
+    assert_eq!(git::commits_behind(&folder).unwrap(), 1);
+    assert_eq!(tag_states(&folder, &[("v9", 0)])["v9"], State::Pending);
+    // Ahead by one: HEAD differs from the upstream but there is nothing to pull.
+    git(&folder, &["reset", "-q", "--hard", "v2"]);
+    git(&folder, &["branch", "-f", "up", "v1"]);
+    assert_eq!(git::commits_behind(&folder).unwrap(), 0);
+    assert_eq!(tag_states(&folder, &[("v9", 0)])["v9"], State::Info);
+    // Diverged: one commit each way still has one to take in.
+    git(&folder, &["checkout", "-q", "-b", "other", "v1"]);
+    git(
+        &folder,
+        &["commit", "-q", "--allow-empty", "-m", "Elsewhere"],
+    );
+    git(&folder, &["branch", "-f", "up", "other"]);
+    git(&folder, &["checkout", "-q", "main"]);
+    assert_eq!(git::commits_behind(&folder).unwrap(), 1);
+}
+
+#[test]
+fn an_about_link_keeps_a_gitlab_group_path_whole() {
+    let (dir, mut app) = app(None);
+    let about_xml = dir
+        .path()
+        .join("workshop/content/294100/3000000001/About/About.xml");
+    std::fs::write(
+        &about_xml,
+        "<ModMetaData><name>x</name><packageId>test.linked</packageId><url>see https://gitlab.com/group/sub/tools/-/issues</url></ModMetaData>",
+    )
+    .unwrap();
+    let paths = Paths {
+        game: Some(dir.path().join("game")),
+        workshop: Some(dir.path().join("workshop/content/294100")),
+        config: Some(dir.path().join("Player")),
+        game_version: Some("1.6".into()),
+        ..Default::default()
+    };
+    let game = crate::game::Game::load(dir.path().to_path_buf(), &paths).unwrap();
+    app.mods = crate::model::Mods::new(game.library.active.clone(), game.library.inactive.clone());
+    app.game = Some(game);
+    app.apply(&Action::HubGitReleases { on: true }).unwrap();
+    app.apply(&Action::HubGitReleasesWorkshop { on: true })
+        .unwrap();
+    let link = candidates(&app, None)
+        .into_iter()
+        .find(|c| c.package == "test.linked")
+        .and_then(|c| c.link);
+    assert_eq!(link.as_deref(), Some("https://gitlab.com/group/sub/tools"));
+}
+
+#[test]
+fn a_200_that_is_not_a_list_is_a_failure_and_keeps_nothing() {
+    let rate = forge::Rate::default();
+    for page in [
+        "<html>Bad gateway</html>",
+        "",
+        "{\"message\":\"x\"}",
+        "[oops",
+    ] {
+        let answer = ok_answer(forge::Kind::GitHub, page, Some("\"e\"".into()), None, rate);
+        assert!(matches!(answer, Answer::Offline), "{page:?}");
+    }
+    let answer = ok_answer(forge::Kind::GitHub, "[]", Some("\"e\"".into()), None, rate);
+    assert!(matches!(answer, Answer::List { releases, .. } if releases.is_empty()));
+}
+
+#[test]
+fn only_repositories_of_mods_that_are_gone_are_forgotten() {
+    let at = now();
+    let mut cache = Cache::default();
+    for (key, package) in [
+        ("github.com/e/gone", "test.gone"),
+        ("github.com/e/muted", "test.muted"),
+        ("github.com/e/old", ""),
+    ] {
+        cache.repos.insert(
+            key.into(),
+            Kept {
+                asked: at,
+                package: package.into(),
+                ..Kept::default()
+            },
+        );
+    }
+    let mut j = job(vec![link("gitlab.com", 1)], cache);
+    j.asking = false;
+    j.installed = Some(["test.muted".to_owned(), "test.mod1".to_owned()].into());
+    let found = run(j, None, at);
+    let left: Vec<_> = found.cache.repos.keys().map(String::as_str).collect();
+    assert_eq!(left, ["github.com/e/muted", "github.com/e/old"]);
 }
 
 #[test]
