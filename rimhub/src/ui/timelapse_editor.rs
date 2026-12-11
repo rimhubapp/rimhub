@@ -3,15 +3,12 @@
 //! composed picture from the playback ring (the same compositor the export will use).
 
 use rune::{Drag, El, KeyEvent, Phase, SurfaceFit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, Switch,
+};
 
 use super::cards::card;
-use super::timelapse::{note, toggle};
-
-/// A switch that keeps its own width instead of filling a column.
-fn switch(key: &'static str, label: String, on: bool, to: Action, k: &Kit) -> El {
-    row().child(toggle(key, label, on, to, k))
-}
+use super::timelapse::note;
 use super::{act, lucide};
 use crate::app::{Action, App};
 use crate::images::Want;
@@ -24,8 +21,19 @@ use crate::timelapse::playback;
 use crate::timelapse::project::{self, Corner, DateForm, Fit, RenderPreset, Size, Style, View};
 use crate::{tr, tr_n};
 
+/// An on/off setting: the app's switch, with its words beside it.
+fn switch(key: &'static str, label: String, on: bool, to: Action, k: &Kit) -> El {
+    row().child(
+        Switch::new(on)
+            .label(label)
+            .on_toggle(move |s: &mut App| act(s, to.clone()))
+            .build(k)
+            .key(key),
+    )
+}
+
 /// The side column's width; under it the settings go below the preview.
-const SIDE: f32 = 300.0;
+const SIDE: f32 = 340.0;
 /// Thumbnails shown around the playhead, and one's size in points.
 const STRIP: usize = 11;
 const THUMB: (f32, f32) = (64.0, 36.0);
@@ -291,7 +299,6 @@ fn preview(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
             None => tr("No picture").into(),
         })
         .w_full()
-        .max_w(720.0)
         .aspect_ratio(w as f32 / h as f32)
         .radius(6.0)
         .clip_rounded(6.0)
@@ -442,7 +449,7 @@ fn strip(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
             .cached(i)
             .then(|| {
                 ed.thumbs.get(
-                    &cache::path_of(&root, &colony.id, &f.file, f.bytes),
+                    &cache::path_of(&root, &colony.id, &f.file, f.bytes, f.modified),
                     Want::Fill(128, 72),
                 )
             })
@@ -941,7 +948,7 @@ fn footer(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
         .gap(6.0)
         .child(notes);
     if let Some(cache) = &ed.cache
-        && !cache.finished()
+        && !cache.complete()
     {
         let (done, total) = (cache.done(), cache.total().max(1));
         let stopped = cache.stopped();

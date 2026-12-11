@@ -384,6 +384,45 @@ impl Project {
         self.preset = preset;
     }
 
+    /// The project with every number kept inside what the editor allows, as an edit would:
+    /// a file edited by hand or from another version can't ask for 0 fps.
+    pub fn sanitized(mut self) -> Project {
+        self.fps = self.fps.clamp(*FPS.start(), *FPS.end());
+        self.every_nth = self.every_nth.clamp(*NTH.start(), *NTH.end());
+        self.hold_last_s = self.hold_last_s.clamp(*HOLD.start(), *HOLD.end());
+        self.max_frames = self.max_frames.filter(|&n| n > 0).map(|n| n.min(20_000));
+        self.view = View {
+            zoom: if self.view.zoom.is_finite() {
+                self.view.zoom
+            } else {
+                1.0
+            },
+            x: if self.view.x.is_finite() {
+                self.view.x
+            } else {
+                0.5
+            },
+            y: if self.view.y.is_finite() {
+                self.view.y
+            } else {
+                0.5
+            },
+        }
+        .clamped();
+        self.overlay.scale = if self.overlay.scale.is_finite() {
+            self.overlay.scale.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        if self.excluded.len() > MAX_LEFT_OUT {
+            self.excluded = self.excluded.into_iter().take(MAX_LEFT_OUT).collect();
+        }
+        if self.name.chars().count() > 80 {
+            self.name = self.name.chars().take(80).collect();
+        }
+        self
+    }
+
     /// Whether `date` is inside the range, by day.
     pub fn includes(&self, date: Option<GameDate>) -> bool {
         let day = |d: GameDate| (d.year, d.quadrum, d.day);
@@ -482,6 +521,17 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// A number that is different for every call in this run, and between runs.
+pub fn unique() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 pub fn dir(own: &Path) -> PathBuf {
     own.join("timelapse").join("projects")
 }
@@ -516,6 +566,7 @@ pub fn load_all(own: &Path) -> Vec<Project> {
         .filter_map(|e| std::fs::read_to_string(e.path()).ok())
         .filter_map(|text| serde_json::from_str::<Project>(&text).ok())
         .filter(|p| valid_id(&p.id))
+        .map(Project::sanitized)
         .collect();
     all.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.id.cmp(&b.id)));
     all.truncate(MAX_PROJECTS);
@@ -538,7 +589,8 @@ pub fn write(own: &Path, p: &Project) -> Result<(), String> {
     let dir = dir(own);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let target = file(own, &p.id);
-    let temp = dir.join(format!("{}.json.tmp", p.id));
+    // A name of its own, so two writes never share a half-written file.
+    let temp = dir.join(format!("{}.{}.tmp", p.id, unique()));
     std::fs::write(&temp, json).map_err(|e| e.to_string())?;
     std::fs::rename(&temp, &target).map_err(|e| {
         let _ = std::fs::remove_file(&temp);
@@ -571,6 +623,81 @@ pub fn restore(own: &Path, id: &str) -> Result<(), String> {
     }
     std::fs::rename(dir(own).join(format!("{id}.json.removed")), file(own, id))
         .map_err(|e| e.to_string())
+}
+
+/// One thing for the writer to do to the project files.
+pub enum Job {
+    Write(Box<Project>),
+    Remove(String),
+    Restore(String),
+}
+
+/// All the project file work, one job after another on one thread, so a late write can never
+/// bring back a project that was deleted after it. Without a window the jobs run in place.
+pub struct Writer {
+    send: Option<std::sync::mpsc::Sender<Job>>,
+    own: PathBuf,
+    errors: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+fn run_job(own: &Path, job: Job) -> Result<(), String> {
+    match job {
+        Job::Write(p) => write(own, &p),
+        Job::Remove(id) => remove(own, &id),
+        Job::Restore(id) => restore(own, &id),
+    }
+}
+
+impl Writer {
+    pub fn new(own: PathBuf, waker: Option<rune::Waker>) -> Writer {
+        let errors = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let send = waker.map(|waker| {
+            let (send, receive) = std::sync::mpsc::channel::<Job>();
+            let (own, errors) = (own.clone(), errors.clone());
+            std::thread::Builder::new()
+                .name("rimhub-timelapse-projects".into())
+                .spawn(move || {
+                    // Ends when the writer is dropped and the queue is empty.
+                    for job in receive {
+                        if let Err(why) = run_job(&own, job)
+                            && let Ok(mut all) = errors.lock()
+                        {
+                            all.push(why);
+                        }
+                        waker();
+                    }
+                })
+                .ok();
+            send
+        });
+        Writer { send, own, errors }
+    }
+
+    pub fn own(&self) -> &Path {
+        &self.own
+    }
+
+    pub fn submit(&self, job: Job) {
+        match &self.send {
+            Some(send) => {
+                let _ = send.send(job);
+            }
+            None => {
+                if let Err(why) = run_job(&self.own, job)
+                    && let Ok(mut all) = self.errors.lock()
+                {
+                    all.push(why);
+                }
+            }
+        }
+    }
+
+    pub fn take_errors(&self) -> Vec<String> {
+        self.errors
+            .lock()
+            .map(|mut e| std::mem::take(&mut *e))
+            .unwrap_or_default()
+    }
 }
 
 /// Whether an edit made at `dirty` is due to be written at `now`.
@@ -768,7 +895,13 @@ mod tests {
         p.excluded.insert("f02.jpg".into());
         p.overlay.name = true;
         write(&own, &p).unwrap();
-        assert!(!dir(&own).join(format!("{}.json.tmp", p.id)).exists());
+        assert!(
+            std::fs::read_dir(dir(&own))
+                .unwrap()
+                .flatten()
+                .all(|e| e.path().extension().is_some_and(|x| x == "json")),
+            "no temporary file is left"
+        );
         assert_eq!(load_all(&own), vec![p.clone()]);
         remove(&own, &p.id).unwrap();
         assert!(load_all(&own).is_empty());
@@ -795,6 +928,59 @@ mod tests {
         assert!(load_all(&own).is_empty());
         assert!(!valid_id("../x"));
         let _ = std::fs::remove_dir_all(own);
+    }
+
+    #[test]
+    fn hand_edited_numbers_are_kept_inside_their_ranges_on_load() {
+        let own = std::env::temp_dir().join(format!("rimhub-proj-clamp-{}", std::process::id()));
+        std::fs::create_dir_all(dir(&own)).unwrap();
+        let wild = r#"{"id":"abc","fps":0,"every_nth":0,"hold_last_s":900,"max_frames":0,
+            "overlay":{"scale":50.0},"view":{"zoom":99.0,"x":-3.0,"y":7.0}}"#;
+        std::fs::write(dir(&own).join("abc.json"), wild).unwrap();
+        let p = &load_all(&own)[0];
+        assert_eq!(
+            (p.fps, p.every_nth, p.hold_last_s, p.max_frames),
+            (6, 1, 5, None)
+        );
+        assert_eq!(
+            (p.overlay.scale, p.view.zoom, p.view.x, p.view.y),
+            (2.0, 4.0, 0.0, 1.0)
+        );
+        let _ = std::fs::remove_dir_all(own);
+    }
+
+    #[test]
+    fn the_writer_does_its_jobs_in_order_so_a_delete_stays_deleted() {
+        let own = std::env::temp_dir().join(format!("rimhub-proj-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&own);
+        let p = Project {
+            id: new_id("w"),
+            ..Project::default()
+        };
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        for threaded in [false, true] {
+            let writer = Writer::new(own.clone(), threaded.then(|| waker.clone()));
+            writer.submit(Job::Write(Box::new(p.clone())));
+            writer.submit(Job::Remove(p.id.clone()));
+            writer.submit(Job::Write(Box::new(Project {
+                id: new_id("other"),
+                ..Project::default()
+            })));
+            writer.submit(Job::Restore(p.id.clone()));
+            writer.submit(Job::Remove(p.id.clone()));
+            // The queue is drained when the writer is dropped and its thread has ended.
+            for _ in 0..200 {
+                if load_all(&own).len() == 1 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let left = load_all(&own);
+            assert_eq!(left.len(), 1, "threaded {threaded}");
+            assert_ne!(left[0].id, p.id);
+            assert!(writer.take_errors().is_empty());
+            let _ = std::fs::remove_dir_all(&own);
+        }
     }
 
     #[test]

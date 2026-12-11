@@ -202,6 +202,8 @@ struct Inner {
     center: usize,
     workers: usize,
     bounds: Option<(usize, usize)>,
+    /// The ring is gone: workers leave.
+    shutdown: bool,
 }
 
 #[derive(Default)]
@@ -217,6 +219,19 @@ pub struct Ring {
     waker: Option<rune::Waker>,
 }
 
+impl Drop for Ring {
+    /// Workers wait on the ring's queue for ever otherwise, each holding pictures.
+    fn drop(&mut self) {
+        let mut inner = lock(&self.shared);
+        inner.shutdown = true;
+        inner.done.clear();
+        inner.wanted.clear();
+        inner.bytes = 0;
+        drop(inner);
+        self.shared.asked.notify_all();
+    }
+}
+
 fn lock(shared: &Shared) -> MutexGuard<'_, Inner> {
     shared.inner.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -224,13 +239,18 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Inner> {
 /// One picture of the spec, composed; `None` if the cached copy isn't there (yet) or unreadable.
 fn make(spec: &Spec, i: usize) -> Option<RgbImage> {
     let frame = spec.frames.get(i)?;
-    let source = image::ImageReader::open(&frame.path)
+    let reader = image::ImageReader::open(&frame.path)
         .ok()?
         .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?
-        .to_rgb8();
+        .ok()?;
+    let source = match reader.decode() {
+        Ok(picture) => picture.to_rgb8(),
+        Err(_) => {
+            // A cached copy that can't be read is rebuilt, not kept as a hole.
+            let _ = std::fs::remove_file(&frame.path);
+            return None;
+        }
+    };
     let about = About {
         date: frame.date,
         first: spec.first,
@@ -389,6 +409,10 @@ fn work(shared: &Shared, waker: Option<rune::Waker>) {
     loop {
         let mut inner = lock(shared);
         let (i, spec, generation) = loop {
+            if inner.shutdown {
+                inner.workers = inner.workers.saturating_sub(1);
+                return;
+            }
             match (inner.wanted.pop(), inner.spec.clone()) {
                 (Some(i), Some(spec)) => {
                     inner.making.push(i);
@@ -401,6 +425,10 @@ fn work(shared: &Shared, waker: Option<rune::Waker>) {
         let made = make(&spec, i).map(pixels_of);
         let mut inner = lock(shared);
         inner.making.retain(|&m| m != i);
+        if inner.shutdown {
+            inner.workers = inner.workers.saturating_sub(1);
+            return;
+        }
         if let Some((pixels, bytes)) = made {
             let center = inner.center;
             let keep = window(center, true, spec.frames.len());
@@ -514,6 +542,44 @@ mod tests {
         // The ends cut it short.
         assert_eq!(window(0, true, 3), [0, 1, 2]);
         assert_eq!(window(2, true, 3), [2, 1, 0]);
+    }
+
+    #[test]
+    fn dropping_a_ring_lets_its_workers_go_and_a_broken_cached_copy_is_deleted() {
+        let dir = std::env::temp_dir().join(format!("rimhub-ring-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let waker: rune::Waker = Arc::new(|| {});
+        let ring = Ring::new(Some(waker));
+        let shared = ring.shared.clone();
+        let mut s = spec(&dir, 4);
+        let broken = dir.join("broken.png");
+        std::fs::write(&broken, b"not a picture").unwrap();
+        s.frames[3].path = broken.clone();
+        ring.set_spec(Some(s));
+        ring.want(0, true);
+        for _ in 0..200 {
+            if ring.ready(0) && !broken.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ring.ready(0));
+        assert!(
+            !broken.exists(),
+            "the unreadable copy was deleted to be rebuilt"
+        );
+        assert!(lock(&shared).workers > 0);
+        drop(ring);
+        for _ in 0..200 {
+            if lock(&shared).workers == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let inner = lock(&shared);
+        assert_eq!((inner.workers, inner.done.len(), inner.bytes), (0, 0, 0));
+        drop(inner);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

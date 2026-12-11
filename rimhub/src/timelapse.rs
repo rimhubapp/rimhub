@@ -77,6 +77,8 @@ pub struct Timelapse {
     /// The project deleted last, for its Undo.
     pub removed: Option<project::Project>,
     projects_loaded: bool,
+    /// The one thread that writes project files, for the folder it was made for.
+    writer: Option<project::Writer>,
     loading_projects: Option<Receiver<Vec<project::Project>>>,
     scanning: Option<Receiver<Scanned>>,
     looking: Option<Receiver<frames::Found>>,
@@ -100,6 +102,7 @@ impl Default for Timelapse {
             editor: None,
             removed: None,
             projects_loaded: false,
+            writer: None,
             loading_projects: None,
             scanning: None,
             looking: None,
@@ -597,6 +600,15 @@ pub fn made_up_pr(s: &mut App, on: bool) -> Option<u32> {
         s.mods.toggle(uid);
     }
     Some(uid)
+}
+
+impl Drop for Timelapse {
+    /// A throwaway data folder (no folder of its own) goes with the run.
+    fn drop(&mut self) {
+        self.editor = None;
+        self.writer = None;
+        editor::remove_fallback();
+    }
 }
 
 #[cfg(test)]

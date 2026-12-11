@@ -2405,14 +2405,6 @@ fn timelapse_runtime(name: &str, size: (f32, f32)) -> Runtime<App> {
     rt.frame(0.0);
     rt.settle_all();
     rt.frame(1.0 / 60.0);
-fn tour_runtime() -> Runtime<App> {
-    let mut a = app();
-    a.apply(&Action::TourStart).unwrap();
-    let mut rt = runtime(a);
-    // The anchors report where they were drawn on a frame, and the callout follows on the next.
-    for n in 2..6 {
-        rt.frame(n as f64 / 60.0);
-    }
     rt
 }
 
@@ -2484,6 +2476,20 @@ fn dragging_the_picture_pans_the_crop_and_the_range_bar_moves_its_nearer_end() {
         p.to
     );
     assert!(rt.state.timelapse.editor.as_ref().unwrap().sel.play.len() < 35);
+}
+
+fn tour_runtime() -> Runtime<App> {
+    let mut a = app();
+    a.apply(&Action::TourStart).unwrap();
+    let mut rt = runtime(a);
+    // The anchors report where they were drawn on a frame, and the callout follows on the next.
+    for n in 2..6 {
+        rt.frame(n as f64 / 60.0);
+    }
+    rt
+}
+
+#[test]
 fn the_tour_points_at_the_rail_and_next_and_skip_work_by_click() {
     let mut rt = tour_runtime();
     assert_eq!(rt.state.tour.target().map(|(k, _)| k), Some("rail"));

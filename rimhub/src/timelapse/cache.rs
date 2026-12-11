@@ -24,13 +24,12 @@ pub fn root(own: &Path) -> PathBuf {
     own.join("timelapse").join("cache")
 }
 
-/// Where the shrunk copy of `file` lives. The source's size is in the name, so a picture that
-/// was replaced is shrunk again.
-pub fn path_of(root: &Path, colony: &str, file: &str, bytes: u64) -> PathBuf {
-    let stem = Path::new(file)
-        .file_stem()
-        .map_or_else(|| file.to_owned(), |s| s.to_string_lossy().into_owned());
-    root.join(colony).join(format!("{stem}-{bytes}.jpg"))
+/// Where the shrunk copy of `file` lives. The whole file name, its size and its modified time
+/// are in the name, so a picture that was replaced (or a `.png` beside a `.jpg` of the same
+/// name) gets a copy of its own.
+pub fn path_of(root: &Path, colony: &str, file: &str, bytes: u64, modified: u64) -> PathBuf {
+    root.join(colony)
+        .join(format!("{file}-{bytes}-{modified}.jpg"))
 }
 
 /// One picture to shrink.
@@ -69,9 +68,14 @@ impl Progress {
         self.finished.load(Ordering::Relaxed)
     }
 
-    /// Cancelled before it was done.
+    /// Cancelled, whether or not its workers have stopped yet.
     pub fn stopped(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed) && !self.finished()
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Every picture was tried: finished, and not cut short.
+    pub fn complete(&self) -> bool {
+        self.finished() && !self.stopped()
     }
 
     pub fn cancel(&self) {
@@ -103,17 +107,28 @@ fn shrink_one(item: &Item) -> Result<bool, std::io::Error> {
     if let Some(dir) = item.dst.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let temp = item.dst.with_extension("tmp");
+    // A temporary name of its own: two builds over the same picture never share one.
+    let temp = item
+        .dst
+        .with_extension(format!("{}.tmp", super::project::unique()));
     {
         let mut out = std::io::BufWriter::new(std::fs::File::create(&temp)?);
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82)
             .encode_image(&small)
             .map_err(std::io::Error::other)?;
     }
-    std::fs::rename(&temp, &item.dst).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temp);
-    })?;
-    Ok(true)
+    match std::fs::rename(&temp, &item.dst) {
+        Ok(()) => Ok(true),
+        // Another build put the same picture there first: that copy is as good.
+        Err(_) if std::fs::metadata(&item.dst).is_ok_and(|m| m.len() > 0) => {
+            let _ = std::fs::remove_file(&temp);
+            Ok(false)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(e)
+        }
+    }
 }
 
 fn work(items: &[Item], next: &AtomicUsize, progress: &Progress) {
@@ -279,7 +294,7 @@ mod tests {
         let src = dir.join(name);
         Item {
             file: name.into(),
-            dst: path_of(&root(own), "colony", name, 1),
+            dst: path_of(&root(own), "colony", name, 1, 1),
             src,
             pixels: 2000 * 1200,
         }
@@ -409,7 +424,7 @@ mod tests {
                 let (w, h) = image::image_dimensions(f).unwrap();
                 let name = f.file_name().unwrap().to_string_lossy().into_owned();
                 Item {
-                    dst: path_of(&root(&own), "timing", &name, 1),
+                    dst: path_of(&root(&own), "timing", &name, 1, 1),
                     file: name,
                     src: f.clone(),
                     pixels: u64::from(w) * u64::from(h),

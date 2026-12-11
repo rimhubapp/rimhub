@@ -3005,5 +3005,6 @@
  "The tour has no such step": "둘러보기에 그런 단계가 없습니다",
  "Tour skipped": "둘러보기를 건너뛰었습니다",
  "Tour done": "둘러보기를 마쳤습니다",
- "Play starts RimWorld with your saved load order. If something could go wrong, Before you play lists the problems first.": "실행은 저장된 배열 순서로 RimWorld를 시작합니다. 문제가 생길 수 있으면 「게임 실행 전 확인」이 먼저 문제를 보여 줍니다."
+ "Play starts RimWorld with your saved load order. If something could go wrong, Before you play lists the problems first.": "실행은 저장된 배열 순서로 RimWorld를 시작합니다. 문제가 생길 수 있으면 「게임 실행 전 확인」이 먼저 문제를 보여 줍니다.",
+ "Inter font": "Inter 글꼴"
 }

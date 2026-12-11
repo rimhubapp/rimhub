@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::channel;
 use std::time::Instant;
 
 use rune::Waker;
@@ -73,7 +73,6 @@ pub struct Editor {
     /// The pixels of the pictures, for the readout and the video's size.
     pub source: (u32, u32),
     dirty: Option<Instant>,
-    saving: Option<Receiver<Result<(), String>>>,
     forward: bool,
     known: Option<(usize, bool)>,
     cache_seen: usize,
@@ -100,7 +99,6 @@ impl Editor {
             rank: Default::default(),
             source: (0, 0),
             dirty: None,
-            saving: None,
             forward: true,
             known: None,
             cache_seen: 0,
@@ -134,7 +132,7 @@ impl Editor {
             return false;
         };
         match self.rank.get(&i) {
-            Some(&r) => cache.finished() || r + 4 <= cache.done(),
+            Some(&r) => cache.complete() || r + 4 <= cache.done(),
             None => false,
         }
     }
@@ -160,10 +158,49 @@ impl Editor {
     }
 }
 
+/// Set once a run with no folder of its own has used the throwaway one below.
+static FALLBACK_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The throwaway data folder of a run without a folder of its own (a headless run, a test).
+fn fallback_folder() -> PathBuf {
+    std::env::temp_dir().join(format!("rimhub-timelapse-{}", std::process::id()))
+}
+
+/// Takes the throwaway folders of earlier runs (named for their process, over an hour old) away
+/// the first time this run needs one of its own.
+fn clear_stale_fallbacks() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+            return;
+        };
+        let old = std::time::Duration::from_secs(3600);
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stale = name.starts_with("rimhub-timelapse-")
+                && e.metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > old));
+            if stale {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    });
+}
+
+/// Removes this run's throwaway folder, if it made one. The timelapse state does this as it goes.
+pub fn remove_fallback() {
+    if FALLBACK_USED.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = std::fs::remove_dir_all(fallback_folder());
+    }
+}
+
 /// RimHub's own folder, or a throwaway one when there is none (a run without a real data folder).
 fn data(s: &App) -> PathBuf {
     s.mod_settings.own.clone().unwrap_or_else(|| {
-        std::env::temp_dir().join(format!("rimhub-timelapse-{}", std::process::id()))
+        clear_stale_fallbacks();
+        FALLBACK_USED.store(true, std::sync::atomic::Ordering::Relaxed);
+        fallback_folder()
     })
 }
 
@@ -171,16 +208,22 @@ fn windowed(s: &App) -> Option<Waker> {
     s.waker.clone().filter(|_| !rune::is_headless())
 }
 
-/// Runs `work` on a thread when there is a window to wake, else here.
-fn background(s: &App, work: impl FnOnce() + Send + 'static) {
-    match windowed(s) {
-        Some(waker) => {
-            std::thread::spawn(move || {
-                work();
-                waker();
-            });
-        }
-        None => work(),
+/// Hands a job to the one thread that does all the project file work, in order.
+fn submit(s: &mut App, job: project::Job) {
+    let Some(own) = s.mod_settings.own.clone() else {
+        return;
+    };
+    let waker = windowed(s);
+    let stale = s
+        .timelapse
+        .writer
+        .as_ref()
+        .is_none_or(|w| w.own() != own.as_path());
+    if stale {
+        s.timelapse.writer = Some(project::Writer::new(own, waker));
+    }
+    if let Some(writer) = &s.timelapse.writer {
+        writer.submit(job);
     }
 }
 
@@ -242,49 +285,26 @@ fn touch(s: &mut App) {
 /// Writes the open project when its quiet second is over (`now` is the clock). Returns whether
 /// anything changed on screen (a write that failed says so).
 pub fn autosave(s: &mut App, now: Instant) -> bool {
-    let own = s.mod_settings.own.clone();
-    let waker = windowed(s);
-    let Some(ed) = s.timelapse.editor.as_mut() else {
-        return false;
-    };
     let mut changed = false;
-    if let Some(receive) = &ed.saving {
-        match receive.try_recv() {
-            Ok(result) => {
-                ed.saving = None;
-                if let Err(why) = result {
-                    s.notice = tr!("Couldn't save the project: {}", why);
-                    changed = true;
-                }
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => return changed,
-            Err(_) => ed.saving = None,
-        }
+    let failed = s
+        .timelapse
+        .writer
+        .as_ref()
+        .map(project::Writer::take_errors)
+        .unwrap_or_default();
+    if let Some(why) = failed.into_iter().next_back() {
+        s.notice = tr!("Couldn't save the project: {}", why);
+        changed = true;
     }
+    let Some(ed) = s.timelapse.editor.as_mut() else {
+        return changed;
+    };
     if !project::due(ed.dirty, now) {
         return changed;
     }
     ed.dirty = None;
-    let Some(own) = own else {
-        return changed;
-    };
     let copy = ed.project.clone();
-    match waker {
-        Some(waker) => {
-            let (send, receive) = channel();
-            std::thread::spawn(move || {
-                let _ = send.send(project::write(&own, &copy));
-                waker();
-            });
-            ed.saving = Some(receive);
-        }
-        None => {
-            if let Err(why) = project::write(&own, &copy) {
-                s.notice = tr!("Couldn't save the project: {}", why);
-                changed = true;
-            }
-        }
-    }
+    submit(s, project::Job::Write(Box::new(copy)));
     changed
 }
 
@@ -335,7 +355,7 @@ pub fn refresh(s: &mut App) {
                 since_year += 1;
             }
             playback::Frame {
-                path: cache::path_of(&root, &colony.id, &f.file, f.bytes),
+                path: cache::path_of(&root, &colony.id, &f.file, f.bytes, f.modified),
                 date: f.date,
                 pop: compose::pop(since_year, fps),
             }
@@ -370,7 +390,7 @@ pub fn refresh(s: &mut App) {
                 cache::Item {
                     file: f.file.clone(),
                     src: colony.folder.join(&f.file),
-                    dst: cache::path_of(&root, &colony.id, &f.file, f.bytes),
+                    dst: cache::path_of(&root, &colony.id, &f.file, f.bytes, f.modified),
                     pixels: u64::from(f.w) * u64::from(f.h),
                 }
             })
@@ -734,13 +754,14 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::TimelapseClose => {
             if let Some(ed) = s.timelapse.editor.as_mut() {
-                // The last edits go to disk now, not a second from now.
-                ed.dirty = ed.dirty.map(|_| Instant::now() - project::AUTOSAVE);
                 if let Some(old) = ed.cache.take() {
                     old.cancel();
                 }
+                // The last edits go to disk now, after any write already queued.
+                ed.dirty = None;
+                let copy = ed.project.clone();
+                submit(s, project::Job::Write(Box::new(copy)));
             }
-            autosave(s, Instant::now());
             s.timelapse.editor = None;
             Ok(tr("Back to the projects").into())
         }
@@ -876,19 +897,13 @@ fn colony_clone(s: &App, id: &str) -> Option<Colony> {
 }
 
 fn project_op(s: &mut App, op: &str, key: &str, name: Option<&str>) -> Result<String, String> {
-    let own = s.mod_settings.own.clone();
     if op == "restore" {
         let p = s
             .timelapse
             .removed
             .take()
             .ok_or_else(|| tr("There is no deleted project to bring back").to_owned())?;
-        if let Some(own) = own {
-            let id = p.id.clone();
-            background(s, move || {
-                let _ = project::restore(&own, &id);
-            });
-        }
+        submit(s, project::Job::Restore(p.id.clone()));
         let said = tr!("Brought back {}", p.name);
         s.timelapse.projects.insert(0, p);
         return Ok(said);
@@ -910,12 +925,8 @@ fn project_op(s: &mut App, op: &str, key: &str, name: Option<&str>) -> Result<St
                 touch(s);
             } else {
                 s.timelapse.projects[i].changed = project::now_ms();
-                if let Some(own) = own {
-                    let copy = s.timelapse.projects[i].clone();
-                    background(s, move || {
-                        let _ = project::write(&own, &copy);
-                    });
-                }
+                let copy = s.timelapse.projects[i].clone();
+                submit(s, project::Job::Write(Box::new(copy)));
             }
             Ok(tr!("Renamed to {}", name))
         }
@@ -927,12 +938,7 @@ fn project_op(s: &mut App, op: &str, key: &str, name: Option<&str>) -> Result<St
             copy.id = project::new_id(&id);
             copy.name = tr!("{} (copy)", copy.name);
             copy.changed = project::now_ms();
-            if let Some(own) = own {
-                let saved = copy.clone();
-                background(s, move || {
-                    let _ = project::write(&own, &saved);
-                });
-            }
+            submit(s, project::Job::Write(Box::new(copy.clone())));
             let said = tr!("Made {}", copy.name);
             s.timelapse.projects.insert(0, copy);
             Ok(said)
@@ -946,12 +952,7 @@ fn project_op(s: &mut App, op: &str, key: &str, name: Option<&str>) -> Result<St
             {
                 s.timelapse.editor = None;
             }
-            if let Some(own) = own {
-                let id = p.id.clone();
-                background(s, move || {
-                    let _ = project::remove(&own, &id);
-                });
-            }
+            submit(s, project::Job::Remove(p.id.clone()));
             let said = tr!("Deleted {}. The pictures are untouched.", p.name);
             s.timelapse.removed = Some(p);
             Ok(said)
