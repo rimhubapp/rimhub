@@ -7,7 +7,7 @@ when: You want the list of available skills; read this first if unsure which ski
 Load a skill with `read_skill{name}`. Read only the ones you need.
 
 - `reading-player-log` - where Player.log is, harmless vs real errors, mapping traces to mods, common messages.
-- `load-order` - canonical order (Core, DLC, Harmony/frameworks, content, patches) and About.xml order rules; prefer `propose_sort`.
+- `load-order` - canonical order (Harmony, Core, DLC, frameworks, content, patches) and About.xml order rules; prefer `propose_sort`.
 - `xml-patching` - PatchOperation classes, XPath pitfalls, MayRequire, smallest patch, `propose_patch`.
 - `mod-structure` - About.xml, LoadFolders.xml, version folders, Workshop vs local copies.
 - `common-conflicts` - same-def patch fights, Combat Extended, performance mods, race frameworks.
