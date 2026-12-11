@@ -67,6 +67,7 @@ fn width_of(column: ModColumn) -> (Option<f32>, f32) {
         ModColumn::Updated | ModColumn::Downloaded | ModColumn::Activated => (Some(96.0), 56.0),
         ModColumn::Size => (Some(60.0), 48.0),
         ModColumn::Dependencies => (Some(48.0), 40.0),
+        ModColumn::Tags => (Some(110.0), 56.0),
     }
 }
 
@@ -82,10 +83,11 @@ pub struct Fit {
 /// said by other means first: nothing is ever cut off at the edge. A `room` of 0 isn't known yet.
 fn fit(wanted: &[ModColumn], widths: &BTreeMap<ModColumn, u16>, room: f32, side: Side) -> Fit {
     use ModColumn::*;
-    const GIVES_WAY: [ModColumn; 8] = [
+    const GIVES_WAY: [ModColumn; 9] = [
         Activated,
         Downloaded,
         Updated,
+        Tags,
         Size,
         Author,
         Version,
@@ -184,6 +186,13 @@ pub fn said(app: &App, m: &Mod, column: ModColumn, now: u64) -> String {
         ModColumn::Author => return m.author.clone(),
         ModColumn::Version => return m.version.clone(),
         ModColumn::Dependencies => return String::new(),
+        ModColumn::Tags => {
+            return if m.tags.is_empty() {
+                "—".to_owned()
+            } else {
+                m.tags.join(", ")
+            };
+        }
         ModColumn::Load => (
             m.load_micros
                 .map(|t| startup::seconds(f64::from(t) / 1000.0)),

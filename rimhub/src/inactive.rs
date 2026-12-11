@@ -135,7 +135,8 @@ fn value(m: &Mod, key: SortKey) -> Option<Value> {
         SortKey::Size => m.size.map(Value::Number),
         SortKey::Activated => m.activated.map(Value::Number),
         SortKey::Load => m.load_micros.map(|t| Value::Number(t.into())),
-        SortKey::Group => None,
+        // The first tag, as in the load order; untagged mods come last.
+        SortKey::Group => text(&m.sub),
     }
 }
 
@@ -645,5 +646,21 @@ mod tests {
         assert_eq!(&list[..2], &[2, 0]);
         arrange(&all, &mut list, Some((SortKey::Size, false)));
         assert_eq!(&list[..2], &[0, 2]);
+    }
+
+    #[test]
+    fn the_tags_column_orders_by_first_tag_with_untagged_last() {
+        let mut all = rimstack_core::mods::demo::generate(4);
+        all[1].sub = "Raids".into();
+        all[3].sub = "Late game".into();
+        let mut list = vec![0, 1, 2, 3];
+        arrange(&all, &mut list, Some((SortKey::Group, false)));
+        assert_eq!(&list[..2], &[3, 1]);
+        assert_eq!(
+            crate::prefs::ModColumn::Tags.sort_key(),
+            Some(SortKey::Group)
+        );
+        assert!(crate::prefs::ModColumn::Tags.starts_hidden());
+        assert!(parse("group").is_ok());
     }
 }

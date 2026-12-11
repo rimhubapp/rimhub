@@ -159,10 +159,11 @@ pub enum ModColumn {
     Activated,
     Size,
     Dependencies,
+    Tags,
 }
 
 impl ModColumn {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Author,
         Self::Version,
         Self::Load,
@@ -171,13 +172,14 @@ impl ModColumn {
         Self::Activated,
         Self::Size,
         Self::Dependencies,
+        Self::Tags,
     ];
 
     /// Not shown until the player asks: the table stays calm.
     pub fn starts_hidden(self) -> bool {
         matches!(
             self,
-            Self::Updated | Self::Downloaded | Self::Activated | Self::Size
+            Self::Updated | Self::Downloaded | Self::Activated | Self::Size | Self::Tags
         )
     }
 
@@ -191,6 +193,8 @@ impl ModColumn {
             Self::Downloaded => SortKey::Downloaded,
             Self::Activated => SortKey::Activated,
             Self::Size => SortKey::Size,
+            // Core's Group order is by the first tag (`Mod::sub`), untagged mods last.
+            Self::Tags => SortKey::Group,
             Self::Dependencies => return None,
         })
     }
@@ -205,6 +209,7 @@ impl ModColumn {
             Self::Activated => "activated",
             Self::Size => "size",
             Self::Dependencies => "dependencies",
+            Self::Tags => "tags",
         }
     }
 
@@ -230,6 +235,7 @@ impl ModColumn {
             Self::Activated => named("Activated"),
             Self::Size => named("Size"),
             Self::Dependencies => named("Dependencies"),
+            Self::Tags => named("Tags"),
         }
     }
 }
