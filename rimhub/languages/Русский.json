@@ -2671,6 +2671,7 @@
  "The server said nothing changed, but nothing is kept": "Сервер сообщает, что ничего не изменилось, но сохранённого нет",
  "no connection to {}": "нет связи с {}",
  "Remove {}": "Убрать {}",
+ "Remove": "Удалить",
  "Add an item to {}": "Добавить элемент в {}",
  "Remove this item; Save keeps it, Discard brings it back": "Убрать этот элемент; «Сохранить» оставит это, «Отклонить» вернёт его",
  "Add an item, a copy of the last one to change": "Добавить элемент: копию последнего, чтобы изменить",

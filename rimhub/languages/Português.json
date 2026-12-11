@@ -2666,6 +2666,7 @@
  "The server said nothing changed, but nothing is kept": "O servidor diz que nada mudou, mas não há nada guardado",
  "no connection to {}": "sem conexão com {}",
  "Remove {}": "Remover {}",
+ "Remove": "Remover",
  "Add an item to {}": "Adicionar um item a {}",
  "Remove this item; Save keeps it, Discard brings it back": "Remover este item; Salvar mantém, Descartar traz de volta",
  "Add an item, a copy of the last one to change": "Adicionar um item, uma cópia do último para alterar",

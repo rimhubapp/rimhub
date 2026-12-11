@@ -25,9 +25,9 @@ use super::{act, empty, lucide};
 /// A file's row in the panel.
 const ROW: f32 = 40.0;
 /// A line of the editor.
-const SETTING: f32 = 56.0;
-/// A line with the mod's own explanation under it.
-const TALL: f32 = 74.0;
+const SETTING: f32 = 48.0;
+/// What the mod's own explanation (two lines) adds to a line.
+const EXPLAINED: f32 = 30.0;
 /// The editor column's widest, and a value field's width.
 const COLUMN: f32 = 760.0;
 const FIELD: f32 = 180.0;
@@ -882,8 +882,7 @@ fn line_height(s: &App, file: &str, sh: &Shown, stacked: bool) -> f32 {
         // between when there are any.
         return STACKED + if wording { 32.0 } else { 0.0 } + if known { 24.0 } else { 0.0 };
     }
-    let lines = usize::from(wording) + usize::from(known);
-    SETTING + (TALL - SETTING) * lines as f32
+    SETTING + if wording { EXPLAINED } else { 0.0 }
 }
 
 /// Below this width (the name, Changed, Reset and a 180 px field need about 450) the control goes under the setting's name instead of beside it.
@@ -948,18 +947,23 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
         .as_deref()
         .filter(|f| *f == r.path)
         .and(s.mod_settings.field_error.clone());
+    // The key as the file has it; a list's "li" and a dictionary's "key" say nothing, so those
+    // lines are left out (the label is "Item 3" or the dictionary's own key).
     let second = match &wrong {
-        Some(why) => text(why.clone())
-            .key(format!("{p}-error-{}", r.path))
-            .font(k.ty.small)
-            .color(k.c.danger.fg)
-            .w_full()
-            .truncate(),
-        None => text(r.raw.clone())
-            .font(k.ty.small)
-            .color(k.c.text_faint)
-            .w_full()
-            .truncate(),
+        Some(why) => Some(
+            text(why.clone())
+                .key(format!("{p}-error-{}", r.path))
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .truncate(),
+        ),
+        None if matches!(r.raw.as_str(), "li" | "key") => None,
+        None => Some(
+            text(r.raw.clone())
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .truncate(),
+        ),
     };
     // Room for the mod's own wording of the setting, when something fills it.
     let explain = wording.then(|| {
@@ -976,33 +980,49 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
             .key(format!("{p}-default-{}", r.path))
             .font(k.ty.small)
             .color(k.c.text_faint)
-            .w_full()
             .truncate()
     });
-    let names = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(1.0)
-        .child({
-            let name = text(label.clone())
-                .font(k.ty.small_medium)
-                .color(if r.heading {
-                    k.c.text_strong
-                } else {
-                    k.c.text_base
-                })
-                .w_full()
-                .truncate();
-            match &tip {
-                Some(tip) => name.help(tip.clone()),
-                None => name,
-            }
-        })
-        .child(second);
-    let (names, below, default) = if stack {
-        (names, col().w_full().gap(1.0).children(explain), default)
+    let beside = can && r.removable && r.heading;
+    let names = if beside {
+        col().w(90.0)
     } else {
-        (names.children(explain).children(default), col(), None)
+        col().grow(1.0)
+    }
+    .min_w(0.0)
+    .gap(1.0)
+    .child({
+        let name = text(label.clone())
+            .font(k.ty.small_medium)
+            .color(if r.heading {
+                k.c.text_strong
+            } else {
+                k.c.text_base
+            })
+            .w_full()
+            .truncate();
+        match &tip {
+            Some(tip) => name.help(tip.clone()),
+            None => name,
+        }
+    });
+    let (names, below, default) = if stack {
+        (
+            names.children(second.map(El::w_full)),
+            col().w_full().gap(1.0).children(explain),
+            default,
+        )
+    } else {
+        // The default shares the key's line, which keeps a list's many lines close together.
+        let keyed = (second.is_some() || default.is_some()).then(|| {
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .children(second.map(|t| t.shrink().min_w(0.0)))
+                .child(el().grow(1.0))
+                .children(default)
+        });
+        (names.children(keyed).children(explain), col(), None)
     };
     let frame = if stack {
         col().py(6.0).gap(4.0)
@@ -1029,15 +1049,16 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
     // A list's entries come and go; the file is only changed by Save, and Discard undoes it.
     let remove = (can && r.removable).then(|| {
         let path = r.path.clone();
-        IconButton::new(&lucide::MINUS)
-            .variant(IconButtonVariant::GhostMuted)
+        Button::new(tr("Remove"))
+            .icon(&lucide::X)
+            .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
-            .label(tr!("Remove {}", label))
             .on_press(move |s: &mut App| {
                 act(s, Action::ModSettingsRemoveItem { path: path.clone() })
             })
             .build(k)
             .key(format!("{p}-remove-{}", r.path))
+            .label(tr!("Remove {}", label))
             .help(tr(
                 "Remove this item; Save keeps it, Discard brings it back",
             ))
@@ -1060,10 +1081,16 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
                 .key(format!("{p}-add-{}", r.path))
                 .help(tr("Add an item, a copy of the last one to change"))
         });
-        return line
-            .child(text(says).font(k.ty.small).color(k.c.text_faint))
-            .children(add)
-            .children(remove);
+        let count = text(says).font(k.ty.small).color(k.c.text_faint);
+        // A list's entry keeps Remove beside its name, not at the far edge of the line.
+        if remove.is_some() {
+            return line
+                .children(remove)
+                .child(el().grow(1.0))
+                .child(count)
+                .children(add);
+        }
+        return line.child(count).children(add);
     }
     let editable = can && r.editable;
     let differs = flat.default.as_ref().filter(|d| d.differs);
