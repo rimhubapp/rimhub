@@ -15,7 +15,7 @@ use crate::prefs::Nav;
 
 pub const TOP: f32 = 40.0;
 pub const STATUS: f32 = 24.0;
-pub const RAIL: f32 = 76.0;
+pub const RAIL: f32 = 112.0;
 
 fn screen_glyph(screen: Screen) -> &'static Icon {
     match screen {

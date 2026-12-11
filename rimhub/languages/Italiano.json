@@ -1256,7 +1256,7 @@
  "Set {} DDS files aside? Each is renamed to .dds.rimstack-bad inside its own mod's folder, so the game loads the mod's own texture instead.": "Mettere da parte {} file DDS? Nelle cartelle dei mod i file diventano .dds.rimstack-bad, così il gioco carica le texture dei mod.",
  "Sets aside {}'s copies of these textures so {}'s are used; they can be put back": "Mette da parte le copie di {} per usare quelle di {}. Potrai ripristinarle",
  "Setting DDS files aside": "Messa da parte dei file DDS",
- "Settings (rail)": "Impostaz.",
+ "Settings (rail)": "Impostazioni",
  "Settings folder": "Cartella impostazioni",
  "Settings is not open": "Le impostazioni non sono aperte",
  "Settings: theme, text size, navigation, layout": "Impostazioni: tema, dimensione del testo, navigazione e layout",

@@ -959,7 +959,7 @@ fn filter_bar(s: &App, loaded: &Loaded, k: &Kit, narrow: bool) -> El {
         .placeholder(tr("Filter the log"))
         .label(tr("Filter the log"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
-        .width(Some(if narrow { 150.0 } else { 240.0 }))
+        .width(Some(if narrow { 124.0 } else { 240.0 }))
         .on_edit(|s: &mut App| &mut s.logs.filter)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.logs.filter.text.clone();
