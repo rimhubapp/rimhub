@@ -1,0 +1,72 @@
+---
+name: xml-patching
+when: A fix needs an XML patch, the player asks about a Patches file, or a "Patch operation failed" / XPath error appears.
+---
+# XML patching
+
+Patches change defs at load time without editing the source files. They live in a mod's
+`Patches/` folder as XML with root `<Patch>`.
+
+## Rules for you
+- **Never edit another mod's files.** Not in Workshop, not in a local copy. Updates overwrite them
+  and it breaks the player's trust.
+- Deliver fixes as **`propose_patch{target_mod,file,xml}`**. The player approves, and RimHub writes
+  the file into its own local mod, **"RimHub Patches"**. You do not write files yourself.
+- Make the **smallest patch** that fixes the symptom. One def, one field, one operation.
+- Read the target def first (`find_def{defName}`, `read_mod_file`). Quote what you will change.
+- Guard against absent mods so the patch is a no-op when the target is missing.
+- Explain what it does and how to undo it (the player can take the file back in RimHub).
+
+## File skeleton
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<Patch>
+  <Operation Class="PatchOperationReplace">
+    <xpath>Defs/ThingDef[defName="Example"]/statBases/MarketValue</xpath>
+    <value><MarketValue>50</MarketValue></value>
+  </Operation>
+</Patch>
+```
+
+## Operation classes (vanilla `PatchOperation*`)
+- `PatchOperationAdd`: add `<value>` children into matched nodes. `<order>Append</order>` (default)
+  or `Prepend`.
+- `PatchOperationInsert`: insert `<value>` before/after the matched node; `<order>Prepend</order>` places
+  before, `Append` after.
+- `PatchOperationRemove`: delete matched nodes.
+- `PatchOperationReplace`: replace the matched node with `<value>`.
+- `PatchOperationAttributeAdd` (`<attribute>`, `<value>`), `PatchOperationAttributeSet`,
+  `PatchOperationAttributeRemove`: edit attributes such as `Class` or `MayRequire`.
+- `PatchOperationConditional`: `<xpath>` test; runs `<match>` if found, else `<nomatch>`.
+- `PatchOperationSequence`: `<operations><li Class="...">...</li></operations>`; runs in order and
+  stops at the first failure.
+- `PatchOperationFindMod`: `<mods><li>Mod Name</li></mods>` matching by **name**, with `<match>` and
+  `<nomatch>`. Use it to guard mod-specific patches.
+- `PatchOperationTest`: succeeds if the xpath matches; useful as a guard in a Sequence.
+Other operation classes exist (including library-added ones that need that library active); use
+only vanilla classes unless you have seen another in the player's own files. RimHub checks that the root
+is `<Patch>` and every `Class` is a known vanilla `PatchOperation*` before offering the proposal.
+
+## XPath pitfalls
+- Match by `defName`, not by position: `Defs/ThingDef[defName="X"]`. Positional `[1]` breaks easily.
+- Abstract defs have `Name="..."` not `defName`: `Defs/ThingDef[@Name="BaseThing"]`.
+- Typos are silent: a wrong path matches nothing and the operation fails with a log line.
+- Defs of other types: a `ThingDef` vs `PawnKindDef` mismatch matches nothing.
+- `ParentName` inheritance: patching a parent also affects children that inherit
+  the field; a child that overrides it must be patched separately.
+- List items (`<li>`) have no stable name; match by child content, e.g. `li[text()="Foo"]`.
+- `Add` to a node that does not exist fails; add the parent first or use `Conditional`.
+- XPath is case-sensitive.
+- Do not use `//` over the whole Defs tree; it is slow and can match unintended defs.
+
+## MayRequire and optional content
+- `MayRequire="packageId"` on a node in a `<value>` makes that node load only if that mod/DLC is
+  active. Use packageIds in lowercase (e.g. `ludeon.rimworld.royalty`).
+- `MayRequireAnyOf="a,b"` is the "any of" form.
+- Prefer `MayRequire` for individual list items and `PatchOperationFindMod` for whole patches.
+
+## Typical fixes
+- Make a missing reference optional: patch the referencing def to remove or guard the `<li>`.
+- Value tweaks to resolve a conflict between two mods: `Replace` the one number.
+- Add a missing `ModExtension` only when a mod's docs say it is needed.
+Always end with: what changed, why, how to revert.
