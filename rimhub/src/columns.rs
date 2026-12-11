@@ -53,6 +53,9 @@ const GAP: f32 = 8.0;
 /// The least room columns leave the name before they give way.
 const NAME_KEEP: f32 = 120.0;
 const WIDEST: u16 = 360;
+/// The least an author column keeps, so a name like "Sarg Bjornson" is read before the name of a
+/// mod is: the free room is shared, but never below this.
+pub const AUTHOR_MIN: f32 = 76.0;
 /// Folder sizes remembered at most: well past any library, and each is a path and a number.
 const MOST_SIZES: usize = 8192;
 /// Folder sizes handed back at a time, so a long measure fills in as it goes.
@@ -61,7 +64,7 @@ const BATCH: usize = 64;
 /// A column's usual width (`None`: it shares the room with the name) and its least.
 fn width_of(column: ModColumn) -> (Option<f32>, f32) {
     match column {
-        ModColumn::Author => (None, 48.0),
+        ModColumn::Author => (None, AUTHOR_MIN),
         ModColumn::Version => (Some(60.0), 54.0),
         ModColumn::Load => (Some(56.0), 44.0),
         ModColumn::Updated | ModColumn::Downloaded | ModColumn::Activated => (Some(96.0), 56.0),
@@ -148,7 +151,9 @@ pub fn timed(app: &App) -> bool {
 /// The columns on show now, fitted to the list's last drawn width.
 pub fn shown(app: &App, side: Side) -> Fit {
     let mut wanted = app.settings.prefs.shown_columns();
-    if !timed(app) {
+    // Load times come from games that ran with the mod on, so an inactive row has none: the
+    // column would be 64 points of dashes that the author and name could use.
+    if !timed(app) || side == Side::Inactive {
         wanted.retain(|&c| c != ModColumn::Load);
     }
     fit(

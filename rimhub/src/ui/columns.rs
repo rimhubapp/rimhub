@@ -43,7 +43,10 @@ pub fn name_grow(fit: &Fit) -> f32 {
 fn sized(el: El, width: Option<f32>) -> El {
     match width {
         Some(w) => el.w(w),
-        None => el.w(0.0).grow(AUTHOR_FRAC).min_w(0.0),
+        None => el
+            .w(0.0)
+            .grow(AUTHOR_FRAC)
+            .min_w(crate::columns::AUTHOR_MIN),
     }
 }
 

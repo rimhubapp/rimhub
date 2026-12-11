@@ -750,10 +750,10 @@ fn ordered_by(s: &App, m: &Mod, ctx: &ListCtx<'_>, selected: bool) -> Option<El>
             .font(k.ty.text_xsmall)
             .font_features([(*b"tnum", 1)])
             .color(secondary(k, selected))
+            // Never squeezed: when the row is short it is the name that is cut, so the date
+            // (what the list is ordered by) is always read whole.
             .max_w(110.0)
-            .shrink()
-            .min_w(0.0)
-            .truncate(),
+            .shrink_by(0.0),
     )
 }
 
