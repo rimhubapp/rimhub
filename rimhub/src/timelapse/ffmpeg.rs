@@ -20,12 +20,17 @@ use crate::app::{Action, App};
 use crate::language::tr;
 use crate::tr;
 
-/// The pinned build: BtbN's FFmpeg-Builds, a dated release (it stays put; "latest" moves), the
-/// static GPL win64 zip of the 8.1 branch. The checksum is the one published in that release's
-/// `checksums.sha256`. Change these three together, and the version folder with them.
-pub const VERSION: &str = "8.1.4";
-pub const URL: &str = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-11-12-45/ffmpeg-n8.1.4-18-g22b33bc196-win64-gpl-8.1.zip";
-pub const SHA256: &str = "a225e9a7a1e51cf153ee24190fc128853c6c989874fb04d30cff130072291e3d";
+/// The pinned build: BtbN's FFmpeg-Builds (now the FFmpeg-Builds GitHub org), the static GPL win64
+/// zip of the 8.1 branch from a dated month-end release. The checksum is the one published in
+/// that release's `checksums.sha256`.
+///
+/// Bump policy: upstream prunes daily autobuilds after about 14 days but keeps the month-end
+/// ones for two years, so only a month-end tag (`autobuild-YYYY-MM-<last day>-HH-MM`) is ever
+/// pinned. Move to a newer month-end build when the branch moves on, or well before two years
+/// pass. Change URL, SHA256 and VERSION together.
+pub const VERSION: &str = "8.1.3";
+pub const URL: &str = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-8.1.zip";
+pub const SHA256: &str = "69f58130894c67902d03a475cc3faec8ed621118f803b32a954d430035762264";
 /// The zip's size, with a little room: a download that runs past it is stopped.
 pub const MOST_ZIP_BYTES: u64 = 220 << 20;
 /// `ffmpeg.exe` unpacked from it.
@@ -399,7 +404,12 @@ fn unpack(zip_path: &Path, folder: &Path, root: &Path) -> Result<PathBuf, String
     let partial = root.join(format!("ffmpeg-{}.partial", super::project::unique()));
     let written = (|| -> std::io::Result<()> {
         let mut out = std::io::BufWriter::new(std::fs::File::create(&partial)?);
-        std::io::copy(&mut entry.take(MOST_EXE_BYTES), &mut out)?;
+        let n = std::io::copy(&mut entry.take(MOST_EXE_BYTES + 1), &mut out)?;
+        if n > MOST_EXE_BYTES {
+            return Err(std::io::Error::other(tr(
+                "The ffmpeg.exe in that zip is larger than expected",
+            )));
+        }
         out.flush()
     })();
     if let Err(e) = written {
@@ -450,6 +460,7 @@ pub struct State {
     pub getting: Option<Getting>,
     /// Why the last download didn't land.
     pub error: Option<String>,
+    cleared: bool,
     looking: Option<Receiver<Status>>,
     fetching: Option<Receiver<Result<PathBuf, String>>>,
 }
@@ -464,8 +475,18 @@ impl Default for State {
             checking: false,
             getting: None,
             error: None,
+            cleared: false,
             looking: None,
             fetching: None,
+        }
+    }
+}
+
+impl Drop for State {
+    /// A download in flight stops with the window; its thread removes what it wrote.
+    fn drop(&mut self) {
+        if let Some(g) = &self.getting {
+            g.cancel.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -486,15 +507,13 @@ impl State {
 /// Real programs and the real download for an installed game in a window.
 pub fn attach(app: &mut App, headless: bool) {
     let real = app.game.is_some() && !headless;
-    app.timelapse.ffmpeg = State {
-        runner: if real {
-            Arc::new(Real)
-        } else {
-            Arc::new(Nothing)
-        },
-        web: real.then(|| Arc::new(Site) as Arc<dyn Web>),
-        ..State::default()
+    let state = &mut app.timelapse.ffmpeg;
+    state.runner = if real {
+        Arc::new(Real)
+    } else {
+        Arc::new(Nothing)
     };
+    state.web = real.then(|| Arc::new(Site) as Arc<dyn Web>);
 }
 
 fn data(s: &App) -> PathBuf {
@@ -527,6 +546,17 @@ pub fn detect_soon(s: &mut App) {
 
 /// Looks once, when the screen has come into view.
 pub fn wanted(s: &mut App) {
+    if !s.timelapse.ffmpeg.cleared && s.timelapse.ffmpeg.getting.is_none() {
+        // A download cut short by a crash left its pieces behind.
+        s.timelapse.ffmpeg.cleared = true;
+        let root = tools(&data(s));
+        match s.waker.clone().filter(|_| !rune::is_headless()) {
+            None => clear_partials(&root),
+            Some(_) => {
+                std::thread::spawn(move || clear_partials(&root));
+            }
+        }
+    }
     if s.timelapse.ffmpeg.status == Status::Unknown && !s.timelapse.ffmpeg.busy() {
         detect_soon(s);
     }
@@ -597,10 +627,18 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         }
         Action::TimelapseFfmpegPath { path } => {
             let path = path.as_deref().map(str::trim).filter(|p| !p.is_empty());
-            if let Some(p) = path
-                && !Path::new(p).is_absolute()
-            {
-                return Err(tr("Choose the program by its full path").into());
+            if let Some(p) = path {
+                let p = Path::new(p);
+                if !p.is_absolute() {
+                    return Err(tr("Choose the program by its full path").into());
+                }
+                let named = p.file_name().is_some_and(|n| {
+                    let n = n.to_string_lossy().to_ascii_lowercase();
+                    n == "ffmpeg" || n == "ffmpeg.exe"
+                });
+                if !named || !p.is_file() {
+                    return Err(tr("That isn't an ffmpeg program").into());
+                }
             }
             s.settings.prefs.ffmpeg_path = path.map(str::to_owned);
             s.settings.changed();
@@ -1070,7 +1108,18 @@ mod tests {
             })
             .is_err()
         );
-        let path = std::env::temp_dir().join("made-up-ffmpeg.exe");
+        let not_ffmpeg = own.join("notes.txt");
+        std::fs::write(&not_ffmpeg, b"x").unwrap();
+        for bad in [own.join("missing-ffmpeg.exe"), not_ffmpeg, own.clone()] {
+            assert!(
+                s.apply(&Action::TimelapseFfmpegPath {
+                    path: Some(bad.display().to_string())
+                })
+                .is_err()
+            );
+        }
+        let path = own.join("FFmpeg.EXE");
+        std::fs::write(&path, b"x").unwrap();
         s.apply(&Action::TimelapseFfmpegPath {
             path: Some(path.display().to_string()),
         })
@@ -1082,6 +1131,18 @@ mod tests {
         s.apply(&Action::TimelapseFfmpegPath { path: None })
             .unwrap();
         assert_eq!(s.settings.prefs.ffmpeg_path, None);
+        let _ = std::fs::remove_dir_all(own);
+    }
+    #[test]
+    fn leftover_download_pieces_are_cleared_at_start() {
+        let (mut s, own) = app("leftovers");
+        let root = tools(&own);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("download-1-2.partial"), b"x").unwrap();
+        std::fs::write(root.join("keep.txt"), b"x").unwrap();
+        wanted(&mut s);
+        assert!(!root.join("download-1-2.partial").exists());
+        assert!(root.join("keep.txt").exists());
         let _ = std::fs::remove_dir_all(own);
     }
 }

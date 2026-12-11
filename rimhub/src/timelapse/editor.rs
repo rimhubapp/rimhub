@@ -753,6 +753,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             open_project(s, i)
         }
         Action::TimelapseClose => {
+            super::export::cancel(s);
             if let Some(ed) = s.timelapse.editor.as_mut() {
                 if let Some(old) = ed.cache.take() {
                     old.cancel();

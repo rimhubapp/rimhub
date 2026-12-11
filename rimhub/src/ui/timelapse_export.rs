@@ -385,6 +385,9 @@ pub(super) fn export_card(s: &App, ed: &Editor, k: &Kit) -> El {
         }
         None => {}
     }
+    if let Some(warning) = &x.warning {
+        body = body.child(note("timelapse-export-warning", warning.clone(), k));
+    }
     if let Some(said) = &x.said {
         body = body.child(note("timelapse-export-said", said.clone(), k));
     }

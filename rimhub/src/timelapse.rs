@@ -625,6 +625,9 @@ pub fn made_up_pr(s: &mut App, on: bool) -> Option<u32> {
 impl Drop for Timelapse {
     /// A throwaway data folder (no folder of its own) goes with the run.
     fn drop(&mut self) {
+        if let Some(r) = &self.export.running {
+            r.progress.cancel();
+        }
         self.editor = None;
         self.writer = None;
         editor::remove_fallback();

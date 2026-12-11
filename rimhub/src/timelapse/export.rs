@@ -38,6 +38,8 @@ use crate::tr;
 pub const JOURNAL: &str = "timelapse-export";
 /// Videos kept in `made.json`; the oldest records fall off.
 pub const MOST_MADE: usize = 200;
+/// How many of them are read back at start.
+pub const SHOWN_MADE: usize = 50;
 /// A GIF is at most this tall and has at most this many pictures.
 pub const GIF_MOST_HEIGHT: u32 = 720;
 pub const GIF_MOST_FRAMES: usize = 600;
@@ -206,6 +208,10 @@ pub trait Sink: Send {
     fn finish(self: Box<Self>) -> Result<(), String>;
     /// Stop and drop what was made; the caller removes the partial file.
     fn abort(self: Box<Self>);
+    /// A way to stop the encoder from another thread, even while `push` is blocked.
+    fn interrupt(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        None
+    }
 }
 
 /// What the sink is made for.
@@ -256,7 +262,7 @@ impl Encoder for Native {
 
 /// Raw RGB frames piped to `ffmpeg`. Its words are kept (the last few) for the error sentence.
 struct FfmpegSink {
-    child: std::process::Child,
+    child: Arc<Mutex<std::process::Child>>,
     stdin: Option<std::process::ChildStdin>,
     said: Arc<Mutex<String>>,
     reader: Option<std::thread::JoinHandle<()>>,
@@ -332,18 +338,25 @@ impl FfmpegSink {
             })
         });
         Ok(FfmpegSink {
-            child,
+            child: Arc::new(Mutex::new(child)),
             stdin,
             said,
             reader,
         })
     }
 
+    /// Kills the program and waits for it.
+    fn stop(&self) {
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     /// The last line FFmpeg said, once it has gone.
     fn last_words(&mut self) -> String {
         self.stdin = None;
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop();
         if let Some(r) = self.reader.take() {
             let _ = r.join();
         }
@@ -377,7 +390,12 @@ impl Sink for FfmpegSink {
 
     fn finish(mut self: Box<Self>) -> Result<(), String> {
         self.stdin = None;
-        let status = self.child.wait().map_err(|e| e.to_string())?;
+        let status = self
+            .child
+            .lock()
+            .map_err(|_| "ffmpeg is gone".to_owned())?
+            .wait()
+            .map_err(|e| e.to_string())?;
         if let Some(r) = self.reader.take() {
             let _ = r.join();
         }
@@ -394,24 +412,75 @@ impl Sink for FfmpegSink {
     fn abort(mut self: Box<Self>) {
         let _ = self.last_words();
     }
+
+    fn interrupt(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        let child = self.child.clone();
+        Some(Arc::new(move || {
+            if let Ok(mut child) = child.lock() {
+                let _ = child.kill();
+            }
+        }))
+    }
+}
+
+impl Drop for FfmpegSink {
+    /// A run that ends any other way (a panic, say) never leaves FFmpeg running.
+    fn drop(&mut self) {
+        self.stdin = None;
+        self.stop();
+    }
 }
 
 /// The built-in GIF encoder (the `image` crate's), looping for ever.
 struct GifSink {
-    encoder: image::codecs::gif::GifEncoder<std::io::BufWriter<std::fs::File>>,
+    encoder: image::codecs::gif::GifEncoder<std::io::BufWriter<Capture>>,
+    failed: Arc<Mutex<Option<String>>>,
+    partial: PathBuf,
     fps: u32,
+}
+
+/// A file that remembers the first thing that went wrong with it: the encoder's drop writes the
+/// trailer and flushes, and says nothing of a failure.
+struct Capture {
+    file: std::fs::File,
+    failed: Arc<Mutex<Option<String>>>,
+}
+
+impl Capture {
+    fn note(&self, e: &std::io::Error) {
+        if let Ok(mut failed) = self.failed.lock() {
+            failed.get_or_insert_with(|| e.to_string());
+        }
+    }
+}
+
+impl Write for Capture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.file.write(bytes).inspect_err(|e| self.note(e))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush().inspect_err(|e| self.note(e))
+    }
 }
 
 impl GifSink {
     fn open(make: Make, partial: &Path) -> Result<GifSink, String> {
         let file = std::fs::File::create(partial).map_err(|e| e.to_string())?;
+        let failed = Arc::new(Mutex::new(None));
+        let capture = Capture {
+            file,
+            failed: failed.clone(),
+        };
         let mut encoder =
-            image::codecs::gif::GifEncoder::new_with_speed(std::io::BufWriter::new(file), 10);
+            image::codecs::gif::GifEncoder::new_with_speed(std::io::BufWriter::new(capture), 10);
         encoder
             .set_repeat(image::codecs::gif::Repeat::Infinite)
             .map_err(|e| e.to_string())?;
         Ok(GifSink {
             encoder,
+            failed,
+            partial: partial.to_path_buf(),
             fps: make.fps.max(1),
         })
     }
@@ -424,12 +493,33 @@ impl Sink for GifSink {
         let delay = image::Delay::from_numer_denom_ms(1000 * repeat.max(1), self.fps);
         self.encoder
             .encode_frame(image::Frame::from_parts(rgba, 0, 0, delay))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        match self.failed.lock().ok().and_then(|f| f.clone()) {
+            Some(e) => Err(tr!("The GIF couldn't be written: {}", e)),
+            None => Ok(()),
+        }
     }
 
     fn finish(self: Box<Self>) -> Result<(), String> {
         // Dropping the encoder writes the trailer; the writer is flushed with it.
+        let (failed, partial) = (self.failed.clone(), self.partial.clone());
         drop(self.encoder);
+        if let Some(e) = failed.lock().ok().and_then(|f| f.clone()) {
+            return Err(tr!("The GIF couldn't be written: {}", e));
+        }
+        // A whole GIF ends with the trailer byte.
+        let mut last = [0u8; 1];
+        let whole = std::fs::File::open(&partial)
+            .and_then(|mut f| {
+                use std::io::{Seek, SeekFrom};
+                f.seek(SeekFrom::End(-1))?;
+                f.read_exact(&mut last)
+            })
+            .is_ok()
+            && last[0] == 0x3b;
+        if !whole {
+            return Err(tr("The GIF was cut short and was thrown away").into());
+        }
         Ok(())
     }
 
@@ -441,6 +531,8 @@ pub struct Progress {
     pub total: AtomicUsize,
     pub done: AtomicUsize,
     pub cancel: AtomicBool,
+    /// The system couldn't say how much room the folder has, so none was checked.
+    pub room_unknown: AtomicBool,
     started: Instant,
 }
 
@@ -450,6 +542,7 @@ impl Default for Progress {
             total: AtomicUsize::new(0),
             done: AtomicUsize::new(0),
             cancel: AtomicBool::new(false),
+            room_unknown: AtomicBool::new(false),
             started: Instant::now(),
         }
     }
@@ -548,23 +641,30 @@ pub fn file_stem(plan: &Plan) -> String {
     }
 }
 
-/// Takes a name no file has, by making an empty file under it (so nothing is ever replaced, even
-/// by a run that starts at the same moment). `<stem>.<ext>`, then `<stem> (2).<ext>`.
-fn reserve(dir: &Path, stem: &str, ext: &str) -> Result<PathBuf, String> {
+/// Puts the finished `partial` at `<stem>.<ext>` (then `<stem> (2).<ext>`, ...), never over a
+/// file that is there. A hard link fails when the name is taken, so the check and the claim are
+/// one step; the partial is removed after. Where hard links aren't supported the file is renamed
+/// to the first name that is free (a tiny window for a race, with nothing else writing there).
+fn publish(partial: &Path, dir: &Path, stem: &str, ext: &str) -> Result<PathBuf, String> {
     for n in 1..=999u32 {
         let name = match n {
             1 => format!("{stem}.{ext}"),
             n => format!("{stem} ({n}).{ext}"),
         };
         let path = dir.join(name);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(_) => return Ok(path),
+        match std::fs::hard_link(partial, &path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(partial);
+                return Ok(path);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.to_string()),
+            Err(_) => {
+                if path.exists() {
+                    continue;
+                }
+                std::fs::rename(partial, &path).map_err(|e| e.to_string())?;
+                return Ok(path);
+            }
         }
     }
     Err(tr("There are too many videos of that name already").into())
@@ -656,10 +756,24 @@ fn pipe(
     let next = AtomicUsize::new(0);
     let written = AtomicUsize::new(0);
     let halt = AtomicBool::new(false);
+    let interrupt = sink.interrupt();
     let (send, receive) = channel::<(usize, Option<RgbImage>)>();
     let mut skipped = 0usize;
     let mut failure: Option<String> = None;
     std::thread::scope(|scope| {
+        if let Some(interrupt) = interrupt {
+            // A push can block on a full pipe; this stops the encoder from outside.
+            let halt = &halt;
+            scope.spawn(move || {
+                while !halt.load(Ordering::Relaxed) {
+                    if progress.stopped() {
+                        interrupt();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+        }
         for _ in 0..workers {
             let send = send.clone();
             let (next, written, halt) = (&next, &written, &halt);
@@ -739,11 +853,11 @@ fn pipe(
         // Workers waiting to send see the channel close.
         drop(receive);
     });
-    if let Some(e) = failure {
-        return Err(Stop::Failed(e));
-    }
     if progress.stopped() {
         return Err(Stop::Cancelled);
+    }
+    if let Some(e) = failure {
+        return Err(Stop::Failed(e));
     }
     if skipped >= n {
         return Err(Stop::Failed(
@@ -780,30 +894,24 @@ pub fn render(
     }
     clear_stale(&req.dir);
     let needed = bytes_needed(plan);
-    if let Some(free) = space(&req.dir)
-        && free < needed
-    {
-        return Outcome::Failed(tr!(
-            "Not enough room for the video: about {} needed, {} free",
-            mb(needed),
-            mb(free)
-        ));
+    match space(&req.dir) {
+        Some(free) if free < needed => {
+            return Outcome::Failed(tr!(
+                "Not enough room for the video: about {} needed, {} free",
+                mb(needed),
+                mb(free)
+            ));
+        }
+        Some(_) => {}
+        // Some disks (network shares) can't be asked. The video goes ahead, and the card says
+        // it wasn't checked, rather than refusing a perfectly good folder.
+        None => progress.room_unknown.store(true, Ordering::Relaxed),
     }
     let ext = extension(plan.format);
-    let final_path = match reserve(&req.dir, &file_stem(plan), ext) {
-        Ok(p) => p,
-        Err(e) => return Outcome::Failed(e),
-    };
-    let stem = final_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let stem = file_stem(plan);
     let partial = req.dir.join(format!("{stem}{PARTIAL}{ext}"));
-    let undo = |placeholder: bool| {
+    let undo = || {
         let _ = std::fs::remove_file(&partial);
-        if placeholder {
-            let _ = std::fs::remove_file(&final_path);
-        }
     };
     let make = Make {
         format: plan.format,
@@ -813,7 +921,7 @@ pub fn render(
     let mut sink = match encoder.open(make, &partial) {
         Ok(s) => s,
         Err(e) => {
-            undo(true);
+            undo();
             return Outcome::Failed(e);
         }
     };
@@ -821,7 +929,7 @@ pub fn render(
         Ok(skipped) => skipped,
         Err(stop) => {
             sink.abort();
-            undo(true);
+            undo();
             return match stop {
                 Stop::Cancelled => Outcome::Stopped,
                 Stop::Failed(e) => Outcome::Failed(e),
@@ -829,21 +937,23 @@ pub fn render(
         }
     };
     if let Err(e) = sink.finish() {
-        undo(true);
+        undo();
         return Outcome::Failed(e);
     }
     let (sha, bytes) = match hash_file(&partial) {
         Ok(h) => h,
         Err(e) => {
-            undo(true);
+            undo();
             return Outcome::Failed(e.to_string());
         }
     };
-    // The reserved empty file is ours; the finished video takes its place.
-    if let Err(e) = std::fs::rename(&partial, &final_path) {
-        undo(true);
-        return Outcome::Failed(e.to_string());
-    }
+    let final_path = match publish(&partial, &req.dir, &stem, ext) {
+        Ok(p) => p,
+        Err(e) => {
+            undo();
+            return Outcome::Failed(e);
+        }
+    };
     let made = Made {
         path: final_path,
         sha,
@@ -919,6 +1029,11 @@ pub struct State {
     pub done: Option<Done>,
     /// What the last take-back said.
     pub said: Option<String>,
+    /// Said of the last run: the folder's room couldn't be checked.
+    pub warning: Option<String>,
+    /// The latest videos `made.json` knows of that are still on the disk, newest last.
+    pub made: Vec<Made>,
+    loading: Option<Receiver<Vec<Made>>>,
     receive: Option<Receiver<(Outcome, String)>>,
     taking: Option<(u64, Receiver<Result<String, String>>)>,
     cleared: bool,
@@ -932,6 +1047,9 @@ impl Default for State {
             running: None,
             done: None,
             said: None,
+            warning: None,
+            made: Vec::new(),
+            loading: None,
             receive: None,
             taking: None,
             cleared: false,
@@ -962,6 +1080,13 @@ pub fn made_up_running(s: &mut App, done: usize, total: usize) {
     });
 }
 
+/// Stops a video being made, if one is (the window is closing or the project is).
+pub fn cancel(s: &App) {
+    if let Some(r) = &s.timelapse.export.running {
+        r.progress.cancel();
+    }
+}
+
 /// Whether a video is being made.
 pub fn running(s: &App) -> bool {
     s.timelapse.export.running.is_some()
@@ -984,18 +1109,68 @@ pub fn wanted(s: &mut App) {
     let own = editor::data(s);
     let mut dirs = vec![videos_dir(&own)];
     dirs.extend(s.settings.prefs.video_folder.clone().map(PathBuf::from));
-    let work = move || dirs.iter().for_each(|d| clear_stale(d));
+    let work = move || {
+        dirs.iter().for_each(|d| clear_stale(d));
+        load_made(&own)
+    };
     match s.waker.clone().filter(|_| !rune::is_headless()) {
-        None => work(),
-        Some(_) => {
-            std::thread::spawn(work);
+        None => {
+            let made = work();
+            known(s, made);
+        }
+        Some(waker) => {
+            let (send, receive) = channel();
+            std::thread::spawn(move || {
+                let _ = send.send(work());
+                waker();
+            });
+            s.timelapse.export.loading = Some(receive);
         }
     }
+}
+
+/// Videos `made.json` records, the latest [`SHOWN_MADE`], those still on the disk. Blocks.
+pub fn load_made(own: &Path) -> Vec<Made> {
+    let all: Vec<Made> = std::fs::read_to_string(made_file(own))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let from = all.len().saturating_sub(SHOWN_MADE);
+    all[from..]
+        .iter()
+        .filter(|m| m.path.is_file())
+        .cloned()
+        .collect()
+}
+
+/// What `made.json` said at start: the newest video is the one the done row offers, unless a
+/// run has already given its own.
+fn known(s: &mut App, made: Vec<Made>) {
+    if s.timelapse.export.done.is_none()
+        && let Some(last) = made.last()
+    {
+        s.timelapse.export.done = Some(Done::Made {
+            made: last.clone(),
+            skipped: 0,
+        });
+    }
+    s.timelapse.export.made = made;
 }
 
 /// Lands a finished run or take-back. Returns whether the screen changed.
 pub fn poll(s: &mut App) -> bool {
     let mut changed = false;
+    if let Some(receive) = &s.timelapse.export.loading {
+        match receive.try_recv() {
+            Ok(made) => {
+                s.timelapse.export.loading = None;
+                known(s, made);
+                changed = true;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => s.timelapse.export.loading = None,
+        }
+    }
     if let Some(receive) = &s.timelapse.export.receive {
         match receive.try_recv() {
             Ok((outcome, colony)) => {
@@ -1034,7 +1209,11 @@ pub fn poll(s: &mut App) -> bool {
 }
 
 fn landed(s: &mut App, outcome: Outcome, colony: &str) {
-    s.timelapse.export.running = None;
+    if let Some(r) = s.timelapse.export.running.take() {
+        s.timelapse.export.warning = r.progress.room_unknown.load(Ordering::Relaxed).then(|| {
+            tr("RimHub couldn't tell how much room the folder has, so it didn't check").to_owned()
+        });
+    }
     s.timelapse.export.done = Some(match outcome {
         Outcome::Made { made, skipped } => {
             let undo = json!({
@@ -1048,6 +1227,11 @@ fn landed(s: &mut App, outcome: Outcome, colony: &str) {
                 tr!("Exported a timelapse of {}", colony),
                 undo,
             );
+            let list = &mut s.timelapse.export.made;
+            list.push(made.clone());
+            if list.len() > SHOWN_MADE {
+                list.remove(0);
+            }
             Done::Made { made, skipped }
         }
         Outcome::Stopped => Done::Stopped,
@@ -1196,6 +1380,7 @@ fn start(s: &mut App) -> Result<String, String> {
     );
     s.timelapse.export.done = None;
     s.timelapse.export.said = None;
+    s.timelapse.export.warning = None;
     let shared = progress.clone();
     let waker = s.waker.clone().filter(|_| !rune::is_headless());
     let work = move |wake: &dyn Fn()| render(&request, &*encoder, &space, &shared, wake);

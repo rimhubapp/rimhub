@@ -3088,5 +3088,10 @@
  "Stopped. Nothing was kept.": "Остановлено. Ничего не сохранено.",
  "A video is being made with it. Stop that first.": "С его помощью сейчас создаётся видео. Сначала остановите это.",
  "{} picture couldn't be read and was left out": "{} кадр не удалось прочитать, он пропущен",
- "{} pictures couldn't be read and were left out": "{} кадра не удалось прочитать, они пропущены|{} кадров не удалось прочитать, они пропущены"
+ "{} pictures couldn't be read and were left out": "{} кадра не удалось прочитать, они пропущены|{} кадров не удалось прочитать, они пропущены",
+ "The GIF couldn't be written: {}": "Не удалось записать GIF: {}",
+ "The GIF was cut short and was thrown away": "GIF оказался неполным и был удалён",
+ "RimHub couldn't tell how much room the folder has, so it didn't check": "RimHub не смог узнать, сколько места в папке, и не проверял его",
+ "That isn't an ffmpeg program": "Это не программа ffmpeg",
+ "The ffmpeg.exe in that zip is larger than expected": "ffmpeg.exe в этом zip больше ожидаемого"
 }

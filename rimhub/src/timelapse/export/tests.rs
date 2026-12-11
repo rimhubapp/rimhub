@@ -620,3 +620,160 @@ fn a_real_ffmpeg_makes_a_playable_mp4() {
     assert_eq!(files_in(&videos_dir(&own)).len(), 1);
     let _ = std::fs::remove_dir_all(own);
 }
+
+#[test]
+fn no_file_of_the_final_name_exists_until_the_video_is_whole() {
+    let own = folder("late");
+    let (mut enc, _) = Test::new();
+    let dir = videos_dir(&own);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (watch, now) = (dir.clone(), seen.clone());
+    enc.on_push = Some(Arc::new(move |_| {
+        now.lock().unwrap().push(files_in(&watch));
+    }));
+    let out = go(&request(&own, made_up_plan(&own, 4, Format::Mp4)), &enc);
+    assert!(matches!(out, Outcome::Made { .. }));
+    for names in seen.lock().unwrap().iter() {
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(names[0].contains(".rimhub-partial."), "{names:?}");
+    }
+    let _ = std::fs::remove_dir_all(own);
+}
+
+/// A sink whose `push` blocks (a full pipe) until it is interrupted from outside.
+struct Stuck {
+    open: Arc<AtomicBool>,
+}
+
+impl Sink for Stuck {
+    fn push(&mut self, _: &RgbImage, _: u32) -> Result<(), String> {
+        let start = Instant::now();
+        while self.open.load(Ordering::Relaxed) {
+            if start.elapsed() > Duration::from_secs(20) {
+                return Err("never interrupted".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err("pipe closed".into())
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn abort(self: Box<Self>) {}
+
+    fn interrupt(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        let open = self.open.clone();
+        Some(Arc::new(move || open.store(false, Ordering::Relaxed)))
+    }
+}
+
+struct StuckEncoder;
+
+impl Encoder for StuckEncoder {
+    fn check(&self, _: Format) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn open(&self, _: Make, partial: &Path) -> Result<Box<dyn Sink>, String> {
+        std::fs::write(partial, b"x").map_err(|e| e.to_string())?;
+        Ok(Box::new(Stuck {
+            open: Arc::new(AtomicBool::new(true)),
+        }))
+    }
+}
+
+#[test]
+fn cancelling_frees_a_push_that_is_blocked_on_the_pipe() {
+    let own = folder("stuck");
+    let progress = Arc::new(Progress::default());
+    let stop = progress.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        stop.cancel();
+    });
+    let started = Instant::now();
+    let req = request(&own, made_up_plan(&own, 6, Format::Mp4));
+    let out = render(&req, &StuckEncoder, &|_| None, &progress, &|| {});
+    canceller.join().unwrap();
+    assert_eq!(out, Outcome::Stopped);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(files_in(&videos_dir(&own)).is_empty());
+    let _ = std::fs::remove_dir_all(own);
+}
+
+#[test]
+fn a_write_error_is_kept_for_the_gif_to_report() {
+    let dir = folder("capture");
+    let path = dir.join("a.bin");
+    std::fs::write(&path, b"x").unwrap();
+    // A file opened for reading refuses writes.
+    let failed = Arc::new(Mutex::new(None));
+    let mut capture = Capture {
+        file: std::fs::File::open(&path).unwrap(),
+        failed: failed.clone(),
+    };
+    assert!(capture.write_all(b"data").is_err());
+    assert!(failed.lock().unwrap().is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_unknown_amount_of_room_goes_ahead_with_a_warning() {
+    let (mut s, own, _) = app("unknown");
+    s.apply(&Action::TimelapseExport).unwrap();
+    assert!(matches!(s.timelapse.export.done, Some(Done::Made { .. })));
+    assert!(s.timelapse.export.warning.is_some());
+    s.timelapse.export.space = |_| Some(u64::MAX);
+    s.apply(&Action::TimelapseExport).unwrap();
+    assert!(s.timelapse.export.warning.is_none());
+    let _ = std::fs::remove_dir_all(own);
+}
+
+#[test]
+fn the_last_videos_are_read_back_after_a_restart() {
+    let (mut s, own, _) = app("restart");
+    s.apply(&Action::TimelapseExport).unwrap();
+    let Some(Done::Made { made, .. }) = s.timelapse.export.done.clone() else {
+        panic!()
+    };
+    let mut fresh = App::demo();
+    fresh.mod_settings.own = Some(own.clone());
+    assert!(fresh.timelapse.export.done.is_none());
+    wanted(&mut fresh);
+    let Some(Done::Made { made: again, .. }) = fresh.timelapse.export.done.clone() else {
+        panic!()
+    };
+    assert_eq!(again, made);
+    // A video the player deleted is not offered.
+    std::fs::remove_file(&made.path).unwrap();
+    assert!(load_made(&own).is_empty());
+    let _ = std::fs::remove_dir_all(own);
+}
+
+#[test]
+fn only_the_latest_fifty_records_are_read_back() {
+    let own = folder("fifty");
+    let dir = own.join("kept");
+    std::fs::create_dir_all(&dir).unwrap();
+    let all: Vec<Made> = (0..70)
+        .map(|i| {
+            let path = dir.join(format!("{i}.mp4"));
+            std::fs::write(&path, b"x").unwrap();
+            Made {
+                path,
+                sha: String::new(),
+                bytes: 1,
+                at: i,
+                project: "p".into(),
+            }
+        })
+        .collect();
+    std::fs::create_dir_all(made_file(&own).parent().unwrap()).unwrap();
+    std::fs::write(made_file(&own), serde_json::to_string(&all).unwrap()).unwrap();
+    let read = load_made(&own);
+    assert_eq!(read.len(), SHOWN_MADE);
+    assert_eq!(read[0].at, 20);
+    let _ = std::fs::remove_dir_all(own);
+}

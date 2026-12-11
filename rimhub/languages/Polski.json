@@ -3085,5 +3085,10 @@
  "Stopped. Nothing was kept.": "Zatrzymano. Nic nie zostało zachowane.",
  "A video is being made with it. Stop that first.": "Powstaje właśnie film z jego użyciem. Najpierw to zatrzymaj.",
  "{} picture couldn't be read and was left out": "{} obrazu nie udało się odczytać i go pominięto",
- "{} pictures couldn't be read and were left out": "{} obrazy nie udało się odczytać i je pominięto|{} obrazów nie udało się odczytać i je pominięto"
+ "{} pictures couldn't be read and were left out": "{} obrazy nie udało się odczytać i je pominięto|{} obrazów nie udało się odczytać i je pominięto",
+ "The GIF couldn't be written: {}": "Nie udało się zapisać pliku GIF: {}",
+ "The GIF was cut short and was thrown away": "Plik GIF był niepełny i został odrzucony",
+ "RimHub couldn't tell how much room the folder has, so it didn't check": "RimHub nie mógł ustalić, ile miejsca ma folder, więc tego nie sprawdził",
+ "That isn't an ffmpeg program": "To nie jest program ffmpeg",
+ "The ffmpeg.exe in that zip is larger than expected": "Plik ffmpeg.exe w tym zip jest większy, niż oczekiwano"
 }
