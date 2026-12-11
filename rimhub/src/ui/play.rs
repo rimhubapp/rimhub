@@ -66,23 +66,77 @@ fn issue(
         .children((!fixes.is_empty()).then(|| row().gap(4.0).center_y().children(fixes)))
 }
 
+/// The fix the footer's primary button carries: the first issue's own remedy, so the answer to
+/// "what should I do" is the highlighted button, and "Play anyway" is the plain way out.
+fn primary_fix(way: Way, hunt_free: bool, k: &Kit) -> El {
+    let primary =
+        |key: &'static str, label: String, action: Action, icon: Option<&'static Icon>| {
+            let b = Button::new(label)
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| act(s, action.clone()));
+            let b = match icon {
+                Some(i) => b.icon(i),
+                None => b,
+            };
+            b.build(k).key(key)
+        };
+    match way {
+        Way::Errors if hunt_free => primary(
+            "before-play-hunt",
+            tr("Find the broken mod").into(),
+            Action::HuntStart,
+            Some(&lucide::SEARCH),
+        ),
+        Way::Errors => primary(
+            "before-play-problems",
+            tr("Show").into(),
+            Action::PlayProblems,
+            None,
+        ),
+        Way::Sort => primary("before-play-sort", tr("Sort").into(), Action::PlaySort, None).help(tr(
+            "Shows the order the rules ask for, to keep or discard. Nothing is written before Save.",
+        )),
+        Way::Unsaved => primary(
+            "before-play-save",
+            tr("Save and play").into(),
+            Action::PlaySave,
+            None,
+        ),
+    }
+}
+
 pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if !s.play.open {
         return;
     }
     let way_in = s.in_the_way();
-    let rows = way_in.rows().into_iter().enumerate().map(|(at, (way, said))| {
+    let listed = way_in.rows();
+    // One fix is promoted to the footer, its row keeping only what is left over: Sort when the
+    // list needs it (cheap, and undoable before Save), otherwise the first issue's own.
+    let lead = listed
+        .iter()
+        .map(|(way, _)| *way)
+        .find(|way| *way == Way::Sort)
+        .or_else(|| listed.first().map(|(way, _)| *way));
+    let hunt_free = s.hunt.is_none();
+    let rows = listed.into_iter().enumerate().map(|(at, (way, said))| {
         let first = at == 0;
         match way {
             Way::Errors => {
-                let mut fixes = vec![quiet(
-                    "before-play-problems",
-                    tr("Show").into(),
-                    Action::PlayProblems,
-                    None,
-                    k,
-                )];
-                if s.hunt.is_none() {
+                let promoted = lead == Some(Way::Errors);
+                let mut fixes = Vec::new();
+                // The footer takes the hunt, or "Show" when no hunt can start; the row keeps the rest.
+                if !promoted || hunt_free {
+                    fixes.push(quiet(
+                        "before-play-show",
+                        tr("Show").into(),
+                        Action::PlayProblems,
+                        None,
+                        k,
+                    ));
+                }
+                if hunt_free && !promoted {
                     fixes.push(quiet(
                         "before-play-hunt",
                         tr("Find the broken mod").into(),
@@ -94,43 +148,52 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 issue("before-play-errors", first, k.c.danger, &lucide::CIRCLE_ALERT, said, fixes, k)
             }
             Way::Sort => {
-                let sort = quiet(
-                    "before-play-sort",
-                    tr("Sort").into(),
-                    Action::PlaySort,
-                    None,
-                    k,
-                )
-                .help(tr(
-                    "Shows the order the rules ask for, to keep or discard. Nothing is written before Save.",
-                ));
-                issue("before-play-sorting", first, k.c.info, &lucide::INFO, said, vec![sort], k)
+                let fixes = if lead == Some(Way::Sort) {
+                    Vec::new()
+                } else {
+                    vec![quiet(
+                        "before-play-sort",
+                        tr("Sort").into(),
+                        Action::PlaySort,
+                        None,
+                        k,
+                    )
+                    .help(tr(
+                        "Shows the order the rules ask for, to keep or discard. Nothing is written before Save.",
+                    ))]
+                };
+                issue("before-play-sorting", first, k.c.info, &lucide::INFO, said, fixes, k)
             }
             Way::Unsaved => issue("before-play-unsaved", first, k.c.warning, &lucide::ALERT, said, Vec::new(), k),
         }
     });
-    let anyway = Button::new(if way_in.unsaved {
-        tr("Play with the saved list")
-    } else {
-        tr("Play anyway")
-    })
-    .variant(if way_in.unsaved {
-        ButtonVariant::Neutral
-    } else {
-        ButtonVariant::Submit
-    })
-    .control_size(ControlSize::Small)
-    .on_press(|s: &mut App| act(s, Action::PlayForce))
-    .build(k)
-    .key("before-play-anyway");
-    let save = way_in.unsaved.then(|| {
-        Button::new(tr("Save and play"))
-            .variant(ButtonVariant::Submit)
+    let plain = |key: &'static str, label: String, action: Action| {
+        Button::new(label)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
-            .on_press(|s: &mut App| act(s, Action::PlaySave))
+            .on_press(move |s: &mut App| act(s, action.clone()))
             .build(k)
-            .key("before-play-save")
+            .key(key)
+    };
+    let cancel = plain("before-play-cancel", tr("Cancel").into(), Action::PlayClose);
+    let anyway = plain(
+        "before-play-anyway",
+        if way_in.unsaved {
+            tr("Play with the saved list").into()
+        } else {
+            tr("Play anyway").into()
+        },
+        Action::PlayForce,
+    );
+    // "Save and play" is a plain button when another issue leads, and the primary when it does.
+    let save = (way_in.unsaved && lead != Some(Way::Unsaved)).then(|| {
+        plain(
+            "before-play-save",
+            tr("Save and play").into(),
+            Action::PlaySave,
+        )
     });
+    let primary = lead.map(|way| primary_fix(way, hunt_free, k));
     let body = col()
         .key("before-play")
         .w_full()
@@ -146,8 +209,20 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .py(12.0)
         .justify_end()
         .center_y()
+        .child(cancel)
         .child(anyway)
-        .children(save);
+        .children(save)
+        .children(primary);
+    // The dialog's own scrim is faint; a second one makes the list recede while a choice is
+    // pending. It sits under the dialog's layer, so the dialog still takes the presses.
+    layer.push(
+        el().key("before-play-scrim")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(k.c.scrim)
+            .a11y_hidden(),
+    );
     Dialog::new("before-play-dialog", tr("Before you play"))
         .width(440.0)
         .fit()
@@ -158,7 +233,7 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-/// A strip under the top bar when the game has emptied its list of mods, as it does on its first
+// A strip under the top bar when the game has emptied its list of mods, as it does on its first
 /// start on a new version: take back the list its last launch had, or keep the file's.
 pub fn reset_offer(s: &App, k: &Kit) -> Option<El> {
     let ids = s.live.reset.as_ref()?;
