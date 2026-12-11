@@ -358,6 +358,10 @@ pub enum Action {
     HubMutedList {
         open: bool,
     },
+    /// The hub: opens or closes the Sources popover (Git releases, Workshop links, RimWorld news).
+    HubSourcesMenu {
+        open: bool,
+    },
     /// The hub: clears the kept items, not what's read or muted.
     HubForget,
     /// Turns on asking GitHub, GitLab and Codeberg for the releases of Git mods (off until then).
@@ -2377,6 +2381,7 @@ impl App {
                 tr!("{} look", tr(preset.label()))
             }
             Action::Screen { screen } => {
+                self.hub.view.sources_open = false;
                 self.show(*screen);
                 if *screen == Screen::Saves {
                     crate::saves::wanted(self);
@@ -2474,6 +2479,7 @@ impl App {
             | Action::HubOpen { .. }
             | Action::HubMute { .. }
             | Action::HubMutedList { .. }
+            | Action::HubSourcesMenu { .. }
             | Action::HubRefresh { .. }
             | Action::HubUpdate { .. }
             | Action::HubGitReleases { .. }

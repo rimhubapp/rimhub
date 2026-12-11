@@ -790,6 +790,15 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             }
             .into())
         }
+        Action::HubSourcesMenu { open } => {
+            hub.view.sources_open = *open;
+            hub.touch();
+            Ok(match open {
+                true => tr("Showing the sources of news"),
+                false => tr("Sources of news closed"),
+            }
+            .into())
+        }
         Action::HubGitReleases { on } => Ok(releases::set_switch(app, false, *on)),
         Action::HubGitReleasesWorkshop { on } => Ok(releases::set_switch(app, true, *on)),
         Action::HubNews { on } => Ok(news::set_switch(app, *on)),

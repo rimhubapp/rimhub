@@ -671,7 +671,7 @@ fn misbehaves(s: &App, k: &Kit) -> Vec<Group> {
         k,
     );
     let mut aside = col().w_full().gap(4.0).child(setting_row(
-        tr("Mod settings").into(),
+        tr("Mod config").into(),
         tr("Moves every Mod_*.xml out of the game's Config folder, so mods start from their defaults. History moves them back."),
         small_button(
             "settings-mod-settings",
@@ -756,7 +756,7 @@ fn misbehaves(s: &App, k: &Kit) -> Vec<Group> {
     vec![
         group(page, "Game", &lucide::ALERT)
             .row(&["Game files", "Verify with Steam"], verify)
-            .row(&["Mod settings", "Set aside…"], aside),
+            .row(&["Mod config", "Set aside…"], aside),
         group(page, "Load order", &lucide::LIST).row(&["List from before RimHub"], original),
         group(page, "Files", &lucide::FOLDER)
             .row(&["Logs kept"], logs)

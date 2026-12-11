@@ -1341,6 +1341,11 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("hub", |s| hub_scene(s, HubScene::Feed)),
+    // The Sources popover open under the Hub header.
+    ("hub-sources", |s| {
+        hub_scene(s, HubScene::Feed);
+        act_all(s, &[Action::HubSourcesMenu { open: true }]);
+    }),
     ("hub-empty", |s| hub_scene(s, HubScene::Empty)),
     ("hub-offline", |s| hub_scene(s, HubScene::Offline)),
     ("hub-updating", |s| hub_scene(s, HubScene::Updating)),

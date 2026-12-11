@@ -390,6 +390,48 @@ pub fn relative(seconds: u64, now: u64) -> String {
     }
 }
 
+/// The Hub's date style: as `relative` for a week ("3 days ago", "yesterday"), then one short
+/// date in the language's own order, with the year only when it isn't this one.
+pub fn relative_week(seconds: u64, now: u64) -> String {
+    const WEEK: u64 = 7 * 24 * 3600;
+    let ago = now.saturating_sub(seconds);
+    let local = |seconds: u64| {
+        let at = chrono::DateTime::from_timestamp(i64::try_from(seconds).ok()?, 0)?;
+        Some(at.with_timezone(&chrono::Local).date_naive())
+    };
+    match (local(seconds), local(now)) {
+        (Some(day), Some(today)) if ago >= WEEK => {
+            short_date(day, today, crate::language::current_locale())
+        }
+        _ => {
+            let shown = relative(seconds, now);
+            // `relative` gives a date after "yesterday"; inside the week count the days instead.
+            match shown.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                true => crate::language::put(&rimstack_core::base::elapsed::ago(ago)),
+                false => shown,
+            }
+        }
+    }
+}
+
+/// "Dec 4" / "04.12." / "04/12" / "12월 04일": the day without its year when it is this year's.
+fn short_date(day: chrono::NaiveDate, today: chrono::NaiveDate, locale: &str) -> String {
+    use chrono::Datelike;
+    let same = day.year() == today.year();
+    let lang = locale.split(['-', '_']).next().unwrap_or("en");
+    let pattern = match (lang, same) {
+        ("de" | "pl" | "ru", true) => "%d.%m.",
+        ("de" | "pl" | "ru", false) => "%d.%m.%Y",
+        ("fr" | "es" | "it" | "pt", true) => "%d/%m",
+        ("fr" | "es" | "it" | "pt", false) => "%d/%m/%Y",
+        ("ko", true) => "%m월 %d일",
+        ("ko", false) => "%Y년 %m월 %d일",
+        (_, true) => "%b %-d",
+        (_, false) => "%b %-d, %Y",
+    };
+    day.format(pattern).to_string()
+}
+
 /// Seconds since 1970, now.
 pub fn now() -> u64 {
     std::time::SystemTime::UNIX_EPOCH
@@ -454,6 +496,26 @@ mod tests {
 
     fn temp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn short_dates_follow_the_language_and_drop_this_years_year() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 3, 4).unwrap();
+        let this_year = chrono::NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        let next_year = chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        assert_eq!(short_date(day, this_year, "en"), "Mar 4");
+        assert_eq!(short_date(day, next_year, "en"), "Mar 4, 2026");
+        assert_eq!(short_date(day, this_year, "de"), "04.03.");
+        assert_eq!(short_date(day, next_year, "fr"), "04/03/2026");
+        assert_eq!(short_date(day, this_year, "ko"), "03월 04일");
+    }
+
+    #[test]
+    fn the_hub_counts_days_for_a_week_then_gives_a_date() {
+        let now = 1_800_000_000;
+        assert_eq!(relative_week(now - 3 * 86_400, now), "3 days ago");
+        let old = relative_week(now - 30 * 86_400, now);
+        assert!(!old.contains("ago") && !old.contains('-'), "{old}");
     }
 
     fn ids(names: &[&str]) -> Vec<String> {

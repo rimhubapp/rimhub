@@ -1193,6 +1193,20 @@ fn an_item_added_before_the_files_land_survives_the_landing() {
 }
 
 #[test]
+fn the_sources_popover_opens_closes_and_shuts_on_leaving_the_hub() {
+    let (mut a, _) = app_with_items();
+    a.apply(&Action::HubSourcesMenu { open: true }).unwrap();
+    assert!(a.hub.view.sources_open);
+    a.apply(&Action::HubNews { on: true }).unwrap();
+    assert!(a.hub.view.sources_open, "a switch leaves it open");
+    a.apply(&Action::Screen {
+        screen: crate::layout::Screen::Mods,
+    })
+    .unwrap();
+    assert!(!a.hub.view.sources_open);
+}
+
+#[test]
 fn a_mute_can_be_listed_and_undone_and_the_message_offers_it() {
     let (mut a, key) = app_with_items();
     assert!(view::muted(&a).is_empty());

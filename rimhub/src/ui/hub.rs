@@ -9,7 +9,8 @@ use std::borrow::Cow;
 
 use rune::{El, GrowthSpec, ScrollSpec, col, el, icon, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, Switch,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
+    ScrollBar, Switch,
 };
 
 use super::chrome::{Mark, Tone};
@@ -33,6 +34,8 @@ const ACROSS: f32 = 12.0 * 2.0 + 8.0 + THUMB.0 + 10.0 * 2.0 + 12.0;
 const ADVANCE: f32 = 0.55;
 /// The note's font size at text scale 1.
 const NOTE_FONT: f32 = 13.0;
+/// The widest a row's note gets, in points: past this a line is tiring to read.
+const BODY_MAX: f32 = 720.0;
 
 /// The sizes a row's lines take at the text size and window width on show. Rows are
 /// `virtual_rows`, so their heights are worked out, not measured.
@@ -54,7 +57,8 @@ fn metrics(s: &App) -> Metrics {
     // Beside another panel the Hub has an unknown share of the window: take half.
     let share = if s.layout.panes().len() > 1 { 0.5 } else { 1.0 };
     let across = super::workshop::window_width(s) / prefs.ui_scale.max(0.5) * share;
-    let room = (across - ACROSS).max(120.0);
+    // The note is capped at BODY_MAX, so a wide window doesn't make it a very long line.
+    let room = (across - ACROSS).clamp(120.0, BODY_MAX);
     Metrics {
         group: 30.0 * fixed,
         line: 22.0 * fixed,
@@ -483,7 +487,7 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
         );
     let mut summary = vec![tr!("{} unread", feed.unread)];
     if let Some(at) = v.checked {
-        let ago = crate::launches::relative(at, crate::launches::now());
+        let ago = crate::launches::relative_week(at, crate::launches::now());
         summary.insert(0, tr!("Checked {}", ago));
     }
     if steam::fallback(s) {
@@ -512,6 +516,7 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
                 )
                 .child(el().grow(1.0))
                 .children(muted_chip(s, k))
+                .child(sources_button(s, k))
                 .child(refresh(s, k))
                 .children((!s.hub.items.is_empty()).then(|| {
                     Button::new(tr("Mark all read"))
@@ -546,6 +551,98 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
         )
 }
 
+/// The "Sources" button: opens the switches for what the Hub reads (the same ones as Settings).
+fn sources_button(s: &App, k: &Kit) -> El {
+    let open = s.hub.view.sources_open;
+    let button = Button::new(tr("Sources"))
+        .icon(&lucide::FUNNEL)
+        .variant(if open {
+            ButtonVariant::Neutral
+        } else {
+            ButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App| act(s, Action::HubSourcesMenu { open: !open }))
+        .build(k)
+        .key("hub-sources")
+        .help(tr("Choose which news the Hub reads"));
+    Popover::new("hub-sources-popover")
+        .trigger(button)
+        .build_trigger(k)
+}
+
+/// The popover under the Sources button: Git releases, Workshop links and RimWorld news, each a
+/// switch that does what its Settings row does.
+pub fn sources_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    if !s.hub.view.sources_open {
+        return;
+    }
+    let prefs = &s.settings.prefs;
+    let line = |key: &str, label: String, hint: String, on: bool, press: fn(&mut App)| {
+        row()
+            .w_full()
+            .gap(12.0)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(text(label.clone()).font(k.ty.ui).color(k.c.text_strong))
+                    .child(text(hint).font(k.ty.small).color(k.c.text_muted).wrap()),
+            )
+            .child(
+                Switch::new(on)
+                    .label(label)
+                    .hide_label()
+                    .on_toggle(press)
+                    .build(k)
+                    .key(key.to_owned()),
+            )
+    };
+    let mut body = col().w_full().gap(10.0).child(line(
+        "hub-sources-git",
+        tr("Git releases").into(),
+        tr("Changelogs of new releases of mods you keep as Git checkouts.").into(),
+        prefs.git_releases,
+        |s| {
+            let on = !s.settings.prefs.git_releases;
+            act(s, Action::HubGitReleases { on })
+        },
+    ));
+    // Without Git releases nothing is asked, so the Workshop links have nothing to add to.
+    if prefs.git_releases {
+        body = body.child(line(
+            "hub-sources-workshop",
+            tr("Workshop links").into(),
+            tr("Also ask about Workshop mods whose About page links to Git.").into(),
+            prefs.git_releases_workshop,
+            |s| {
+                let on = !s.settings.prefs.git_releases_workshop;
+                act(s, Action::HubGitReleasesWorkshop { on })
+            },
+        ));
+    }
+    body = body.child(line(
+        "hub-sources-news",
+        tr("RimWorld news").into(),
+        tr("Ludeon's announcements for RimWorld, checked once a day at most.").into(),
+        prefs.rimworld_news,
+        |s| {
+            let on = !s.settings.prefs.rimworld_news;
+            act(s, Action::HubNews { on })
+        },
+    ));
+    Popover::new("hub-sources-popover")
+        .title(tr("Sources"))
+        .open(true)
+        .placement(Placement::BottomEnd)
+        .width(340.0)
+        .child(body)
+        .on_close(|s: &mut App| act(s, Action::HubSourcesMenu { open: false }))
+        .build_overlay(k, layer);
+}
+
 /// One calm line for the feed as a whole: offline, backing off, or a source that failed.
 fn notice(s: &App, k: &Kit) -> Option<El> {
     let v = &s.hub.view;
@@ -553,7 +650,7 @@ fn notice(s: &App, k: &Kit) -> Option<El> {
         Notice::Offline => match v.checked {
             Some(at) => tr!(
                 "Offline · showing what was fetched {}",
-                crate::launches::relative(at, crate::launches::now())
+                crate::launches::relative_week(at, crate::launches::now())
             ),
             None => tr("Offline · showing what was fetched earlier").into(),
         },
@@ -805,17 +902,23 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
             .max_w(220.0)
             .min_w(0.0),
     };
-    let when = text(crate::launches::relative(item.time, crate::launches::now()))
-        .key(format!("hub-row-{key}-when"))
-        .font(k.ty.small)
-        .color(k.c.text_muted)
-        .help(crate::launches::moment(item.time));
+    let when = text(crate::launches::relative_week(
+        item.time,
+        crate::launches::now(),
+    ))
+    .key(format!("hub-row-{key}-when"))
+    .font(k.ty.small)
+    .color(k.c.text_muted)
+    .help(crate::launches::moment(item.time));
     let id = item.id.clone();
     let link = item.link.is_some() || item.acts.iter().any(|a| matches!(a, Act::Open(_)));
-    let show = item.acts.contains(&Act::ShowInList) && mod_named.is_some();
+    // Git rows name ShowDetails but not ShowInList; both mean the mod's row in the list.
+    let show = (item.acts.contains(&Act::ShowInList) || item.acts.contains(&Act::ShowDetails))
+        && mod_named.is_some();
     let mut actions = row().gap(4.0).center_y();
     let state = crate::hub::state(s, item);
-    if state == State::Pending && item.acts.contains(&Act::Update) {
+    let update = state == State::Pending && item.acts.contains(&Act::Update);
+    if update {
         let id = id.clone();
         let sent =
             steam::identity(item).is_some_and(|(wid, _)| s.mod_updates.remote.asked.contains(wid));
@@ -825,7 +928,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
             } else {
                 tr("Update")
             })
-            .variant(ButtonVariant::Neutral)
+            .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Small)
             .disabled(sent)
             .on_press(move |s: &mut App| act(s, Action::HubUpdate { id: id.clone() }))
@@ -845,7 +948,11 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         actions = actions.child(
             Button::new(tr("Open link"))
                 .icon(&lucide::EXTERNAL)
-                .variant(ButtonVariant::GhostMuted)
+                .variant(if update || show {
+                    ButtonVariant::Ghost
+                } else {
+                    ButtonVariant::Submit
+                })
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| act(s, Action::HubOpen { id: id.clone() }))
                 .build(k)
@@ -856,7 +963,11 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         let uid = *uid;
         actions = actions.child(
             Button::new(tr("Show in list"))
-                .variant(ButtonVariant::Neutral)
+                .variant(if update {
+                    ButtonVariant::Ghost
+                } else {
+                    ButtonVariant::Submit
+                })
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| {
                     act(
@@ -941,6 +1052,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
             .font(k.ty.small)
             .color(k.c.text_muted)
             .w_full()
+            .max_w(BODY_MAX)
             .pt(2.0)
             .wrap();
         lines = lines.child(if open {

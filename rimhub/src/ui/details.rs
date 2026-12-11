@@ -111,7 +111,13 @@ pub fn details(s: &App, k: &Kit) -> El {
         }))
         .children(hero(s, m, &info))
         .child(identity(s, m, &info, k))
-        .child(badges(m, &info, version_tone(s, m, k), k))
+        .child(badges(
+            m,
+            &info,
+            &s.mods.current_game(),
+            version_tone(s, m, k),
+            k,
+        ))
         .children(super::marks::under_badges(s, uid, k))
         .children(super::community::replaced(s, uid, k))
         .child(buttons(s, uid, m, &dep_snap, k))
@@ -442,7 +448,9 @@ fn version_tone(s: &App, m: &Mod, k: &Kit) -> Option<(rune::Color, String)> {
     }
 }
 
-fn badges(m: &Mod, info: &Info, tone: Option<(rune::Color, String)>, k: &Kit) -> El {
+/// The header's chips. The highlighted version is always the newest game version the mod lists
+/// (accent, or amber or green when that is older than the game); each says what it is on hover.
+fn badges(m: &Mod, info: &Info, game: &str, tone: Option<(rune::Color, String)>, k: &Kit) -> El {
     let mut badges = row()
         .key("details-badges")
         .w_full()
@@ -459,8 +467,18 @@ fn badges(m: &Mod, info: &Info, tone: Option<(rune::Color, String)>, k: &Kit) ->
         }
     }
     for v in &info.versions {
-        let current = *v == m.latest_game;
-        if let Some((tone, help)) = tone.as_ref().filter(|_| current) {
+        let newest = *v == m.latest_game;
+        let help = match (newest, v == game) {
+            (true, _) if tone.is_some() => tone.as_ref().map(|t| t.1.clone()).unwrap_or_default(),
+            (true, true) => tr!(
+                "Supports {}: your game version, and the newest the mod lists",
+                v
+            ),
+            (true, false) => tr!("Newest game version the mod lists: {}", v),
+            (false, true) => tr!("Supports {}: your game version", v),
+            (false, false) => tr!("Also lists RimWorld {}", v),
+        };
+        if let Some((tone, _)) = tone.as_ref().filter(|_| newest) {
             badges = badges.child(
                 el().px(7.0)
                     .py(2.0)
@@ -468,17 +486,18 @@ fn badges(m: &Mod, info: &Info, tone: Option<(rune::Color, String)>, k: &Kit) ->
                     .fill(tone.alpha(0.15))
                     .border(1.0, tone.alpha(0.32))
                     .child(text(v.clone()).font(k.ty.text_xsmall_medium).color(*tone))
-                    .help(help.clone()),
+                    .help(help),
             );
         } else {
             badges = badges.child(
                 Badge::new(v.clone())
-                    .variant(if current {
+                    .variant(if newest {
                         BadgeVariant::Accent
                     } else {
                         BadgeVariant::Subtle
                     })
-                    .build(k),
+                    .build(k)
+                    .help(help),
             );
         }
     }

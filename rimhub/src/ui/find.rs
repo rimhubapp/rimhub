@@ -286,14 +286,17 @@ fn side(s: &App, k: &Kit) -> El {
             .build(k)
             .key(format!("find-switch-{}", switch.key()))
     };
+    // The checkbox puts its label 4 points further from its box than a radio does, so the
+    // boxes sit 4 points left of the radios' circles to bring both labels to one indent; each
+    // one fills a 22-point line, the radios' stride (20 and a 2-point gap).
+    let line = |w: Switch| row().h(22.0).center_y().child(check(w));
     let switches = Switch::MATCH
         .into_iter()
-        .fold(col().px(12.0), |c, w| c.child(check(w)));
-    let leave = Switch::LEAVE_OUT
-        .into_iter()
-        .fold(row().px(12.0).gap(14.0).flex_wrap(), |r, w| {
-            r.child(check(w))
-        });
+        .fold(col().pl(8.0).pr(12.0), |c, w| c.child(line(w)));
+    let leave = Switch::LEAVE_OUT.into_iter().fold(
+        row().pl(8.0).pr(12.0).gaps(0.0, 14.0).flex_wrap(),
+        |r, w| r.child(line(w)),
+    );
     let types = TextInput::new(&f.types)
         .placeholder(tr("xml, cs  or  ."))
         .label(tr("File types to read"))
