@@ -72,6 +72,7 @@ mod steamcmd;
 mod swipe;
 mod textures;
 mod theme;
+mod timelapse;
 mod ui;
 mod unsubscribe;
 mod update;
@@ -1009,6 +1010,29 @@ pub const SCENES: &[Scene] = &[
                 },
             ],
         )
+    }),
+    // Timelapse with Progress Renderer in the load order; and without it.
+    ("timelapse", |s| {
+        timelapse::made_up_pr(s, true);
+        act_all(s, &[Action::TimelapseScan]);
+    }),
+    ("timelapse-no-pr", |s| act_all(s, &[Action::TimelapseScan])),
+    // The setup card after a hand edit (the preset is Custom now).
+    ("timelapse-setup", |s| {
+        timelapse::made_up_pr(s, true);
+        act_all(
+            s,
+            &[
+                Action::TimelapseScan,
+                Action::TimelapsePreset {
+                    preset: timelapse::setup::Preset::Detailed,
+                },
+                Action::TimelapseField {
+                    key: "quality".into(),
+                    value: "93".into(),
+                },
+            ],
+        );
     }),
     ("mod-settings-off", |s| {
         let show = mod_settings::Filter::Off;

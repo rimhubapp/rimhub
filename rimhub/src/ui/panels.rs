@@ -42,6 +42,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         Panel::Textures => super::textures::body(s, k),
         Panel::Stats => super::stats::body(s, k),
         Panel::ModSettings => super::mod_settings::body(s, k),
+        Panel::Timelapse => super::timelapse::body(s, k),
         Panel::Survey => super::survey::body(s, k),
     };
     // Three-tier depth from RimStack: focal work areas sit on `win`, side panels sit on `panel`.
@@ -60,6 +61,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         Panel::Textures => sf.win,
         Panel::Inactive | Panel::Details | Panel::Overview | Panel::Sort | Panel::Lists => sf.panel,
         Panel::ModSettings => sf.panel,
+        Panel::Timelapse => sf.win,
     };
     // A screen of one panel (Downloads, Logs, Settings) needs no header naming it: the tab does.
     let alone = s.layout.panes().len() == 1 && !matches!(p, Panel::Active | Panel::Inactive);

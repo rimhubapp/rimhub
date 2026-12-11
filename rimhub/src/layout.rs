@@ -46,12 +46,14 @@ pub enum Panel {
     /// The game's mod settings files, and the editor: the Mod settings screen.
     #[serde(rename = "mod_settings")]
     ModSettings,
+    /// Pictures of the colony as the player plays (Progress Renderer), and a video from them.
+    Timelapse,
     /// The questions after a game: did these mods work? Opens with "Yes" on the banner.
     Survey,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 18] = [
+    pub const ALL: [Panel; 19] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -69,6 +71,7 @@ impl Panel {
         Panel::Hub,
         Panel::Textures,
         Panel::ModSettings,
+        Panel::Timelapse,
         Panel::Survey,
     ];
 
@@ -91,6 +94,7 @@ impl Panel {
             Panel::Find => named("Find in files"),
             Panel::Textures => named("Textures"),
             Panel::ModSettings => named("Mod config"),
+            Panel::Timelapse => named("Timelapse"),
             Panel::Survey => named("Did it work?"),
         }
     }
@@ -115,6 +119,7 @@ impl Panel {
             Panel::Hub => "hub",
             Panel::Textures => "textures",
             Panel::ModSettings => "mod-settings",
+            Panel::Timelapse => "timelapse",
             Panel::Survey => "survey",
         }
     }
@@ -166,6 +171,9 @@ impl Panel {
             Panel::ModSettings => named(
                 "Every mod's saved settings file, and the editor for the ones of mods that are on.",
             ),
+            Panel::Timelapse => {
+                named("Pictures of your colony as you play, and a video when you're done.")
+            }
             Panel::Survey => {
                 named("Say which mods worked in your last game. Nothing is sent from here.")
             }
@@ -336,12 +344,14 @@ pub enum Screen {
     /// Every mod's saved settings file, and the editor for the ones of mods that are on.
     #[serde(rename = "mod_settings")]
     ModSettings,
+    /// Pictures of the colony as the player plays, and a video made from them.
+    Timelapse,
     /// Opened by the toolbar's gear rather than a tab of its own.
     Settings,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 12] = [
+    pub const ALL: [Screen; 13] = [
         Screen::Mods,
         Screen::Hub,
         Screen::Downloads,
@@ -353,10 +363,11 @@ impl Screen {
         Screen::Workshop,
         Screen::Textures,
         Screen::ModSettings,
+        Screen::Timelapse,
         Screen::Settings,
     ];
     /// The tabs drawn in the toolbar, in order; Ctrl+Tab steps through these.
-    pub const TABS: [Screen; 11] = [
+    pub const TABS: [Screen; 12] = [
         Screen::Mods,
         Screen::Hub,
         Screen::Downloads,
@@ -368,6 +379,7 @@ impl Screen {
         Screen::Workshop,
         Screen::Textures,
         Screen::ModSettings,
+        Screen::Timelapse,
     ];
 
     pub fn title(self) -> &'static str {
@@ -383,6 +395,7 @@ impl Screen {
             Screen::Find => named("Find in files"),
             Screen::Textures => named("Textures"),
             Screen::ModSettings => named("Mod config"),
+            Screen::Timelapse => named("Timelapse"),
             Screen::Settings => named("Settings"),
         }
     }
@@ -401,6 +414,7 @@ impl Screen {
             Screen::Hub => "hub",
             Screen::Textures => "textures",
             Screen::ModSettings => "mod-settings",
+            Screen::Timelapse => "timelapse",
             Screen::Settings => "settings",
         }
     }
@@ -424,6 +438,7 @@ impl Screen {
             Screen::Hub => return DockLayout::single(Hub),
             Screen::Textures => return DockLayout::single(Textures),
             Screen::ModSettings => return DockLayout::single(ModSettings),
+            Screen::Timelapse => return DockLayout::single(Timelapse),
             Screen::Settings => return DockLayout::single(Settings),
         };
         DockLayout::from_root(Some(root))
@@ -446,6 +461,7 @@ impl Panel {
             Panel::Hub => Screen::Hub,
             Panel::Textures => Screen::Textures,
             Panel::ModSettings => Screen::ModSettings,
+            Panel::Timelapse => Screen::Timelapse,
             _ => Screen::Mods,
         }
     }

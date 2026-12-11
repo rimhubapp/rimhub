@@ -628,6 +628,13 @@ pub fn describe(app: &App) -> Value {
         all.extend(logs);
     }
     let settings_files = json!([
+        {"do": "timelapse_scan"}, {"do": "timelapse_get"},
+        {"do": "timelapse_preset", "preset": "detailed"},
+        {"do": "timelapse_field", "key": "quality", "value": "90"},
+        {"do": "timelapse_frames_folder", "path": "D:\\Timelapse\\frames"},
+        {"do": "timelapse_apply"},
+        {"do": "timelapse_keep_reloaded", "on": true},
+        {"do": "timelapse_include_manual", "on": true},
         {"do": "mod_settings_scan"},
         {"do": "mod_settings_filter", "show": "not_installed"},
         {"do": "mod_settings_show", "file": "Mod_<folder>_<Class>.xml"},
@@ -736,6 +743,7 @@ pub fn describe(app: &App) -> Value {
         "saves": crate::saves::describe(app),
         "stats": crate::stats::describe(app),
         "mod_settings": crate::mod_settings::describe(app),
+        "timelapse": crate::timelapse::describe(app),
         "mods_config": { "outside_order": app.live.outside.is_some(), "unavailable": app.live.unavailable },
         "play": {
             "before_play_open": app.play.open,
@@ -804,6 +812,10 @@ pub fn describe(app: &App) -> Value {
                       "stats-show-excluded", "stats-list", "stats-world-<n>", "stats-world-<n>-exclude", "stats-detail", "stats-save-<n>-exclude",
                       "stats-top-mods", "stats-unused", "stats-unused-<uid>", "stats-unused-<uid>-show", "stats-more", "stats-empty", "stats-empty-read",
                       "stats-reading", "stats-unreadable"],
+            "timelapse": ["timelapse-get-pr", "timelapse-pr", "timelapse-show-pr", "timelapse-mention-2026", "timelapse-setup", "timelapse-preset-<smooth-daily|detailed|high-quality|light-on-disk>",
+                          "timelapse-field-<interval|time-of-day|format|quality|height|smooth>", "timelapse-field-<key>-less", "timelapse-field-<key>-more", "timelapse-frames-folder",
+                          "timelapse-choose-folder", "timelapse-estimate", "timelapse-apply", "timelapse-take-back", "timelapse-edit-all", "timelapse-in-game",
+                          "timelapse-colonies", "timelapse-colony-<id>", "timelapse-colony-<id>-notes", "timelapse-keep-reloaded", "timelapse-include-manual", "timelapse-no-pictures"],
             "saves": ["saves-summary", "saves-filter", "saves-read", "saves-open-folder", "saves-folder-all", "saves-folder-<folder>",
                       "saves-list", "saves-item-<at>", "saves-compare", "saves-verdict", "saves-use-list", "saves-differences",
                       "saves-show-all", "saves-show-fewer", "saves-facts", "saves-list-name", "saves-keep-list"],

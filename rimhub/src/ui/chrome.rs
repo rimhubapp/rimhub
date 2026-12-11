@@ -4,7 +4,7 @@
 
 use crate::language::tr;
 use crate::{tr, tr_n};
-use rune::{Color, Cursor, El, Icon, Shadow, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Icon, ScrollSpec, Shadow, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, KeybindVariant, Kit};
 
 use super::{act, brand, icons, lucide, menus, surfaces};
@@ -30,6 +30,7 @@ fn screen_glyph(screen: Screen) -> &'static Icon {
         Screen::Hub => &lucide::NEWSPAPER,
         Screen::Textures => &lucide::IMAGE,
         Screen::ModSettings => &lucide::WRENCH,
+        Screen::Timelapse => &lucide::CLOCK,
         Screen::Settings => &lucide::SETTINGS,
     }
 }
@@ -139,6 +140,7 @@ pub(crate) fn note(s: &App, screen: Screen, compact: bool) -> Option<Mark> {
         Screen::Hub => super::hub::mark(s),
         Screen::Lists | Screen::Saves | Screen::Stats | Screen::Settings => None,
         Screen::ModSettings => (s.mod_settings.edit.is_some()).then(|| Mark::hint("•")),
+        Screen::Timelapse => None,
     }
 }
 
@@ -280,7 +282,8 @@ pub fn rail(s: &App, k: &Kit) -> El {
             .a11y_selected(on)
             .focusable(true)
             .w(RAIL - 8.0)
-            // Twelve screens (Settings at the foot) fit the shortest window (900x560) only at this height.
+            // Twelve screens (Settings at the foot) fit the shortest window (900x560) at this height;
+            // more scroll in the rail.
             .h(38.0)
             .gap(3.0)
             .items_center()
@@ -324,8 +327,20 @@ pub fn rail(s: &App, k: &Kit) -> El {
         .items_center()
         .fill(sf.bar)
         .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)
-        .children(Screen::TABS.map(item))
-        .child(el().grow(1.0))
+        // The screens scroll inside the rail when the window is too short for all of them, so
+        // Settings stays pinned at the foot instead of running under the status bar.
+        .child(
+            col()
+                .key("rail-tabs")
+                .py(2.0)
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(2.0)
+                .items_center()
+                .scroll(ScrollSpec::default())
+                .children(Screen::TABS.map(item)),
+        )
         .child(
             item(Screen::Settings)
                 .key("settings-open")

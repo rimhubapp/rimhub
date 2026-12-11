@@ -936,6 +936,35 @@ pub enum Action {
     ModSettingsDiscard,
     /// Writes the unsaved changes through the backed-up, journalled write path.
     ModSettingsSave,
+    /// Reads Progress Renderer's state again and shows the Timelapse screen.
+    TimelapseScan,
+    /// Queues Progress Renderer and Harmony, which it needs, as Steam subscriptions.
+    TimelapseGet,
+    /// Picks a capture preset for the setup (nothing is written until `TimelapseApply`).
+    TimelapsePreset {
+        preset: crate::timelapse::setup::Preset,
+    },
+    /// Sets one field of the setup: `interval` (hours), `time_of_day`, `format`, `quality`,
+    /// `height`, `smooth`. The preset becomes Custom.
+    TimelapseField {
+        key: String,
+        value: String,
+    },
+    /// Chooses the folder new pictures go to. The folder they went to before stays scanned.
+    TimelapseFramesFolder {
+        path: String,
+    },
+    /// Writes the setup into Progress Renderer's settings file: backed up, in History, refused
+    /// while the game runs.
+    TimelapseApply,
+    /// Uses the pictures of a run the player reloaded away from too, or leaves them out.
+    TimelapseKeepReloaded {
+        on: bool,
+    },
+    /// Looks in the `manually/` folders (pictures taken by hotkey) too, or leaves them out.
+    TimelapseIncludeManual {
+        on: bool,
+    },
     /// Opens the export dialog for a modpack (`.rhml`) of the load order: its list, where each
     /// mod comes from, and the settings files of the mods that are on.
     ModpackExportAsk,
@@ -1604,6 +1633,8 @@ pub struct App {
     pub stats: crate::stats::Stats,
     /// The game's mod settings files, listed and read off the window's thread; never written.
     pub mod_settings: crate::mod_settings::ModSettings,
+    /// The Timelapse screen: Progress Renderer, its setup, and the frames it made.
+    pub timelapse: crate::timelapse::Timelapse,
     /// `.rhml` modpacks: the export and import dialogs.
     pub modpack: crate::modpack::flow::Modpack,
     /// Find in files: a search of mods' files off the window's thread, and its results.
@@ -1786,6 +1817,7 @@ impl App {
             saves: Default::default(),
             stats: Default::default(),
             mod_settings: Default::default(),
+            timelapse: Default::default(),
             modpack: Default::default(),
             find: Default::default(),
             textures: Default::default(),
@@ -2395,6 +2427,9 @@ impl App {
                 if *screen == Screen::Textures {
                     crate::textures::wanted(self);
                 }
+                if *screen == Screen::Timelapse {
+                    crate::timelapse::wanted(self);
+                }
                 tr!("{} tab", tr(screen.title()))
             }
             Action::Open { panel } => {
@@ -2817,6 +2852,16 @@ impl App {
             | Action::StatsShowExcluded { .. }
             | Action::StatsAllMods { .. }
             | Action::StatsShowMod { .. } => return crate::stats::run(self, action),
+            Action::TimelapseScan
+            | Action::TimelapseGet
+            | Action::TimelapsePreset { .. }
+            | Action::TimelapseField { .. }
+            | Action::TimelapseFramesFolder { .. }
+            | Action::TimelapseApply
+            | Action::TimelapseKeepReloaded { .. }
+            | Action::TimelapseIncludeManual { .. } => {
+                return crate::timelapse::run(self, action);
+            }
             Action::ModSettingsScan
             | Action::ModSettingsFilter { .. }
             | Action::ModSettingsShow { .. }
@@ -3215,6 +3260,7 @@ impl App {
         let changed = changed | crate::mod_menu::poll(self);
         let changed = changed | crate::settings_screen::poll(self);
         let changed = changed | crate::mod_settings::poll(self);
+        let changed = changed | crate::timelapse::poll(self);
         let changed = changed | crate::modpack::flow::poll(self);
         let changed = changed | crate::workshop::poll(self);
         let changed = changed | crate::gallery::poll(self);

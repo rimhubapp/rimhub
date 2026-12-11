@@ -41,6 +41,7 @@ mod shortcuts;
 mod stats;
 mod survey;
 pub mod textures;
+mod timelapse;
 pub mod update;
 mod updates;
 pub mod workshop;

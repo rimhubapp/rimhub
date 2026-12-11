@@ -365,3 +365,42 @@ fn a_new_item_goes_after_a_comment_trailing_the_last_one() {
     let out = String::from_utf8(doc.remove_item("S/l/li[1]").unwrap().render()).unwrap();
     assert!(out.contains("<li>a</li> <!-- note -->"), "{out:?}");
 }
+
+#[test]
+fn insert_child_adds_one_line_in_the_files_own_form_and_nothing_else() {
+    let base = "SettingsBlock/ModSettings";
+    for (name, bytes) in fixtures() {
+        let Ok(doc) = Doc::parse(&bytes) else {
+            continue;
+        };
+        if doc.find(base).is_none() {
+            continue;
+        }
+        let out = doc
+            .insert_child(base, "newKey", "a < b")
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (a, b) = (
+            String::from_utf8(doc.render()).unwrap(),
+            String::from_utf8(out.render()).unwrap(),
+        );
+        // Taking the new line out gives the original back, byte for byte.
+        let eol = if a.contains("\r\n") { "\r\n" } else { "\n" };
+        let line = b
+            .lines()
+            .find(|l| l.contains("<newKey>"))
+            .unwrap_or_else(|| panic!("{name}: no new line"));
+        assert!(
+            line.trim_start().starts_with("<newKey>a &lt; b</newKey>"),
+            "{name}"
+        );
+        assert_eq!(b.replacen(&format!("{eol}{line}"), "", 1), a, "{name}");
+        assert_eq!(
+            out.find(&format!("{base}/newKey")).unwrap().value,
+            "a < b",
+            "{name}"
+        );
+        // Twice, and a bad name, are refused.
+        assert!(out.insert_child(base, "newKey", "x").is_err(), "{name}");
+        assert!(doc.insert_child(base, "a b", "x").is_err(), "{name}");
+    }
+}
