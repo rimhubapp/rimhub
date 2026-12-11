@@ -2636,7 +2636,7 @@ impl App {
                     self.layout_changed();
                 }
                 crate::settings_screen::probe(self);
-                tr("Settings: theme, text size and motion").into()
+                tr!("Settings: {}", tr(self.options.page.label()))
             }
             Action::LogsOpen { path } => match path {
                 Some(path) => {

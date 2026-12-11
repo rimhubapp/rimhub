@@ -510,7 +510,7 @@ pub fn release_settings(s: &App, k: &Kit) -> El {
     use rune_kit::Switch;
 
     let prefs = &s.settings.prefs;
-    let mut section = super::settings::section(tr("Release notes"), &super::lucide::TAG, k)
+    let mut section = super::settings::section(tr("Hub news"), &super::lucide::TAG, k)
         .key("settings-releases")
         .child(super::settings::setting_row(
             tr("Git releases").into(),
@@ -524,6 +524,10 @@ pub fn release_settings(s: &App, k: &Kit) -> El {
                 })
                 .build(k)
                 .key("settings-git-releases"),
+            k,
+        ))
+        .child(super::settings::hint(
+            tr("Turning this on sends each mod's repository owner and name to its Git host (GitHub, GitLab or Codeberg), with no account or token.").into(),
             k,
         ));
     // Without the first switch nothing is asked, so the second has nothing to add to.
@@ -556,10 +560,6 @@ pub fn release_settings(s: &App, k: &Kit) -> El {
                 })
                 .build(k)
                 .key("settings-rimworld-news"),
-            k,
-        ))
-        .child(super::settings::hint(
-            tr("Turning these on sends each mod's repository owner and name to its Git host (GitHub, GitLab or Codeberg), with no account or token.").into(),
             k,
         ))
         .child(super::settings::hint(
@@ -604,7 +604,7 @@ pub fn update_settings(s: &App, k: &Kit) -> El {
         .key("settings-mod-updates")
         .child(super::settings::setting_row(
             tr("Check for mod updates by themselves").into(),
-            tr("Asks Steam about your Workshop mods and SteamCMD copies and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check for updates."),
+            tr("Asks Steam about your Workshop mods and SteamCMD copies and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check now."),
             Switch::new(prefs.mod_checks)
                 .label(tr("Check for mod updates by themselves"))
                 .hide_label()
@@ -639,7 +639,7 @@ pub fn update_settings(s: &App, k: &Kit) -> El {
                 )
                 .child(el().grow(1.0))
                 .child(
-                    Button::new(tr("Check for updates"))
+                    Button::new(tr("Check now"))
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .disabled(s.mod_updates.remote.checking())
@@ -996,7 +996,7 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
     let primary = match (&e.state, installed) {
         (State::Failed { .. } | State::Cancelled, _) => Some(pill(
             format!("download-{id}-retry"),
-            tr("Retry"),
+            tr("Try again"),
             Action::DownloadsRetry { id },
             k,
         )),

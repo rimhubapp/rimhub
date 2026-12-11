@@ -127,26 +127,40 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
 }
 
 /// Which releases the check looks for, and how often.
-fn cadence(s: &App, k: &Kit) -> El {
+///
+/// Both are dimmed while automatic checks are off, since nothing asks then.
+fn cadence(s: &App, k: &Kit, on: bool) -> El {
     use crate::prefs::UPDATE_HOURS;
+    use rune_kit::State;
     let prefs = &s.settings.prefs;
-    let channel = rune_kit::SegmentedControl::new(
-        &[tr("Stable").to_owned(), tr("Beta").to_owned()],
-        Some(usize::from(prefs.update_beta)),
+    let off = |c: rune_kit::SegmentedControl, n: usize| {
+        (0..n).fold(c, |c, i| {
+            c.segment_state(i, if on { State::Rest } else { State::Disabled })
+        })
+    };
+    let channel = off(
+        rune_kit::SegmentedControl::new(
+            &[tr("Stable").to_owned(), tr("Beta").to_owned()],
+            Some(usize::from(prefs.update_beta)),
+        ),
+        2,
     )
     .label(tr("Versions to look for"))
     .fit()
     .on_pick(|s: &mut App, i, _: &mut rune::Tx| act(s, Action::UpdateChannel { beta: i == 1 }))
     .build(k)
     .key("settings-update-channel");
-    let every = rune_kit::SegmentedControl::new(
-        &[
-            tr("Hour").to_owned(),
-            tr("6 hours").to_owned(),
-            tr("Day").to_owned(),
-            tr("Week").to_owned(),
-        ],
-        UPDATE_HOURS.iter().position(|&h| h == prefs.update_hours),
+    let every = off(
+        rune_kit::SegmentedControl::new(
+            &[
+                tr("Hour").to_owned(),
+                tr("6 hours").to_owned(),
+                tr("Day").to_owned(),
+                tr("Week").to_owned(),
+            ],
+            UPDATE_HOURS.iter().position(|&h| h == prefs.update_hours),
+        ),
+        4,
     )
     .label(tr("Check for RimHub updates every"))
     .fit()
@@ -190,7 +204,8 @@ pub fn settings(s: &App, k: &Kit) -> El {
         Phase::Launching | Phase::Started => tr("Starting the installer…"),
     };
     let sf = super::surfaces();
-    let mut section = col().key("settings-updates").w_full().gap(8.0);
+    let mut section = super::settings::section(tr("RimHub updates"), &super::lucide::DOWNLOAD, k)
+        .key("settings-updates");
     if updates.available.is_some() {
         section = section
             .padding(12.0)
@@ -200,41 +215,35 @@ pub fn settings(s: &App, k: &Kit) -> El {
     } else {
         section = section.mt(6.0);
     }
-    section = section
-        .child(
-            text(tr("Updates"))
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted),
-        )
-        .child(
-            row()
-                .gap(12.0)
-                .center_y()
-                .flex_wrap()
-                .child(
-                    Switch::new(s.settings.prefs.check_updates)
-                        .label(tr("Check for updates automatically"))
-                        .disabled(!supported)
-                        .on_toggle(|s: &mut App| {
-                            act(
-                                s,
-                                Action::UpdateAuto {
-                                    on: !s.settings.prefs.check_updates,
-                                },
-                            );
-                        })
-                        .build(k)
-                        .key("settings-update-auto"),
-                )
-                .child(button(
-                    "settings-update-check",
-                    tr("Check now"),
-                    supported && idle,
-                    Action::UpdateCheck,
-                    k,
-                )),
-        );
-    section = section.child(cadence(s, k));
+    section = section.child(
+        row()
+            .gap(12.0)
+            .center_y()
+            .flex_wrap()
+            .child(
+                Switch::new(s.settings.prefs.check_updates)
+                    .label(tr("Check for updates automatically"))
+                    .disabled(!supported)
+                    .on_toggle(|s: &mut App| {
+                        act(
+                            s,
+                            Action::UpdateAuto {
+                                on: !s.settings.prefs.check_updates,
+                            },
+                        );
+                    })
+                    .build(k)
+                    .key("settings-update-auto"),
+            )
+            .child(button(
+                "settings-update-check",
+                tr("Check now"),
+                supported && idle,
+                Action::UpdateCheck,
+                k,
+            )),
+    );
+    section = section.child(cadence(s, k, s.settings.prefs.check_updates && supported));
     if !status.is_empty() {
         section = section.child(
             text(status.to_owned())

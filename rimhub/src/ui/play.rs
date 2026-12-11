@@ -351,10 +351,18 @@ pub fn settings(s: &App, k: &Kit) -> El {
                         .color(k.c.text_muted),
                 )
                 .child(arguments)
-                .child(settings::hint(
-                    tr("Given to the game when Play starts it, as in Steam's own launch options: -logfile, -popupwindow, -savedatafolder=…")
-                        .into(),
+                .child(words_unbroken(
+                    tr("Given to the game when Play starts it, as in Steam's own launch options: -logfile, -popupwindow, -savedatafolder=…"),
                     k,
                 )),
         )
+}
+
+/// A hint whose words each stay whole: wrapping text may break after a flag's hyphen, which
+/// leaves "-" at the end of one line and "savedatafolder=…" at the start of the next.
+fn words_unbroken(says: &str, k: &Kit) -> El {
+    row().w_full().flex_wrap().gap(4.0).children(
+        says.split_whitespace()
+            .map(|word| text(word.to_owned()).font(k.ty.small).color(k.c.text_faint)),
+    )
 }

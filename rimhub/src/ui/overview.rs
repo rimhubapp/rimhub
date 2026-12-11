@@ -1,5 +1,5 @@
 //! What Details shows when no mod is selected: how the load order stands (Ready to play, or what
-//! stands in the way), what is worth a look (To review), and what RimHub keeps for you (Kept).
+//! stands in the way), what is worth a look (To review), and what RimHub keeps for you (Saved in RimHub).
 //! When the installed mods could not be read, it says so instead, and how to put it right.
 
 use rune::{El, ScrollSpec, col, row, text};
@@ -154,7 +154,8 @@ fn title_of(errors: &[crate::model::Problem], advisories: usize, dirty: bool) ->
     match (errors.is_empty() && !dirty, advisories) {
         (false, _) => tr("Before you play").to_owned(),
         (true, 0) => tr("Ready to play").to_owned(),
-        (true, n) => tr_n!(n, "Playable, {} warning", "Playable, {} warnings"),
+        // The count is in the line below, so it isn't said twice.
+        (true, _) => tr("Playable, with warnings").to_owned(),
     }
 }
 
@@ -251,7 +252,7 @@ fn kept(s: &App, k: &Kit) -> El {
                 .child(text(value.to_string()).font(k.ty.ui).color(k.c.text_base)),
         );
     }
-    card("overview-kept", tr("Kept"), None, grid, k)
+    card("overview-kept", tr("Saved in RimHub"), None, grid, k)
 }
 
 /// The screen for installed mods that could not be read.

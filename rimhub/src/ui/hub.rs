@@ -287,10 +287,9 @@ pub(super) fn show(s: &mut App, scope: Scope, since: Since) {
 fn refresh(s: &App, k: &Kit) -> El {
     Button::new(if s.hub.fetching() {
         tr("Fetching…")
-    } else if s.hub.items.is_empty() {
-        tr("Check now")
     } else {
-        tr("Refresh")
+        // A press asks the network again, so it is a check whatever is already shown.
+        tr("Check now")
     })
     .icon(&lucide::REFRESH)
     .variant(ButtonVariant::Neutral)
