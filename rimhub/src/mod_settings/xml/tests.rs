@@ -277,3 +277,38 @@ fn dictionary_and_list_entries_are_edited_by_path() {
         .unwrap();
     assert_eq!(out.changes_from(&doc), 1);
 }
+
+const LISTED: &str = "<S>\r\n\t<tags>\r\n\t\t<li>a</li>\r\n\t\t<!-- kept -->\r\n\t\t<li>b</li>\r\n\t</tags>\r\n\t<one>\r\n\t\t<li>x</li>\r\n\t</one>\r\n</S>";
+
+#[test]
+fn list_items_are_added_after_the_last_and_removed_with_their_line() {
+    let doc = Doc::parse(LISTED.as_bytes()).unwrap();
+    let added = doc.add_item("S/tags").unwrap();
+    let text = String::from_utf8(added.render()).unwrap();
+    assert!(
+        text.contains("<li>b</li>\r\n\t\t<li>b</li>\r\n\t</tags>"),
+        "{text:?}"
+    );
+    assert_eq!(added.find("S/tags").unwrap().children.len(), 3);
+    // The comment and the rest of the file are as they were.
+    assert!(text.contains("<!-- kept -->") && text.contains("<one>"));
+    assert_eq!(added.changes_from(&doc), 1);
+
+    let removed = doc.remove_item("S/tags/li[0]").unwrap();
+    let text = String::from_utf8(removed.render()).unwrap();
+    assert!(text.contains("<tags>\r\n\t\t<!-- kept -->\r\n\t\t<li>b</li>\r\n\t</tags>"));
+    assert_eq!(removed.find("S/tags/li[0]").unwrap().value, "b");
+    // Taking out the last item leaves no leaf behind, and still counts as a change.
+    let last = doc.remove_item("S/tags/li[1]").unwrap();
+    assert_eq!(last.changes_from(&doc), 1);
+}
+
+#[test]
+fn list_edits_refuse_what_is_not_a_list_or_would_empty_one() {
+    let doc = Doc::parse(LISTED.as_bytes()).unwrap();
+    assert!(doc.add_item("S/missing").is_err());
+    assert!(doc.add_item("S/tags/li[0]").is_err());
+    assert!(doc.remove_item("S/tags").is_err());
+    assert!(doc.remove_item("S/one/li[0]").is_err());
+    assert!(doc.remove_item("S/tags/li[7]").is_err());
+}

@@ -240,7 +240,12 @@ impl Doc {
     /// nothing else.
     pub fn top(&self) -> &Node {
         let mut at = &self.root;
-        while at.kind == Kind::Group && at.children.len() == 1 && !at.children[0].kind.is_leaf() {
+        // A lone list stays a row of its own, so its Add button has somewhere to be.
+        while at.kind == Kind::Group
+            && at.children.len() == 1
+            && !at.children[0].kind.is_leaf()
+            && at.children[0].kind != Kind::List
+        {
             at = &at.children[0];
         }
         at
@@ -283,10 +288,71 @@ impl Doc {
             .into_iter()
             .map(|n| (n.path.as_str(), n.value.as_str()))
             .collect();
-        self.leaves()
+        let now: std::collections::HashSet<&str> =
+            self.leaves().into_iter().map(|n| n.path.as_str()).collect();
+        // A removed item counts too, though no leaf of the new text says so.
+        let gone = before.keys().filter(|p| !now.contains(**p)).count();
+        gone + self
+            .leaves()
             .into_iter()
             .filter(|n| before.get(n.path.as_str()) != Some(&n.value.as_str()))
             .count()
+    }
+
+    /// A copy of the list's last item put after it, with the same indentation: the new item is
+    /// then edited like any other. A list is never left empty (an empty list isn't a list in the
+    /// file any more, and the editor couldn't tell it was one).
+    pub fn add_item(&self, list: &str) -> Result<Doc, String> {
+        let at = self
+            .find(list)
+            .filter(|n| n.kind == Kind::List)
+            .ok_or_else(|| tr!("No list is at {}", list))?;
+        let last = at.children.last().ok_or_else(|| tr("This list is empty"))?;
+        let copy = self.text[last.range.clone()].to_owned();
+        let sep = self.gap_before(last.range.start).to_owned();
+        let mut text = self.text.clone();
+        text.insert_str(last.range.end, &format!("{sep}{copy}"));
+        self.checked(text, list, at.children.len() + 1)
+    }
+
+    /// The item at `item` (an `li` of a list) taken out, with the line it sat on.
+    pub fn remove_item(&self, item: &str) -> Result<Doc, String> {
+        let (list, _) = item
+            .rsplit_once('/')
+            .ok_or_else(|| tr!("No list item is at {}", item))?;
+        let parent = self
+            .find(list)
+            .filter(|n| n.kind == Kind::List)
+            .ok_or_else(|| tr!("No list item is at {}", item))?;
+        let at = parent
+            .children
+            .iter()
+            .find(|c| c.path == item)
+            .ok_or_else(|| tr!("No list item is at {}", item))?;
+        if parent.children.len() < 2 {
+            return Err(tr("A list keeps at least one item here").into());
+        }
+        let start = at.range.start - self.gap_before(at.range.start).len();
+        let mut text = self.text.clone();
+        text.replace_range(start..at.range.end, "");
+        self.checked(text, list, parent.children.len() - 1)
+    }
+
+    /// The whitespace just before `at`.
+    fn gap_before(&self, at: usize) -> &str {
+        let before = &self.text[..at];
+        &before[before.trim_end_matches(char::is_whitespace).len()..]
+    }
+
+    /// `text` as a document, if it still reads and the list at `list` has `items`.
+    fn checked(&self, text: String, list: &str, items: usize) -> Result<Doc, String> {
+        let mut out = Doc::build(self.bom, text, String::new())
+            .map_err(|_| tr("That change would leave the file unreadable, so it was refused"))?;
+        out.hash = self.hash.clone();
+        match out.find(list) {
+            Some(n) if n.kind == Kind::List && n.children.len() == items => Ok(out),
+            _ => Err(tr("That change wouldn't read back as asked, so it was refused").into()),
+        }
     }
 
     /// `value` as the leaf at `path`'s new text, and nothing else changed.
@@ -508,12 +574,21 @@ pub struct Row {
     /// A group, list or dictionary's own line; its entries follow it.
     pub heading: bool,
     pub count: usize,
+    /// The row is an entry of a list, so it can be taken out; a list's own row can take one in.
+    pub in_list: bool,
 }
 
 impl Doc {
     /// The rows of the editor, in file order.
     pub fn rows(&self) -> Vec<Row> {
-        fn go(n: &Node, depth: usize, label: String, raw: String, out: &mut Vec<Row>) {
+        fn go(
+            n: &Node,
+            depth: usize,
+            label: String,
+            raw: String,
+            in_list: bool,
+            out: &mut Vec<Row>,
+        ) {
             let heading = !n.kind.is_leaf();
             out.push(Row {
                 depth,
@@ -525,6 +600,7 @@ impl Doc {
                 editable: n.text.is_some() || n.empty_tag,
                 heading,
                 count: n.children.len(),
+                in_list,
             });
             for (i, c) in n.children.iter().enumerate() {
                 let (label, raw) = match (&n.kind, &c.key) {
@@ -532,13 +608,20 @@ impl Doc {
                     (_, Some(key)) => (key.clone(), "key".to_owned()),
                     _ => (readable(&c.name), c.name.clone()),
                 };
-                go(c, depth + 1, label, raw, out);
+                go(c, depth + 1, label, raw, n.kind == Kind::List, out);
             }
         }
         let top = self.top();
         let mut out = Vec::new();
         if top.kind.is_leaf() {
-            go(top, 0, readable(&top.name), top.name.clone(), &mut out);
+            go(
+                top,
+                0,
+                readable(&top.name),
+                top.name.clone(),
+                false,
+                &mut out,
+            );
         } else {
             for (i, c) in top.children.iter().enumerate() {
                 let (label, raw) = match (&top.kind, &c.key) {
@@ -546,7 +629,7 @@ impl Doc {
                     (_, Some(key)) => (key.clone(), "key".to_owned()),
                     _ => (readable(&c.name), c.name.clone()),
                 };
-                go(c, 0, label, raw, &mut out);
+                go(c, 0, label, raw, top.kind == Kind::List, &mut out);
             }
         }
         out

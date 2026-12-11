@@ -2665,5 +2665,16 @@
  "The player answers file is from a newer version of RimHub's server": "Die Datei mit den Spielerantworten stammt von einer neueren Version des RimHub-Servers",
  "The player answers are for RimWorld {}, not {}": "Die Spielerantworten gelten für RimWorld {}, nicht für {}",
  "The server said nothing changed, but nothing is kept": "Der Server meldet keine Änderung, aber es ist nichts gespeichert",
- "no connection to {}": "keine Verbindung zu {}"
+ "no connection to {}": "keine Verbindung zu {}",
+ "Remove {}": "{} entfernen",
+ "Add an item to {}": "Eintrag zu {} hinzufügen",
+ "Remove this item; Save keeps it, Discard brings it back": "Diesen Eintrag entfernen; Speichern behält das, Verwerfen holt ihn zurück",
+ "Add an item, a copy of the last one to change": "Einen Eintrag hinzufügen, eine Kopie des letzten zum Ändern",
+ "No list is at {}": "An {} gibt es keine Liste",
+ "This list is empty": "Diese Liste ist leer",
+ "No list item is at {}": "An {} gibt es keinen Listeneintrag",
+ "A list keeps at least one item here": "Eine Liste behält hier mindestens einen Eintrag",
+ "That change wouldn't read back as asked, so it was refused": "Diese Änderung würde nicht wie gewünscht gelesen, darum wurde sie abgelehnt",
+ "Added an item, not saved yet": "Eintrag hinzugefügt, noch nicht gespeichert",
+ "Removed the item, not saved yet": "Eintrag entfernt, noch nicht gespeichert"
 }

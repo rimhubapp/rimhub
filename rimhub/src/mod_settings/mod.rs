@@ -841,6 +841,29 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             said?;
             tr("Changed, not saved yet").into()
         }
+        Action::ModSettingsAddItem { path } | Action::ModSettingsRemoveItem { path } => {
+            let name = app
+                .mod_settings
+                .view
+                .as_ref()
+                .map(|v| v.file.clone())
+                .ok_or_else(|| tr("Open a settings file first"))?;
+            let at = find(app, &name)?;
+            editable(app, at)?;
+            let adding = matches!(action, Action::ModSettingsAddItem { .. });
+            let said = edit_with(app, &name, |doc| match adding {
+                true => doc.add_item(path),
+                false => doc.remove_item(path),
+            });
+            app.mod_settings.field_error = said.as_ref().err().cloned();
+            said?;
+            // Items after a removed one have new paths; whatever was being typed is stale.
+            app.mod_settings.field = None;
+            match adding {
+                true => tr("Added an item, not saved yet").into(),
+                false => tr("Removed the item, not saved yet").into(),
+            }
+        }
         Action::ModSettingsResetField { path } => {
             let name = app
                 .mod_settings
@@ -949,12 +972,21 @@ pub fn shown_doc<'a>(app: &'a App, file: &str) -> Result<&'a xml::Doc, String> {
 /// Sets one value; `edit` keeps what was read so a save can prove the file hasn't moved and the
 /// editor can tell what changed.
 fn edit(app: &mut App, file: &str, path: &str, value: &str) -> Result<(), String> {
+    edit_with(app, file, |doc| doc.set(path, value))
+}
+
+/// Any change to the file's document, through the same unsaved-edit slot as `edit`.
+fn edit_with(
+    app: &mut App,
+    file: &str,
+    change: impl FnOnce(&xml::Doc) -> Result<xml::Doc, String>,
+) -> Result<(), String> {
     if let Some(edit) = &app.mod_settings.edit
         && edit.file != file
     {
         return Err(tr!("Save or discard the changes to {} first", edit.file));
     }
-    let next = shown_doc(app, file)?.set(path, value)?;
+    let next = change(shown_doc(app, file)?)?;
     let settings = &mut app.mod_settings;
     match settings.edit.as_mut() {
         Some(edit) => edit.current = next,
@@ -1572,6 +1604,53 @@ mod tests {
         assert!(!app.mod_settings.raw);
         app.apply(&Action::ModSettingsRawToggle).unwrap();
         assert!(app.mod_settings.raw);
+    }
+
+    #[test]
+    fn list_items_are_unsaved_edits_that_save_through_the_same_write_path() {
+        const LISTED: &str = "<SettingsBlock>\n\t<tags>\n\t\t<li>a</li>\n\t\t<li>b</li>\n\t</tags>\n</SettingsBlock>";
+        let (mut app, dir, _own, [on, _]) = editing();
+        std::fs::write(dir.path().join(&on), LISTED).unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        let list = "SettingsBlock/tags";
+        // Nothing is open yet.
+        assert!(
+            app.apply(&Action::ModSettingsAddItem { path: list.into() })
+                .is_err()
+        );
+        open(&mut app, &on);
+        app.apply(&Action::ModSettingsAddItem { path: list.into() })
+            .unwrap();
+        let edit = app.mod_settings.edit.as_ref().unwrap();
+        assert_eq!(edit.current.find(list).unwrap().children.len(), 3);
+        // The editor lists the new item and a way to take each out.
+        let rows = shown(&app, &on).unwrap();
+        assert_eq!(rows.rows.iter().filter(|r| r.row.in_list).count(), 3);
+        // Nothing is on disk until Save, and Discard puts the list back.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&on)).unwrap(),
+            LISTED
+        );
+        app.apply(&Action::ModSettingsDiscard).unwrap();
+        assert!(app.mod_settings.edit.is_none());
+
+        app.apply(&Action::ModSettingsRemoveItem {
+            path: format!("{list}/li[0]"),
+        })
+        .unwrap();
+        // The last one stays.
+        app.apply(&Action::ModSettingsRemoveItem {
+            path: format!("{list}/li[0]"),
+        })
+        .unwrap_err();
+        assert!(app.mod_settings.field_error.is_some());
+        app.apply(&Action::ModSettingsSave).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&on)).unwrap(),
+            LISTED.replace("\t\t<li>a</li>\n", "")
+        );
+        let entry = app.history.kept.journal.last().cloned().unwrap();
+        assert_eq!(entry.kind, write::JOURNAL);
     }
 
     #[test]

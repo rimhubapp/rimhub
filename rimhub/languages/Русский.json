@@ -2669,5 +2669,16 @@
  "The player answers file is from a newer version of RimHub's server": "Файл с ответами игроков создан более новой версией сервера RimHub",
  "The player answers are for RimWorld {}, not {}": "Ответы игроков относятся к RimWorld {}, а не к {}",
  "The server said nothing changed, but nothing is kept": "Сервер сообщает, что ничего не изменилось, но сохранённого нет",
- "no connection to {}": "нет связи с {}"
+ "no connection to {}": "нет связи с {}",
+ "Remove {}": "Убрать {}",
+ "Add an item to {}": "Добавить элемент в {}",
+ "Remove this item; Save keeps it, Discard brings it back": "Убрать этот элемент; «Сохранить» оставит это, «Отменить» вернёт его",
+ "Add an item, a copy of the last one to change": "Добавить элемент: копию последнего, чтобы изменить",
+ "No list is at {}": "В {} нет списка",
+ "This list is empty": "Этот список пуст",
+ "No list item is at {}": "В {} нет элемента списка",
+ "A list keeps at least one item here": "Здесь в списке остаётся хотя бы один элемент",
+ "That change wouldn't read back as asked, so it was refused": "Это изменение прочиталось бы не так, как задано, поэтому оно отклонено",
+ "Added an item, not saved yet": "Элемент добавлен, пока не сохранено",
+ "Removed the item, not saved yet": "Элемент убран, пока не сохранено"
 }

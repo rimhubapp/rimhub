@@ -864,6 +864,16 @@ pub enum Action {
     ModSettingsResetField {
         path: String,
     },
+    /// Adds an item to a list setting of the file on show (a copy of its last one, to edit; an
+    /// unsaved change). `path` is the list's.
+    ModSettingsAddItem {
+        path: String,
+    },
+    /// Removes one item of a list setting (an unsaved change; a list keeps at least one).
+    /// `path` is the item's, like `.../tags/li[2]`.
+    ModSettingsRemoveItem {
+        path: String,
+    },
     /// Lists only the settings that differ from their defaults, or all of them.
     ModSettingsOnlyChanged {
         on: bool,
@@ -2738,6 +2748,8 @@ impl App {
             | Action::ModSettingsEdit { .. }
             | Action::ModSettingsField { .. }
             | Action::ModSettingsResetField { .. }
+            | Action::ModSettingsAddItem { .. }
+            | Action::ModSettingsRemoveItem { .. }
             | Action::ModSettingsOnlyChanged { .. }
             | Action::ModSettingsRawToggle
             | Action::ModSettingsDiscard
