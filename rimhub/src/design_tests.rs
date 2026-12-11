@@ -954,3 +954,62 @@ fn hub_long_wide_notes_fit_their_rows_at_any_text_size() {
         );
     }
 }
+
+/// The Logs screen at 900 px wide: the log keeps a readable width, the problem pane moves under
+/// it, and nothing leaves the window or lands on the filter bar.
+#[test]
+fn logs_fit_900_px() {
+    let (w, h) = (900.0_f32, 700.0_f32);
+    let mut a = App::demo();
+    a.apply(&Action::LogsGenerate { lines: 400 }).unwrap();
+    a.apply(&Action::LogsSelectGroup { at: 1 }).unwrap();
+    a.apply(&Action::Screen {
+        screen: Screen::Logs,
+    })
+    .unwrap();
+    let rt = runtime(a, (w, h));
+    let window = [0.0, 0.0, w, h];
+    let keys = [
+        "logs-groups-side",
+        "logs-right",
+        "logs-filter-bar",
+        "logs-filter",
+        "logs-wrap-lines",
+        "logs-lines",
+        "logs-detail",
+        "logs-problem",
+    ];
+    for key in keys {
+        let r = rect(&rt, key);
+        assert!(inside(r, window), "{key} {r:?} leaves the window");
+        assert!(r[2] >= 100.0, "{key} {r:?} is squeezed");
+    }
+    assert!(rect(&rt, "logs-right")[2] >= 300.0, "the log is too narrow");
+    let bar = rect(&rt, "logs-filter-bar");
+    for key in ["logs-filter", "logs-wrap-lines"] {
+        assert!(inside(rect(&rt, key), bar), "{key} outside the filter bar");
+    }
+    assert_no_horizontal_overlap(
+        &[
+            ("filter", rect(&rt, "logs-filter")),
+            ("wrap", rect(&rt, "logs-wrap-lines")),
+        ],
+        "logs filter bar at 900 px",
+    );
+    assert_no_horizontal_overlap(
+        &[
+            ("groups", rect(&rt, "logs-groups-side")),
+            ("log", rect(&rt, "logs-right")),
+        ],
+        "logs columns at 900 px",
+    );
+    // Stacked in the log's column, in order, none on another.
+    let right = rect(&rt, "logs-right");
+    let mut y = bar[1] + bar[3];
+    for key in ["logs-lines", "logs-detail", "logs-problem"] {
+        let r = rect(&rt, key);
+        assert!(inside(r, right), "{key} {r:?} outside the log column");
+        assert!(r[1] >= y - 0.5, "{key} {r:?} overlaps what is above it");
+        y = r[1] + r[3];
+    }
+}
