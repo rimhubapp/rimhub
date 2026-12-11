@@ -966,12 +966,44 @@ fn setting_row(
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
         .child(dot)
         .child(names);
+    // A list's entries come and go; the file is only changed by Save, and Discard undoes it.
+    let remove = (can && r.removable).then(|| {
+        let path = r.path.clone();
+        IconButton::new(&lucide::MINUS)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .label(tr!("Remove {}", label))
+            .on_press(move |s: &mut App| {
+                act(s, Action::ModSettingsRemoveItem { path: path.clone() })
+            })
+            .build(k)
+            .key(format!("{p}-remove-{}", r.path))
+            .help(tr(
+                "Remove this item; Save keeps it, Discard brings it back",
+            ))
+    });
     if r.heading {
         let says = match r.kind {
             Kind::Group => String::new(),
             _ => tr_n!(r.count, "{} item", "{} items"),
         };
-        return line.child(text(says).font(k.ty.small).color(k.c.text_faint));
+        let add = (can && r.kind == Kind::List).then(|| {
+            let path = r.path.clone();
+            IconButton::new(&lucide::PLUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label(tr!("Add an item to {}", label))
+                .on_press(move |s: &mut App| {
+                    act(s, Action::ModSettingsAddItem { path: path.clone() })
+                })
+                .build(k)
+                .key(format!("{p}-add-{}", r.path))
+                .help(tr("Add an item, a copy of the last one to change"))
+        });
+        return line
+            .child(text(says).font(k.ty.small).color(k.c.text_faint))
+            .children(add)
+            .children(remove);
     }
     let editable = can && r.editable;
     let differs = flat.default.as_ref().filter(|d| d.differs);
@@ -991,6 +1023,7 @@ fn setting_row(
     line.children(pill)
         .children(reset)
         .child(control(s, file, p, flat, can, wrong.is_some(), k))
+        .children(remove)
 }
 
 fn control(s: &App, file: &str, p: &str, flat: &Flat, can: bool, bad: bool, k: &Kit) -> El {

@@ -973,6 +973,22 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    // A list setting with an item just added (a copy of the last, unsaved).
+    ("mod-settings-list", |s| {
+        let uid = s.mods.list(model::Side::Active)[1];
+        let folder = mod_settings::made_up_folder(&s.mods.get(uid).unwrap().name);
+        let file = format!("Mod_{folder}_PresetSettings.xml");
+        act_all(
+            s,
+            &[
+                Action::ModSettingsScan,
+                Action::ModSettingsOpen { file },
+                Action::ModSettingsAddItem {
+                    path: "SettingsBlock/ModSettings/perDef".into(),
+                },
+            ],
+        )
+    }),
     ("mod-settings-off", |s| {
         let show = mod_settings::Filter::Off;
         act_all(s, &[Action::ModSettingsFilter { show }])

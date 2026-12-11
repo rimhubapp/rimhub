@@ -841,6 +841,29 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             said?;
             tr("Changed, not saved yet").into()
         }
+        Action::ModSettingsAddItem { path } | Action::ModSettingsRemoveItem { path } => {
+            let name = app
+                .mod_settings
+                .view
+                .as_ref()
+                .map(|v| v.file.clone())
+                .ok_or_else(|| tr("Open a settings file first"))?;
+            let at = find(app, &name)?;
+            editable(app, at)?;
+            let adding = matches!(action, Action::ModSettingsAddItem { .. });
+            // Items after a removed one have new paths, so whatever was being typed is stale;
+            // and a refusal goes to the status bar, not under some other row's field.
+            app.mod_settings.field = None;
+            app.mod_settings.field_error = None;
+            edit_with(app, &name, |doc| match adding {
+                true => doc.add_item(path),
+                false => doc.remove_item(path),
+            })?;
+            match adding {
+                true => tr("Added an item, not saved yet").into(),
+                false => tr("Removed the item, not saved yet").into(),
+            }
+        }
         Action::ModSettingsResetField { path } => {
             let name = app
                 .mod_settings
@@ -949,12 +972,21 @@ pub fn shown_doc<'a>(app: &'a App, file: &str) -> Result<&'a xml::Doc, String> {
 /// Sets one value; `edit` keeps what was read so a save can prove the file hasn't moved and the
 /// editor can tell what changed.
 fn edit(app: &mut App, file: &str, path: &str, value: &str) -> Result<(), String> {
+    edit_with(app, file, |doc| doc.set(path, value))
+}
+
+/// Any change to the file's document, through the same unsaved-edit slot as `edit`.
+fn edit_with(
+    app: &mut App,
+    file: &str,
+    change: impl FnOnce(&xml::Doc) -> Result<xml::Doc, String>,
+) -> Result<(), String> {
     if let Some(edit) = &app.mod_settings.edit
         && edit.file != file
     {
         return Err(tr!("Save or discard the changes to {} first", edit.file));
     }
-    let next = shown_doc(app, file)?.set(path, value)?;
+    let next = change(shown_doc(app, file)?)?;
     let settings = &mut app.mod_settings;
     match settings.edit.as_mut() {
         Some(edit) => edit.current = next,
@@ -972,11 +1004,12 @@ fn edit(app: &mut App, file: &str, path: &str, value: &str) -> Result<(), String
             });
         }
     }
-    // Back to what was read: nothing left to save.
+    // Back to what was read, byte for byte: nothing left to save. (Counting changed values
+    // isn't enough: a list edit can change what no value shows, like an attribute.)
     if settings
         .edit
         .as_ref()
-        .is_some_and(|e| e.current.changes_from(&e.base) == 0)
+        .is_some_and(|e| e.current.render() == e.base.render())
     {
         settings.edit = None;
     }
@@ -1003,12 +1036,26 @@ pub fn shown(app: &App, file: &str) -> Option<std::rc::Rc<Shown>> {
                 .collect()
         })
         .unwrap_or_default();
+    // Lists with fewer items than before: which item is which is no longer known there.
+    let shrunk: Vec<String> = base
+        .map(|e| {
+            doc.reshaped(&e.base)
+                .into_iter()
+                .filter(|(_, fewer)| *fewer)
+                .map(|(path, _)| format!("{path}/"))
+                .collect()
+        })
+        .unwrap_or_default();
     let defaults = app.mod_settings.defaults.of(file);
     let mut rows: Vec<Flat> = doc
         .rows()
         .into_iter()
         .map(|row| Flat {
-            changed: !row.heading && was.get(row.path.as_str()).is_some_and(|v| *v != row.value),
+            // A new item has no earlier value, which counts as a change.
+            changed: base.is_some()
+                && !row.heading
+                && !shrunk.iter().any(|l| row.path.starts_with(l.as_str()))
+                && was.get(row.path.as_str()) != Some(&row.value.as_str()),
             default: defaults
                 .filter(|_| row.depth == 0 && !row.heading)
                 .and_then(|d| d.get(&row.raw))
@@ -1572,6 +1619,104 @@ mod tests {
         assert!(!app.mod_settings.raw);
         app.apply(&Action::ModSettingsRawToggle).unwrap();
         assert!(app.mod_settings.raw);
+    }
+
+    #[test]
+    fn list_edits_keep_the_edit_mark_new_items_and_clear_a_stale_field() {
+        const ATTRS: &str = "<SettingsBlock>\n\t<n>1</n>\n\t<l>\n\t\t<li Class=\"A\">x</li>\n\t\t<li Class=\"B\">x</li>\n\t</l>\n</SettingsBlock>";
+        let (mut app, dir, _own, [on, _]) = editing();
+        std::fs::write(dir.path().join(&on), ATTRS).unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        open(&mut app, &on);
+        let (list, n) = ("SettingsBlock/l", "SettingsBlock/n");
+        // A value being typed, then a refused remove: the typed field is let go and no error
+        // is left under it.
+        app.apply(&Action::ModSettingsField {
+            file: on.clone(),
+            path: n.into(),
+        })
+        .unwrap();
+        app.apply(&Action::ModSettingsRemoveItem {
+            path: "SettingsBlock/l/li[9]".into(),
+        })
+        .unwrap_err();
+        assert!(app.mod_settings.field.is_none() && app.mod_settings.field_error.is_none());
+
+        // [A, B] -> [B] -> [B, B]: no value differs, the file does, so the edit stays.
+        app.apply(&Action::ModSettingsRemoveItem {
+            path: format!("{list}/li[0]"),
+        })
+        .unwrap();
+        // Which item is which isn't known after a removal: no marks inside the list.
+        let rows = shown(&app, &on).unwrap();
+        assert!(rows.rows.iter().all(|f| !f.changed));
+        app.apply(&Action::ModSettingsAddItem { path: list.into() })
+            .unwrap();
+        assert!(app.mod_settings.edit.is_some());
+        // (Remove then add leaves the same count of items.)
+        let rows = shown(&app, &on).unwrap();
+        let mark = |p: &str| rows.rows.iter().find(|f| f.row.path == p).unwrap().changed;
+        assert!(!mark(&format!("{list}/li[0]")));
+        // The count is back to two, and the values match by place: nothing is marked.
+        assert!(!mark(&format!("{list}/li[1]")));
+        app.apply(&Action::ModSettingsDiscard).unwrap();
+
+        // A list that only grew marks just what is new.
+        app.apply(&Action::ModSettingsAddItem { path: list.into() })
+            .unwrap();
+        let rows = shown(&app, &on).unwrap();
+        let mark = |p: &str| rows.rows.iter().find(|f| f.row.path == p).unwrap().changed;
+        assert!(mark(&format!("{list}/li[2]")));
+        assert!(!mark(&format!("{list}/li[1]")) && !mark(n));
+        let edit = app.mod_settings.edit.as_ref().unwrap();
+        assert_eq!(edit.current.changes_from(&edit.base), 1);
+    }
+
+    #[test]
+    fn list_items_are_unsaved_edits_that_save_through_the_same_write_path() {
+        const LISTED: &str = "<SettingsBlock>\n\t<tags>\n\t\t<li>a</li>\n\t\t<li>b</li>\n\t</tags>\n</SettingsBlock>";
+        let (mut app, dir, _own, [on, _]) = editing();
+        std::fs::write(dir.path().join(&on), LISTED).unwrap();
+        app.apply(&Action::ModSettingsScan).unwrap();
+        let list = "SettingsBlock/tags";
+        // Nothing is open yet.
+        assert!(
+            app.apply(&Action::ModSettingsAddItem { path: list.into() })
+                .is_err()
+        );
+        open(&mut app, &on);
+        app.apply(&Action::ModSettingsAddItem { path: list.into() })
+            .unwrap();
+        let edit = app.mod_settings.edit.as_ref().unwrap();
+        assert_eq!(edit.current.find(list).unwrap().children.len(), 3);
+        // The editor lists the new item and a way to take each out.
+        let rows = shown(&app, &on).unwrap();
+        assert_eq!(rows.rows.iter().filter(|r| r.row.removable).count(), 3);
+        // Nothing is on disk until Save, and Discard puts the list back.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&on)).unwrap(),
+            LISTED
+        );
+        app.apply(&Action::ModSettingsDiscard).unwrap();
+        assert!(app.mod_settings.edit.is_none());
+
+        app.apply(&Action::ModSettingsRemoveItem {
+            path: format!("{list}/li[0]"),
+        })
+        .unwrap();
+        // The last one stays.
+        app.apply(&Action::ModSettingsRemoveItem {
+            path: format!("{list}/li[0]"),
+        })
+        .unwrap_err();
+        assert!(app.mod_settings.field_error.is_none());
+        app.apply(&Action::ModSettingsSave).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&on)).unwrap(),
+            LISTED.replace("\t\t<li>a</li>\n", "")
+        );
+        let entry = app.history.kept.journal.last().cloned().unwrap();
+        assert_eq!(entry.kind, write::JOURNAL);
     }
 
     #[test]

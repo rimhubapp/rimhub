@@ -633,6 +633,8 @@ pub fn describe(app: &App) -> Value {
         {"do": "mod_settings_edit", "file": "Mod_<folder>_<Class>.xml", "path": "SettingsBlock/ModSettings/maxPawnsPerRaid", "value": "12"},
         {"do": "mod_settings_field", "file": "Mod_<folder>_<Class>.xml", "path": "SettingsBlock/ModSettings/maxPawnsPerRaid"},
         {"do": "mod_settings_reset_field", "path": "SettingsBlock/ModSettings/maxPawnsPerRaid"},
+        {"do": "mod_settings_add_item", "path": "SettingsBlock/ModSettings/allowedKinds"},
+        {"do": "mod_settings_remove_item", "path": "SettingsBlock/ModSettings/allowedKinds/li[1]"},
         {"do": "mod_settings_only_changed", "on": true},
         {"do": "mod_settings_raw_toggle"},
         {"do": "mod_settings_discard"},

@@ -33,8 +33,9 @@ use crate::model::Side;
 use crate::{tr, tr_n};
 
 /// The keys the Inactive list can be ordered by, in the menu's order (RimStack's, without the
-/// load order's own: group, activated, load time).
-pub const KEYS: [SortKey; 7] = [
+/// load order's own: activated, load time).
+pub const KEYS: [SortKey; 8] = [
+    SortKey::Group,
     SortKey::Name,
     SortKey::Author,
     SortKey::Version,
@@ -94,6 +95,8 @@ pub fn said(order: Option<(SortKey, bool)>) -> String {
 pub fn then(now: Option<(SortKey, bool)>, key: Option<SortKey>) -> String {
     match key {
         None => String::new(),
+        // Group has no way round: picking it again keeps it.
+        Some(SortKey::Group) => columns::kept(Some((SortKey::Group, false))),
         key => columns::kept(columns::pressed(now, key).or(key.map(|k| (k, false)))),
     }
 }
@@ -105,9 +108,10 @@ pub fn parse(by: &str) -> Result<Option<(SortKey, bool)>, String> {
         return Ok(None);
     }
     match columns::from_kept(&by) {
+        Some((SortKey::Group, _)) => Ok(Some((SortKey::Group, false))),
         Some((key, down)) if KEYS.contains(&key) => Ok(Some((key, down))),
         _ => Err(format!(
-            "The Inactive list can't be ordered by {by:?}: try name, author, version, package, \
+            "The Inactive list can't be ordered by {by:?}: try group, name, author, version, package, \
              updated, downloaded or size, with \"down\" for the other way"
         )),
     }

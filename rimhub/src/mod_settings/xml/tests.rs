@@ -277,3 +277,91 @@ fn dictionary_and_list_entries_are_edited_by_path() {
         .unwrap();
     assert_eq!(out.changes_from(&doc), 1);
 }
+
+const LISTED: &str = "<S>\r\n\t<tags>\r\n\t\t<li>a</li>\r\n\t\t<!-- kept -->\r\n\t\t<li>b</li>\r\n\t</tags>\r\n\t<one>\r\n\t\t<li>x</li>\r\n\t</one>\r\n</S>";
+
+#[test]
+fn list_items_are_added_after_the_last_and_removed_with_their_line() {
+    let doc = Doc::parse(LISTED.as_bytes()).unwrap();
+    let added = doc.add_item("S/tags").unwrap();
+    let text = String::from_utf8(added.render()).unwrap();
+    assert!(
+        text.contains("<li>b</li>\r\n\t\t<li>b</li>\r\n\t</tags>"),
+        "{text:?}"
+    );
+    assert_eq!(added.find("S/tags").unwrap().children.len(), 3);
+    // The comment and the rest of the file are as they were.
+    assert!(text.contains("<!-- kept -->") && text.contains("<one>"));
+    assert_eq!(added.changes_from(&doc), 1);
+
+    let removed = doc.remove_item("S/tags/li[0]").unwrap();
+    let text = String::from_utf8(removed.render()).unwrap();
+    assert!(text.contains("<tags>\r\n\t\t<!-- kept -->\r\n\t\t<li>b</li>\r\n\t</tags>"));
+    assert_eq!(removed.find("S/tags/li[0]").unwrap().value, "b");
+    // Taking out the last item leaves no leaf behind, and still counts as a change.
+    let last = doc.remove_item("S/tags/li[1]").unwrap();
+    assert_eq!(last.changes_from(&doc), 1);
+}
+
+#[test]
+fn list_edits_refuse_what_is_not_a_list_or_would_empty_one() {
+    let doc = Doc::parse(LISTED.as_bytes()).unwrap();
+    assert!(doc.add_item("S/missing").is_err());
+    assert!(doc.add_item("S/tags/li[0]").is_err());
+    assert!(doc.remove_item("S/tags").is_err());
+    assert!(doc.remove_item("S/one/li[0]").is_err());
+    assert!(doc.remove_item("S/tags/li[7]").is_err());
+}
+
+#[test]
+fn a_list_edit_counts_once_and_is_never_lost_when_only_markup_differs() {
+    let three = "<S>\n\t<tags>\n\t\t<li>a</li>\n\t\t<li>b</li>\n\t\t<li>c</li>\n\t</tags>\n</S>";
+    let doc = Doc::parse(three.as_bytes()).unwrap();
+    // The first of three out moves the others, but it is one change.
+    let less = doc.remove_item("S/tags/li[0]").unwrap();
+    assert_eq!(less.changes_from(&doc), 1);
+    assert_eq!(less.reshaped(&doc), vec![("S/tags".to_owned(), true)]);
+    // A whole item in is one change too, not a change for each leaf in it.
+    let rich = "<S>\n\t<a>1</a>\n\t<perDef>\n\t\t<li>\n\t\t\t<n>x</n>\n\t\t\t<on>True</on>\n\t\t</li>\n\t</perDef>\n</S>";
+    let rich = Doc::parse(rich.as_bytes()).unwrap();
+    let more = rich.add_item("S/perDef").unwrap();
+    assert_eq!(more.changes_from(&rich), 1);
+    assert_eq!(more.reshaped(&rich), vec![("S/perDef".to_owned(), false)]);
+    // Edits elsewhere still count beside it.
+    assert_eq!(more.set("S/a", "2").unwrap().changes_from(&rich), 2);
+
+    // Items that differ only in an attribute: no value changes, the text does.
+    let attrs = "<S>\n\t<l>\n\t\t<li Class=\"A\">x</li>\n\t\t<li Class=\"B\">x</li>\n\t</l>\n</S>";
+    let doc = Doc::parse(attrs.as_bytes()).unwrap();
+    let swapped = doc
+        .remove_item("S/l/li[0]")
+        .unwrap()
+        .add_item("S/l")
+        .unwrap();
+    assert_ne!(swapped.render(), doc.render());
+    assert!(swapped.changes_from(&doc) >= 1);
+}
+
+#[test]
+fn only_a_list_with_another_item_can_lose_one() {
+    let doc = Doc::parse(LISTED.as_bytes()).unwrap();
+    let rows = doc.rows();
+    let of = |path: &str| rows.iter().find(|r| r.path == path).unwrap().removable;
+    assert!(of("S/tags/li[0]") && of("S/tags/li[1]"));
+    assert!(!of("S/one/li[0]"));
+    assert!(!of("S/tags"));
+}
+
+#[test]
+fn a_new_item_goes_after_a_comment_trailing_the_last_one() {
+    let text = "<S>\n\t<l>\n\t\t<li>a</li>\n\t\t<li>b</li> <!-- note -->\n\t</l>\n</S>";
+    let doc = Doc::parse(text.as_bytes()).unwrap();
+    let out = String::from_utf8(doc.add_item("S/l").unwrap().render()).unwrap();
+    assert!(
+        out.contains("<li>b</li> <!-- note -->\n\t\t<li>b</li>\n\t</l>"),
+        "{out:?}"
+    );
+    // Taking the item out leaves its comment where it was.
+    let out = String::from_utf8(doc.remove_item("S/l/li[1]").unwrap().render()).unwrap();
+    assert!(out.contains("<li>a</li> <!-- note -->"), "{out:?}");
+}

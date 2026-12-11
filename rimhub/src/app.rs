@@ -484,7 +484,7 @@ pub enum Action {
         #[serde(default)]
         name: Option<String>,
     },
-    /// Orders the Inactive list: `""` by category under headings, or `name`, `author`,
+    /// Orders the Inactive list: `""` by category under headings, `group`, or `name`, `author`,
     /// `version`, `package`, `updated`, `downloaded` or `size`, with ` down` for the other way.
     /// Kept in the settings.
     InactiveOrder {
@@ -862,6 +862,16 @@ pub enum Action {
     /// Sets one setting of the file on show to the default its mod's DLL gives (an unsaved
     /// change, like any edit).
     ModSettingsResetField {
+        path: String,
+    },
+    /// Adds an item to a list setting of the file on show (a copy of its last one, to edit; an
+    /// unsaved change). `path` is the list's.
+    ModSettingsAddItem {
+        path: String,
+    },
+    /// Removes one item of a list setting (an unsaved change; a list keeps at least one).
+    /// `path` is the item's, like `.../tags/li[2]`.
+    ModSettingsRemoveItem {
         path: String,
     },
     /// Lists only the settings that differ from their defaults, or all of them.
@@ -2738,6 +2748,8 @@ impl App {
             | Action::ModSettingsEdit { .. }
             | Action::ModSettingsField { .. }
             | Action::ModSettingsResetField { .. }
+            | Action::ModSettingsAddItem { .. }
+            | Action::ModSettingsRemoveItem { .. }
             | Action::ModSettingsOnlyChanged { .. }
             | Action::ModSettingsRawToggle
             | Action::ModSettingsDiscard

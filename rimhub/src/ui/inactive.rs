@@ -13,6 +13,7 @@ use crate::filter::{self, WORDS};
 use crate::inactive::{self, KEYS, REFERENCE};
 use crate::layout::Panel;
 use crate::model::Side;
+use rimstack_core::mods::list::SortKey;
 
 /// Lucide's arrow-down-up, for the Inactive list's order.
 pub static ORDER: Icon = Icon {
@@ -76,11 +77,16 @@ pub fn order_menu(s: &App, m: Menu) -> Menu {
                     s.menu = None;
                     act(s, Action::InactiveOrder { by: by.clone() });
                 });
-            if let (true, Some((key, down))) = (on, now) {
+            // Group, like category, is headings only: it has no direction to say.
+            if key != Some(SortKey::Group)
+                && let (true, Some((key, down))) = (on, now)
+            {
                 item = item.shortcut(tr(inactive::way(key, down)));
             }
             if key.is_none() {
                 item = item.description(tr("Under headings"));
+            } else if key == Some(SortKey::Group) {
+                item = item.description(tr("Under categories and tags"));
             }
             m.item(item)
         })

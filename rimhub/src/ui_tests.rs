@@ -248,6 +248,47 @@ fn mod_settings_screen_lists_by_state_and_a_row_opens_the_editor() {
 }
 
 #[test]
+fn a_list_setting_has_add_and_remove_buttons_that_make_unsaved_edits() {
+    use crate::mod_settings::made_up_folder;
+
+    let mut app = App::demo();
+    app.apply(&crate::app::Action::ModSettingsScan).unwrap();
+    let uid = app.mods.list(Side::Active)[1];
+    let folder = made_up_folder(&app.mods.get(uid).unwrap().name);
+    app.apply(&crate::app::Action::ModSettingsOpen {
+        file: format!("Mod_{folder}_PresetSettings.xml"),
+    })
+    .unwrap();
+    let mut rt = runtime(app);
+    for n in 2..6 {
+        rt.frame(f64::from(n) / 60.0);
+    }
+    let list = "SettingsBlock/ModSettings/perDef";
+    let (add, item) = (
+        format!("mod-settings-editor-add-{list}"),
+        format!("mod-settings-editor-remove-{list}/li[0]"),
+    );
+    assert!(rt.find(&add).is_some() && rt.find(&item).is_some());
+    rt.click(&add);
+    rt.frame(7.0 / 60.0);
+    rt.frame(8.0 / 60.0);
+    let count = |rt: &Runtime<App>| {
+        let doc = crate::mod_settings::shown_doc(
+            &rt.state,
+            rt.state.mod_settings.open.as_deref().unwrap(),
+        )
+        .unwrap();
+        doc.find(list).unwrap().children.len()
+    };
+    assert_eq!(count(&rt), 5);
+    assert!(rt.find("mod-settings-editor-save").is_some());
+    rt.click(&item);
+    rt.frame(9.0 / 60.0);
+    rt.frame(10.0 / 60.0);
+    assert_eq!(count(&rt), 4);
+}
+
+#[test]
 fn a_mod_that_is_off_is_read_only_with_a_reason_and_a_gone_file_says_reset() {
     use crate::mod_settings::made_up_folder;
 
@@ -1486,6 +1527,34 @@ fn the_columns_menu_adds_a_column_that_a_narrow_list_leaves_out_unclipped() {
             .prefs
             .shows_column(crate::prefs::ModColumn::Size)
     );
+}
+
+#[test]
+fn inactive_group_order_keeps_headings() {
+    use crate::model::Row;
+    use rimstack_core::mods::list::SortKey;
+    let mut rt = runtime(app());
+    rt.state
+        .apply(&crate::app::Action::InactiveOrder { by: "group".into() })
+        .unwrap();
+    rt.frame(later());
+    assert_eq!(rt.state.mods.inactive_by(), Some((SortKey::Group, false)));
+    assert!(
+        rt.state
+            .mods
+            .rows(crate::model::Side::Inactive)
+            .iter()
+            .any(|r| matches!(r, Row::Header { .. }))
+    );
+    // Group has no direction, and picking it again keeps it.
+    let group = Some((SortKey::Group, false));
+    assert_eq!(crate::inactive::parse("group down").unwrap(), group);
+    assert_eq!(
+        crate::inactive::parse(&crate::inactive::then(group, Some(SortKey::Group))).unwrap(),
+        group
+    );
+    // The Order menu is built from these keys.
+    assert!(crate::inactive::KEYS.contains(&SortKey::Group));
 }
 
 #[test]
