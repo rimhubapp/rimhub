@@ -2,7 +2,7 @@
 //! stable `uid` (its index in `all`), so rows, selection, drags and undo carry a `u32`, never a
 //! name or a clone of the mod.
 
-use crate::players::Figure;
+use crate::players::{Figure, Selected};
 use std::collections::{HashMap, HashSet};
 
 use rimstack_core::mods::list::{Category, Mod, SortKey};
@@ -141,17 +141,17 @@ pub enum Level {
 /// What a mod's version claim is made of: the winning level and every source, so Details can
 /// show them all when they disagree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Claim {
+pub struct Claim<'a> {
     pub level: Level,
-    pub figure: Option<Figure>,
+    pub figure: Option<Selected<'a>>,
     pub on_list: bool,
     pub marked: bool,
 }
 
-impl Claim {
+impl Claim<'_> {
     /// The player pill a row shows, if any: `(figure, verdict)`.
     pub fn pill(&self) -> Option<(Figure, Verdict)> {
-        let figure = self.figure?;
+        let figure = self.figure?.figure;
         match self.level {
             Level::Players => Some((figure, Verdict::of(figure))),
             Level::Lists if figure.percent() < LISTED_BUT_LOW => Some((figure, Verdict::Mixed)),
@@ -349,8 +349,8 @@ impl Mods {
     }
 
     /// What players say about `m` on this game version, when enough of them answered.
-    pub fn figure(&self, m: &Mod) -> Option<Figure> {
-        self.players.figure(&rule_key(m))
+    pub fn figure(&self, m: &Mod) -> Option<Selected<'_>> {
+        self.players.figure(&rule_key(m), &m.version)
     }
 
     /// The installed mods' `rule_key`s: what the player answers keep figures for.
@@ -388,7 +388,7 @@ impl Mods {
 
     /// What is known about whether `m` works on this game version, by the order of
     /// works-on.md section 7: informational, never blocks a launch.
-    pub fn version_claim(&self, m: &Mod) -> Claim {
+    pub fn version_claim(&self, m: &Mod) -> Claim<'_> {
         let figure = self.figure(m);
         let on_list = self.on_works_on(m);
         let marked = self.marked_working(m);
@@ -412,7 +412,7 @@ impl Mods {
     /// Whether players consider `m` working (a figure of at least 70%): the filter's test.
     pub fn players_say_works(&self, m: &Mod) -> bool {
         self.figure(m)
-            .is_some_and(|f| Verdict::of(f) == Verdict::Good)
+            .is_some_and(|f| Verdict::of(f.figure) == Verdict::Good)
     }
 
     /// The Workshop names in use (empty when the database is off or not downloaded).
@@ -1645,23 +1645,22 @@ mod tests {
         min: u32,
         figures: &[(String, u32, u32)],
     ) -> std::sync::Arc<crate::players::Aggregate> {
-        std::sync::Arc::new(crate::players::Aggregate {
-            game: game.into(),
-            generated: None,
-            min_answers: min,
-            figures: figures
-                .iter()
-                .map(|(k, yes, total)| {
-                    (
-                        k.clone(),
-                        Figure {
-                            yes: *yes,
-                            total: *total,
-                        },
-                    )
-                })
-                .collect(),
-        })
+        let mods: serde_json::Map<String, serde_json::Value> = figures
+            .iter()
+            .map(|(key, yes, total)| {
+                (
+                    key.clone(),
+                    serde_json::json!({
+                        "overall": [yes, total, "2026-09-02"], "recent": null, "versions": {}
+                    }),
+                )
+            })
+            .collect();
+        let file = serde_json::json!({
+            "schema": crate::players::SCHEMA, "game": game, "recent_days": 90,
+            "min_answers": min, "mods": mods,
+        });
+        std::sync::Arc::new(crate::players::parse(file.to_string().as_bytes(), game, None).unwrap())
     }
 
     /// One mod listing the game and one that doesn't, to put every source on.
@@ -1685,7 +1684,9 @@ mod tests {
         let mut m = mods();
         let (old, new) = listed_and_old(&m);
         let (old_key, new_key) = (rule_key(m.get(old).unwrap()), rule_key(m.get(new).unwrap()));
-        let claim = |m: &Mods, u: u32| m.version_claim(m.get(u).unwrap());
+        fn claim(m: &Mods, u: u32) -> Claim<'_> {
+            m.version_claim(m.get(u).unwrap())
+        }
         // Level 4: nothing says it works (amber, as before). Level 1: it lists the game.
         assert_eq!(claim(&m, old).level, Level::Unconfirmed);
         assert_eq!(claim(&m, new).level, Level::Lists);
@@ -1717,7 +1718,7 @@ mod tests {
             let c = claim(&m, old);
             assert_eq!(
                 (c.level, c.pill()),
-                (Level::Players, Some((c.figure.unwrap(), verdict)))
+                (Level::Players, Some((c.figure.unwrap().figure, verdict)))
             );
             assert_eq!(at(yes, total).1, verdict);
         }
@@ -1742,43 +1743,110 @@ mod tests {
         let mut m = mods();
         let (old, _) = listed_and_old(&m);
         let key = rule_key(m.get(old).unwrap());
-        let fig = |m: &Mods| m.figure(m.get(old).unwrap());
+        let percent = |m: &Mods| m.figure(m.get(old).unwrap()).map(|f| f.figure.percent());
         m.set_players(players("1.6", 3, &[(key.clone(), 2, 2)]));
-        assert_eq!(fig(&m), None, "N = 2 is under 3");
+        assert_eq!(percent(&m), None, "N = 2 is under 3");
         m.set_players(players("1.6", 3, &[(key.clone(), 2, 3)]));
-        assert_eq!(fig(&m).map(|f| f.percent()), Some(67));
+        assert_eq!(percent(&m), Some(67));
         // The file's threshold is the one that counts.
         m.set_players(players("1.6", 5, &[(key.clone(), 3, 4)]));
-        assert_eq!(fig(&m), None);
+        assert_eq!(percent(&m), None);
         assert_eq!(
             m.version_claim(m.get(old).unwrap()).level,
             Level::Unconfirmed
         );
     }
 
+    fn golden_players() -> std::sync::Arc<crate::players::Aggregate> {
+        let file = include_bytes!("../tests/fixtures/reports/aggregate-1.6.json");
+        std::sync::Arc::new(crate::players::parse(file, "1.6", None).unwrap())
+    }
+
     #[test]
-    fn the_players_ok_filter_keeps_figures_of_seventy_percent_or_more() {
+    fn the_version_claim_uses_the_installed_version_then_recent_then_overall() {
+        use crate::players::Basis;
+        let mut m = mods();
+        let (uid, _) = listed_and_old(&m);
+        let mut installed = m.get(uid).unwrap().clone();
+        m.set_players(golden_players());
+        for (id, version, basis, percent, date) in [
+            (
+                "madeup.roads",
+                "  2.\t3 ",
+                Basis::Version("2.3"),
+                83,
+                "2026-12-03",
+            ),
+            ("madeup.walls", "3.0", Basis::Recent(90), 56, "2026-12-03"),
+            ("madeup.murals", "1.4", Basis::Overall, 90, "2026-10-03"),
+            ("madeup.zoning", "", Basis::Recent(90), 50, "2026-12-03"),
+            ("madeup.roads", "9.9", Basis::Recent(90), 63, "2026-12-05"),
+        ] {
+            installed.id = id.into();
+            installed.version = version.into();
+            let chosen = m.version_claim(&installed).figure.unwrap();
+            assert_eq!(
+                (chosen.basis, chosen.figure.percent()),
+                (basis, percent),
+                "{id}"
+            );
+            assert_eq!(chosen.date.to_string(), date);
+        }
+    }
+
+    #[test]
+    fn a_local_mark_keeps_the_players_red_pill() {
+        let mut m = mods();
+        let (uid, _) = listed_and_old(&m);
+        let mut installed = m.get(uid).unwrap().clone();
+        installed.id = "madeup.lights".into();
+        installed.version = "2.3".into();
+        m.set_version_ok(HashSet::from([installed.id.clone()]));
+        m.set_players(golden_players());
+        let claim = m.version_claim(&installed);
+        assert!(claim.marked);
+        assert_eq!(claim.level, Level::Players);
+        assert_eq!(
+            claim.pill(),
+            Some((Figure { yes: 5, total: 13 }, Verdict::Bad))
+        );
+    }
+
+    #[test]
+    fn the_players_ok_filter_uses_the_chosen_figure() {
         let mut m = mods();
         let (old, new) = listed_and_old(&m);
-        let (a, b) = (rule_key(m.get(old).unwrap()), rule_key(m.get(new).unwrap()));
-        m.set_players(players("1.6", 3, &[(a, 7, 10), (b, 6, 10)]));
+        m.learn(|uid, row| {
+            let (id, version) = match uid {
+                u if u == old => ("madeup.roads", "2.3"),
+                u if u == new => ("madeup.zoning", ""),
+                _ => return false,
+            };
+            row.id = id.into();
+            row.version = version.into();
+            true
+        });
+        m.set_players(golden_players());
+        m.set_hide_left_out(true);
         m.set_filter(crate::filter::PLAYERS_OK);
-        let shown: Vec<u32> = m
-            .rows(Side::Active)
-            .iter()
-            .filter_map(|r| match r {
-                Row::Mod(u) => Some(*u),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            shown,
-            vec![old],
-            "70% passes, 60% doesn't, no figure doesn't"
-        );
-        // Off by default: with no word typed, every mod shows.
-        m.set_filter("");
-        assert!(m.matched(Side::Active) > 1);
+        let shown = |m: &Mods| {
+            m.rows(Side::Active)
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Mod(u) => Some(*u),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&m), vec![old]);
+        m.learn(|uid, row| {
+            if uid != old {
+                return false;
+            }
+            row.version = "9.9".into();
+            true
+        });
+        assert!(shown(&m).is_empty());
     }
 
     #[test]

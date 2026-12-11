@@ -274,23 +274,40 @@ fn made_up_reports(mods: &Mods) -> String {
         .filter_map(|&u| mods.get(u))
         .partition(|m| mods.is_outdated(&m.latest_game));
     let mut figures = serde_json::Map::new();
-    let mut put = |m: Option<&&rimstack_core::mods::list::Mod>, yes: u32, total: u32| {
+    let mut put = |m: Option<&&rimstack_core::mods::list::Mod>, overall, recent, version| {
         if let Some(m) = m {
-            figures.insert(rule_key(m), serde_json::json!([yes, total]));
+            let mut versions = serde_json::Map::new();
+            if let (Some(key), Some(bucket)) = (crate::reports::clean_version(&m.version), version)
+            {
+                versions.insert(key, bucket);
+            }
+            figures.insert(
+                rule_key(m),
+                serde_json::json!({ "overall": overall, "recent": recent, "versions": versions }),
+            );
         }
     };
+    let dated = |yes, total, day| serde_json::json!([yes, total, day]);
+    let dec = |yes, total| dated(yes, total, "2026-12-03");
+    let sep = |yes, total| dated(yes, total, "2026-09-02");
     // `Fake::for_mods` puts every third outdated mod on the works-on list, the first included.
-    put(old.first(), 2, 10);
-    put(old.get(1), 10, 12);
-    put(old.get(2), 5, 9);
-    put(old.get(3), 9, 10);
-    put(old.get(4), 1, 2);
-    put(old.get(5), 1, 8);
-    put(current.first(), 3, 10);
-    put(current.get(1), 11, 12);
+    put(old.first(), dec(6, 17), Some(dec(5, 13)), Some(dec(5, 13)));
+    put(
+        old.get(1),
+        dec(10, 32),
+        Some(dec(10, 16)),
+        Some(dec(10, 12)),
+    );
+    put(old.get(2), dec(6, 15), Some(dec(5, 9)), Some(dec(1, 2)));
+    put(old.get(3), sep(9, 10), None, None);
+    put(old.get(4), sep(1, 2), None, None);
+    put(old.get(5), sep(1, 8), None, None);
+    put(current.first(), dec(3, 10), Some(dec(3, 10)), None);
+    put(current.get(1), dec(11, 12), Some(dec(11, 12)), None);
     serde_json::json!({
         "schema": players::SCHEMA, "game": mods.current_game(),
         "generated": "2026-12-10T14:03:00Z", "min_answers": players::MIN_ANSWERS,
+        "recent_days": 90,
         "mods": figures,
     })
     .to_string()
@@ -1189,7 +1206,7 @@ mod tests {
             .as_object()
             .unwrap()
             .values()
-            .filter(|v| v[1].as_u64().unwrap() < 3)
+            .filter(|v| v["overall"][1].as_u64().unwrap() < 3)
             .count();
         assert_eq!(under, 1, "one below-threshold entry is in the file");
         assert_eq!(
@@ -1267,7 +1284,7 @@ mod tests {
         let file = players::file_in(tmp.path(), "1.6");
         assert!(file.is_file(), "kept as reports-1.6.json.gz");
         let kept = players::read_kept(&file, "1.6", None).unwrap();
-        assert_eq!((kept.0.len(), kept.1.as_deref()), (4, Some("\"v1\"")));
+        assert_eq!((kept.0.len(), kept.1.as_deref()), (5, Some("\"v1\"")));
         // Asked again: 304, the stored copy still stands.
         s.apply(&Action::CommunityFetch).unwrap();
         assert!(s.community.problem.is_none(), "{:?}", s.community.problem);
