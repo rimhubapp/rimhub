@@ -43,6 +43,7 @@ mod survey;
 pub mod textures;
 mod timelapse;
 mod timelapse_editor;
+mod timelapse_export;
 mod tour;
 pub mod update;
 mod updates;

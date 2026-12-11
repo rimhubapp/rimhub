@@ -196,7 +196,7 @@ pub fn remove_fallback() {
 }
 
 /// RimHub's own folder, or a throwaway one when there is none (a run without a real data folder).
-fn data(s: &App) -> PathBuf {
+pub(super) fn data(s: &App) -> PathBuf {
     s.mod_settings.own.clone().unwrap_or_else(|| {
         clear_stale_fallbacks();
         FALLBACK_USED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -753,6 +753,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             open_project(s, i)
         }
         Action::TimelapseClose => {
+            super::export::cancel(s);
             if let Some(ed) = s.timelapse.editor.as_mut() {
                 if let Some(old) = ed.cache.take() {
                     old.cancel();

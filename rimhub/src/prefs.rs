@@ -125,6 +125,10 @@ pub struct Prefs {
     pub before_contrast: Option<ThemeName>,
     /// A list the filter matches nothing in shows nothing, not its mods faded.
     pub hide_filtered: bool,
+    /// An FFmpeg the player pointed at; looked for after RimHub's own copy, before the PATH.
+    pub ffmpeg_path: Option<String>,
+    /// The one folder, other than RimHub's own, timelapse videos are written to.
+    pub video_folder: Option<String>,
 }
 
 pub const UPDATE_HOURS: [u32; 4] = [1, 6, 24, 168];
@@ -414,6 +418,8 @@ impl Default for Prefs {
             font: None,
             before_contrast: None,
             hide_filtered: false,
+            ffmpeg_path: None,
+            video_folder: None,
         }
     }
 }
@@ -707,6 +713,8 @@ mod tests {
             font: Some("Georgia".into()),
             before_contrast: Some(ThemeName::Midnight),
             hide_filtered: true,
+            ffmpeg_path: Some("C:/Made/Up/ffmpeg.exe".into()),
+            video_folder: Some("C:/Made/Up/Videos".into()),
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));
