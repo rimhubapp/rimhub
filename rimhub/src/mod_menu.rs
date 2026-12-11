@@ -43,6 +43,8 @@ pub enum Wanted {
     Replacement(u32),
     Download(u32),
     Changed(u32),
+    /// The ⋯ of a Hub row, by its place in `Hub::items`.
+    HubItem(usize),
 }
 
 #[derive(Default)]
@@ -178,6 +180,50 @@ pub fn changed_entries(uid: u32) -> Vec<Entry> {
         tr("Change notes"),
         Action::ChangedOpenNotes { uid },
     )]
+}
+
+/// What a Hub row keeps behind its ⋯: read or unread, its link, and muting its mod. `at` is the
+/// row's place in `Hub::items`; one that has gone has no menu.
+pub fn hub_entries(s: &App, at: usize) -> Vec<Entry> {
+    let Some(it) = s.hub.items.get(at) else {
+        return Vec::new();
+    };
+    let unread = s.hub.is_unread(it);
+    let mut first = vec![item(
+        "hub-read",
+        if unread {
+            tr("Mark read")
+        } else {
+            tr("Mark unread")
+        },
+        Action::HubRead {
+            id: it.id.clone(),
+            read: unread,
+        },
+    )];
+    let has_link = it.link.is_some()
+        || it
+            .acts
+            .iter()
+            .any(|a| matches!(a, crate::hub::Act::Open(_)));
+    if has_link {
+        first.push(item(
+            "hub-open",
+            tr("Open link"),
+            Action::HubOpen { id: it.id.clone() },
+        ));
+    }
+    let mute = it.mod_key.clone().map(|key| {
+        item(
+            "hub-mute",
+            tr("Mute this mod"),
+            Action::HubMute {
+                name: key,
+                muted: true,
+            },
+        )
+    });
+    joined(vec![first, mute.into_iter().collect()])
 }
 
 /// Groups joined by separators; empty groups are dropped.

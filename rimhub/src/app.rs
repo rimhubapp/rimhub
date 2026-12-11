@@ -3295,7 +3295,11 @@ impl App {
 
     pub fn layout_changed(&mut self) {
         if let Some(path) = &self.layout_path {
-            layout::save_in_background(path.clone(), &self.workspace());
+            let saved = layout::Workspace {
+                hub: Some(self.hub.view.filters()),
+                ..self.workspace()
+            };
+            layout::save_in_background(path.clone(), &saved);
         }
     }
 
@@ -3310,6 +3314,7 @@ impl App {
         layout::Workspace {
             screen: self.screen,
             screens,
+            hub: None,
         }
     }
 

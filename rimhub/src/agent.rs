@@ -83,7 +83,10 @@ pub fn startup() -> App {
         app.restore_settings(settings);
         app.play.show_kept(&app.settings.prefs.launch_arguments);
         app.layout_path = layout::default_path();
-        if let Some(saved) = app.layout_path.as_deref().and_then(layout::load_workspace) {
+        if let Some(mut saved) = app.layout_path.as_deref().and_then(layout::load_workspace) {
+            if let Some(filters) = saved.hub.take() {
+                app.hub.view.restore(filters);
+            }
             app.restore_workspace(saved);
         }
     }

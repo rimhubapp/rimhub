@@ -167,6 +167,25 @@ pub struct Seen {
     /// Newest Workshop note encountered, by Workshop id.
     #[serde(default)]
     pub steam: BTreeMap<String, u64>,
+    /// Newest item held from the other fetched sources, by `held_key`: a repository's releases,
+    /// RimWorld's news. Something older than this that isn't in the feed was dropped (aged out,
+    /// cleared by a bound), so a source that lists its history again doesn't bring it back.
+    #[serde(default)]
+    pub newest: BTreeMap<String, u64>,
+}
+
+/// What an item's newest-held time is kept under: its repository for a release, `news` for
+/// RimWorld's. The other sources keep their own marks (`steam`, the checkouts' heads, the About
+/// fingerprints).
+fn held_key(item: &Item) -> Option<String> {
+    match item.source {
+        Source::Release => {
+            let (repo, _) = item.id.strip_prefix("release:")?.rsplit_once(':')?;
+            Some(format!("release:{repo}"))
+        }
+        Source::RimWorld => Some("news".into()),
+        _ => None,
+    }
 }
 
 impl Seen {
@@ -365,9 +384,13 @@ impl Hub {
     pub fn add_at(&mut self, new: Vec<Item>, at: u64, backfill: bool) {
         let known: BTreeSet<&str> = self.items.iter().map(|i| i.id.as_str()).collect();
         let window = at.saturating_sub(FIRST_UNREAD_DAYS * 86_400);
+        let newest = &self.seen.newest;
         let fresh: Vec<Item> = new
             .into_iter()
             .filter(|i| !known.contains(i.id.as_str()))
+            .filter(|i| {
+                held_key(i).is_none_or(|key| newest.get(&key).is_none_or(|held| i.time >= *held))
+            })
             .map(|mut i| {
                 i.added = if backfill && i.time < window {
                     i.time
@@ -379,6 +402,12 @@ impl Hub {
             .collect();
         if fresh.is_empty() {
             return;
+        }
+        for item in &fresh {
+            if let Some(key) = held_key(item) {
+                let held = self.seen.newest.entry(key).or_default();
+                *held = (*held).max(item.time);
+            }
         }
         if backfill {
             self.seen.read.extend(
@@ -633,11 +662,13 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         Action::HubScope { scope } => {
             hub.view.scope = scope.clone();
             hub.touch();
-            Ok(match scope {
+            let said = match scope {
                 view::Scope::Active => tr("Showing news of the load order").into(),
                 view::Scope::Installed => tr("Showing news of every installed mod").into(),
                 view::Scope::Mod { name } => tr!("Showing news of {}", name),
-            })
+            };
+            app.layout_changed();
+            Ok(said)
         }
         Action::HubSources { only } => {
             // A set in effect: the same kinds in any order, once each.
@@ -649,22 +680,27 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             }
             hub.view.sources = kinds;
             hub.touch();
-            Ok(match only.is_empty() {
+            let said = match only.is_empty() {
                 true => tr("Showing every kind of news").into(),
                 false => tr("Showing only the kinds you picked").into(),
-            })
+            };
+            app.layout_changed();
+            Ok(said)
         }
         Action::HubUnreadOnly { on } => {
             hub.view.unread_only = *on;
             hub.touch();
-            Ok(match on {
+            let said = match on {
                 true => tr("Showing only what's unread").into(),
                 false => tr("Showing read news too").into(),
-            })
+            };
+            app.layout_changed();
+            Ok(said)
         }
         Action::HubSince { since } => {
             hub.view.since = *since;
             hub.touch();
+            app.layout_changed();
             Ok(tr("Changed how far back the news goes").into())
         }
         Action::HubMore { id, open } => {
@@ -738,6 +774,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             }
             hub.items.clear();
             hub.seen.steam.clear();
+            hub.seen.newest.clear();
             hub.fetch.forget();
             hub.save(true, true, false);
             if let Some(writer) = &hub.writer {

@@ -459,6 +459,10 @@ pub fn closed(layout: &DockLayout<Panel>) -> Vec<Panel> {
 pub struct Workspace {
     pub screen: Screen,
     pub screens: BTreeMap<Screen, DockLayout<Panel>>,
+    /// The Hub's filters. Only `layout.json` carries them (`App::saved_workspace`): setups and
+    /// shared codes are about where panels sit, not what the player filtered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<crate::hub::view::Filters>,
 }
 
 /// A kept workspace, or a layout from before there were tabs (it becomes the Mods tab's).
@@ -472,6 +476,7 @@ pub fn parse_workspace(json: &str) -> Result<Workspace, String> {
     Ok(Workspace {
         screen: Screen::Mods,
         screens: BTreeMap::from([(Screen::Mods, mods)]),
+        hub: None,
     })
 }
 
@@ -624,6 +629,10 @@ mod tests {
         let w = Workspace {
             screen: Screen::Lists,
             screens,
+            hub: Some(crate::hub::view::Filters {
+                unread_only: true,
+                ..Default::default()
+            }),
         };
         let json = serde_json::to_string(&w).unwrap();
         assert_eq!(parse_workspace(&json).unwrap(), w);

@@ -8,7 +8,9 @@
 use std::borrow::Cow;
 
 use rune::{El, GrowthSpec, ScrollSpec, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, Switch};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, Switch,
+};
 
 use super::chrome::{Mark, Tone};
 use super::{act, empty, lucide, surfaces};
@@ -785,26 +787,19 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         );
     }
     {
-        let id = id.clone();
+        let said = tr!("More actions for {}", who);
         actions = actions.child(
-            Button::new(if unread {
-                tr("Mark read")
-            } else {
-                tr("Mark unread")
-            })
-            .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .on_press(move |s: &mut App| {
-                act(
-                    s,
-                    Action::HubRead {
-                        id: id.clone(),
-                        read: unread,
-                    },
-                )
-            })
-            .build(k)
-            .key(format!("hub-row-{key}-menu")),
+            IconButton::new(&lucide::ELLIPSIS)
+                .variant(IconButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .label(said.clone())
+                .help(said)
+                .build(k)
+                .key(format!("hub-row-{key}-menu"))
+                .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
+                    s.mod_menu.wanted = Some(crate::mod_menu::Wanted::HubItem(at));
+                    super::open_pending(s, tx);
+                }),
         );
     }
     let dot = el()
