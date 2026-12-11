@@ -23,8 +23,8 @@ Order inside a group usually matters little unless a mod says so. Do not invent 
 ## About.xml order controls
 - `<loadAfter>` : this mod must be somewhere below the listed packageIds. Soft: ignored if absent.
 - `<loadBefore>` : this mod must be above the listed ones. Soft.
-- `<forceLoadAfter>` / `<forceLoadBefore>`: same, but a hard requirement in the game's sorter
-  where supported (1.4+); if the mod is missing, nothing happens.
+- `<forceLoadAfter>` / `<forceLoadBefore>`: same, but a hard requirement in the game's sorter;
+  if the mod is missing, nothing happens.
 - `<incompatibleWith>`: both mods should not be active together. The player may ignore it, but
   expect errors if they do.
 - `<modDependencies>` (with `packageId`, `displayName`, optional `steamWorkshopUrl`): required

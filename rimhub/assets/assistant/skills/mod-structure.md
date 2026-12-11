@@ -27,7 +27,7 @@ ModFolder/
 - `<supportedVersions><li>1.5</li><li>1.6</li></supportedVersions>` - versions the author tested.
   Unlisted version still loads with a warning; it is not proof of breakage nor of safety.
 - `<modDependencies>`, `<modDependenciesByVersion>` - required mods.
-- `<loadAfter>`, `<loadBefore>`, `<forceLoadAfter>`, `<forceLoadBefore>` and `...ByVersion` forms.
+- `<loadAfter>`, `<loadBefore>` (with `<loadAfterByVersion>`, `<loadBeforeByVersion>`), `<forceLoadAfter>`, `<forceLoadBefore>`.
 - `<incompatibleWith>` and `<incompatibleWithByVersion>`.
 - `<descriptionsByVersion>` - per-version notes.
 

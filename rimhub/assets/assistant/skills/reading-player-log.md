@@ -11,8 +11,9 @@ one is kept as `Player-prev.log`.
 - Windows: `%USERPROFILE%\AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios\Player.log`
 - macOS: `~/Library/Logs/Ludeon Studios/RimWorld by Ludeon Studios/Player.log`
 - Linux: `~/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios/Player.log`
-- Steam Deck / Proton: the Linux-style path inside the game's compatdata prefix, under the
-  Windows `AppData\LocalLow` layout.
+- Steam Deck: the native Linux build is the default, so the Linux path above. Only when the
+  game runs under Proton is it inside the prefix:
+  `.../steamapps/compatdata/294100/pfx/drive_c/users/steamuser/AppData/LocalLow/Ludeon Studios/RimWorld by Ludeon Studios/Player.log`.
 
 Never quote a player's real user name or home path back in a proposal. Use the placeholders above.
 Use `log_errors` first (grouped, trimmed) and `log_lines{from,to}` only to zoom into a region.
@@ -20,7 +21,8 @@ Use `log_errors` first (grouped, trimmed) and `log_lines{from,to}` only to zoom 
 ## Shape of the file
 1. Header: Unity version, OS, hardware, GPU.
 2. Startup: `Mono path`, then `RimWorld 1.x.xxxx rev...`. The game version is in this line.
-3. Mod loading: list of active mods in load order. This list is the truth about what ran.
+3. Mod loading. The base game does not print the active mod list (HugsLib's log viewer adds
+   one when present); the truth about what ran is `ModsConfig.xml`, i.e. RimHub's load order.
 4. Def loading and patching: `XML error`, `Config error in`, patch failures.
 5. Cross-reference resolving, then `Initializing`/`Loading`, then map generation or save load.
 6. Play-time exceptions, repeated while the game runs.
@@ -61,8 +63,9 @@ patching the same method can both appear. Name the likely mod and say how sure y
 - `Could not resolve cross-reference to X named Y (wanter=Z)`: def Z (from some mod) references
   def Y that does not exist. Cause: the providing mod is missing, loaded too late, or a DLC is
   inactive. Find the mod owning Z, then use `find_def{defName: Y}`. Fix by activating the missing
-  mod/DLC or removing the one that needs it. Many are warnings of optional content; a single one
-  for an optional def is low priority, a flood points to a missing dependency.
+  mod/DLC or removing the one that needs it. Properly optional content uses `MayRequire` and
+  logs nothing, so every one of these is a real error, though a single one may be minor; a
+  flood points to a missing dependency.
 - `XML error: ... <tag> ...`: malformed or unexpected XML in a def file; the line includes the
   file path, which names the mod folder.
 - `Config error in DefName: ...`: a def loaded but failed validation (bad value, missing field).
@@ -72,8 +75,10 @@ patching the same method can both appear. Name the likely mod and say how sure y
 - `Could not load UnityEngine.Texture2D at ...` / `Could not load texture`: wrong path or case,
   missing file in the mod, or a Linux/macOS case-sensitivity issue. Cosmetic unless widespread.
 - `Patch operation ... failed` / `PatchOperation ... did not succeed`: an XPath matched nothing,
-  usually because the target mod/def is absent or differs by version. Often benign if guarded
-  by `PatchOperationFindMod`; a real problem if unguarded.
+  usually because the target mod/def is absent or differs by version. A patch guarded by
+  `PatchOperationFindMod` (or `MayRequire` on the operation) skips silently when its target
+  is absent, so any failure line comes from an unguarded patch: report it to that mod's author
+  or find the missing/mismatched target.
 
 ## How to answer
 Give: the first real error, the probable mod (with confidence), why, and one next step. Do not

@@ -43,6 +43,10 @@ Patches change defs at load time without editing the source files. They live in 
 - `PatchOperationFindMod`: `<mods><li>Mod Name</li></mods>` matching by **name**, with `<match>` and
   `<nomatch>`. Use it to guard mod-specific patches.
 - `PatchOperationTest`: succeeds if the xpath matches; useful as a guard in a Sequence.
+- `PatchOperationAddModExtension`: adds `<value>` entries to a def's `modExtensions`.
+- `PatchOperationSetName`: renames the matched node to `<name>`.
+- Every operation takes an optional `<success>` (`Normal`, `Invert`, `Always`, `Never`);
+  `Always` stops a failed step from logging an error or failing its Sequence.
 Other operation classes exist (including library-added ones that need that library active); use
 only vanilla classes unless you have seen another in the player's own files. RimHub checks that the root
 is `<Patch>` and every `Class` is a known vanilla `PatchOperation*` before offering the proposal.
@@ -60,10 +64,14 @@ is `<Patch>` and every `Class` is a known vanilla `PatchOperation*` before offer
 - Do not use `//` over the whole Defs tree; it is slow and can match unintended defs.
 
 ## MayRequire and optional content
-- `MayRequire="packageId"` on a node in a `<value>` makes that node load only if that mod/DLC is
-  active. Use packageIds in lowercase (e.g. `ludeon.rimworld.royalty`).
+- `MayRequire="packageId"` works on list entries (`<li>`) and on top-level defs, not on plain
+  field nodes (`<MarketValue MayRequire=...>` is ignored). Use packageIds in lowercase (e.g.
+  `ludeon.rimworld.royalty`).
+- `MayRequire` (or `MayRequireAnyOf`) on the `<Operation>` element itself skips the whole
+  operation when the mod is absent. It matches packageIds, which is more reliable than
+  `PatchOperationFindMod`'s display names (authors rename mods).
 - `MayRequireAnyOf="a,b"` is the "any of" form.
-- Prefer `MayRequire` for individual list items and `PatchOperationFindMod` for whole patches.
+- Prefer `MayRequire` on list items, and `MayRequire` on the `<Operation>` to guard whole patches.
 
 ## Typical fixes
 - Make a missing reference optional: patch the referencing def to remove or guard the `<li>`.
