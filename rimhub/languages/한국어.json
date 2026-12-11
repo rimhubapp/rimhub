@@ -1,4 +1,11 @@
 {
+ "{} commit · pulled": "커밋 {}개 · 반영됨",
+ "{} commits · pulled": "커밋 {}개 · 반영됨",
+ "{} commit · pending": "커밋 {}개 · 대기 중",
+ "{} commits · pending": "커밋 {}개 · 대기 중",
+ "and {} smaller commit": "그 외 작은 커밋 {}개",
+ "and {} smaller commits": "그 외 작은 커밋 {}개",
+ "Reading Git commits…": "Git 커밋을 읽는 중…",
  "Refresh": "새로 고침",
  "Check now": "지금 확인",
  "Fetching change notes…": "변경 사항을 가져오는 중…",

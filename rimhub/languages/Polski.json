@@ -1,4 +1,11 @@
 {
+ "{} commit · pulled": "{} commit · pobrano",
+ "{} commits · pulled": "{} commitów · pobrano",
+ "{} commit · pending": "{} commit · oczekuje",
+ "{} commits · pending": "{} commitów · oczekuje",
+ "and {} smaller commit": "i {} drobny commit",
+ "and {} smaller commits": "i {} drobnych commitów",
+ "Reading Git commits…": "Odczytywanie commitów Git…",
  "Refresh": "Odśwież",
  "Check now": "Sprawdź teraz",
  "Fetching change notes…": "Pobieranie informacji o zmianach…",

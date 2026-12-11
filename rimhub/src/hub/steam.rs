@@ -616,6 +616,7 @@ pub fn item(id: &str, package: String, note: changes::Note) -> Item {
         state: State::Info,
         acts: vec![Act::Update],
         changes: Vec::new(),
+        git: None,
     }
 }
 

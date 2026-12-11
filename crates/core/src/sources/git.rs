@@ -269,6 +269,97 @@ pub fn head(mod_root: &Path) -> Result<String> {
     )
 }
 
+/// Resolve the tracking branch using only refs already in the checkout.
+pub fn upstream(mod_root: &Path) -> Result<String> {
+    ran(
+        local_history(mod_root)?.args(["rev-parse", "--verify", "@{upstream}^{commit}"]),
+        crate::base::program::LOCAL,
+    )
+}
+
+pub struct Commit {
+    pub time: u64,
+    pub merge: bool,
+    pub subject: String,
+    pub body: String,
+}
+
+/// The total and a newest-first sample. Both endpoints are full object IDs captured by the caller.
+pub fn commit_range(mod_root: &Path, from: &str, to: &str) -> Result<(usize, Vec<Commit>)> {
+    let oid = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit());
+    if !oid(from) || !oid(to) {
+        return Err(Error::format(said!("Expected Git commit IDs")));
+    }
+    if from == to {
+        return Ok((0, Vec::new()));
+    }
+    let range = format!("{from}..{to}");
+    let mut git = local_history(mod_root)?;
+    let count = ran(
+        git.args(["rev-list", "--count", &range, "--"]),
+        crate::base::program::LOCAL,
+    )?;
+    let count = count
+        .parse()
+        .map_err(|_| Error::format(said!("git said {}", count)))?;
+    if count == 0 {
+        return Ok((0, Vec::new()));
+    }
+    let mut git = local_history(mod_root)?;
+    let output = crate::base::program::run_capped(
+        git.args([
+            "log",
+            "-z",
+            "-n",
+            "20",
+            "--no-notes",
+            "--no-decorate",
+            "--encoding=UTF-8",
+            "--format=%ct%x00%P%x00%s%x00%b",
+            &range,
+            "--",
+        ]),
+        crate::base::program::LOCAL,
+        128 * 1024,
+    )
+    .map_err(not_run)?;
+    if !output.status.success() {
+        return Err(Error::program(said!("Could not read Git commits")));
+    }
+    let bounded = |bytes: &[u8], max: usize| {
+        let mut text = String::from_utf8_lossy(&bytes[..bytes.len().min(max)]).into_owned();
+        if text.len() > max {
+            text.truncate(text.floor_char_boundary(max));
+        }
+        text.trim().to_owned()
+    };
+    let mut commits = Vec::new();
+    let mut fields = output.stdout.split(|&b| b == 0);
+    while let (Some(time), Some(parents), Some(subject), Some(body)) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    {
+        let Some(time) = std::str::from_utf8(time).ok().and_then(|t| t.parse().ok()) else {
+            break;
+        };
+        commits.push(Commit {
+            time,
+            merge: parents.contains(&b' '),
+            subject: bounded(subject, 240),
+            body: bounded(body, 1024),
+        });
+    }
+    Ok((count, commits))
+}
+
+fn local_history(mod_root: &Path) -> Result<std::process::Command> {
+    let mut git = in_checkout(mod_root)?;
+    // Partial clones can fetch missing objects even during a log. The hub only reads local data.
+    git.env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .arg("--no-replace-objects");
+    Ok(git)
+}
+
 /// True when the checkout has no local changes, tracked or not.
 pub fn is_clean(mod_root: &Path) -> Result<bool> {
     let said = ran(

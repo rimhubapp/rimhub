@@ -123,6 +123,177 @@ fn git_here() -> bool {
     git::installed().is_some()
 }
 
+fn wait_for(app: &mut App, ready: impl Fn(&App) -> bool) {
+    let until = Instant::now() + Duration::from_secs(15);
+    while !ready(app) {
+        assert!(Instant::now() < until, "{}", app.notice);
+        app.poll();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn git_news_folds_pending_commits_and_turns_the_same_row_into_a_pull() {
+    if !git_here() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = installed(tmp.path());
+    let other = tmp.path().join("other");
+    for change in 0..21 {
+        git(
+            &other,
+            &[
+                "commit",
+                "--allow-empty",
+                "-qm",
+                &format!("chore: pass {change}"),
+            ],
+        );
+    }
+    for subject in [
+        "Merge paperwork",
+        "Bump patch",
+        "ci: refresh",
+        "chore: tidy",
+    ] {
+        git(&other, &["commit", "--allow-empty", "-qm", subject]);
+    }
+    git(&other, &["branch", "side"]);
+    git(
+        &other,
+        &[
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Improve signposts",
+            "-m",
+            "Details about signposts",
+        ],
+    );
+    git(&other, &["switch", "-q", "side"]);
+    git(
+        &other,
+        &["commit", "--allow-empty", "-qm", "chore: one side change"],
+    );
+    git(&other, &["switch", "-q", "main"]);
+    git(
+        &other,
+        &["merge", "--no-ff", "-qm", "Combine the changes", "side"],
+    );
+    git(&other, &["push", "-q", "origin", "HEAD:main"]);
+    app.hub.attach(Some(tmp.path().join("hub")));
+    app.hub.read(None);
+    app.mod_updates.remote.ask = Some(Arc::new(Fixed(Ok(Vec::new()))));
+    app.apply(&Action::ModUpdatesCheck).unwrap();
+    wait_for(&mut app, |app| {
+        app.hub
+            .items
+            .iter()
+            .any(|i| crate::hub::state(app, i) == crate::hub::State::Pending)
+    });
+    let item = app
+        .hub
+        .items
+        .iter()
+        .find(|i| i.source == crate::hub::Source::Commit)
+        .unwrap();
+    let id = item.id.clone();
+    let change = item.git.as_ref().unwrap();
+    assert_eq!((change.count, change.smaller), (29, 28));
+    assert_eq!(item.body(), "Improve signposts · and 28 smaller commits");
+    assert!(item.full_body().contains("Details about signposts"));
+    assert!(app.hub.is_unread(item));
+    app.apply(&Action::HubForget).unwrap();
+    app.apply(&Action::HubRefresh {
+        name: Some("test.roads".into()),
+    })
+    .unwrap();
+    wait_for(&mut app, |app| {
+        app.hub.items.iter().any(|item| item.id == id)
+    });
+
+    let game = app.game.as_ref().unwrap();
+    let backend = crate::downloads::Real::for_test(game.paths.clone(), game.home.clone());
+    app.downloads = crate::downloads::Downloads::new(Arc::new(backend));
+    app.waker = Some(Arc::new(|| {}));
+    app.apply(&Action::HubUpdate { id: id.clone() }).unwrap();
+    app.waker = None;
+    wait_for(&mut app, |app| {
+        app.hub
+            .items
+            .iter()
+            .any(|i| i.id == id && i.state == crate::hub::State::Installed)
+    });
+    let rows: Vec<_> = app
+        .hub
+        .items
+        .iter()
+        .filter(|i| i.source == crate::hub::Source::Commit)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, id);
+    assert!(!app.hub.is_unread(rows[0]));
+
+    app.hub.settle();
+    let mut reopened = installed_without_writing(tmp.path(), &app);
+    reopened.hub.attach(Some(tmp.path().join("hub")));
+    reopened.hub.read(None);
+    let folder = tmp.path().join("Game/Mods/Roads");
+    let subject = "é".repeat(250);
+    git(
+        &folder,
+        &[
+            "commit",
+            "--allow-empty",
+            "-qm",
+            &subject,
+            "-m",
+            &"x".repeat(1500),
+        ],
+    );
+    reopened.apply(&Action::ModsReread).unwrap();
+    wait_for(&mut reopened, |app| {
+        app.hub
+            .items
+            .iter()
+            .filter(|i| i.source == crate::hub::Source::Commit)
+            .count()
+            == 2
+    });
+    let new = reopened
+        .hub
+        .items
+        .iter()
+        .find(|i| i.source == crate::hub::Source::Commit && i.id != id)
+        .unwrap();
+    assert_eq!(new.state, crate::hub::State::Installed);
+    assert_eq!(new.body.len(), 240);
+    assert_eq!(
+        new.git
+            .as_ref()
+            .unwrap()
+            .details
+            .lines()
+            .last()
+            .unwrap()
+            .len(),
+        1024
+    );
+    assert!(reopened.hub.is_unread(new));
+}
+
+fn installed_without_writing(root: &Path, app: &App) -> App {
+    let game =
+        crate::game::Game::load(root.to_path_buf(), &app.game.as_ref().unwrap().paths).unwrap();
+    let mut app = App::with(
+        crate::model::Mods::new(game.library.active.clone(), game.library.inactive.clone()),
+        "test",
+    );
+    app.game = Some(game);
+    app
+}
+
 #[test]
 fn a_check_finds_a_checkout_behind_an_old_copy_an_old_workshop_mod_and_a_watched_item() {
     if !git_here() {

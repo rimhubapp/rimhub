@@ -175,6 +175,7 @@ enum HubScene {
     Empty,
     Offline,
     Updating,
+    Git,
     Narrow,
 }
 
@@ -221,6 +222,29 @@ fn hub_scene(s: &mut App, which: HubScene) {
     let mut acts = vec![Action::Screen {
         screen: layout::Screen::Hub,
     }];
+    if matches!(which, HubScene::Git)
+        && let Some(pulled) = s.hub.items.iter().find(|i| i.source == hub::Source::Commit)
+    {
+        let mut pending = pulled.clone();
+        pending.id = "git:made:2".into();
+        pending.time = now;
+        pending.added = now;
+        pending.state = hub::State::Pending;
+        pending.acts.push(hub::Act::Update);
+        pending.body = "Add a signpost for the north road".into();
+        if let Some(summary) = &mut pending.git {
+            summary.count = 2;
+            summary.details = "Add a signpost for the north road\nThe signpost now points to the workshop and the supply shed.".into();
+        }
+        acts.push(Action::HubSources {
+            only: vec![hub::Source::Commit],
+        });
+        acts.push(Action::HubMore {
+            id: pending.id.clone(),
+            open: true,
+        });
+        s.hub.add(vec![pending]);
+    }
     if matches!(which, HubScene::Narrow) {
         acts.push(Action::Open {
             panel: layout::Panel::Details,
@@ -1202,6 +1226,7 @@ pub const SCENES: &[Scene] = &[
     ("hub-empty", |s| hub_scene(s, HubScene::Empty)),
     ("hub-offline", |s| hub_scene(s, HubScene::Offline)),
     ("hub-updating", |s| hub_scene(s, HubScene::Updating)),
+    ("hub-git", |s| hub_scene(s, HubScene::Git)),
     // The feed in half the width, beside Details.
     ("hub-narrow", |s| hub_scene(s, HubScene::Narrow)),
     ("find", |s| {

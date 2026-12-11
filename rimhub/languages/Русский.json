@@ -1,4 +1,11 @@
 {
+ "{} commit · pulled": "{} коммит · применён",
+ "{} commits · pulled": "{} коммитов · применено",
+ "{} commit · pending": "{} коммит · ожидает",
+ "{} commits · pending": "{} коммитов · ожидают",
+ "and {} smaller commit": "и ещё {} небольшой коммит",
+ "and {} smaller commits": "и ещё {} небольших коммитов",
+ "Reading Git commits…": "Чтение коммитов Git…",
  "Refresh": "Обновить",
  "Check now": "Проверить сейчас",
  "Fetching change notes…": "Загрузка списка изменений…",

@@ -307,6 +307,7 @@ pub fn scan(
             state: State::Installed,
             acts,
             changes,
+            git: None,
         });
     }
     (fresh, items)

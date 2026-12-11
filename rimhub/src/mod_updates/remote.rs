@@ -234,6 +234,7 @@ struct Checked {
     asked: bool,
     steam: crate::hub::steam::Upstream,
     copies: HashMap<String, u64>,
+    git: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -574,6 +575,12 @@ pub fn steam_waits(app: &App) -> bool {
 
 /// The row an action names: `#uid`, a mod's name or package ID, or a watched item's id.
 fn find(app: &App, name: &str) -> Result<Available, String> {
+    if let Some(row) = app
+        .find(name)
+        .and_then(|uid| crate::hub::git::available(app, uid))
+    {
+        return Ok(row);
+    }
     let rows = shown(app);
     let by_id = rows.iter().find(|s| s.uid.is_none() && s.row.id == *name);
     let row = match by_id {
@@ -622,6 +629,9 @@ pub fn updated(
         .iter()
         .find(|row| row.id == source)
         .cloned();
+    if let Some(range) = &pulled {
+        crate::hub::git::pulled(app, range);
+    }
     super::applied::log(app, kind, title, by_steam, row.as_ref(), pulled);
     let remote = &mut app.mod_updates.remote;
     remote.report.unknown.retain(|n| n.id != source);
@@ -767,6 +777,7 @@ impl Job {
         let mut problem = None;
         let mut times = BTreeMap::new();
         let mut fallback = false;
+        let mut git = BTreeSet::new();
         if let Some(ask) = &self.ask {
             let asked: BTreeSet<String> = ids
                 .iter()
@@ -833,6 +844,11 @@ impl Job {
                 Err(why) => problem = Some(why),
             }
             let said = self.checkouts_asked(ask.as_ref());
+            git.extend(
+                said.iter()
+                    .filter(|(_, result)| result.behind.is_some())
+                    .map(|(path, _)| path.clone()),
+            );
             // Read again: a pull may have been refused, or have landed, while Git was asked.
             let _writing = writing();
             let before = std::mem::replace(&mut kept.checkouts, said);
@@ -866,6 +882,7 @@ impl Job {
                 .into_iter()
                 .map(|(id, (version, _))| (id, version.updated))
                 .collect(),
+            git,
         }
     }
 
@@ -1104,6 +1121,7 @@ fn land(app: &mut App) -> bool {
         ),
     };
     crate::hub::steam::after_check(app, checked.steam);
+    crate::hub::git::after_check(app, &checked.git);
     true
 }
 

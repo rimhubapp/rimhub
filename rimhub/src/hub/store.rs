@@ -21,6 +21,7 @@ pub const FEED: &str = "feed.json";
 pub const SEEN: &str = "seen.json";
 pub const ABOUT: &str = "about.json";
 pub const FETCH: &str = "fetch.json";
+const GIT: &str = "git.json";
 
 /// How much of the feed is kept (decision 5: 180 days or 2,000 items, whichever comes first;
 /// unread kept until read).
@@ -69,6 +70,7 @@ pub struct Loaded {
     pub seen: Seen,
     pub about: BTreeMap<String, Fingerprint>,
     pub fetch: super::steam::Fetch,
+    pub git: BTreeMap<String, String>,
 }
 
 /// About what the item weighs on disk, without encoding it: bounds run on every add, and the
@@ -80,6 +82,10 @@ pub fn weight(item: &Item) -> usize {
         + item.link.as_ref().map_or(0, String::len)
         + item.mod_key.as_ref().map_or(0, String::len)
         + item.changes.len() * 64
+        + item
+            .git
+            .as_ref()
+            .map_or(0, |g| g.checkout.len() + g.details.len() + 64)
         + item.acts.len() * 16
 }
 
@@ -103,7 +109,11 @@ pub fn bound(items: &mut Vec<Item>, seen: &Seen, now: u64, limits: &Limits) {
             return true;
         };
         let held = per_mod.entry((key.clone(), class)).or_default();
-        *held += 1;
+        // A folded Git row may keep several subjects. Each takes a slot in the commit budget.
+        *held += item
+            .git
+            .as_ref()
+            .map_or(1, |g| g.count.saturating_sub(g.smaller).clamp(1, 3));
         *held <= most
     });
     items.retain(|item| item.time >= oldest || seen.protected(item));
@@ -232,6 +242,7 @@ pub fn load(dir: &Path, now: u64) -> Loaded {
         seen,
         about: about.mods,
         fetch,
+        git: read_one(dir, GIT),
     }
 }
 
@@ -242,6 +253,7 @@ pub struct Snapshot {
     pub seen: Option<Seen>,
     pub about: Option<BTreeMap<String, Fingerprint>>,
     pub fetch: Option<super::steam::Fetch>,
+    pub git: Option<BTreeMap<String, String>>,
 }
 
 impl Snapshot {
@@ -250,6 +262,7 @@ impl Snapshot {
         self.seen = newer.seen.or(self.seen.take());
         self.about = newer.about.or(self.about.take());
         self.fetch = newer.fetch.or(self.fetch.take());
+        self.git = newer.git.or(self.git.take());
     }
 
     fn write(self, dir: &Path) -> Result<(), String> {
@@ -269,6 +282,9 @@ impl Snapshot {
         }
         if let Some(fetch) = self.fetch {
             put(dir, FETCH, &fetch)?;
+        }
+        if let Some(heads) = self.git {
+            put(dir, GIT, &heads)?;
         }
         Ok(())
     }
