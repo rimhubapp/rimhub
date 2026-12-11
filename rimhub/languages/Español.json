@@ -2699,5 +2699,7 @@
  "Unmute": "Reactivar",
  "Unmute {}": "Reactivar {}",
  "Showing the muted mods": "Mostrando los mods silenciados",
- "Muted mods folded": "Mods silenciados plegados"
+ "Muted mods folded": "Mods silenciados plegados",
+ "Opened the link": "Enlace abierto",
+ "Only web and Steam links open from here": "Desde aquí solo se abren enlaces web y de Steam"
 }

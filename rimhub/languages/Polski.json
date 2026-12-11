@@ -2701,5 +2701,7 @@
  "Unmute": "Włącz ponownie",
  "Unmute {}": "Włącz ponownie {}",
  "Showing the muted mods": "Pokazano wyciszone mody",
- "Muted mods folded": "Zwinięto wyciszone mody"
+ "Muted mods folded": "Zwinięto wyciszone mody",
+ "Opened the link": "Otwarto link",
+ "Only web and Steam links open from here": "Stąd otwierają się tylko linki internetowe i Steam"
 }

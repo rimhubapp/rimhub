@@ -2336,3 +2336,44 @@ fn a_hub_rows_menu_near_the_bottom_of_a_short_window_stays_inside_it() {
         "{at:?} is clipped by the window"
     );
 }
+
+const LINK: &str = "https://steamcommunity.com/sharedfiles/filedetails/?id=2000001";
+
+fn about_runtime() -> Runtime<App> {
+    let mut a = app();
+    a.selected = Some(15);
+    runtime(a)
+}
+
+#[test]
+fn a_link_in_a_description_opens_through_the_open_link_action() {
+    let mut rt = about_runtime();
+    rt.click(LINK);
+    rt.frame(2.0 / 60.0);
+    // Headless runs record pages instead of opening them; the action said it did.
+    assert_eq!(
+        rt.state.shell.history.front().unwrap().text,
+        "Opened the page"
+    );
+    assert!(rt.state.opening.is_empty());
+}
+
+#[test]
+fn selecting_the_description_and_copying_gives_its_text() {
+    let mut rt = about_runtime();
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    rt.update(|_, tx| tx.select_all_text("details-about-text"));
+    rt.frame(2.0 / 60.0);
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Command('c'),
+        mods: rune::Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(3.0 / 60.0);
+    let copied = clipboard.text().map(|t| t.to_string()).unwrap_or_default();
+    assert!(copied.contains("Features"), "{copied:?}");
+    assert!(copied.contains(LINK), "{copied:?}");
+}

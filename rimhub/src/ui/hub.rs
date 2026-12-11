@@ -930,7 +930,13 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
     let open = s.hub.view.open.contains(&item.id);
     let mut lines = col().grow(1.0).min_w(0.0).gap(0.0).child(top).child(title);
     if !note.is_empty() {
-        let body = text(if open { full.clone() } else { note.clone() })
+        // An open note selects and has its links pressable; a closed one is a preview of the row.
+        let base = if open {
+            super::links::linked(full.clone(), Vec::new(), Vec::new(), k)
+        } else {
+            text(note.clone())
+        };
+        let body = base
             .key(format!("hub-row-{key}-body"))
             .font(k.ty.small)
             .color(k.c.text_muted)
@@ -938,7 +944,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
             .pt(2.0)
             .wrap();
         lines = lines.child(if open {
-            body.selectable(true)
+            body
         } else {
             body.max_lines(CLOSED_LINES)
         });

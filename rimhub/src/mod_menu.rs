@@ -261,6 +261,45 @@ fn joined(groups: Vec<Vec<Entry>>) -> Vec<Entry> {
 }
 
 /// A link only a browser should be given: anything else an About.xml names is left alone.
+/// Follows a link a description or note gave. A Workshop item that's installed is shown in the
+/// lists rather than left for the browser; anything else opens as the player prefers.
+fn open_link(s: &mut App, url: &str) -> Result<String, String> {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    if !["https://", "http://", "steam://"]
+        .iter()
+        .any(|p| lower.starts_with(p))
+    {
+        return Err(tr("Only web and Steam links open from here").into());
+    }
+    if let Some(item) = workshop_link_item(&lower) {
+        if let Some(uid) = crate::unsubscribe::installed_from(s, &item) {
+            s.selected = Some(uid);
+            s.deps_dependents_expanded = false;
+            s.palette.reveal = s.mods.reveal(uid);
+            return Ok(tr!("Showing {}", name_of(s, uid)));
+        }
+        let page = s.workshop_url(&item);
+        s.opening.push(Opening::Page(page));
+        return Ok(tr("Opened the page").into());
+    }
+    s.opening.push(Opening::Page(url.to_owned()));
+    Ok(tr("Opened the link").into())
+}
+
+/// The item id in a Workshop item page's link (`.../filedetails/?id=N`, other query parts allowed).
+fn workshop_link_item(lower: &str) -> Option<String> {
+    let (host, query) = lower.split_once("/filedetails/")?;
+    if !host.contains("steamcommunity.com/") {
+        return None;
+    }
+    let query = query.trim_start_matches('?');
+    let id = query
+        .split(['&', '#'])
+        .find_map(|part| part.strip_prefix("id="))?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned())
+}
+
 fn web_link(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://")
@@ -744,6 +783,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 tr!("Hid the mods under {}", tag)
             })
         }
+        Action::OpenLink { url } => open_link(s, url),
         Action::ModOpenPage { name } => {
             let uid = uid_of(s, name)?;
             let shown = name_of(s, uid);
@@ -1359,6 +1399,39 @@ mod tests {
     }
 
     #[test]
+    fn a_link_opens_as_a_page_a_workshop_link_to_an_installed_mod_shows_it_instead() {
+        let mut a = App::demo();
+        a.apply(&Action::OpenLink {
+            url: "https://example.com/x".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            a.opening.last(),
+            Some(&Opening::Page("https://example.com/x".into()))
+        );
+        assert!(
+            a.apply(&Action::OpenLink {
+                url: "file:///C:/secret".into()
+            })
+            .is_err()
+        );
+        // An item that isn't installed opens its page.
+        a.apply(&Action::OpenLink {
+            url: "https://steamcommunity.com/sharedfiles/filedetails/?id=42".into(),
+        })
+        .unwrap();
+        assert!(matches!(a.opening.last(), Some(Opening::Page(p)) if p.contains("42")));
+        assert_eq!(
+            workshop_link_item("https://steamcommunity.com/workshop/filedetails/?l=en&id=7#x"),
+            Some("7".into())
+        );
+        assert_eq!(
+            workshop_link_item("https://example.com/filedetails/?id=7"),
+            None
+        );
+    }
+
+    #[test]
     fn describe_lists_each_new_action_in_a_form_that_runs() {
         let described = crate::agent::describe(&App::demo());
         let listed = described["actions"].as_array().unwrap();
@@ -1369,6 +1442,7 @@ mod tests {
             "tag_menu",
             "tag_fold",
             "tag_take_off",
+            "open_link",
             "mod_open_page",
             "mod_workshop_page",
             "mod_copy",

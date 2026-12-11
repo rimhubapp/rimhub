@@ -2700,5 +2700,7 @@
  "Unmute": "Réactiver",
  "Unmute {}": "Réactiver {}",
  "Showing the muted mods": "Mods en sourdine affichés",
- "Muted mods folded": "Mods en sourdine repliés"
+ "Muted mods folded": "Mods en sourdine repliés",
+ "Opened the link": "Lien ouvert",
+ "Only web and Steam links open from here": "Seuls les liens web et Steam s'ouvrent d'ici"
 }

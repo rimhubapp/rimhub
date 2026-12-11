@@ -72,7 +72,7 @@ fn labelled(key: &str, label: &str, value: El, k: &Kit) -> El {
 
 /// A fact, in its label's size so the two share a baseline.
 fn value(said: String, k: &Kit) -> El {
-    text(said).font(k.ty.small).color(k.c.text_base).wrap()
+    super::links::plain(said, k.ty.small, k.c.text_base, k)
 }
 
 /// Contains, Code, Load time and Filed under: a compact grid, what a mod has no value for left out.

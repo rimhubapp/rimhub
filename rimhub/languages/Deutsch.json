@@ -2700,5 +2700,7 @@
  "Unmute": "Einschalten",
  "Unmute {}": "{} wieder einschalten",
  "Showing the muted mods": "Stummgeschaltete Mods werden angezeigt",
- "Muted mods folded": "Stummgeschaltete Mods eingeklappt"
+ "Muted mods folded": "Stummgeschaltete Mods eingeklappt",
+ "Opened the link": "Link geöffnet",
+ "Only web and Steam links open from here": "Von hier öffnen sich nur Web- und Steam-Links"
 }
