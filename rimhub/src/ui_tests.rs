@@ -1489,6 +1489,27 @@ fn the_columns_menu_adds_a_column_that_a_narrow_list_leaves_out_unclipped() {
 }
 
 #[test]
+fn inactive_group_order_keeps_headings() {
+    use crate::model::Row;
+    use rimstack_core::mods::list::SortKey;
+    let mut rt = runtime(app());
+    rt.state
+        .apply(&crate::app::Action::InactiveOrder { by: "group".into() })
+        .unwrap();
+    rt.frame(later());
+    assert_eq!(rt.state.mods.inactive_by(), Some((SortKey::Group, false)));
+    assert!(
+        rt.state
+            .mods
+            .rows(crate::model::Side::Inactive)
+            .iter()
+            .any(|r| matches!(r, Row::Header { .. }))
+    );
+    // The Order menu is built from these keys.
+    assert!(crate::inactive::KEYS.contains(&SortKey::Group));
+}
+
+#[test]
 fn inactive_headings_share_columns_and_sort_only_inactive_mods() {
     use rimstack_core::mods::list::SortKey;
     let mut rt = runtime(app());

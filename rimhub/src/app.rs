@@ -484,7 +484,7 @@ pub enum Action {
         #[serde(default)]
         name: Option<String>,
     },
-    /// Orders the Inactive list: `""` by category under headings, or `name`, `author`,
+    /// Orders the Inactive list: `""` by category under headings, `group`, or `name`, `author`,
     /// `version`, `package`, `updated`, `downloaded` or `size`, with ` down` for the other way.
     /// Kept in the settings.
     InactiveOrder {
