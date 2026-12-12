@@ -8,6 +8,7 @@
 pub mod chat;
 pub mod context;
 pub mod files;
+pub mod mcp;
 pub mod openai;
 pub mod patch;
 pub mod proposals;
@@ -17,6 +18,8 @@ pub mod tools;
 
 pub use proposals::{State, run};
 
+#[cfg(test)]
+mod mcp_tests;
 #[cfg(test)]
 mod openai_tests;
 #[cfg(test)]
