@@ -1698,6 +1698,11 @@ pub enum Action {
     AssistantSteps {
         steps: usize,
     },
+    /// Opens the assistant with a mod or a log error group attached to your next question.
+    AssistantAskAbout {
+        about: crate::assistant::chat::About,
+        name: String,
+    },
 }
 
 pub struct App {
@@ -3160,7 +3165,8 @@ impl App {
             | Action::AssistantNew
             | Action::AssistantPreview { .. }
             | Action::AssistantRetry
-            | Action::AssistantSteps { .. } => return crate::assistant::chat::run(self, action),
+            | Action::AssistantSteps { .. }
+            | Action::AssistantAskAbout { .. } => return crate::assistant::chat::run(self, action),
             Action::NoticesOpen
             | Action::NoticesClose
             | Action::NoticesClear
@@ -3751,7 +3757,7 @@ mod tests {
         assert!(a.layout.contains(&Panel::Details));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Swipe, Panel::Overview]
+            vec![Panel::Swipe, Panel::Overview, Panel::Assistant]
         );
         assert!(
             a.apply(&Action::Select {
@@ -3772,7 +3778,7 @@ mod tests {
         assert!(a.layout.contains(&Panel::Swipe));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Details, Panel::Overview]
+            vec![Panel::Details, Panel::Overview, Panel::Assistant]
         );
     }
 

@@ -19,6 +19,8 @@ pub use proposals::{State, run};
 #[cfg(test)]
 mod openai_tests;
 #[cfg(test)]
+mod panel_tests;
+#[cfg(test)]
 mod tools_tests;
 
 #[cfg(test)]

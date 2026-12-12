@@ -276,7 +276,7 @@ impl Chat {
 }
 
 /// The endpoint for the chosen backend, if it is set up far enough to ask.
-fn endpoint(app: &App) -> Option<Endpoint> {
+pub fn endpoint_of(app: &App) -> Option<Endpoint> {
     let cfg = &app.settings.prefs.assistant;
     let backend = cfg.backend?;
     let base = match backend {
@@ -330,7 +330,7 @@ fn read_key(app: &mut App, backend: Backend) {
 
 /// After consent, a key or a model changes: look at what the server offers and what is used.
 fn refresh(app: &mut App) {
-    let Some(ep) = endpoint(app) else { return };
+    let Some(ep) = endpoint_of(app) else { return };
     let cfg = &app.settings.prefs.assistant;
     if !app.chat.net || !cfg.consented.contains(&ep.backend) {
         return;
@@ -413,7 +413,7 @@ fn ready(app: &App) -> Result<Endpoint, String> {
         )
         .into());
     }
-    let ep = endpoint(app).ok_or_else(|| tr("Set up the assistant first"))?;
+    let ep = endpoint_of(app).ok_or_else(|| tr("Set up the assistant first"))?;
     if !app.settings.prefs.assistant.consented.contains(&ep.backend) {
         return Err(tr!(
             "Nothing is sent until you allow it: allow {} first",
@@ -623,7 +623,7 @@ fn turn_msg(app: &mut App, epoch: u64, msg: TurnMsg) {
                 Err(f) => app.chat.error = Some(f),
             }
             if app.settings.prefs.assistant.backend == Some(Backend::OpenRouter)
-                && let Some(ep) = endpoint(app)
+                && let Some(ep) = endpoint_of(app)
             {
                 let (tx, wake) = (app.chat.tx.clone(), waker_of(app));
                 std::thread::spawn(move || {
@@ -836,6 +836,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             Ok(tr("Forgot the key").into())
         }
         Action::AssistantAsk { text } => ask(app, text),
+        Action::AssistantAskAbout { about, name } => ask_about(app, *about, name),
         Action::AssistantStop => match app.chat.stop() {
             true => {
                 app.chat.push(Entry::Note(tr("Stopped").into()));
@@ -877,5 +878,138 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             Ok(tr!("A question takes {} steps at most", steps))
         }
         _ => Err(tr("Not an assistant action").into()),
+    }
+}
+
+/// What "Ask about this" attaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum About {
+    /// A mod, by name, package ID or `#uid`.
+    Mod,
+    /// An error group of the loaded log, by its number.
+    LogGroup,
+}
+
+/// "Ask about this": opens the panel with the thing attached; the player types the question.
+fn ask_about(app: &mut App, about: About, name: &str) -> Result<String, String> {
+    use crate::layout::Panel;
+    let line = match about {
+        About::Mod => {
+            let uid = tools::mod_of(app, name)?;
+            let m = app.mods.get(uid).ok_or_else(|| tr("No such mod"))?;
+            let (mod_name, id) = (m.name.clone(), m.id.clone());
+            let (errors, _) = app.issues();
+            let problems: Vec<String> = errors
+                .iter()
+                .filter(|p| p.uid == uid)
+                .map(|p| p.text.clone())
+                .take(5)
+                .collect();
+            let mut line = format!("Mod {mod_name:?} ({id})");
+            if !problems.is_empty() {
+                line.push_str(&format!("; problems: {}", problems.join("; ")));
+            }
+            line
+        }
+        About::LogGroup => {
+            let i: usize = name
+                .trim()
+                .parse()
+                .map_err(|_| tr("Not an error group").to_owned())?;
+            let log = app
+                .logs
+                .loaded
+                .as_ref()
+                .ok_or_else(|| tr("No log is loaded"))?;
+            let title = log
+                .groups
+                .get(i)
+                .ok_or_else(|| tr("No such error group"))?
+                .title_and_detail()
+                .0
+                .to_string();
+            app.chat.from_logs = true;
+            format!("Log error group {i}: {title}")
+        }
+    };
+    if !app.layout.contains(&Panel::Assistant) {
+        app.run(&Action::Open {
+            panel: Panel::Assistant,
+        })?;
+    }
+    if app.chat.attached.len() < 5 && !app.chat.attached.contains(&line) {
+        app.chat.attached.push(line);
+    }
+    Ok(tr("Attached to your next question").into())
+}
+
+/// A made-up conversation for scenes: a crash explained, with a load-order proposal waiting.
+/// `hunt` adds the mod hunt's card, which lists what the hunt writes.
+pub fn made_up(app: &mut App, hunt: bool) {
+    use crate::model::Side;
+    let cfg = &mut app.settings.prefs.assistant;
+    cfg.backend = Some(Backend::OpenRouter);
+    cfg.consented.insert(Backend::OpenRouter);
+    cfg.keys_kept.insert(Backend::OpenRouter);
+    cfg.models
+        .insert("openrouter".into(), "made-up/gemma-31b:free".into());
+    cfg.day = today();
+    cfg.requests = 12;
+    app.chat
+        .hold_key(Backend::OpenRouter, Secret::new("made-up"));
+    app.chat.entries.clear();
+    let names: Vec<String> = app
+        .mods
+        .list(Side::Active)
+        .iter()
+        .skip(3)
+        .take(2)
+        .filter_map(|&u| app.mods.get(u).map(|m| m.name.clone()))
+        .collect();
+    let (first, second) = (names[0].clone(), names[1].clone());
+    app.chat.push(Entry::You {
+        text: "The game crashes after loading, with red errors about a Patch operation.".into(),
+        attached: vec!["Log error group 0: Patch operation failed".into()],
+    });
+    for (id, name, args, note) in [
+        ("1", "log_errors", "{}", "3 groups"),
+        ("2", "find_def", "{\"def_name\":\"Gun_Revolver\"}", "4 mods"),
+        (
+            "3",
+            "read_mod_file",
+            "{\"path\":\"Patches/Weapons.xml\"}",
+            "212 lines",
+        ),
+    ] {
+        app.chat.push(Entry::Tool {
+            id: id.into(),
+            name: name.into(),
+            args: args.into(),
+            state: ToolState::Done(note.into()),
+        });
+    }
+    let said = format!(
+        "The patch in {first} targets a def that {second} removes, so the operation fails when {first} loads first. Load {first} after {second}, or turn {second} off."
+    );
+    app.chat.push(Entry::Said {
+        shown: said.clone(),
+        raw: said,
+    });
+    let moves = json!({ "title": "Fix the patch order",
+        "moves": [{ "name": first, "after": second }] });
+    if let Ok(v) = tools::call_now(app, "propose_order", &moves)
+        && let Some(id) = v.get("proposal").and_then(Value::as_u64)
+    {
+        app.chat.push(Entry::Proposal(id));
+    }
+    if hunt
+        && let Ok(v) = tools::call_now(app, "propose_hunt", &json!({}))
+        && let Some(id) = v.get("proposal").and_then(Value::as_u64)
+    {
+        app.chat.push(Entry::Note(
+            "If that does not fix it, a hunt can find the mod that does.".into(),
+        ));
+        app.chat.push(Entry::Proposal(id));
     }
 }

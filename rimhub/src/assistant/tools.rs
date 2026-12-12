@@ -519,7 +519,8 @@ pub fn class(action: &Action) -> Class {
         | A::AssistantNew
         | A::AssistantPreview { .. }
         | A::AssistantRetry
-        | A::AssistantSteps { .. } => Class::Never,
+        | A::AssistantSteps { .. }
+        | A::AssistantAskAbout { .. } => Class::Never,
     }
 }
 

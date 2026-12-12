@@ -459,6 +459,16 @@ pub fn commands(s: &App) -> Vec<Entry> {
         &[],
         Action::TourStart,
     ));
+    if !s.layout.contains(&Panel::Assistant) {
+        out.push(entry(
+            "Go to",
+            say!("Ask the assistant"),
+            &[],
+            Action::Open {
+                panel: Panel::Assistant,
+            },
+        ));
+    }
     let layout = "Layout";
     if s.is_customizing() {
         out.push(entry(

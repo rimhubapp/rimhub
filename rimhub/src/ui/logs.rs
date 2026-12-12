@@ -1381,7 +1381,26 @@ fn problem(s: &App, loaded: &Loaded, k: &Kit, under: bool) -> El {
                 .help(tr(
                     "The error, its stack trace, the game version and the likely mod, as text.",
                 )),
-        );
+        )
+        .children(s.logs.group.map(|at| {
+            Button::new(tr("Ask the assistant"))
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::AssistantAskAbout {
+                            about: crate::assistant::chat::About::LogGroup,
+                            name: at.to_string(),
+                        },
+                    )
+                })
+                .build(k)
+                .key("logs-ask-assistant")
+                .help(tr(
+                    "Open the assistant with this error attached to your next question.",
+                ))
+        }));
     let mods = if g.mods.is_empty() {
         col().child(
             text(tr("None recognised"))

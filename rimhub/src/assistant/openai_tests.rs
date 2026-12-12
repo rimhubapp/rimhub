@@ -16,7 +16,7 @@ use super::redact::{Env, Redactor};
 use crate::app::Action;
 
 /// What the fake server will say to the next request.
-enum Say {
+pub(super) enum Say {
     /// 200 with these `data:` payloads, then `[DONE]`.
     Sse(Vec<Value>),
     /// 200 with these payloads, a pause before each after the first.
@@ -31,13 +31,13 @@ struct Seen {
     body: Value,
 }
 
-struct Fake {
-    base: String,
+pub(super) struct Fake {
+    pub(super) base: String,
     seen: Arc<Mutex<Vec<Seen>>>,
 }
 
 impl Fake {
-    fn start(script: Vec<Say>) -> Fake {
+    pub(super) fn start(script: Vec<Say>) -> Fake {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/v1", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -56,7 +56,7 @@ impl Fake {
         Fake { base, seen }
     }
 
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.seen.lock().unwrap().len()
     }
 
@@ -154,11 +154,11 @@ fn reply(stream: &mut TcpStream, code: u16, header: &str, v: &Value) -> std::io:
     )
 }
 
-fn text(s: &str) -> Value {
+pub(super) fn text(s: &str) -> Value {
     json!({ "choices": [{ "delta": { "content": s } }] })
 }
 
-fn finish() -> Value {
+pub(super) fn finish() -> Value {
     json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] })
 }
 

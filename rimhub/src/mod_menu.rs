@@ -413,6 +413,16 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
         tr("Texture conflicts"),
         Action::ModTextureConflicts { name: name.clone() },
     ));
+    if !many {
+        about.push(item(
+            "ask-assistant",
+            tr("Ask the assistant about this"),
+            Action::AssistantAskAbout {
+                about: crate::assistant::chat::About::Mod,
+                name: name.clone(),
+            },
+        ));
+    }
 
     let mut workshop = Vec::new();
     let item_id = crate::unsubscribe::workshop_id(s, uid);

@@ -50,10 +50,12 @@ pub enum Panel {
     Timelapse,
     /// The questions after a game: did these mods work? Opens with "Yes" on the banner.
     Survey,
+    /// The AI assistant: asks about a crash, a log line or the load order; proposals only.
+    Assistant,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 19] = [
+    pub const ALL: [Panel; 20] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -73,6 +75,7 @@ impl Panel {
         Panel::ModSettings,
         Panel::Timelapse,
         Panel::Survey,
+        Panel::Assistant,
     ];
 
     pub fn title(self) -> &'static str {
@@ -96,6 +99,7 @@ impl Panel {
             Panel::ModSettings => named("Mod config"),
             Panel::Timelapse => named("Timelapse"),
             Panel::Survey => named("Did it work?"),
+            Panel::Assistant => named("Assistant"),
         }
     }
 
@@ -121,6 +125,7 @@ impl Panel {
             Panel::ModSettings => "mod-settings",
             Panel::Timelapse => "timelapse",
             Panel::Survey => "survey",
+            Panel::Assistant => "assistant",
         }
     }
 
@@ -177,6 +182,9 @@ impl Panel {
             Panel::Survey => {
                 named("Say which mods worked in your last game. Nothing is sent from here.")
             }
+            Panel::Assistant => named(
+                "Ask about a crash, a log line or your load order. It can only propose changes; you approve them.",
+            ),
         }
     }
 }
@@ -473,8 +481,9 @@ pub fn closed_on(layout: &DockLayout<Panel>, screen: Screen) -> Vec<Panel> {
     Panel::ALL
         .into_iter()
         .filter(|p| {
+            // The assistant sits beside Mods or Logs.
             !matches!(p, Panel::Sort | Panel::Survey | Panel::Settings)
-                && p.home() == screen
+                && (p.home() == screen || (*p == Panel::Assistant && screen == Screen::Logs))
                 && !layout.contains(p)
         })
         .collect()
@@ -660,7 +669,7 @@ mod tests {
         }
         assert_eq!(
             closed(&Preset::Workbench.layout()),
-            vec![Panel::Swipe, Panel::Overview]
+            vec![Panel::Swipe, Panel::Overview, Panel::Assistant]
         );
     }
 
@@ -696,7 +705,7 @@ mod tests {
             assert!(
                 closed_on(&screen.default_layout(), screen)
                     .iter()
-                    .all(|p| p.home() == screen)
+                    .all(|p| p.home() == screen || *p == Panel::Assistant)
             );
         }
     }

@@ -184,6 +184,31 @@ enum HubScene {
 }
 
 /// The Hub with made-up news about made-up mods: some unread, one read, and old news.
+enum AssistantScene {
+    Setup,
+    Chat,
+    Proposal,
+}
+
+fn assistant_scene(s: &mut App, which: AssistantScene) {
+    match which {
+        AssistantScene::Setup => {}
+        AssistantScene::Chat => assistant::chat::made_up(s, false),
+        AssistantScene::Proposal => assistant::chat::made_up(s, true),
+    }
+    act_all(
+        s,
+        &[
+            Action::Open {
+                panel: Panel::Assistant,
+            },
+            Action::Maximize {
+                panel: Panel::Assistant,
+            },
+        ],
+    );
+}
+
 fn hub_scene(s: &mut App, which: HubScene) {
     let now = launches::now();
     if !matches!(which, HubScene::Empty) {
@@ -1725,6 +1750,19 @@ pub const SCENES: &[Scene] = &[
                 Action::FirstRunShow { step: Some(0) },
             ],
         )
+    }),
+    // The AI assistant (made-up transcript, nothing sent): its setup cards, a crash explained
+    // with a load-order proposal, the mod hunt's card (it lists what the hunt writes), and the
+    // chat in a narrow window (snap it at --size 900x560).
+    ("assistant-setup", |s| {
+        assistant_scene(s, AssistantScene::Setup)
+    }),
+    ("assistant", |s| assistant_scene(s, AssistantScene::Chat)),
+    ("assistant-proposal", |s| {
+        assistant_scene(s, AssistantScene::Proposal)
+    }),
+    ("assistant-narrow", |s| {
+        assistant_scene(s, AssistantScene::Chat)
     }),
     // A mod hunt two rounds in, and one that found its mod.
     ("hunt", |s| {
