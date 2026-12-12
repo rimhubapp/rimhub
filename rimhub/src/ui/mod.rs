@@ -145,6 +145,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     let k = kit();
     workshop::note_width(cx.window_size().0);
+    timelapse_editor::note_height(cx.window_size().1);
     // The first run's steps take the whole window until Start.
     if let Some(f) = &s.first_run {
         return rune_kit::root(first_run::body(s, f, &k), Vec::new());

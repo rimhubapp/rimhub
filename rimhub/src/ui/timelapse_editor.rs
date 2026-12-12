@@ -34,6 +34,26 @@ fn switch(key: &'static str, label: String, on: bool, to: Action, k: &Kit) -> El
 
 /// The side column's width; under it the settings go below the preview.
 const SIDE: f32 = 340.0;
+
+thread_local! {
+    static WINDOW_H: std::cell::Cell<f32> = const { std::cell::Cell::new(900.0) };
+}
+
+/// The window's height in view points, noted by `ui::view` each run, so the preview can leave
+/// room for the controls under it.
+pub fn note_height(height: f32) {
+    WINDOW_H.with(|h| h.set(height));
+}
+
+/// What the window keeps for everything but the picture, top to bottom: the top and status bars,
+/// the page's padding, the header, the transport and the scrub bar, and the gaps between them.
+const AROUND_PREVIEW: f32 = 40.0 + 24.0 + 32.0 + 32.0 + 40.0 + 28.0 + 30.0 + 8.0;
+
+/// The widest the preview may be so that its height leaves the transport and scrub bar on
+/// screen, for a picture `aspect` (width over height) wide.
+fn preview_max_w(window_h: f32, aspect: f32) -> f32 {
+    (window_h - AROUND_PREVIEW).max(160.0) * aspect
+}
 /// Thumbnails shown around the playhead, and one's size in points.
 const STRIP: usize = 11;
 const THUMB: (f32, f32) = (64.0, 36.0);
@@ -289,6 +309,7 @@ fn header(ed: &Editor, k: &Kit) -> El {
 
 fn preview(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
     let (w, h) = playback::preview_size(ed.out());
+    let aspect = w as f32 / h as f32;
     let at = ed.play.at;
     let total = ed.sel.play.len();
     let about = ed
@@ -305,7 +326,8 @@ fn preview(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
             None => tr("No picture").into(),
         })
         .w_full()
-        .aspect_ratio(w as f32 / h as f32)
+        .max_w(preview_max_w(WINDOW_H.with(|h| h.get()), aspect))
+        .aspect_ratio(aspect)
         .radius(6.0)
         .clip_rounded(6.0)
         .border(1.0, k.c.border_weak)
@@ -321,7 +343,7 @@ fn preview(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
     };
     // Dragging the picture moves what part of it is shown.
     let source = ed.source;
-    frame.on_drag(move |s: &mut App, d: &mut Drag, _: &mut Tx| {
+    let frame = frame.on_drag(move |s: &mut App, d: &mut Drag, _: &mut Tx| {
         if d.cancelled() || d.w <= 0.0 || d.h <= 0.0 {
             return;
         }
@@ -343,7 +365,9 @@ fn preview(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
         if (x, y) != (view.x, view.y) {
             act(s, edit(|e| e.pan = Some((x, y))));
         }
-    })
+    });
+    // Narrower than the column when the window is short, and in the middle of it.
+    col().w_full().items_center().child(frame)
 }
 
 fn transport(ed: &Editor, k: &Kit) -> El {

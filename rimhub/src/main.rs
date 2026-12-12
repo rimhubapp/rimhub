@@ -1072,6 +1072,22 @@ pub const SCENES: &[Scene] = &[
             }],
         );
     }),
+    // The editor with the output kept in the pictures' own (here square) shape: the preview must
+    // still leave the transport and scrub bar on screen (snap it at --size 2000x1050 and 900x560).
+    ("timelapse-editor-source", |s| {
+        timelapse::made_up_pr(s, true);
+        act_all(s, &[Action::TimelapseScan]);
+        timelapse::editor::made_up_project(s, 12);
+        act_all(
+            s,
+            &[Action::TimelapseEdit {
+                edit: timelapse::editor::Edit {
+                    size: Some(timelapse::project::Size::Source),
+                    ..Default::default()
+                },
+            }],
+        );
+    }),
     // The editor with no FFmpeg anywhere: the encoder card offers the download.
     ("timelapse-ffmpeg-missing", |s| {
         timelapse::made_up_pr(s, true);

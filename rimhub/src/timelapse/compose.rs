@@ -103,6 +103,18 @@ pub fn region(src: (u32, u32), out: (u32, u32), fit: Fit, view: View) -> (u32, u
     )
 }
 
+/// `view` with its centre moved to where `region` can sit without being pushed back by the
+/// picture's edge, so what is stored is what is shown.
+pub fn kept_inside(src: (u32, u32), out: (u32, u32), fit: Fit, view: View) -> View {
+    let mut view = view.clamped();
+    let (_, _, w, h) = region(src, out, fit, view);
+    let half = |part: u32, whole: u32| (part as f32 / 2.0 / whole.max(1) as f32).min(0.5);
+    let (hx, hy) = (half(w, src.0), half(h, src.1));
+    view.x = view.x.clamp(hx, 1.0 - hx);
+    view.y = view.y.clamp(hy, 1.0 - hy);
+    view
+}
+
 /// The picture for `out` pixels: the view's region fitted (Contain pads with the dark bars,
 /// Cover fills), then the overlays.
 pub fn compose(
@@ -218,17 +230,40 @@ fn measure(font: &impl Font, text: &str, px: f32) -> (f32, f32) {
     (width, scaled.ascent() - scaled.descent())
 }
 
-/// Writes `text` at `px` pixels high in `corner`, in the look of `style`.
-pub fn draw_text(img: &mut RgbImage, text: &str, px: f32, corner: Corner, style: Style) {
-    let Some(font) = font() else { return };
+/// Where a piece of text and its band sit in a picture.
+struct Placed {
+    px: f32,
+    left: f32,
+    top: f32,
+    box_w: f32,
+    box_h: f32,
+    pad: f32,
+}
+
+/// The size and corner position of `text` at about `px`, shrunk when the text, its band and its
+/// margins wouldn't fit the picture (a long name or a big size in a small frame), so a corner
+/// never pushes it past an edge.
+fn place(
+    font: &impl Font,
+    text: &str,
+    px: f32,
+    corner: Corner,
+    look: &Colours,
+    (iw, ih): (u32, u32),
+) -> Placed {
+    let (iw, ih) = (iw as f32, ih as f32);
+    let boxed = |px: f32| {
+        let (width, height) = measure(font, text, px);
+        let pad = if look.band.is_some() { px * 0.4 } else { 0.0 };
+        (width + 2.0 * pad, height + 2.0 * pad, pad)
+    };
     let px = px.max(6.0);
-    let scaled = font.as_scaled(px);
-    let (width, height) = measure(font, text, px);
-    let look = colours(style);
-    let pad = if look.band.is_some() { px * 0.4 } else { 0.0 };
+    let (w, h, _) = boxed(px);
+    // Text, band and both margins all grow with `px`, so one scale brings them inside.
+    let scale = (iw / (w + 1.4 * px)).min(ih / (h + 1.4 * px)).min(1.0);
+    let px = (px * scale).max(1.0);
+    let (box_w, box_h, pad) = boxed(px);
     let margin = px * 0.7;
-    let (box_w, box_h) = (width + 2.0 * pad, height + 2.0 * pad);
-    let (iw, ih) = (img.width() as f32, img.height() as f32);
     let left = match corner {
         Corner::TopLeft | Corner::BottomLeft => margin,
         Corner::TopRight | Corner::BottomRight => iw - margin - box_w,
@@ -237,6 +272,29 @@ pub fn draw_text(img: &mut RgbImage, text: &str, px: f32, corner: Corner, style:
         Corner::TopLeft | Corner::TopRight => margin,
         Corner::BottomLeft | Corner::BottomRight => ih - margin - box_h,
     };
+    Placed {
+        px,
+        left,
+        top,
+        box_w,
+        box_h,
+        pad,
+    }
+}
+
+/// Writes `text` at `px` pixels high in `corner`, in the look of `style`.
+pub fn draw_text(img: &mut RgbImage, text: &str, px: f32, corner: Corner, style: Style) {
+    let Some(font) = font() else { return };
+    let look = colours(style);
+    let Placed {
+        px,
+        left,
+        top,
+        box_w,
+        box_h,
+        pad,
+    } = place(font, text, px, corner, &look, (img.width(), img.height()));
+    let scaled = font.as_scaled(px);
     if let Some((fill, alpha)) = look.band {
         let radius = px * 0.35;
         let edge = (px / 14.0).max(1.0);
@@ -501,6 +559,71 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_plaque_stays_inside_every_frame_at_every_corner() {
+        let font = font().expect("font");
+        let corners = [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ];
+        let text = "Year 12, Aprimay, 15th day of the long name";
+        for style in [Style::Plain, Style::Plaque, Style::RimWorld] {
+            for (w, h) in [(854, 480), (640, 480), (270, 480), (96, 54), (1920, 1080)] {
+                for scale in [0.5, 1.0, 2.0] {
+                    for pop in [1.0, 1.6] {
+                        for corner in corners {
+                            let px = h as f32 * 0.05 * scale * pop;
+                            let p = place(font, text, px, corner, &colours(style), (w, h));
+                            let (iw, ih) = (w as f32, h as f32);
+                            let at = format!("{style:?} {w}x{h} {scale} {corner:?}");
+                            assert!(p.left >= -0.01 && p.top >= -0.01, "{at}");
+                            assert!(p.left + p.box_w <= iw + 0.01, "{at}");
+                            assert!(p.top + p.box_h <= ih + 0.01, "{at}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pan_is_kept_where_the_frame_stays_filled() {
+        let at = |x, y, zoom| View { x, y, zoom };
+        // A wide picture in a 16:9 frame: all of the height, so up and down don't move it.
+        let kept = kept_inside((2000, 1000), (1920, 1080), Fit::Cover, at(0.0, 0.9, 1.0));
+        let (x, y, w, h) = region((2000, 1000), (1920, 1080), Fit::Cover, kept);
+        assert!(x + w <= 2000 && y + h <= 1000);
+        assert!((kept.x - w as f32 / 2.0 / 2000.0).abs() < 1e-4);
+        // Zoomed in, the centre can reach as far as the region's half-size allows, and no more.
+        for fit in [Fit::Cover, Fit::Contain] {
+            for out in [(1920, 1080), (1080, 1920), (1000, 1000)] {
+                for (vx, vy) in [(0.0, 0.0), (1.0, 1.0), (0.5, 0.5), (-3.0, 7.0)] {
+                    for zoom in [1.0, 1.5, 4.0] {
+                        let src = (1600, 900);
+                        let kept = kept_inside(src, out, fit, at(vx, vy, zoom));
+                        let shown = region(src, out, fit, kept);
+                        // Moving the centre changes only what the edge was already hiding.
+                        let was = region(src, out, fit, at(vx, vy, zoom));
+                        let near = |a: u32, b: u32| a.abs_diff(b) <= 1;
+                        assert!(
+                            near(shown.0, was.0) && near(shown.1, was.1),
+                            "{shown:?} {was:?}"
+                        );
+                        assert_eq!((shown.2, shown.3), (was.2, was.3));
+                        let (x, y, w, h) = shown;
+                        assert!(x + w <= src.0 && y + h <= src.1);
+                        // Cover never shows past the picture: the region has the frame's shape.
+                        if fit == Fit::Cover {
+                            let want = out.0 as f32 / out.1 as f32;
+                            assert!((w as f32 / h as f32 - want).abs() < 0.02 * want.max(1.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn the_year_pops_and_settles() {
         assert!(pop(0, 24) > 1.5);
