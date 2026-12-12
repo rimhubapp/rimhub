@@ -2,6 +2,7 @@
 //! panels (each with its own controls in its header), and a status bar. Every interactive element has a stable key and an accessible name, so
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
+mod assistant;
 mod cards;
 mod chrome;
 mod columns;
@@ -371,6 +372,11 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
+        // Esc stops an answer being written, wherever the focus is.
+        if s.chat.is_running() {
+            act(s, Action::AssistantStop);
+            return true;
+        }
         if s.shell.open {
             act(s, Action::NoticesClose);
             return true;

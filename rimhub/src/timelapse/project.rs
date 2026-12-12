@@ -968,17 +968,19 @@ mod tests {
             })));
             writer.submit(Job::Restore(p.id.clone()));
             writer.submit(Job::Remove(p.id.clone()));
-            // The queue is drained when the writer is dropped and its thread has ended.
-            for _ in 0..200 {
-                if load_all(&own).len() == 1 {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
+            // Dropping the sender ends the thread once the queue is drained; the thread holds
+            // the other clone of `errors`, so a count of one means every job has run.
+            let Writer { send, errors, .. } = writer;
+            drop(send);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while std::sync::Arc::strong_count(&errors) > 1 {
+                assert!(Instant::now() < deadline, "the writer never finished");
+                std::thread::sleep(Duration::from_millis(5));
             }
             let left = load_all(&own);
             assert_eq!(left.len(), 1, "threaded {threaded}");
             assert_ne!(left[0].id, p.id);
-            assert!(writer.take_errors().is_empty());
+            assert!(errors.lock().unwrap().is_empty());
             let _ = std::fs::remove_dir_all(&own);
         }
     }

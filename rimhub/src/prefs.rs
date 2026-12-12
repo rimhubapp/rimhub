@@ -129,6 +129,8 @@ pub struct Prefs {
     pub ffmpeg_path: Option<String>,
     /// The one folder, other than RimHub's own, timelapse videos are written to.
     pub video_folder: Option<String>,
+    /// The AI assistant: which backend, what the player allowed, which models. Never a key.
+    pub assistant: crate::assistant::chat::Config,
 }
 
 pub const UPDATE_HOURS: [u32; 4] = [1, 6, 24, 168];
@@ -420,6 +422,7 @@ impl Default for Prefs {
             hide_filtered: false,
             ffmpeg_path: None,
             video_folder: None,
+            assistant: Default::default(),
         }
     }
 }
@@ -715,6 +718,7 @@ mod tests {
             hide_filtered: true,
             ffmpeg_path: Some("C:/Made/Up/ffmpeg.exe".into()),
             video_folder: Some("C:/Made/Up/Videos".into()),
+            assistant: Default::default(),
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains("\"contrast\""));

@@ -116,7 +116,11 @@ fn open() -> keyring_core::Result<Arc<keyring_core::api::CredentialStore>> {
 }
 
 fn entry() -> keyring_core::Result<keyring_core::Entry> {
-    open()?.build(crate::brand::NAME, NAME, None)
+    entry_for(NAME)
+}
+
+fn entry_for(account: &str) -> keyring_core::Result<keyring_core::Entry> {
+    open()?.build(crate::brand::NAME, account, None)
 }
 
 /// RimStack's entry: its own name as the service, the same key name. Only ever read.
@@ -182,6 +186,48 @@ impl Vault for System {
             Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(problem) => Err(failed(&problem)),
         })
+    }
+}
+
+/// A key of the AI assistant, kept in the same store under its own account (`assistant:<backend>`,
+/// service `RimHub`): never in a file, a log or `--describe`.
+pub struct Account(pub String);
+
+impl Account {
+    pub fn assistant(backend: &str) -> Account {
+        Account(format!("assistant:{backend}"))
+    }
+}
+
+impl Vault for Account {
+    fn get(&self) -> Result<Option<String>, String> {
+        let name = self.0.clone();
+        within(
+            move || match entry_for(&name).and_then(|e| e.get_password()) {
+                Ok(secret) => Ok(Some(secret)),
+                Err(keyring_core::Error::NoEntry) => Ok(None),
+                Err(problem) => Err(failed(&problem)),
+            },
+        )
+    }
+
+    fn set(&self, secret: &str) -> Result<(), String> {
+        let (name, secret) = (self.0.clone(), secret.to_string());
+        within(move || {
+            entry_for(&name)
+                .and_then(|e| e.set_password(&secret))
+                .map_err(|p| failed(&p))
+        })
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        let name = self.0.clone();
+        within(
+            move || match entry_for(&name).and_then(|e| e.delete_credential()) {
+                Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+                Err(problem) => Err(failed(&problem)),
+            },
+        )
     }
 }
 

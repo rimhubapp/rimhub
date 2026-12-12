@@ -1467,3 +1467,113 @@ fn a_tour_step_with_no_anchor_centres_without_a_highlight() {
     let centre = callout[0] + callout[2] / 2.0;
     assert!((centre - 720.0).abs() < 2.0, "centred, at {centre}");
 }
+
+/// The assistant at 900 points wide, in a light, a dark and the high-contrast theme: its setup
+/// cards, consent card and chat with a proposal keep inside the window, the proposal's buttons
+/// stay inside their card, and the text it uses keeps its contrast.
+#[test]
+fn the_assistant_fits_900_px_and_keeps_contrast_in_three_themes() {
+    use crate::assistant::chat;
+    for name in [
+        ThemeName::Midnight,
+        ThemeName::Daylight,
+        ThemeName::Contrast,
+    ] {
+        let theme = Theme::built_in(name);
+        crate::theme::install(&theme, 1.0);
+        let (k, sf) = (theme.kit(), theme.surfaces());
+        for (label, ink) in [
+            ("muted", k.c.text_muted),
+            ("base", k.c.text_base),
+            ("strong", k.c.text_strong),
+            ("warning", k.c.warning.fg),
+            ("success", k.c.success.fg),
+        ] {
+            let ratio = contrast(ink, sf.win);
+            assert!(ratio >= 4.5, "{name:?} {label} {ratio:.2}:1 < 4.5:1");
+        }
+        let (w, h) = (900.0_f32, 640.0_f32);
+        let window = [0.0, 0.0, w, h];
+        for view in ["chat", "setup", "consent"] {
+            let mut a = App::demo();
+            a.apply(&Action::ThemeSet { theme: name }).unwrap();
+            match view {
+                "chat" => chat::made_up(&mut a, true),
+                "consent" => {
+                    a.settings.prefs.assistant.backend =
+                        Some(crate::assistant::openai::Backend::OpenRouter);
+                    a.apply(&Action::AssistantPreview { show: true }).unwrap();
+                }
+                _ => {}
+            }
+            a.apply(&Action::Open {
+                panel: crate::layout::Panel::Assistant,
+            })
+            .unwrap();
+            a.apply(&Action::Maximize {
+                panel: crate::layout::Panel::Assistant,
+            })
+            .unwrap();
+            let rt = runtime(a, (w, h));
+            let page = rect(&rt, "assistant");
+            assert!(inside(page, window), "{name:?} {view}: {page:?}");
+            let keys: &[&str] = match view {
+                "chat" => &[
+                    "assistant-bar",
+                    "assistant-model",
+                    "assistant-usage",
+                    "assistant-transcript",
+                    "assistant-compose",
+                    "assistant-input",
+                    "assistant-send",
+                    "assistant-proposal-1",
+                    "assistant-approve-1",
+                    "assistant-dismiss-1",
+                    "assistant-view-1",
+                    "assistant-proposal-2",
+                    "assistant-approve-2",
+                ],
+                "setup" => &[
+                    "assistant-setup",
+                    "assistant-use-openrouter",
+                    "assistant-use-custom",
+                ],
+                _ => &[
+                    "assistant-consent",
+                    "assistant-allow",
+                    "assistant-sent",
+                    "assistant-preview",
+                ],
+            };
+            for key in keys {
+                let r = rect(&rt, key);
+                assert!(
+                    inside(r, window),
+                    "{name:?} {view}: {key} {r:?} leaves the window"
+                );
+            }
+            if view == "chat" {
+                for id in [1, 2] {
+                    let card = rect(&rt, &format!("assistant-proposal-{id}"));
+                    for part in ["approve", "view"] {
+                        let r = rect(&rt, &format!("assistant-{part}-{id}"));
+                        assert!(
+                            inside(r, card),
+                            "{name:?}: {part}-{id} {r:?} outside {card:?}"
+                        );
+                    }
+                }
+                assert_no_horizontal_overlap(
+                    &[
+                        ("model", rect(&rt, "assistant-model")),
+                        ("usage", rect(&rt, "assistant-usage")),
+                    ],
+                    "assistant bar",
+                );
+                let (input, send) = (rect(&rt, "assistant-input"), rect(&rt, "assistant-send"));
+                assert!(input[0] + input[2] <= send[0] + 0.5, "the box overlaps Ask");
+            }
+        }
+    }
+    crate::theme::install(&Theme::built_in(ThemeName::Midnight), 1.0);
+}

@@ -506,7 +506,21 @@ pub fn class(action: &Action) -> Class {
         | A::ModColumnMove { .. }
         | A::AssistantApprove { .. }
         | A::AssistantDismiss { .. }
-        | A::AssistantView { .. } => Class::Never,
+        | A::AssistantView { .. }
+        | A::AssistantUse { .. }
+        | A::AssistantSwitch
+        | A::AssistantConsent { .. }
+        | A::AssistantUrl { .. }
+        | A::AssistantModel { .. }
+        | A::AssistantSetKey { .. }
+        | A::AssistantForgetKey
+        | A::AssistantAsk { .. }
+        | A::AssistantStop
+        | A::AssistantNew
+        | A::AssistantPreview { .. }
+        | A::AssistantRetry
+        | A::AssistantSteps { .. }
+        | A::AssistantAskAbout { .. } => Class::Never,
     }
 }
 
@@ -605,6 +619,12 @@ pub fn list() -> Vec<Tool> {
             "Which mods define or patch a def.",
             object(json!({ "def_name": {"type": "string"} }), &["def_name"]),
         ),
+        tool(
+            "read_skill",
+            Kind::Read,
+            "A skill's text by name (the system prompt lists them).",
+            object(json!({ "name": {"type": "string"} }), &["name"]),
+        ),
         ui_tool(
             "select",
             "Select a mod so the player sees it.",
@@ -676,7 +696,7 @@ fn number(args: &Value, key: &str) -> Result<Option<u64>, String> {
     }
 }
 
-fn mod_of(app: &App, name: &str) -> Result<u32, String> {
+pub(super) fn mod_of(app: &App, name: &str) -> Result<u32, String> {
     app.find(name)
         .ok_or_else(|| format!("No mod is named {name:?}"))
 }
@@ -1033,6 +1053,7 @@ fn read(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
                 "lines": (from..to).map(|i| crate::logs::cut(log.line(i), LOG_LINE_CHARS).into_owned()).collect::<Vec<_>>(),
             }))
         }
+        "read_skill" => super::skills::read(args),
         _ => Err(format!("No tool is named {name:?}")),
     }
 }

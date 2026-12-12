@@ -151,6 +151,7 @@ pub fn attach_player_files(app: &mut App, headless: bool) {
     crate::community::attach(app, headless);
     crate::reports::attach(app, headless);
     crate::workshop::attach(app, headless);
+    crate::assistant::chat::attach(app, headless);
     // Your rules are the player's too: read and kept only for the installed game in a window.
     if app.game.is_some() && !headless {
         let (own, rimstack) = crate::yours::default_files();
@@ -877,7 +878,7 @@ pub fn describe(app: &App) -> Value {
             "your_rules": ["details-yours", "details-yours-after", "details-yours-before", "details-yours-cancel", "details-yours-<n>", "details-yours-<n>-remove", "details-yours-<n>-fix", "issues-item-<n>-fix (your_order: move)"],
         },
         "assistant_tools": crate::assistant::tools::describe(),
-        "assistant": { "proposals": app.assistant.describe() },
+        "assistant": { "proposals": app.assistant.describe(), "chat": app.chat.describe(&app.settings.prefs.assistant) },
         "shortcuts": {
             "Ctrl/Cmd+K": "command palette (Up/Down move, Return runs, Escape closes)",
             "Ctrl/Cmd+F": "filter both mod lists",

@@ -137,7 +137,12 @@ fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
     rt.frame(3.0 / 60.0);
     assert_eq!(
         layout::closed(&rt.state.layout),
-        vec![Panel::Details, Panel::Swipe, Panel::Overview]
+        vec![
+            Panel::Details,
+            Panel::Swipe,
+            Panel::Overview,
+            Panel::Assistant
+        ]
     );
 
     let chip = rect(&rt, "tray-swipe");
@@ -154,7 +159,7 @@ fn a_closed_panel_drags_out_of_the_tray_onto_the_window_edge() {
     );
     assert_eq!(
         layout::closed(&rt.state.layout),
-        vec![Panel::Details, Panel::Overview]
+        vec![Panel::Details, Panel::Overview, Panel::Assistant]
     );
 }
 

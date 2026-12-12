@@ -1657,6 +1657,52 @@ pub enum Action {
     AssistantView {
         id: u64,
     },
+    /// Chooses how the assistant answers (OpenRouter, Ollama, LM Studio or a server of your own).
+    AssistantUse {
+        backend: crate::assistant::openai::Backend,
+    },
+    /// Back to the setup cards.
+    AssistantSwitch,
+    /// Allows (or stops) sending questions to a backend. Nothing is sent before it is allowed.
+    AssistantConsent {
+        backend: crate::assistant::openai::Backend,
+        allow: bool,
+    },
+    /// The address of a server of your own.
+    AssistantUrl {
+        url: String,
+    },
+    AssistantModel {
+        id: String,
+    },
+    /// Keeps the chosen backend's key in the system's credential store. The key never shows in
+    /// `--describe`, the journal or a log.
+    AssistantSetKey {
+        key: crate::assistant::openai::Secret,
+    },
+    AssistantForgetKey,
+    /// Asks the assistant. Needs the backend allowed, a key where one is used, and a model.
+    AssistantAsk {
+        text: String,
+    },
+    /// Stops the answer being written.
+    AssistantStop,
+    /// Clears the chat.
+    AssistantNew,
+    /// Shows, or puts away, what the next question would send, redacted.
+    AssistantPreview {
+        show: bool,
+    },
+    AssistantRetry,
+    /// Model steps one question may take, 4 to 20.
+    AssistantSteps {
+        steps: usize,
+    },
+    /// Opens the assistant with a mod or a log error group attached to your next question.
+    AssistantAskAbout {
+        about: crate::assistant::chat::About,
+        name: String,
+    },
 }
 
 pub struct App {
@@ -1744,6 +1790,8 @@ pub struct App {
     pub stats: crate::stats::Stats,
     /// The assistant's proposals, waiting for the player to approve or dismiss them.
     pub assistant: crate::assistant::State,
+    /// The assistant's conversation: backend, consent, key, transcript.
+    pub chat: crate::assistant::chat::Chat,
     /// The game's mod settings files, listed and read off the window's thread; never written.
     pub mod_settings: crate::mod_settings::ModSettings,
     /// The Timelapse screen: Progress Renderer, its setup, and the frames it made.
@@ -1935,6 +1983,7 @@ impl App {
             saves: Default::default(),
             stats: Default::default(),
             assistant: Default::default(),
+            chat: Default::default(),
             mod_settings: Default::default(),
             timelapse: Default::default(),
             modpack: Default::default(),
@@ -3104,6 +3153,20 @@ impl App {
             Action::AssistantApprove { .. }
             | Action::AssistantDismiss { .. }
             | Action::AssistantView { .. } => return crate::assistant::run(self, action),
+            Action::AssistantUse { .. }
+            | Action::AssistantSwitch
+            | Action::AssistantConsent { .. }
+            | Action::AssistantUrl { .. }
+            | Action::AssistantModel { .. }
+            | Action::AssistantSetKey { .. }
+            | Action::AssistantForgetKey
+            | Action::AssistantAsk { .. }
+            | Action::AssistantStop
+            | Action::AssistantNew
+            | Action::AssistantPreview { .. }
+            | Action::AssistantRetry
+            | Action::AssistantSteps { .. }
+            | Action::AssistantAskAbout { .. } => return crate::assistant::chat::run(self, action),
             Action::NoticesOpen
             | Action::NoticesClose
             | Action::NoticesClear
@@ -3373,8 +3436,10 @@ impl App {
 
     fn poll_jobs(&mut self) -> bool {
         crate::language::install(self.settings.prefs.language.as_deref());
-        let shared =
-            crate::rentry::poll(self) | crate::steamcmd::poll(self) | crate::swipe::poll(self);
+        let shared = crate::rentry::poll(self)
+            | crate::steamcmd::poll(self)
+            | crate::swipe::poll(self)
+            | crate::assistant::chat::poll(self);
         let (lists, said) = self.lists.poll(self.waker.as_ref());
         if let Some(said) = said {
             self.notice = said;
@@ -3692,7 +3757,7 @@ mod tests {
         assert!(a.layout.contains(&Panel::Details));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Swipe, Panel::Overview]
+            vec![Panel::Swipe, Panel::Overview, Panel::Assistant]
         );
         assert!(
             a.apply(&Action::Select {
@@ -3713,7 +3778,7 @@ mod tests {
         assert!(a.layout.contains(&Panel::Swipe));
         assert_eq!(
             layout::closed(&a.layout),
-            vec![Panel::Details, Panel::Overview]
+            vec![Panel::Details, Panel::Overview, Panel::Assistant]
         );
     }
 
