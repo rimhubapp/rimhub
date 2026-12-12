@@ -52,7 +52,7 @@ struct Shared {
     token: String,
     port: u16,
     dispatch: Dispatch,
-    redactor: Mutex<Redactor>,
+    redactor: Arc<Mutex<Redactor>>,
     busy: AtomicUsize,
     stop: AtomicBool,
 }
@@ -86,8 +86,9 @@ impl Drop for Handle {
     }
 }
 
-/// Starts the server on a random loopback port.
-pub fn start(dispatch: Dispatch, redactor: Redactor) -> io::Result<Handle> {
+/// Starts the server on a random loopback port. The redactor is the chat's own, shared: what a
+/// tool result hides here is put back for the screen by the same table.
+pub fn start(dispatch: Dispatch, redactor: Arc<Mutex<Redactor>>) -> io::Result<Handle> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let mut raw = [0u8; 32];
@@ -97,7 +98,7 @@ pub fn start(dispatch: Dispatch, redactor: Redactor) -> io::Result<Handle> {
         token,
         port,
         dispatch,
-        redactor: Mutex::new(redactor),
+        redactor,
         busy: AtomicUsize::new(0),
         stop: AtomicBool::new(false),
     });

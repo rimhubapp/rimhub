@@ -88,15 +88,25 @@ pub enum Backend {
     Ollama,
     LmStudio,
     Custom,
+    /// A local coding CLI, spoken to over ACP (A6): Claude Code's adapter ...
+    ClaudeCode,
+    /// ... Codex's adapter ...
+    Codex,
+    /// ... or Gemini CLI itself.
+    Gemini,
 }
 
 impl Backend {
+    /// The backends that need no program on this PC; always offered.
     pub const ALL: [Backend; 4] = [
         Backend::OpenRouter,
         Backend::Ollama,
         Backend::LmStudio,
         Backend::Custom,
     ];
+
+    /// The coding CLIs; each is offered only when it is found on `PATH`.
+    pub const CLIS: [Backend; 3] = [Backend::ClaudeCode, Backend::Codex, Backend::Gemini];
 
     /// The id prefs, the keyring account (`assistant:<id>`) and keys use.
     pub fn id(self) -> &'static str {
@@ -105,11 +115,22 @@ impl Backend {
             Backend::Ollama => "ollama",
             Backend::LmStudio => "lm-studio",
             Backend::Custom => "custom",
+            Backend::ClaudeCode => "claude-code",
+            Backend::Codex => "codex",
+            Backend::Gemini => "gemini",
         }
     }
 
     pub fn from_id(id: &str) -> Option<Backend> {
-        Backend::ALL.into_iter().find(|b| b.id() == id)
+        Backend::ALL
+            .into_iter()
+            .chain(Backend::CLIS)
+            .find(|b| b.id() == id)
+    }
+
+    /// Answered by a local coding CLI over ACP, not by an HTTP endpoint.
+    pub fn is_acp(self) -> bool {
+        matches!(self, Backend::ClaudeCode | Backend::Codex | Backend::Gemini)
     }
 
     pub fn label(self) -> &'static str {
@@ -118,6 +139,9 @@ impl Backend {
             Backend::Ollama => named("Ollama"),
             Backend::LmStudio => named("LM Studio"),
             Backend::Custom => named("Custom server"),
+            Backend::ClaudeCode => named("Claude Code"),
+            Backend::Codex => named("Codex"),
+            Backend::Gemini => named("Gemini CLI"),
         }
     }
 
@@ -126,7 +150,7 @@ impl Backend {
             Backend::OpenRouter => OPENROUTER_URL,
             Backend::Ollama => OLLAMA_URL,
             Backend::LmStudio => LM_STUDIO_URL,
-            Backend::Custom => "",
+            Backend::Custom | Backend::ClaudeCode | Backend::Codex | Backend::Gemini => "",
         }
     }
 

@@ -17,6 +17,7 @@ use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::acp;
 use super::context::{self, Snapshot};
 use super::openai::{
     self, Backend, DEFAULT_MAX_CHARS, DEFAULT_STEPS, Endpoint, Event, Failure, Finish, Model,
@@ -139,6 +140,10 @@ impl Config {
     }
 
     fn consent_key(&self, backend: Backend) -> String {
+        // A CLI sends nowhere RimHub can see: what is allowed is the CLI itself.
+        if backend.is_acp() {
+            return format!("{}@cli", backend.id());
+        }
         format!(
             "{}@{}",
             backend.id(),
@@ -209,6 +214,10 @@ enum Msg {
     Models(Backend, Result<Vec<Model>, Failure>),
     Usage(Result<Usage, Failure>),
     Turn(u64, TurnMsg),
+    /// Which coding CLIs the PATH search found.
+    Found(acp::Found),
+    /// An ACP session's report; the number says which session, so a closed one's are dropped.
+    Acp(u64, acp::Out),
     /// A tool call from the MCP server (A7).
     ReviewStamp(Option<review::Stamp>),
     ReviewRead(review::Reason, Result<Vec<review::Found>, String>),
@@ -233,6 +242,21 @@ enum TurnMsg {
 struct Running {
     epoch: u64,
     cancel: Arc<AtomicBool>,
+}
+
+/// A live ACP session (A6) and the MCP server that serves it: both end together.
+struct Live {
+    generation: u64,
+    backend: Backend,
+    session: acp::Session,
+    mcp: Option<super::mcp::Handle>,
+}
+
+/// For tests: the program and folder an ACP session uses instead of the real ones.
+#[derive(Clone, Debug)]
+pub struct Rig {
+    pub launch: acp::Launch,
+    pub scratch: std::path::PathBuf,
 }
 
 pub struct Chat {
@@ -270,6 +294,13 @@ pub struct Chat {
     pub float_start: (f32, f32),
     /// Passive error review: the watcher, the cap and the badge.
     pub review: review::Review,
+    /// The coding CLIs found on `PATH` (looked for in the background, once per run).
+    pub found: acp::Found,
+    pub rig: Option<Rig>,
+    acp: Option<Live>,
+    acp_generation: u64,
+    /// How many of `messages` the ACP agent has been sent.
+    acp_sent: usize,
     keys: BTreeMap<Backend, Secret>,
     vaults: BTreeMap<Backend, Arc<dyn Vault>>,
     window: bool,
@@ -306,6 +337,11 @@ impl Default for Chat {
             want_focus: false,
             float_start: FLOAT_USUAL,
             review: review::Review::default(),
+            found: acp::Found::default(),
+            rig: None,
+            acp: None,
+            acp_generation: 0,
+            acp_sent: 0,
             keys: BTreeMap::new(),
             vaults: BTreeMap::new(),
             window: false,
@@ -374,8 +410,40 @@ impl Chat {
         *self.redactor.lock().unwrap_or_else(|e| e.into_inner()) = Redactor::default();
     }
 
+    /// The backends the setup cards and Settings offer: the built-in ones, and each coding CLI
+    /// that was found.
+    pub fn offered(&self) -> Vec<Backend> {
+        Backend::ALL
+            .into_iter()
+            .chain(self.found.offered())
+            .collect()
+    }
+
+    /// Ends the ACP session, if there is one: the agent and what it started are killed, and
+    /// RimHub's MCP server stops. Its memory goes with it, so the next question starts over.
+    fn close_acp(&mut self) {
+        if self.acp.take().is_some() {
+            self.messages.clear();
+            self.acp_sent = 0;
+        }
+    }
+
+    /// The port of the MCP server that serves a live ACP session.
+    pub fn acp_port(&self) -> Option<u16> {
+        self.acp
+            .as_ref()?
+            .mcp
+            .as_ref()
+            .map(super::mcp::Handle::port)
+    }
+
+    pub fn acp_live(&self) -> bool {
+        self.acp.is_some()
+    }
+
     fn stop(&mut self) -> bool {
         self.review.abandon(&mut self.messages);
+        self.close_acp();
         match self.running.take() {
             Some(r) => {
                 r.cancel.store(true, Ordering::Relaxed);
@@ -396,6 +464,8 @@ impl Chat {
             "key_kept": cfg.keys_kept.iter().map(|b| b.id()).collect::<Vec<_>>(),
             "has_key": cfg.backend.is_some_and(|b| self.has_key(b)),
             "running": self.is_running(),
+            "cli_found": self.found.offered().iter().map(|b| b.id()).collect::<Vec<_>>(),
+            "cli_live": self.acp.is_some(),
             "entries": self.entries.len(),
             "steps": cfg.steps,
             "review": {
@@ -447,6 +517,12 @@ pub fn attach(app: &mut App, headless: bool) {
     }
     app.chat.window = true;
     app.chat.net = true;
+    // Looking through PATH touches the disk: off the window's thread.
+    let (tx, wake) = (app.chat.tx.clone(), waker_of(app));
+    std::thread::spawn(move || {
+        let _ = tx.send(Msg::Found(acp::Found::detect()));
+        wake();
+    });
     if let Some(b) = app.settings.prefs.assistant.backend {
         read_key(app, b);
     }
@@ -498,6 +574,10 @@ fn read_key(app: &mut App, backend: Backend) {
 /// After consent, a key or a model changes: look at what the server offers and what is used.
 fn refresh(app: &mut App) {
     let Some(ep) = endpoint_of(app) else { return };
+    // A coding CLI has no model list or key to look up.
+    if ep.backend.is_acp() {
+        return;
+    }
     let cfg = &app.settings.prefs.assistant;
     if !app.chat.net || !cfg.allowed(ep.backend) {
         return;
@@ -587,6 +667,12 @@ fn ready(app: &App) -> Result<Endpoint, String> {
             tr(ep.backend.label())
         ));
     }
+    if ep.backend.is_acp() {
+        if app.chat.rig.is_none() && !app.chat.found.offers(ep.backend) {
+            return Err(tr!("{} isn't set up on this PC", tr(ep.backend.label())));
+        }
+        return Ok(ep);
+    }
     if ep.backend == Backend::Custom && ep.base.is_empty() {
         return Err(tr("Enter the server's address first").into());
     }
@@ -640,6 +726,9 @@ fn ask(app: &mut App, text: &str) -> Result<String, String> {
 }
 
 fn spawn_turn(app: &mut App, ep: Endpoint) {
+    if ep.backend.is_acp() {
+        return acp_turn(app, ep);
+    }
     let cfg = &app.settings.prefs.assistant;
     let steps = cfg.steps.clamp(*STEPS.start(), *STEPS.end());
     // About 4 characters a token, and room left for the answer.
@@ -713,9 +802,21 @@ fn spawn_turn(app: &mut App, ep: Endpoint) {
 /// Lands what the threads sent: events into the transcript, tool calls run, answers in.
 pub fn poll(app: &mut App) -> bool {
     let mut changed = false;
+    // A coding CLI nobody can see, and that isn't answering, is ended.
+    if app.chat.acp.is_some()
+        && !app.chat.is_running()
+        && !app.chat.review.is_busy()
+        && !app.chat.float_open
+        && !app.layout.contains(&crate::layout::Panel::Assistant)
+    {
+        app.chat.close_acp();
+        changed = true;
+    }
     while let Ok(msg) = app.chat.rx.try_recv() {
         changed = true;
         match msg {
+            Msg::Found(found) => app.chat.found = found,
+            Msg::Acp(generation, out) => acp_msg(app, generation, out),
             Msg::Key(b, Ok(Some(key))) => {
                 app.chat.keys.insert(b, Secret::new(key));
                 refresh(app);
@@ -839,6 +940,146 @@ fn turn_msg(app: &mut App, epoch: u64, msg: TurnMsg) {
                     let _ = tx.send(Msg::Usage(openai::usage(&ep)));
                     wake();
                 });
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A6: a coding CLI over ACP
+
+/// Where the agent works: an empty folder of RimHub's own, next to its other files.
+fn scratch_dir() -> Option<std::path::PathBuf> {
+    let layout = crate::layout::default_path()?;
+    Some(layout.parent()?.join("assistant").join("scratch"))
+}
+
+/// Asks the agent: what `prepare` added since the last question goes as one prompt, the system
+/// text and the context with the first. The session is started if there is none.
+fn acp_turn(app: &mut App, ep: Endpoint) {
+    let from = app.chat.acp_sent.min(app.chat.messages.len());
+    let text = app.chat.messages[from..]
+        .iter()
+        .filter_map(|m| m.get("content").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    app.chat.acp_sent = app.chat.messages.len();
+    app.chat.epoch += 1;
+    let epoch = app.chat.epoch;
+    app.chat.running = Some(Running {
+        epoch,
+        cancel: Arc::new(AtomicBool::new(false)),
+    });
+    if let Some(live) = &app.chat.acp
+        && live.backend == ep.backend
+    {
+        live.session.prompt(text);
+        return;
+    }
+    app.chat.close_acp();
+    match acp_start(app, ep.backend) {
+        Ok(live) => {
+            live.session.prompt(text);
+            app.chat.acp = Some(live);
+        }
+        Err(e) => {
+            app.chat.running = None;
+            app.chat.messages.clear();
+            app.chat.acp_sent = 0;
+            app.chat.error = Some(Failure::Broken(openai::Broken::Other(e.say(ep.backend))));
+            review::finished(app, false);
+        }
+    }
+}
+
+fn acp_start(app: &mut App, backend: Backend) -> Result<Live, acp::AcpError> {
+    let (launch, scratch) = match &app.chat.rig {
+        Some(r) => (r.launch.clone(), r.scratch.clone()),
+        None => app
+            .chat
+            .found
+            .launch(backend)
+            .zip(scratch_dir())
+            .ok_or_else(|| acp::AcpError::Spawn(tr("not found").into()))?,
+    };
+    // RimHub's tools reach the agent only while a session is live.
+    let mcp = super::mcp::start(mcp_dispatch(app), app.chat.redactor.clone())
+        .map_err(|e| acp::AcpError::Spawn(e.to_string()))?;
+    let command = std::env::current_exe()
+        .map_err(|e| acp::AcpError::Spawn(e.to_string()))?
+        .to_string_lossy()
+        .into_owned();
+    let cfg = acp::Config {
+        backend,
+        launch,
+        scratch,
+        mcp: Some(acp::McpLaunch {
+            command,
+            port: mcp.port(),
+            token: mcp.token().to_owned(),
+        }),
+        tools: tools::list().iter().map(|t| t.name.to_owned()).collect(),
+    };
+    app.chat.acp_generation += 1;
+    let generation = app.chat.acp_generation;
+    let (tx, wake) = (app.chat.tx.clone(), waker_of(app));
+    let session = acp::Session::start(cfg, move |out| {
+        let _ = tx.send(Msg::Acp(generation, out));
+        wake();
+    });
+    Ok(Live {
+        generation,
+        backend,
+        session,
+        mcp: Some(mcp),
+    })
+}
+
+/// What a live session reports. A report of a session that was closed is dropped.
+fn acp_msg(app: &mut App, generation: u64, out: acp::Out) {
+    let Some(backend) = app
+        .chat
+        .acp
+        .as_ref()
+        .filter(|l| l.generation == generation)
+        .map(|l| l.backend)
+    else {
+        return;
+    };
+    match out {
+        acp::Out::Ready => {}
+        acp::Out::Said(s) => event(app, Event::Delta(s)),
+        acp::Out::Tool { id, name, args } => event(app, Event::Tool { id, name, args }),
+        acp::Out::ToolDone { id, ok, note } => event(app, Event::ToolDone { id, ok, note }),
+        acp::Out::Blocked(what) => {
+            flush_said(app);
+            let what = app.chat.shown(&what);
+            app.chat.push(Entry::Note(tr!("Blocked: {}", what)));
+        }
+        acp::Out::Quiet => app.chat.push(Entry::Note(tr!(
+            "No word from {} for a minute. Stop ends the question.",
+            tr(backend.label())
+        ))),
+        acp::Out::Turn(result) => {
+            flush_said(app);
+            app.chat.running = None;
+            app.chat.waiting = None;
+            let ok = result.is_ok();
+            if let Err(e) = result {
+                app.chat.error = Some(Failure::Broken(openai::Broken::Other(e.say(backend))));
+            }
+            review::finished(app, ok);
+        }
+        acp::Out::Closed(why) => {
+            // The session is gone, and so is what it remembered.
+            flush_said(app);
+            app.chat.close_acp();
+            let was_running = app.chat.running.take().is_some();
+            if let Some(e) = why {
+                app.chat.error = Some(Failure::Broken(openai::Broken::Other(e.say(backend))));
+            }
+            if was_running {
+                review::finished(app, false);
             }
         }
     }
@@ -985,6 +1226,9 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::AssistantUse { backend } => {
             let b = *backend;
+            if app.chat.acp.as_ref().is_some_and(|l| l.backend != b) {
+                app.chat.stop();
+            }
             app.settings.prefs.assistant.backend = Some(b);
             app.chat.models.clear();
             app.chat.usage = None;

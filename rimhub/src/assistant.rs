@@ -5,6 +5,7 @@
 // The backends and the panel that call these come in later packages.
 #![allow(dead_code)]
 
+pub mod acp;
 pub mod chat;
 pub mod context;
 pub mod files;
@@ -18,6 +19,8 @@ pub mod tools;
 
 pub use proposals::{State, run};
 
+#[cfg(test)]
+mod acp_tests;
 #[cfg(test)]
 mod mcp_tests;
 #[cfg(test)]

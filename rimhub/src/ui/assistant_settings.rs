@@ -32,24 +32,26 @@ fn button(key: &str, label: &str, enabled: bool, action: Action, k: &Kit) -> El 
 pub fn setup(s: &App, k: &Kit) -> Rows {
     let cfg = &s.settings.prefs.assistant;
     let chosen = cfg.backend;
+    // The built-in backends, and each coding CLI that was found on this PC.
+    let offered = s.chat.offered();
     let picker = SegmentedControl::new(
-        &Backend::ALL.map(|b| tr(b.label()).to_owned()),
-        chosen.and_then(|b| Backend::ALL.iter().position(|&x| x == b)),
+        &offered
+            .iter()
+            .map(|b| tr(b.label()).to_owned())
+            .collect::<Vec<_>>(),
+        chosen.and_then(|b| offered.iter().position(|&x| x == b)),
     )
     .label(tr("Backend"))
     .fit()
     .on_pick(|s: &mut App, i, _: &mut Tx| {
-        act(
-            s,
-            Action::AssistantUse {
-                backend: Backend::ALL[i],
-            },
-        )
+        if let Some(&backend) = s.chat.offered().get(i) {
+            act(s, Action::AssistantUse { backend })
+        }
     })
     .build(k)
     .key("settings-assistant-backend");
     let backend = stacked(tr("Backend"), picker, k).child(hint(
-        tr("Where questions are answered. Ollama and LM Studio run on this PC; nothing leaves it.")
+        tr("Where questions are answered. Ollama and LM Studio run on this PC; nothing leaves it. A coding CLI shows here when it is installed.")
             .into(),
         k,
     ));
@@ -58,6 +60,9 @@ pub fn setup(s: &App, k: &Kit) -> Rows {
         tr("Model").into(),
         &match chosen.and_then(|b| cfg.models.get(b.id())) {
             Some(m) => m.clone(),
+            None if chosen.is_some_and(Backend::is_acp) => {
+                tr("Set in the coding CLI itself").to_owned()
+            }
             None => tr("None chosen yet").to_owned(),
         },
         button(
@@ -105,8 +110,9 @@ pub fn setup(s: &App, k: &Kit) -> Rows {
                 .font(k.ty.ui)
                 .color(k.c.text_base),
         );
-    for b in Backend::ALL {
+    for b in s.chat.offered() {
         let host = match openai::origin_of(&cfg.base_of(b)) {
+            _ if b.is_acp() => tr("on this PC").to_owned(),
             h if h.trim_start_matches("://").is_empty() => tr("(address not set)").to_owned(),
             h => h,
         };

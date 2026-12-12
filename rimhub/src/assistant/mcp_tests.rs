@@ -48,7 +48,11 @@ fn rpc(h: &Handle, method: &str, params: Value) -> Value {
 /// A server whose tool calls the test's own thread answers, as the window's does: `client` runs
 /// on another thread while this one pumps `chat::poll`.
 fn serve<R: Send>(app: &mut App, client: impl FnOnce(&Handle) -> R + Send) -> R {
-    let h = mcp::start(chat::mcp_dispatch(app), Redactor::default()).unwrap();
+    let h = mcp::start(
+        chat::mcp_dispatch(app),
+        std::sync::Arc::new(std::sync::Mutex::new(Redactor::default())),
+    )
+    .unwrap();
     std::thread::scope(|s| {
         let t = s.spawn(|| client(&h));
         while !t.is_finished() {
@@ -61,7 +65,11 @@ fn serve<R: Send>(app: &mut App, client: impl FnOnce(&Handle) -> R + Send) -> R 
 
 fn idle() -> Handle {
     let dispatch: mcp::Dispatch = std::sync::Arc::new(|_, _, _| std::sync::mpsc::channel().1);
-    mcp::start(dispatch, Redactor::default()).unwrap()
+    mcp::start(
+        dispatch,
+        std::sync::Arc::new(std::sync::Mutex::new(Redactor::default())),
+    )
+    .unwrap()
 }
 
 #[test]
