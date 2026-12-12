@@ -3401,5 +3401,13 @@
  "No change": "Nessuna modifica",
  "Days survived": "Giorni sopravvissuti",
  "Added: {}": "Aggiunte: {}",
- "Removed: {}": "Rimosse: {}"
+ "Removed: {}": "Rimosse: {}",
+ "Mods": "Mod",
+ "All": "Tutte",
+ "None": "Nessuna",
+ "{} of {}": "{} di {}",
+ "{} stays out because its mod is left out": "{} resta fuori perché la sua mod è esclusa",
+ "Every mod goes in the modpack": "Tutte le mod vanno nel pacchetto",
+ "No mod goes in the modpack": "Nessuna mod va nel pacchetto",
+ "Nothing is ticked, so there is nothing to put in the modpack": "Non è selezionato nulla, quindi non c'è niente da mettere nel pacchetto"
 }

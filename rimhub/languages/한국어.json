@@ -3401,5 +3401,13 @@
  "No change": "변경 없음",
  "Days survived": "생존 일수",
  "Added: {}": "추가됨: {}",
- "Removed: {}": "제거됨: {}"
+ "Removed: {}": "제거됨: {}",
+ "Mods": "모드",
+ "All": "모두",
+ "None": "없음",
+ "{} of {}": "{} / {}",
+ "{} stays out because its mod is left out": "{}의 모드가 빠져 있어 함께 제외됩니다",
+ "Every mod goes in the modpack": "모든 모드를 모드팩에 넣습니다",
+ "No mod goes in the modpack": "모드팩에 넣을 모드가 없습니다",
+ "Nothing is ticked, so there is nothing to put in the modpack": "선택된 것이 없어 모드팩에 넣을 것이 없습니다"
 }

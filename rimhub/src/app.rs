@@ -1074,6 +1074,15 @@ pub enum Action {
     ModpackExportToggle {
         file: String,
     },
+    /// Ticks or clears one mod of the load order in the export dialog (by shown name, package
+    /// ID or `#uid`). Clearing it also clears its settings files.
+    ModpackExportMod {
+        name: String,
+    },
+    /// Ticks all the mods of the load order in the export dialog, or clears them all.
+    ModpackExportMods {
+        all: bool,
+    },
     ModpackExportCancel,
     /// Makes the modpack at `path` (`.rhml` is added if missing), off the window's thread.
     ModpackExportTo {
@@ -3124,6 +3133,8 @@ impl App {
             }
             Action::ModpackExportAsk
             | Action::ModpackExportToggle { .. }
+            | Action::ModpackExportMod { .. }
+            | Action::ModpackExportMods { .. }
             | Action::ModpackExportCancel
             | Action::ModpackExportTo { .. }
             | Action::ModpackImportFrom { .. }

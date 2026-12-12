@@ -3406,5 +3406,13 @@
  "No change": "Без изменений",
  "Days survived": "Прожито дней",
  "Added: {}": "Добавлены: {}",
- "Removed: {}": "Убраны: {}"
+ "Removed: {}": "Убраны: {}",
+ "Mods": "Моды",
+ "All": "Все",
+ "None": "Ни одного",
+ "{} of {}": "{} из {}",
+ "{} stays out because its mod is left out": "{} не войдёт, потому что его мод исключён",
+ "Every mod goes in the modpack": "Все моды войдут в набор",
+ "No mod goes in the modpack": "Ни один мод не войдёт в набор",
+ "Nothing is ticked, so there is nothing to put in the modpack": "Ничего не отмечено, класть в набор нечего"
 }
