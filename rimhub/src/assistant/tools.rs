@@ -352,6 +352,8 @@ pub fn class(action: &Action) -> Class {
         | A::TimelapseMadeShow
         | A::ModpackExportAsk
         | A::ModpackExportToggle { .. }
+        | A::ModpackExportMod { .. }
+        | A::ModpackExportMods { .. }
         | A::ModpackExportCancel
         | A::ModpackExportTo { .. }
         | A::ModpackImportFrom { .. }

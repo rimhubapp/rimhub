@@ -678,6 +678,8 @@ pub fn describe(app: &App) -> Value {
         {"do": "mod_settings_save"},
         {"do": "modpack_export_ask"},
         {"do": "modpack_export_toggle", "file": "Mod_<folder>_<Class>.xml"},
+        {"do": "modpack_export_mod", "name": "Some Mod"},
+        {"do": "modpack_export_mods", "all": false},
         {"do": "modpack_export_cancel"},
         {"do": "modpack_export_to", "path": "C:/Users/me/Documents/my-pack.rhml"},
         {"do": "modpack_import_from", "path": "C:/Users/me/Documents/my-pack.rhml"},

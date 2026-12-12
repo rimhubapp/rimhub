@@ -83,7 +83,69 @@ fn footer(cancel: (&str, Action), go: El, k: &Kit) -> El {
         .child(go)
 }
 
-fn export_dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
+/// The mods of the load order, each with a tick, over the settings files.
+fn mods_section(s: &App, draft: &Draft, k: &Kit) -> El {
+    let height = k.text_size(28.0);
+    let n = draft.picks.len();
+    let kit = k.clone();
+    let list = col()
+        .key("modpack-export-mod-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version((s.modpack.revision, s.settings.prefs.language.as_deref()))
+        .virtual_rows(
+            n,
+            height,
+            |_: &App, i| i.to_string().into(),
+            move |s: &App, i| match s.modpack.export.as_ref().and_then(|d| d.picks.get(i)) {
+                Some(m) => {
+                    let name = format!("#{}", m.uid);
+                    el().w_full().h(height).child(
+                        checkbox(
+                            Checkbox::new(m.on).on_toggle(move |s: &mut App| {
+                                act(s, Action::ModpackExportMod { name: name.clone() })
+                            }),
+                            m.name.clone(),
+                            &kit,
+                        )
+                        .key(format!("modpack-export-mod-{}", m.uid)),
+                    )
+                }
+                None => el().h(height),
+            },
+        );
+    let small = |label: String, key: &str, all: bool| {
+        Button::new(label)
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| act(s, Action::ModpackExportMods { all }))
+            .build(k)
+            .key(key.to_owned())
+    };
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(line(tr("Mods").into(), k))
+                .child(
+                    quiet(tr!("{} of {}", draft.mods_on(), n), k).key("modpack-export-mods-count"),
+                )
+                .child(el().grow(1.0))
+                .child(small(tr("All").into(), "modpack-export-mods-all", true))
+                .child(small(tr("None").into(), "modpack-export-mods-none", false)),
+        )
+        .child(
+            scroller("modpack-export-mods", k)
+                .h((height * n as f32 + 18.0).min(220.0))
+                .child(list),
+        )
+}
+
+fn export_dialog(s: &App, draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
     let mut body = col()
         .key("modpack-export-body")
         .w_full()
@@ -93,14 +155,15 @@ fn export_dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
         .pb(6.0)
         .child(line(
             crate::tr_count!(
-                draft.mods,
+                draft.picks.len(),
                 "{}: {} mod in the load order. The pack lists it and where to get it; the mod itself isn't in it.",
                 "{}: {} mods in the load order. The pack lists them and where to get them; the mods themselves aren't in it.",
                 draft.name,
-                draft.mods
+                draft.picks.len()
             ),
             k,
-        ));
+        ))
+        .child(mods_section(s, draft, k));
     if draft.waiting {
         body =
             body.child(quiet(tr("Reading mod settings…").into(), k).key("modpack-export-waiting"));
@@ -120,9 +183,11 @@ fn export_dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
             let off = if f.active { "" } else { " · off" };
             files = files.child(
                 checkbox(
-                    Checkbox::new(f.on).on_toggle(move |s: &mut App| {
-                        act(s, Action::ModpackExportToggle { file: file.clone() })
-                    }),
+                    Checkbox::new(f.on)
+                        .disabled(draft.file_locked(f))
+                        .on_toggle(move |s: &mut App| {
+                            act(s, Action::ModpackExportToggle { file: file.clone() })
+                        }),
                     format!("{} · {} · {}{}", f.mod_name, f.file, size(f.bytes), off),
                     k,
                 )
@@ -366,7 +431,7 @@ fn import_dialog(s: &App, shown: &Preview, k: &Kit, layer: &mut Vec<El>) {
 
 pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if let Some(draft) = &s.modpack.export {
-        export_dialog(draft, k, layer);
+        export_dialog(s, draft, k, layer);
     }
     if let Some(shown) = &s.modpack.import {
         import_dialog(s, shown, k, layer);

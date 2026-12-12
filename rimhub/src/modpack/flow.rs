@@ -47,10 +47,44 @@ impl Modpack {
 /// The export dialog: the name and which settings files go in.
 pub struct Draft {
     pub name: String,
-    pub mods: usize,
+    /// The load order, in order, each with its tick.
+    pub picks: Vec<DraftMod>,
     /// Waiting for the settings listing to land.
     pub waiting: bool,
     pub files: Vec<DraftFile>,
+}
+
+pub struct DraftMod {
+    pub uid: u32,
+    pub name: String,
+    pub package_id: String,
+    pub on: bool,
+}
+
+impl Draft {
+    pub fn mods_on(&self) -> usize {
+        self.picks.iter().filter(|m| m.on).count()
+    }
+
+    /// A file follows its mod's tick: with the mod left out it is off and can't be ticked.
+    /// Files of mods outside the load order have no pick and stay their own.
+    pub fn file_locked(&self, f: &DraftFile) -> bool {
+        let mut own = self.picks.iter().filter(|m| m.package_id == f.package_id);
+        own.clone().next().is_some() && !own.any(|m| m.on)
+    }
+
+    /// After a mod's tick changes: files of left-out mods go off; a mod coming back brings its
+    /// files back on if they start on (their mod is active).
+    fn follow_mods(&mut self, only: Option<&str>) {
+        let locked: Vec<bool> = self.files.iter().map(|f| self.file_locked(f)).collect();
+        for (f, locked) in self.files.iter_mut().zip(locked) {
+            let own = self.picks.iter().any(|m| m.package_id == f.package_id);
+            if !own || only.is_some_and(|id| id != f.package_id) {
+                continue;
+            }
+            f.on = !locked && f.active;
+        }
+    }
 }
 
 pub struct DraftFile {
@@ -287,8 +321,21 @@ fn export(job: ExportJob) -> Result<String, String> {
 
 /// Opens the export dialog over the load order's settings files.
 fn ask_export(app: &mut App) -> Result<String, String> {
-    let mods = crate::lists::active_ids(app).len();
-    if mods == 0 {
+    let picks: Vec<DraftMod> = app
+        .mods
+        .list(Side::Active)
+        .iter()
+        .filter_map(|&uid| {
+            let m = app.mods.get(uid)?;
+            Some(DraftMod {
+                uid,
+                name: m.name.clone(),
+                package_id: crate::lists::id_of(m),
+                on: true,
+            })
+        })
+        .collect();
+    if picks.is_empty() {
         return Err(tr("The load order is empty, so there is nothing to export").into());
     }
     if app.modpack.exporting.is_some() {
@@ -301,7 +348,7 @@ fn ask_export(app: &mut App) -> Result<String, String> {
         .unwrap_or_else(|| tr("My modpack").to_owned());
     app.modpack.export = Some(Draft {
         name,
-        mods,
+        picks,
         waiting: true,
         files: Vec::new(),
     });
@@ -382,11 +429,12 @@ fn export_to(app: &mut App, path: &str) -> Result<String, String> {
     if draft.waiting {
         return Err(tr("Still reading the mod settings").into());
     }
-    let mods = app
-        .mods
-        .list(Side::Active)
+    let mods: Vec<ModIn> = draft
+        .picks
         .iter()
-        .filter_map(|&uid| {
+        .filter(|p| p.on)
+        .filter_map(|p| {
+            let uid = p.uid;
             let m = app.mods.get(uid)?;
             Some(ModIn {
                 package_id: crate::lists::id_of(m),
@@ -399,14 +447,17 @@ fn export_to(app: &mut App, path: &str) -> Result<String, String> {
     let files = draft
         .files
         .iter()
-        .filter(|f| f.on)
+        .filter(|f| f.on && !draft.file_locked(f))
         .map(|f| FileIn {
             file: f.file.clone(),
             package_id: f.package_id.clone(),
             folder: f.folder.clone(),
             made_up: f.made_up.clone(),
         })
-        .collect();
+        .collect::<Vec<_>>();
+    if mods.is_empty() && files.is_empty() {
+        return Err(tr("Nothing is ticked, so there is nothing to put in the modpack").into());
+    }
     let config = match &app.mod_settings.source {
         Where::Folder(dir) => Some(dir.clone()),
         _ => None,
@@ -806,6 +857,11 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 .iter_mut()
                 .find(|f| f.file.eq_ignore_ascii_case(file))
                 .ok_or_else(|| tr!("{} isn't one of the settings files offered", file))?;
+            let name = item.file.clone();
+            if draft.file_locked(draft.files.iter().find(|f| f.file == name).unwrap()) {
+                return Err(tr!("{} stays out because its mod is left out", name));
+            }
+            let item = draft.files.iter_mut().find(|f| f.file == name).unwrap();
             item.on = !item.on;
             let said = if item.on {
                 tr!("{} goes in the modpack", item.file)
@@ -814,6 +870,49 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             };
             app.modpack.revision += 1;
             said
+        }
+        Action::ModpackExportMod { name } => {
+            let uid = app.named(name)?;
+            let draft = app
+                .modpack
+                .export
+                .as_mut()
+                .ok_or_else(|| tr("No modpack is being made"))?;
+            let at = draft
+                .picks
+                .iter()
+                .position(|p| p.uid == uid)
+                .ok_or_else(|| tr!("{} isn't in the load order", name))?;
+            draft.picks[at].on = !draft.picks[at].on;
+            let (on, shown, id) = (
+                draft.picks[at].on,
+                draft.picks[at].name.clone(),
+                draft.picks[at].package_id.clone(),
+            );
+            draft.follow_mods(Some(&id));
+            app.modpack.revision += 1;
+            if on {
+                tr!("{} goes in the modpack", shown)
+            } else {
+                tr!("{} stays out of the modpack", shown)
+            }
+        }
+        Action::ModpackExportMods { all } => {
+            let draft = app
+                .modpack
+                .export
+                .as_mut()
+                .ok_or_else(|| tr("No modpack is being made"))?;
+            for p in &mut draft.picks {
+                p.on = *all;
+            }
+            draft.follow_mods(None);
+            app.modpack.revision += 1;
+            if *all {
+                tr("Every mod goes in the modpack").into()
+            } else {
+                tr("No mod goes in the modpack").into()
+            }
         }
         Action::ModpackExportCancel => {
             if app.modpack.export.take().is_none() {
@@ -1637,5 +1736,274 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    /// The load order's package ids, in order.
+    fn order(w: &World) -> Vec<String> {
+        crate::lists::active_ids(&w.app)
+    }
+
+    fn untick_mod(w: &mut World, package_id: &str) {
+        let uid = w
+            .app
+            .modpack
+            .export
+            .as_ref()
+            .unwrap()
+            .picks
+            .iter()
+            .find(|p| p.package_id == package_id)
+            .unwrap()
+            .uid;
+        w.app
+            .apply(&Action::ModpackExportMod {
+                name: format!("#{uid}"),
+            })
+            .unwrap();
+    }
+
+    fn read_pack(path: &Path) -> Pack {
+        crate::modpack::read(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn unticked_mods_leave_the_pack_and_take_their_settings_files_along() {
+        let mut w = world("1", 1);
+        let all = order(&w);
+        w.app.apply(&Action::ModpackExportAsk).unwrap();
+        let draft = w.app.modpack.export.as_ref().unwrap();
+        assert_eq!(draft.mods_on(), all.len());
+        assert_eq!(
+            draft
+                .picks
+                .iter()
+                .map(|p| &p.package_id)
+                .collect::<Vec<_>>(),
+            all.iter().collect::<Vec<_>>(),
+            "in load order"
+        );
+        // Leave out the mod of the first settings file, and another with none.
+        let file = draft.files[0].file.clone();
+        let owner = draft.files[0].package_id.clone();
+        let other = all.iter().find(|id| **id != owner).unwrap().clone();
+        untick_mod(&mut w, &owner);
+        untick_mod(&mut w, &other);
+        let draft = w.app.modpack.export.as_ref().unwrap();
+        assert_eq!(draft.mods_on(), all.len() - 2);
+        let f = draft.files.iter().find(|f| f.file == file).unwrap();
+        assert!(!f.on && draft.file_locked(f));
+        let why = w
+            .app
+            .apply(&Action::ModpackExportToggle { file: file.clone() })
+            .unwrap_err();
+        assert!(why.contains("left out"), "{why}");
+        // Back on and off again: the file follows.
+        untick_mod(&mut w, &owner);
+        assert!(w.app.modpack.export.as_ref().unwrap().files[0].on);
+        untick_mod(&mut w, &owner);
+
+        let out = tempfile::tempdir().unwrap();
+        let path = out.path().join("pack.rhml");
+        w.app
+            .apply(&Action::ModpackExportTo {
+                path: path.display().to_string(),
+            })
+            .unwrap();
+        let pack = read_pack(&path);
+        let expected: Vec<String> = all
+            .iter()
+            .filter(|id| **id != owner && **id != other)
+            .cloned()
+            .collect();
+        assert_eq!(pack.ids, expected, "the rest keep their order");
+        let listed: Vec<&str> = pack
+            .manifest
+            .mods
+            .iter()
+            .map(|m| m.package_id.as_str())
+            .collect();
+        assert_eq!(
+            listed,
+            expected.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        let places: Vec<usize> = pack.manifest.mods.iter().map(|m| m.active_index).collect();
+        assert_eq!(places, (0..expected.len()).collect::<Vec<_>>());
+        assert!(pack.manifest.settings.iter().all(|s| s.file != file));
+        assert_eq!(pack.manifest.settings.len(), 2);
+    }
+
+    #[test]
+    fn all_and_none_tick_every_mod_and_follow_with_the_files() {
+        let mut w = world("1", 1);
+        w.app.apply(&Action::ModpackExportAsk).unwrap();
+        let total = order(&w).len();
+        w.app
+            .apply(&Action::ModpackExportMods { all: false })
+            .unwrap();
+        let draft = w.app.modpack.export.as_ref().unwrap();
+        assert_eq!(draft.mods_on(), 0);
+        assert!(draft.files.iter().filter(|f| f.active).all(|f| !f.on));
+        w.app
+            .apply(&Action::ModpackExportMods { all: true })
+            .unwrap();
+        let draft = w.app.modpack.export.as_ref().unwrap();
+        assert_eq!(draft.mods_on(), total);
+        assert!(draft.files.iter().filter(|f| f.active).all(|f| f.on));
+        assert!(
+            w.app
+                .apply(&Action::ModpackExportMod {
+                    name: "No Such Mod".into()
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn exporting_nothing_is_refused_but_settings_alone_are_allowed() {
+        let mut w = world("1", 1);
+        // A settings file of a mod that isn't in the load order.
+        let spare = {
+            let uid = w.app.mods.list(Side::Inactive)[0];
+            let name = w.app.mods.get(uid).unwrap().name.clone();
+            format!("Mod_{}_Settings.xml", made_up_folder(&name))
+        };
+        std::fs::write(w.config.path().join(&spare), xml("5")).unwrap();
+        w.app.apply(&Action::ModSettingsScan).unwrap();
+        w.app.apply(&Action::ModpackExportAsk).unwrap();
+        w.app
+            .apply(&Action::ModpackExportMods { all: false })
+            .unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let path = out.path().join("none.rhml");
+        let to = Action::ModpackExportTo {
+            path: path.display().to_string(),
+        };
+        let why = w.app.apply(&to).unwrap_err();
+        assert!(why.contains("Nothing is ticked"), "{why}");
+        assert!(!path.exists());
+        assert!(w.app.modpack.export.is_some(), "the dialog stays open");
+        // All/None leave an outside file alone; ticking it makes a settings-only pack.
+        w.app
+            .apply(&Action::ModpackExportToggle {
+                file: spare.clone(),
+            })
+            .unwrap();
+        w.app.apply(&to).unwrap();
+        let pack = read_pack(&path);
+        assert!(pack.ids.is_empty() && pack.manifest.mods.is_empty());
+        assert_eq!(pack.manifest.settings.len(), 1);
+        assert_eq!(pack.manifest.settings[0].file, spare);
+    }
+
+    #[test]
+    fn a_chosen_selection_survives_the_trip_to_another_install() {
+        // Install one: untick two mods and one settings file.
+        let mut maker = world("1", 1);
+        let all = order(&maker);
+        maker.app.apply(&Action::ModpackExportAsk).unwrap();
+        let ids_of_files: Vec<String> = maker
+            .app
+            .modpack
+            .export
+            .as_ref()
+            .unwrap()
+            .files
+            .iter()
+            .filter(|f| f.active)
+            .map(|f| f.package_id.clone())
+            .collect();
+        let (left_out_mod, left_out_file_mod) = (ids_of_files[0].clone(), ids_of_files[1].clone());
+        let no_file = all
+            .iter()
+            .find(|id| !ids_of_files.contains(id))
+            .unwrap()
+            .clone();
+        let also_out = all
+            .iter()
+            .rev()
+            .find(|id| !ids_of_files.contains(id) && **id != no_file)
+            .unwrap()
+            .clone();
+        untick_mod(&mut maker, &left_out_mod);
+        untick_mod(&mut maker, &also_out);
+        let kept_off = maker
+            .app
+            .modpack
+            .export
+            .as_ref()
+            .unwrap()
+            .files
+            .iter()
+            .find(|f| f.package_id == left_out_file_mod)
+            .unwrap()
+            .file
+            .clone();
+        maker
+            .app
+            .apply(&Action::ModpackExportToggle {
+                file: kept_off.clone(),
+            })
+            .unwrap();
+        let sent: Vec<&(String, String)> = maker.files.iter().collect();
+        let out = tempfile::tempdir().unwrap();
+        let path = out.path().join("trip.rhml");
+        maker
+            .app
+            .apply(&Action::ModpackExportTo {
+                path: path.display().to_string(),
+            })
+            .unwrap();
+        let expected: Vec<String> = all
+            .iter()
+            .filter(|id| **id != left_out_mod && **id != also_out)
+            .cloned()
+            .collect();
+
+        // Install two: its own game folder and settings, one of the mods not installed.
+        let mut other = world("0", 1);
+        let gone = crate::lists::by_id(&other.app)[&no_file];
+        other.app.mods.forget(&[gone]);
+        assert_ne!(other.config.path(), maker.config.path());
+        other
+            .app
+            .apply(&Action::ModpackImportFrom {
+                path: path.display().to_string(),
+            })
+            .unwrap();
+        let shown = other.app.modpack.import.as_ref().unwrap();
+        assert_eq!(shown.ids, expected, "the chosen list, in order");
+        assert_eq!(shown.missing.len(), 1);
+        assert_eq!(shown.missing[0].package_id, no_file);
+        other.app.apply(&Action::ModpackImportConfirm).unwrap();
+        assert_eq!(other.app.lists.kept.last().unwrap().ids, expected);
+        // The settings that went land byte for byte; the ones left out stay as they were.
+        let mut landed = 0;
+        for (name, _) in sent {
+            let want = if *name == kept_off || !landed_for(&maker, name, &expected) {
+                xml("0")
+            } else {
+                landed += 1;
+                xml("1")
+            };
+            assert_eq!(at(&other, name), want, "{name}");
+        }
+        assert_eq!(landed, 1, "one file was chosen");
+        assert_eq!(
+            at(&other, "ModsConfig.xml"),
+            "<x/>",
+            "never the game's list"
+        );
+    }
+
+    /// Whether the file belongs to a mod that was ticked in the trip's selection.
+    fn landed_for(w: &World, file: &str, expected: &[String]) -> bool {
+        let (_, mod_name) = w.files.iter().find(|(f, _)| f == file).unwrap();
+        w.app
+            .mods
+            .list(Side::Active)
+            .iter()
+            .filter_map(|&u| w.app.mods.get(u))
+            .filter(|m| &m.name == mod_name)
+            .any(|m| expected.contains(&crate::lists::id_of(m)))
     }
 }
