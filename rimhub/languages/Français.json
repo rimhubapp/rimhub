@@ -3391,5 +3391,16 @@
  "The made-up pictures have no folder to open": "Les images inventées n'ont pas de dossier à ouvrir",
  "Couldn't make {}: {}": "Impossible de créer {} : {}",
  "{} isn't there any more": "{} n'est plus là",
- "Open this folder": "Ouvrir ce dossier"
+ "Open this folder": "Ouvrir ce dossier",
+ "Showing every save": "Toutes les sauvegardes sont affichées",
+ "Showing the first saves": "Les premières sauvegardes sont affichées",
+ "Show all {} saves": "Afficher les {} sauvegardes",
+ "… {} more": "… {} de plus",
+ "Mods over the run": "Mods au fil de la partie",
+ "+{} added": "+{} ajoutés",
+ "{} removed": "{} retirés",
+ "No change": "Aucun changement",
+ "Days survived": "Jours survécus",
+ "Added: {}": "Ajoutés : {}",
+ "Removed: {}": "Retirés : {}"
 }

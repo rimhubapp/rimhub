@@ -3390,5 +3390,16 @@
  "The made-up pictures have no folder to open": "가상의 사진에는 열 폴더가 없습니다",
  "Couldn't make {}: {}": "{}을(를) 만들 수 없습니다: {}",
  "{} isn't there any more": "{}이(가) 더 이상 없습니다",
- "Open this folder": "이 폴더 열기"
+ "Open this folder": "이 폴더 열기",
+ "Showing every save": "모든 저장 파일을 표시합니다",
+ "Showing the first saves": "처음 저장 파일만 표시합니다",
+ "Show all {} saves": "저장 파일 {}개 모두 보기",
+ "… {} more": "… {}개 더",
+ "Mods over the run": "플레이 중 모드 변화",
+ "+{} added": "+{} 추가",
+ "{} removed": "{} 제거",
+ "No change": "변경 없음",
+ "Days survived": "생존 일수",
+ "Added: {}": "추가됨: {}",
+ "Removed: {}": "제거됨: {}"
 }

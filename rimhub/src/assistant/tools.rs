@@ -296,6 +296,7 @@ pub fn class(action: &Action) -> Class {
         | A::StatsExcludeWorld { .. }
         | A::StatsExcludeSave { .. }
         | A::StatsShowExcluded { .. }
+        | A::StatsShowAllSaves { .. }
         | A::StatsAllMods { .. }
         | A::StatsShowMod { .. }
         | A::ModSettingsScan

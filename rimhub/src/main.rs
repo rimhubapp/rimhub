@@ -1413,6 +1413,64 @@ pub const SCENES: &[Scene] = &[
         s.stats.read = Some(stats::Read::default());
         s.stats.revision += 1;
     }),
+    // A made-up colony with ten saves, folded to the newest three and the earliest; its mods
+    // changed over the run. `--actions '[{"do":"stats_show_all_saves","show":true}]'` unfolds it.
+    ("stats-long", |s| {
+        act_all(
+            s,
+            &[Action::Screen {
+                screen: layout::Screen::Stats,
+            }],
+        );
+        let now = saves::now();
+        let mods = |n: usize, from: usize| -> Vec<String> {
+            (from..from + n)
+                .map(|i| format!("madeup.longhaul{i}"))
+                .collect()
+        };
+        let mut read = stats::Read::default();
+        for n in 0..10u64 {
+            // The first four saves lack the newest mods and have three that later left.
+            let ids = if n < 4 { mods(8, 0) } else { mods(8, 3) };
+            read.entries.push(stats::Entry {
+                file: format!("Long Haul {n}.rws"),
+                path: format!("madeup/Long Haul {n}.rws"),
+                bytes: 40_000_000,
+                modified: now.saturating_sub((10 - n) * 86_400),
+                facts: Ok(stats::read::Facts {
+                    game_version: "1.6.4633 rev1260".into(),
+                    mod_names: ids
+                        .iter()
+                        .map(|i| i.replace("madeup.", "Made-up "))
+                        .collect(),
+                    mod_ids: ids,
+                    play_seconds: Some((20 + n * 12) as f64 * 3600.0),
+                    ticks_game: Some(400_000 + n * 600_000),
+                    start_abs_tick: Some(615_000),
+                    colony: Some("Long Haul".into()),
+                    storyteller: Some("Phoebe".into()),
+                    difficulty: Some("Rough".into()),
+                    world_name: Some("Madeup-V".into()),
+                    seed: Some("long-seed".into()),
+                    random_value: Some("77".into()),
+                    start_tile: Some("1,0".into()),
+                    colonists: Some(4 + n as u32),
+                }),
+            });
+        }
+        read.entries.reverse();
+        s.stats.read = Some(read);
+        s.stats.revision += 1;
+        // `--actions` may have run first; selecting the world resets the fold, so keep it.
+        let unfolded = s.stats.saves_expanded;
+        act_all(
+            s,
+            &[Action::StatsSelect {
+                world: "Long Haul".into(),
+            }],
+        );
+        s.stats.saves_expanded = unfolded;
+    }),
     ("saves", |s| {
         act_all(
             s,
