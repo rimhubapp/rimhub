@@ -107,6 +107,9 @@ pub struct Sessions {
     /// The newest launch already taken as a session: one launch can't be asked about twice, as
     /// when the game is started again from Steam soon after.
     last_used: u64,
+    /// How many games RimHub started have exited this run: the assistant's passive review
+    /// looks at this to review once after each session.
+    pub finished: u64,
     /// The RimHub-started game that is running now.
     under_way: Option<Session>,
     /// A finished session the player hasn't answered: the banner.
@@ -359,6 +362,7 @@ impl Sessions {
         }
         if self.was_running && !running {
             let finished = self.under_way.take();
+            self.finished += u64::from(finished.is_some());
             if ask && let Some(mut session) = finished {
                 session.ended = now;
                 session.game = game.to_owned();

@@ -3,6 +3,8 @@
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
 mod assistant;
+mod assistant_settings;
+mod bubble;
 mod cards;
 mod chrome;
 mod columns;
@@ -123,9 +125,14 @@ pub fn open_pending(s: &mut App, tx: &mut Tx) -> bool {
     // Text an action left for the clipboard (a setup code, a trace, a package ID), whichever
     // button, key or palette entry ran it.
     let copied = s.clipboard.take().map(|text| tx.copy(text)).is_some();
+    // The assistant button was pressed while its docked panel is on screen.
+    let focus = std::mem::take(&mut s.chat.want_focus);
+    if focus {
+        tx.focus_when_shown("assistant-input", true);
+    }
     // A mod's or a tag's menu asked for by an action or a key.
     let menu = menus::open_wanted(s, tx);
-    !queued.is_empty() || copied || menu
+    !queued.is_empty() || copied || menu || focus
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -161,6 +168,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             }
         }
     }
+    // Under the modal layers, so a dialog, the palette or the tour covers it.
+    bubble::overlay(s, &k, cx.window_size(), &mut overlays);
     palette::overlay(s, &k, &mut overlays);
     gallery::overlay(s, &k, &mut overlays);
     selection::recycle_question(s, &k, &mut overlays);
@@ -360,6 +369,20 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         act(s, Action::HubRefresh { name: None });
         return true;
     }
+    // Ctrl+J: the assistant's floating chat, from any screen.
+    if ev.is_command('j') {
+        // Not under a dialog, the palette or the picture viewer.
+        if bubble::covered(s) {
+            return false;
+        }
+        // With the docked panel on screen, the key takes the caret there.
+        let open = !s.chat.float_open || crate::assistant::chat::docked_visible(s);
+        act(s, Action::AssistantFloat { open });
+        if open {
+            tx.focus_when_shown("assistant-input", true);
+        }
+        return true;
+    }
     if ev.is_command('k') {
         let open = !s.palette.open;
         act(
@@ -410,6 +433,12 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     view: Inspector::Details,
                 },
             );
+            return true;
+        }
+        // Nothing else wanted the key: it minimises the floating assistant. (From inside the
+        // chat its own handler does it first, and keeps the focus on the bubble.)
+        if s.chat.float_open {
+            act(s, Action::AssistantFloat { open: false });
             return true;
         }
         return false;

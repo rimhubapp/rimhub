@@ -1707,6 +1707,34 @@ pub enum Action {
         about: crate::assistant::chat::About,
         name: String,
     },
+    /// Passive error review: off, once after each game session, or during play. Anything but off
+    /// sends redacted log errors to the backend, so it needs that backend allowed first.
+    AssistantReviewMode {
+        mode: crate::assistant::chat::review::Mode,
+    },
+    /// Reviews the log's new errors now, whatever the mode.
+    AssistantReviewNow,
+    /// Automatic reviews allowed a day, 1 to 20.
+    AssistantReviewsPerDay {
+        count: u32,
+    },
+    /// Opens or minimises the floating assistant chat (the bubble's window).
+    AssistantFloat {
+        open: bool,
+    },
+    /// The floating chat's size, kept for next time.
+    AssistantFloatSize {
+        width: f32,
+        height: f32,
+    },
+    /// Moves the round assistant button to a corner of the window.
+    AssistantBubbleCorner {
+        corner: crate::assistant::chat::Corner,
+    },
+    /// Shows or hides the round assistant button at the window's corner.
+    AssistantBubble {
+        show: bool,
+    },
 }
 
 pub struct App {
@@ -3175,7 +3203,14 @@ impl App {
             | Action::AssistantPreview { .. }
             | Action::AssistantRetry
             | Action::AssistantSteps { .. }
-            | Action::AssistantAskAbout { .. } => return crate::assistant::chat::run(self, action),
+            | Action::AssistantAskAbout { .. }
+            | Action::AssistantReviewMode { .. }
+            | Action::AssistantReviewNow
+            | Action::AssistantReviewsPerDay { .. }
+            | Action::AssistantFloat { .. }
+            | Action::AssistantFloatSize { .. }
+            | Action::AssistantBubbleCorner { .. }
+            | Action::AssistantBubble { .. } => return crate::assistant::chat::run(self, action),
             Action::NoticesOpen
             | Action::NoticesClose
             | Action::NoticesClear
@@ -3449,6 +3484,7 @@ impl App {
             | crate::steamcmd::poll(self)
             | crate::swipe::poll(self)
             | crate::assistant::chat::poll(self)
+            | crate::assistant::chat::review::tick(self)
             | crate::assistant::patch::poll(self);
         let (lists, said) = self.lists.poll(self.waker.as_ref());
         if let Some(said) = said {
@@ -3586,20 +3622,10 @@ impl App {
         self.open_log(source, Some(pick))
     }
 
-    /// Reads a log for the Logs panel and opens the panel if it's closed. `pick` is the launch
-    /// it's shown as in the launches column; `None` for a log opened by its path.
-    pub(crate) fn open_log(
-        &mut self,
-        source: crate::logs::Source,
-        pick: Option<crate::launches::Pick>,
-    ) -> Result<String, String> {
-        if self.logs.is_reading() {
-            return Err(tr("Already reading a log").into());
-        }
-        self.logs.reading_pick = pick;
-        // Every mod, the load order's with their code: an error can name an inactive mod by its
-        // package ID, but only a loaded mod's code can be in a trace.
-        let owners: crate::logs::Owners = Side::ALL
+    /// Every mod, the load order's with their code: an error can name an inactive mod by its
+    /// package ID, but only a loaded mod's code can be in a trace.
+    pub(crate) fn log_owners(&self) -> crate::logs::Owners {
+        Side::ALL
             .into_iter()
             .flat_map(|side| self.mods.list(side).iter().map(move |&u| (side, u)))
             .filter_map(|(side, u)| {
@@ -3613,7 +3639,21 @@ impl App {
                     None => crate::logs::Owner::made_up(m.name.clone()),
                 })
             })
-            .collect();
+            .collect()
+    }
+
+    /// Reads a log for the Logs panel and opens the panel if it's closed. `pick` is the launch
+    /// it's shown as in the launches column; `None` for a log opened by its path.
+    pub(crate) fn open_log(
+        &mut self,
+        source: crate::logs::Source,
+        pick: Option<crate::launches::Pick>,
+    ) -> Result<String, String> {
+        if self.logs.is_reading() {
+            return Err(tr("Already reading a log").into());
+        }
+        self.logs.reading_pick = pick;
+        let owners = self.log_owners();
         let said = self.logs.open(source, owners, self.waker.as_ref())?;
         self.show(Screen::Logs);
         if !self.layout.contains(&Panel::Logs) {

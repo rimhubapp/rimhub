@@ -33,3 +33,6 @@ mod hardening_tests;
 mod patch_tests;
 #[cfg(test)]
 mod proposals_tests;
+
+#[cfg(test)]
+mod review_tests;

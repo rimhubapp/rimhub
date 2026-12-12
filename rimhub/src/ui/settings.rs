@@ -646,6 +646,15 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         ));
     }
 
+    let mut assistant = group(Page::Assistant, "Assistant", &rune_kit::glyphs::SPARKLE);
+    for (holds, el) in super::assistant_settings::setup(s, k) {
+        assistant = assistant.row(holds, el);
+    }
+    let mut review = group(Page::Assistant, "Automatic review", &lucide::LIST);
+    for (holds, el) in super::assistant_settings::review(s, k) {
+        review = review.row(holds, el);
+    }
+
     let mut all = vec![
         language,
         play,
@@ -660,6 +669,8 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         workshop_key,
         mod_updates,
         releases,
+        assistant,
+        review,
     ];
     all.extend(misbehaves(s, k));
     all.extend(about_groups);
@@ -885,7 +896,7 @@ fn small_button(key: &str, label: &str, enabled: bool, action: Action, k: &Kit) 
 }
 
 /// A label over a control too wide to sit beside it.
-fn stacked(label: &str, control: El, k: &Kit) -> El {
+pub(super) fn stacked(label: &str, control: El, k: &Kit) -> El {
     col()
         .w_full()
         .gap(6.0)

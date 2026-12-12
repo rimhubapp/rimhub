@@ -1769,6 +1769,46 @@ pub const SCENES: &[Scene] = &[
     ("assistant-narrow", |s| {
         assistant_scene(s, AssistantScene::Chat)
     }),
+    // The assistant's round button with its badge, its floating chat over the Mods screen, its
+    // Settings section, and an automatic review's result (snap these at --size 900x560 too).
+    ("assistant-bubble", |s| {
+        assistant::chat::made_up_review(s);
+        s.chat.entries.clear();
+        s.chat.review.unseen = 3;
+    }),
+    ("assistant-float", |s| {
+        assistant::chat::made_up(s, false);
+        act_all(s, &[Action::AssistantFloat { open: true }]);
+    }),
+    ("settings-assistant", |s| {
+        assistant::chat::made_up(s, false);
+        s.settings.prefs.assistant.review = assistant::chat::review::Mode::DuringPlay;
+        s.chat.review.last = "No new errors since the last review".into();
+        act_all(
+            s,
+            &[
+                Action::SettingsOpen,
+                Action::SettingsPage {
+                    page: settings_screen::Page::Assistant,
+                },
+            ],
+        )
+    }),
+    ("assistant-review-result", |s| {
+        assistant::chat::made_up_review(s);
+        // Taller than usual, so the whole review shows. The badge is for what hasn't been seen:
+        // opening the chat clears it, so the bubble scene shows it and this one what it led to.
+        act_all(
+            s,
+            &[
+                Action::AssistantFloatSize {
+                    width: 420.0,
+                    height: 700.0,
+                },
+                Action::AssistantFloat { open: true },
+            ],
+        );
+    }),
     // A mod hunt two rounds in, and one that found its mod.
     ("hunt", |s| {
         act_all(

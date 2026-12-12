@@ -222,6 +222,17 @@ fn setup(s: &App, k: &Kit) -> El {
 
 /// How many model steps one question may take, 4 to 20.
 fn steps(s: &App, k: &Kit) -> El {
+    row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .child(steps_row("assistant", s, k))
+        .child(small(tr("At the limit it answers with what it has."), k))
+}
+
+/// The steps control, keyed `<prefix>-steps-*`: the setup cards' and Settings' share it.
+pub(super) fn steps_row(prefix: &str, s: &App, k: &Kit) -> El {
     let n = s.settings.prefs.assistant.steps;
     let step = |key: &str, glyph, label: &str, to: usize| {
         IconButton::new(glyph)
@@ -234,30 +245,28 @@ fn steps(s: &App, k: &Kit) -> El {
             .help(label.to_owned())
     };
     row()
-        .key("assistant-steps")
-        .w_full()
+        .key(format!("{prefix}-steps"))
         .gap(6.0)
         .center_y()
         .flex_wrap()
         .child(step(
-            "assistant-steps-fewer",
+            &format!("{prefix}-steps-fewer"),
             &lucide::MINUS,
             tr("Fewer steps"),
             n.saturating_sub(1),
         ))
         .child(
             text(tr!("{} steps per question", n))
-                .key("assistant-steps-count")
+                .key(format!("{prefix}-steps-count"))
                 .font(k.ty.small)
                 .color(k.c.text_base),
         )
         .child(step(
-            "assistant-steps-more",
+            &format!("{prefix}-steps-more"),
             &lucide::PLUS,
             tr("More steps"),
             n + 1,
         ))
-        .child(small(tr("At the limit it answers with what it has."), k))
 }
 
 fn consent(s: &App, b: Backend, k: &Kit) -> El {
@@ -886,6 +895,20 @@ fn entry(s: &App, i: usize, e: &Entry, k: &Kit) -> El {
             Some(p) => proposal(p, k),
             None => el().key(format!("assistant-gone-{i}")),
         },
+        Entry::Review(what) => row()
+            .key(format!("assistant-review-{i}"))
+            .w_full()
+            .px(10.0)
+            .pt(4.0)
+            .gap(6.0)
+            .center_y()
+            .child(icon(&rune_kit::glyphs::SPARKLE, 12.0).color(k.c.icon_accent))
+            .child(
+                text(tr!("{}: {}", tr("Automatic review"), what))
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_accent)
+                    .wrap(),
+            ),
         Entry::Note(said) => text(said.clone())
             .key(format!("assistant-note-{i}"))
             .font(k.ty.small)

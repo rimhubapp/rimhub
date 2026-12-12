@@ -38,6 +38,7 @@ fn groups() -> Vec<(String, Vec<Line>)> {
                     &[&["Mod", "Shift", "F"]],
                     tr("Search the text of mods' files"),
                 ),
+                line(&[&["Mod", "J"]], tr("Open or minimise the assistant")),
                 line(&[&["F1"], &["?"]], tr("This page")),
                 line(&[&["Esc"]], tr("Close, cancel, clear the selection")),
             ],
