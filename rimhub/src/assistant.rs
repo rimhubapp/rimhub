@@ -9,6 +9,7 @@ pub mod context;
 pub mod files;
 pub mod proposals;
 pub mod redact;
+pub mod skills;
 pub mod tools;
 
 pub use proposals::{State, run};

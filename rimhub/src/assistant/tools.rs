@@ -605,6 +605,12 @@ pub fn list() -> Vec<Tool> {
             "Which mods define or patch a def.",
             object(json!({ "def_name": {"type": "string"} }), &["def_name"]),
         ),
+        tool(
+            "read_skill",
+            Kind::Read,
+            "A skill's text by name (the system prompt lists them).",
+            object(json!({ "name": {"type": "string"} }), &["name"]),
+        ),
         ui_tool(
             "select",
             "Select a mod so the player sees it.",
@@ -1033,6 +1039,7 @@ fn read(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
                 "lines": (from..to).map(|i| crate::logs::cut(log.line(i), LOG_LINE_CHARS).into_owned()).collect::<Vec<_>>(),
             }))
         }
+        "read_skill" => super::skills::read(args),
         _ => Err(format!("No tool is named {name:?}")),
     }
 }
