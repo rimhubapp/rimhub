@@ -186,6 +186,7 @@ enum HubScene {
 /// The Hub with made-up news about made-up mods: some unread, one read, and old news.
 enum AssistantScene {
     Setup,
+    SetupCli,
     Chat,
     Proposal,
     Patch,
@@ -194,6 +195,16 @@ enum AssistantScene {
 fn assistant_scene(s: &mut App, which: AssistantScene) {
     match which {
         AssistantScene::Setup => {}
+        // The coding CLIs, as if found on this PC (the paths are made up).
+        AssistantScene::SetupCli => {
+            let at = |n: &str| Some(std::path::PathBuf::from(n));
+            s.chat.found = assistant::acp::Found {
+                npx: at("npx"),
+                claude: at("claude"),
+                codex: at("codex"),
+                gemini: at("gemini"),
+            };
+        }
         AssistantScene::Chat => assistant::chat::made_up(s, false),
         AssistantScene::Proposal => assistant::chat::made_up(s, true),
         AssistantScene::Patch => assistant::chat::made_up_patch(s),
@@ -1759,6 +1770,9 @@ pub const SCENES: &[Scene] = &[
     ("assistant-setup", |s| {
         assistant_scene(s, AssistantScene::Setup)
     }),
+    ("assistant-setup-cli", |s| {
+        assistant_scene(s, AssistantScene::SetupCli)
+    }),
     ("assistant", |s| assistant_scene(s, AssistantScene::Chat)),
     ("assistant-proposal", |s| {
         assistant_scene(s, AssistantScene::Proposal)
@@ -2617,6 +2631,8 @@ fn main() {
         }
         [window]
     });
+    // A coding CLI the assistant started must not outlive the window.
+    assistant::acp::shutdown_all();
 }
 
 /// The size RimHub opens at, in points: 1920×1080, or the primary display's work area when that's

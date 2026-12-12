@@ -232,3 +232,53 @@ fn ask_about_opens_the_panel_with_the_mod_attached_and_it_shows_in_what_is_sent(
         "no log is loaded"
     );
 }
+
+#[test]
+fn coding_cli_cards_show_only_for_what_was_found_and_codex_warns_before_allow() {
+    use super::acp::Found;
+    let (a, _dir) = app("panel-cli");
+    let rt = open(a);
+    assert!(rt.find("assistant-setup").is_some());
+    for id in ["claude-code", "codex", "gemini"] {
+        assert!(
+            rt.find(&format!("assistant-card-{id}")).is_none(),
+            "{id} is not on this PC"
+        );
+    }
+    let at = |n: &str| Some(std::path::PathBuf::from(n));
+    // npx alone offers nothing: the adapters also need the CLI's own login.
+    let (mut b, _dir) = app("panel-cli-found");
+    b.chat.found = Found {
+        npx: at("npx"),
+        codex: at("codex"),
+        ..Found::default()
+    };
+    let mut rt = open(b);
+    assert!(rt.find("assistant-card-codex").is_some());
+    assert!(rt.find("assistant-card-claude-code").is_none());
+    assert!(rt.find("assistant-card-gemini").is_none());
+
+    rt.click("assistant-use-codex");
+    step(&mut rt, 3);
+    assert!(rt.find("assistant-consent").is_some());
+    assert!(
+        rt.find("assistant-consent-codex").is_some(),
+        "Codex's reads outside its folder are said before Allow"
+    );
+    assert!(rt.find("assistant-input").is_none());
+    rt.click("assistant-allow");
+    step(&mut rt, 3);
+    assert!(rt.state.settings.prefs.assistant.allowed(Backend::Codex));
+    assert!(
+        !rt.state
+            .settings
+            .prefs
+            .assistant
+            .allowed(Backend::ClaudeCode)
+    );
+    assert!(rt.find("assistant-input").is_some());
+    assert!(
+        rt.find("assistant-model").is_none(),
+        "a coding CLI has no model picker"
+    );
+}

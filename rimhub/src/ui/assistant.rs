@@ -181,7 +181,34 @@ fn setup(s: &App, k: &Kit) -> El {
             tr("Use my own server"),
         ),
     ];
-    for (b, title, says, label) in choices {
+    let clis = [
+        (
+            Backend::ClaudeCode,
+            tr("Use my Claude Code"),
+            tr(
+                "Runs Claude Code on this PC with your own login. RimHub keeps it in its ask-first mode and refuses its file edits and commands.",
+            ),
+            tr("Use Claude Code"),
+        ),
+        (
+            Backend::Codex,
+            tr("Use my Codex"),
+            tr(
+                "Runs Codex on this PC with your own login. RimHub keeps it read-only and refuses its file edits and commands.",
+            ),
+            tr("Use Codex"),
+        ),
+        (
+            Backend::Gemini,
+            tr("Use my Gemini CLI"),
+            tr(
+                "Runs Gemini CLI on this PC with your own login, in its ask-first mode, and refuses its file edits and commands. RimHub's tools don't work with it yet, so it answers from what RimHub sends.",
+            ),
+            tr("Use Gemini CLI"),
+        ),
+    ];
+    let found = clis.into_iter().filter(|(b, ..)| s.chat.found.offers(*b));
+    for (b, title, says, label) in choices.into_iter().chain(found) {
         let mut buttons = row().w_full().flex_wrap().gap(8.0).center_y().child(button(
             &format!("assistant-use-{}", b.id()),
             label,
@@ -271,6 +298,7 @@ pub(super) fn steps_row(prefix: &str, s: &App, k: &Kit) -> El {
 
 fn consent(s: &App, b: Backend, k: &Kit) -> El {
     let host = match b {
+        b if b.is_acp() => tr(b.label()).to_owned(),
         Backend::Custom => {
             let url = &s.settings.prefs.assistant.custom_url;
             if url.is_empty() {
@@ -281,7 +309,12 @@ fn consent(s: &App, b: Backend, k: &Kit) -> El {
         }
         b => b.default_url().to_owned(),
     };
-    let goes = if b.is_local() {
+    let goes = if b.is_acp() {
+        tr!(
+            "Questions go to {} on this PC, which sends them on with your own login.",
+            host
+        )
+    } else if b.is_local() {
         tr!("Questions go to {} on this PC and nowhere else.", host)
     } else {
         tr!("Questions go over the internet to {}.", host)
@@ -304,6 +337,24 @@ fn consent(s: &App, b: Backend, k: &Kit) -> El {
             text(tr(
                 "Free models: their providers may keep and train on what you send.",
             ))
+            .font(k.ty.small)
+            .color(k.c.warning.fg)
+            .wrap(),
+        );
+    }
+    if b.is_acp() {
+        c = c.child(small(
+            tr("RimHub starts it in an empty folder, in its ask-first mode, and refuses every edit and command it asks for. It can use RimHub's own tools."),
+            k,
+        ));
+    }
+    // Codex reads files outside its folder without asking (seen in A0): said once, here.
+    if b == Backend::Codex {
+        c = c.child(
+            text(tr(
+                "Codex can read any file on this PC without asking. RimHub can't stop that: keep secrets out of reach, or choose another backend.",
+            ))
+            .key("assistant-consent-codex")
             .font(k.ty.small)
             .color(k.c.warning.fg)
             .wrap(),
@@ -476,14 +527,16 @@ fn bar(s: &App, b: Backend, k: &Kit) -> El {
     } else {
         model.clone()
     };
-    let picker = Button::new(shown)
-        .icon(&lucide::CHEVRON_DOWN)
-        .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
-        .on_press(|s: &mut App| s.chat.picking_model = !s.chat.picking_model)
-        .build(k)
-        .key("assistant-model")
-        .help(tr("Choose the model that answers"));
+    let picker = (!b.is_acp()).then(|| {
+        Button::new(shown)
+            .icon(&lucide::CHEVRON_DOWN)
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut App| s.chat.picking_model = !s.chat.picking_model)
+            .build(k)
+            .key("assistant-model")
+            .help(tr("Choose the model that answers"))
+    });
     let used = usage_chip(s, b);
     let usage = (!used.is_empty()).then(|| {
         chip(
@@ -506,7 +559,7 @@ fn bar(s: &App, b: Backend, k: &Kit) -> El {
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted),
         )
-        .child(picker)
+        .children(picker)
         .children(usage)
         .child(el().grow(1.0))
         .child(
@@ -658,7 +711,7 @@ fn preview(text_: &str, k: &Kit) -> El {
 fn chat_view(s: &App, b: Backend, k: &Kit) -> El {
     let c = &s.chat;
     let mut page = page().key("assistant-chat").child(bar(s, b, k));
-    if c.picking_model {
+    if c.picking_model && !b.is_acp() {
         page = page.child(picker(s, b, k));
     }
     if let Some(p) = &c.preview {
