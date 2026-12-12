@@ -10,7 +10,9 @@
 use serde_json::{Value, json};
 
 use super::files::{self, Files};
+use super::redact::Redactor;
 use crate::app::{Action, App};
+use crate::layout::Screen;
 use crate::model::Side;
 
 /// What the model may do with an `Action`.
@@ -623,7 +625,7 @@ pub fn list() -> Vec<Tool> {
         ),
         ui_tool(
             "screen",
-            "Go to a screen.",
+            "Go to the Mods, Logs or Lists screen.",
             object(json!({ "screen": {"type": "string"} }), &["screen"]),
             json!({"do": "screen", "screen": "mods"}),
         ),
@@ -679,14 +681,22 @@ fn mod_of(app: &App, name: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("No mod is named {name:?}"))
 }
 
-/// A mod's files: its folder when installed, else the text made up for it.
+/// A mod's files: its folder when installed, else the text made up for it (made when read).
+/// Only looks the folder up; nothing is read from the disk here.
 pub fn files_of(app: &App, uid: u32) -> Files {
-    match app.info(uid).and_then(|i| i.folder) {
+    let folder = app
+        .mods
+        .get(uid)
+        .and_then(|m| m.installed)
+        .zip(app.game.as_ref())
+        .and_then(|(at, game)| game.library.get(at))
+        .map(|installed| installed.path.clone());
+    match folder {
         Some(dir) => Files::Dir(dir),
-        None => Files::Virtual(crate::find::made_up_files(
+        None => Files::MadeUp(
             uid,
-            app.mods.get(uid).map_or("", |m| m.name.as_str()),
-        )),
+            app.mods.get(uid).map_or(String::new(), |m| m.name.clone()),
+        ),
     }
 }
 
@@ -713,8 +723,81 @@ fn fit(value: Value) -> Value {
     json!({ "trimmed": true, "note": "Result cut to fit; ask for a narrower range.", "partial": &text[..end] })
 }
 
-/// Runs a tool. A `ui` tool moves the view; a `propose` tool adds a card; nothing here writes.
-pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
+/// What a tool call gives back: the answer, or file work to run off the window's thread.
+pub enum Outcome {
+    Done(Value),
+    Job(Job),
+}
+
+/// File reads for a tool, with everything they need and nothing of the `App`: a backend runs
+/// it on a worker thread (`Job::run`) and sends the result on.
+pub struct Job {
+    work: Work,
+}
+
+enum Work {
+    ModFiles {
+        files: Files,
+        glob: String,
+    },
+    ReadModFile {
+        files: Files,
+        path: String,
+        from: u64,
+        len: usize,
+    },
+    FindDef {
+        def: String,
+        mods: Vec<(Value, Files)>,
+    },
+}
+
+impl Job {
+    /// Does the file I/O. Call it off the window's thread.
+    pub fn run(self) -> Result<Value, String> {
+        fit_result(match self.work {
+            Work::ModFiles { files, glob } => {
+                let (found, cut) = files.list(&glob)?;
+                Ok(json!({ "files": found, "trimmed": cut }))
+            }
+            Work::ReadModFile {
+                files,
+                path,
+                from,
+                len,
+            } => serde_json::to_value(files.read(&path, from, len)?).map_err(|e| e.to_string()),
+            Work::FindDef { def, mods } => {
+                let (mut found, mut trimmed) = (Vec::new(), false);
+                let mut budget = files::DEF_BYTES;
+                'mods: for (row, files) in mods {
+                    if budget == 0 {
+                        trimmed = true;
+                        break;
+                    }
+                    for hit in files.made().find_def(&def, &mut budget) {
+                        if found.len() >= 50 {
+                            trimmed = true;
+                            break 'mods;
+                        }
+                        found.push(json!({ "mod": row, "file": hit.file, "kind": hit.kind, "line": hit.line }));
+                    }
+                }
+                Ok(json!({ "def_name": def, "found": found, "trimmed": trimmed }))
+            }
+        })
+    }
+}
+
+fn fit_result(r: Result<Value, String>) -> Result<Value, String> {
+    r.map(fit)
+}
+
+/// The screens the model may go to: showing them reads nothing from the disk and starts nothing.
+const SCREENS: [Screen; 3] = [Screen::Mods, Screen::Logs, Screen::Lists];
+
+/// Runs a tool. A `ui` tool moves the view; a `propose` tool adds a card; nothing here writes
+/// and nothing touches the disk: file reads come back as a [`Job`].
+pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Outcome, String> {
     let tool = list()
         .into_iter()
         .find(|t| t.name == name)
@@ -730,12 +813,73 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
             if class(&action) != Class::Ui {
                 return Err("That action is not offered".into());
             }
+            // Other screens read the disk or the network when they open.
+            if let Action::Screen { screen } = &action
+                && !SCREENS.contains(screen)
+            {
+                return Err("Only the Mods, Logs and Lists screens can be shown".into());
+            }
             app.apply(&action)?;
-            Ok(json!({ "ok": true, "said": app.notice }))
+            Ok(Outcome::Done(json!({ "ok": true, "said": app.notice })))
         }
-        Kind::Propose => super::proposals::call(app, name, args).map(fit),
-        Kind::Read => read(app, name, args).map(fit),
+        Kind::Propose => super::proposals::call(app, name, args).map(|v| Outcome::Done(fit(v))),
+        Kind::Read => match name {
+            "mod_files" | "read_mod_file" | "find_def" => job(app, name, args).map(Outcome::Job),
+            _ => read(app, name, args).map(|v| Outcome::Done(fit(v))),
+        },
     }
+}
+
+/// [`call`] with a job run in place: for tests and headless use, never the window's thread.
+pub fn call_now(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
+    match call(app, name, args)? {
+        Outcome::Done(v) => Ok(v),
+        Outcome::Job(job) => job.run(),
+    }
+}
+
+/// A tool's result as the model sees it: always redacted, errors included. Everything a
+/// backend sends back goes through here.
+pub fn result_for_model(redactor: &mut Redactor, result: Result<Value, String>) -> Value {
+    match result {
+        Ok(v) => redactor.redact_json(&v),
+        Err(why) => json!({ "error": redactor.redact(&why) }),
+    }
+}
+
+fn job(app: &App, name: &str, args: &Value) -> Result<Job, String> {
+    let work = match name {
+        "mod_files" => {
+            let glob = args.get("glob").and_then(Value::as_str).unwrap_or("**");
+            files::check_glob(glob)?;
+            Work::ModFiles {
+                files: files_of(app, mod_of(app, text(args, "id")?)?),
+                glob: glob.to_owned(),
+            }
+        }
+        "read_mod_file" => Work::ReadModFile {
+            files: files_of(app, mod_of(app, text(args, "id")?)?),
+            path: text(args, "path")?.to_owned(),
+            from: number(args, "from")?.unwrap_or(0),
+            len: number(args, "len")?.map_or(files::MAX_READ, |l| l as usize),
+        },
+        _ => {
+            let def = text(args, "def_name")?.trim();
+            if def.is_empty() || def.chars().count() > 200 {
+                return Err("`def_name` must be a def's name (1 to 200 characters)".into());
+            }
+            let mods = [Side::Active, Side::Inactive]
+                .into_iter()
+                .flat_map(|s| app.mods.list(s).iter().copied())
+                .map(|uid| (mod_row(app, uid), files_of(app, uid)))
+                .collect();
+            Work::FindDef {
+                def: def.to_owned(),
+                mods,
+            }
+        }
+    };
+    Ok(Job { work })
 }
 
 fn read(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
@@ -888,38 +1032,6 @@ fn read(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
                 "from": from, "to": to, "total": log.lines(),
                 "lines": (from..to).map(|i| crate::logs::cut(log.line(i), LOG_LINE_CHARS).into_owned()).collect::<Vec<_>>(),
             }))
-        }
-        "mod_files" => {
-            let uid = mod_of(app, text(args, "id")?)?;
-            let glob = args.get("glob").and_then(Value::as_str).unwrap_or("**");
-            let (found, cut) = files_of(app, uid).list(glob);
-            Ok(json!({ "files": found, "trimmed": cut }))
-        }
-        "read_mod_file" => {
-            let uid = mod_of(app, text(args, "id")?)?;
-            let from = number(args, "from")?.unwrap_or(0);
-            let len = number(args, "len")?.map_or(files::MAX_READ, |l| l as usize);
-            let page = files_of(app, uid).read(text(args, "path")?, from, len)?;
-            serde_json::to_value(page).map_err(|e| e.to_string())
-        }
-        "find_def" => {
-            let def = text(args, "def_name")?;
-            let mut found = Vec::new();
-            let mut trimmed = false;
-            let uids: Vec<u32> = [Side::Active, Side::Inactive]
-                .into_iter()
-                .flat_map(|s| app.mods.list(s).iter().copied())
-                .collect();
-            'mods: for uid in uids {
-                for hit in files_of(app, uid).find_def(def) {
-                    if found.len() >= 50 {
-                        trimmed = true;
-                        break 'mods;
-                    }
-                    found.push(json!({ "mod": mod_row(app, uid), "file": hit.file, "kind": hit.kind, "line": hit.line }));
-                }
-            }
-            Ok(json!({ "def_name": def, "found": found, "trimmed": trimmed }))
         }
         _ => Err(format!("No tool is named {name:?}")),
     }

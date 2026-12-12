@@ -1,9 +1,10 @@
 //! The assistant's reads of a mod's files. Everything here takes a folder or a made-up file
 //! list, never the `App`, so a backend can call it off the window's thread (the rule: no file
-//! I/O on the UI thread). A read stays inside the mod's folder: `..`, absolute paths, links and
-//! junctions are refused, only text types are read, and one call returns at most 64 KB.
+//! I/O on the UI thread; `tools::call` hands these back as a `Job`). A read stays inside the
+//! mod's folder: `..`, absolute paths, links and junctions are refused, only text types are
+//! read, and one call returns at most 64 KB.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -19,10 +20,17 @@ pub const MAX_LISTED: usize = 500;
 const MAX_WALKED: usize = 20_000;
 /// `find_def` looks at this many files of one mod, the first 64 KB of each.
 const DEF_FILES: usize = 2_000;
+/// All `find_def` reads together stop here, and the answer says so.
+pub const DEF_BYTES: usize = 48 * 1024 * 1024;
+/// A glob is at most this long and holds at most this many `*`.
+const GLOB_CHARS: usize = 200;
+const GLOB_STARS: usize = 8;
 
-/// Where a mod's files are: a folder on disk, or the made-up text of a made-up mod.
+/// Where a mod's files are: a folder on disk, or the text made up for a made-up mod.
 pub enum Files {
     Dir(PathBuf),
+    /// A made-up mod, whose files are made when they are first needed.
+    MadeUp(u32, String),
     Virtual(Vec<(String, String)>),
 }
 
@@ -88,6 +96,38 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(at)
 }
 
+/// Opens `rel` for reading and checks what was opened is the file `resolve` vouched for: the
+/// open doesn't follow a link planted since (Windows), the path still resolves to the same
+/// place, and (Unix) the handle is the same file.
+fn open_checked(root: &Path, rel: &str) -> Result<(File, u64), String> {
+    let path = resolve(root, rel)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link swapped in is opened as the link, and refused.
+        options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(&path).map_err(|e| e.to_string())?;
+    let md = file.metadata().map_err(|e| e.to_string())?;
+    if is_link(&md) || !md.is_file() {
+        return Err("That is not a plain file".into());
+    }
+    if resolve(root, rel)? != path {
+        return Err("The file changed while it was being opened".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let now = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+        if (now.dev(), now.ino()) != (md.dev(), md.ino()) {
+            return Err("The file changed while it was being opened".into());
+        }
+    }
+    Ok((file, md.len()))
+}
+
 fn allowed_type(rel: &str) -> bool {
     Path::new(rel)
         .extension()
@@ -95,7 +135,8 @@ fn allowed_type(rel: &str) -> bool {
         .is_some_and(|e| TEXT_TYPES.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Up to `len` bytes of `source` from `from`, as text cut at a character boundary.
+/// Up to `len` bytes of `source` from `from`, as text cut at a character boundary. A page
+/// always holds at least one character, so paging by `next_from` always moves on.
 fn page_of(
     mut source: impl Read + Seek,
     size: u64,
@@ -112,9 +153,10 @@ fn page_of(
     source
         .seek(SeekFrom::Start(from))
         .map_err(|e| e.to_string())?;
-    let mut bytes = Vec::with_capacity(len);
+    // Three bytes more than asked, so a character that starts inside `len` can be finished.
+    let mut bytes = Vec::with_capacity(len + 3);
     source
-        .take(len as u64)
+        .take(len as u64 + 3)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.contains(&0) {
@@ -128,14 +170,22 @@ fn page_of(
         .count();
     bytes.drain(..skip);
     let from = from + skip as u64;
-    let text = match std::str::from_utf8(&bytes) {
-        Ok(t) => t.to_owned(),
-        // A character cut by the end of the page: the next page starts with it.
-        Err(e) if e.error_len().is_none() => {
-            String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned()
-        }
+    let valid = match std::str::from_utf8(&bytes) {
+        Ok(_) => bytes.len(),
+        // A character cut by the end of what was read: the next page starts with it.
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
         Err(_) => return Err("That file is not UTF-8 text".into()),
     };
+    let text = std::str::from_utf8(&bytes[..valid]).map_err(|e| e.to_string())?;
+    let mut end = len.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == 0 {
+        // `len` is shorter than the first character: round up to its end.
+        end = text.chars().next().map_or(0, char::len_utf8);
+    }
+    let text = text[..end].to_owned();
     let end = from + text.len() as u64;
     Ok(Page {
         path: rel.to_owned(),
@@ -154,45 +204,95 @@ pub fn read_page(root: &Path, rel: &str, from: u64, len: usize) -> Result<Page, 
             TEXT_TYPES.map(|t| format!(".{t}")).join(", ")
         ));
     }
-    let path = resolve(root, rel)?;
-    let md = std::fs::metadata(&path).map_err(|e| e.to_string())?;
-    if !md.is_file() {
-        return Err("That is not a file".into());
-    }
-    let file = File::open(&path).map_err(|e| e.to_string())?;
-    page_of(file, md.len(), rel, from, len)
+    let (file, size) = open_checked(root, rel)?;
+    page_of(file, size, rel, from, len)
 }
 
-/// `*` (not across `/`), `**` (across), `?`, case-blind.
+/// A glob that is safe to run: short, with few stars.
+pub fn check_glob(glob: &str) -> Result<(), String> {
+    if glob.chars().count() > GLOB_CHARS {
+        return Err(format!("A glob is at most {GLOB_CHARS} characters"));
+    }
+    if glob.matches('*').count() > GLOB_STARS {
+        return Err(format!("A glob has at most {GLOB_STARS} `*`"));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Tok {
+    Lit(u8),
+    One,
+    Star,
+    Deep,
+    /// `**/`: any folders, or none.
+    DeepSlash,
+}
+
+/// `*` (not across `/`), `**` (across), `**/` (any folders or none), `?`; case-blind. The
+/// match walks the text once per piece of the pattern, so it takes time in proportion to
+/// their product however the stars are placed.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
-    fn go(p: &[u8], t: &[u8]) -> bool {
-        match p.first() {
-            None => t.is_empty(),
-            Some(b'*') if p.get(1) == Some(&b'*') => {
-                let rest = &p[2..];
-                let rest = rest.strip_prefix(b"/").unwrap_or(rest);
-                (0..=t.len()).any(|i| go(rest, &t[i..]))
-            }
-            Some(b'*') => {
-                let mut i = 0;
-                loop {
-                    if go(&p[1..], &t[i..]) {
-                        return true;
-                    }
-                    if i == t.len() || t[i] == b'/' {
-                        return false;
-                    }
-                    i += 1;
+    let pattern = pattern.to_ascii_lowercase();
+    let p = pattern.as_bytes();
+    let t = text.to_ascii_lowercase().into_bytes();
+    let mut toks = Vec::new();
+    let mut i = 0;
+    while i < p.len() {
+        match p[i] {
+            b'*' if p.get(i + 1) == Some(&b'*') => {
+                if p.get(i + 2) == Some(&b'/') {
+                    toks.push(Tok::DeepSlash);
+                    i += 3;
+                } else {
+                    toks.push(Tok::Deep);
+                    i += 2;
                 }
             }
-            Some(b'?') => t.first().is_some_and(|c| *c != b'/') && go(&p[1..], &t[1..]),
-            Some(c) => t.first() == Some(c) && go(&p[1..], &t[1..]),
+            b'*' => {
+                toks.push(Tok::Star);
+                i += 1;
+            }
+            b'?' => {
+                toks.push(Tok::One);
+                i += 1;
+            }
+            c => {
+                toks.push(Tok::Lit(c));
+                i += 1;
+            }
         }
     }
-    go(
-        pattern.to_ascii_lowercase().as_bytes(),
-        text.to_ascii_lowercase().as_bytes(),
-    )
+    let n = t.len();
+    // Where in the text the pattern so far can have got to.
+    let mut now = vec![false; n + 1];
+    now[0] = true;
+    for tok in toks {
+        let mut next = vec![false; n + 1];
+        match tok {
+            Tok::Lit(c) => (0..n).for_each(|i| next[i + 1] = now[i] && t[i] == c),
+            Tok::One => (0..n).for_each(|i| next[i + 1] = now[i] && t[i] != b'/'),
+            Tok::Star => {
+                for i in 0..=n {
+                    next[i] = now[i] || (i > 0 && next[i - 1] && t[i - 1] != b'/');
+                }
+            }
+            Tok::Deep => {
+                for i in 0..=n {
+                    next[i] = now[i] || (i > 0 && next[i - 1]);
+                }
+            }
+            Tok::DeepSlash => {
+                let mut any = vec![false; n + 1];
+                for i in 0..=n {
+                    any[i] = now[i] || (i > 0 && any[i - 1]);
+                    next[i] = now[i] || (i > 0 && any[i] && t[i - 1] == b'/');
+                }
+            }
+        }
+        now = next;
+    }
+    now[n]
 }
 
 /// Paths (with `/`) under `root` matching `glob`, and whether the list was cut short.
@@ -230,10 +330,22 @@ fn walk(root: &Path, glob: &str) -> (Vec<String>, bool) {
 }
 
 impl Files {
+    /// Makes a made-up mod's files, so later reads don't make them again.
+    pub fn made(self) -> Files {
+        match self {
+            Files::MadeUp(uid, name) => Files::Virtual(crate::find::made_up_files(uid, &name)),
+            other => other,
+        }
+    }
+
     /// Files matching `glob`, sorted, and whether more were left out.
-    pub fn list(&self, glob: &str) -> (Vec<String>, bool) {
+    pub fn list(&self, glob: &str) -> Result<(Vec<String>, bool), String> {
+        check_glob(glob)?;
         let (mut found, cut) = match self {
             Files::Dir(root) => walk(root, glob),
+            Files::MadeUp(uid, name) => {
+                return Files::Virtual(crate::find::made_up_files(*uid, name)).list(glob);
+            }
             Files::Virtual(files) => {
                 let all: Vec<_> = files
                     .iter()
@@ -245,12 +357,15 @@ impl Files {
             }
         };
         found.sort();
-        (found, cut)
+        Ok((found, cut))
     }
 
     pub fn read(&self, rel: &str, from: u64, len: usize) -> Result<Page, String> {
         match self {
             Files::Dir(root) => read_page(root, rel, from, len),
+            Files::MadeUp(uid, name) => {
+                Files::Virtual(crate::find::made_up_files(*uid, name)).read(rel, from, len)
+            }
             Files::Virtual(files) => {
                 if !allowed_type(rel) || rel.contains("..") {
                     return Err("That path is not readable".into());
@@ -267,15 +382,22 @@ impl Files {
     }
 
     /// Where this mod defines `def`, or patches it: XML files whose `<defName>` is it, and
-    /// Patches files that name it.
-    pub fn find_def(&self, def: &str) -> Vec<DefHit> {
-        let (files, _) = self.list("**/*.xml");
+    /// Patches files that name it. Bytes read are taken off `budget`; at zero it stops.
+    pub fn find_def(&self, def: &str, budget: &mut usize) -> Vec<DefHit> {
+        if let Files::MadeUp(uid, name) = self {
+            return Files::Virtual(crate::find::made_up_files(*uid, name)).find_def(def, budget);
+        }
+        let (files, _) = self.list("**/*.xml").unwrap_or_default();
         let tag = format!("<defName>{def}</defName>");
         let mut hits = Vec::new();
         for file in files.into_iter().take(DEF_FILES) {
+            if *budget == 0 {
+                break;
+            }
             let Ok(page) = self.read(&file, 0, MAX_READ) else {
                 continue;
             };
+            *budget = budget.saturating_sub(page.text.len());
             let patch = file
                 .split('/')
                 .any(|part| part.eq_ignore_ascii_case("patches"));

@@ -20,6 +20,8 @@ use crate::{tr, tr_n};
 pub const KEPT: usize = 20;
 /// Actions one proposal may list.
 pub const MOST_ACTIONS: usize = 20;
+/// The longest title the model may give a card.
+pub const TITLE_CHARS: usize = 80;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,7 +34,11 @@ pub enum Status {
 #[derive(Clone, Debug)]
 pub struct Proposal {
     pub id: u64,
+    /// The card's heading: ours, from the kind of proposal.
     pub title: String,
+    /// A title the model gave, cut and cleaned. A card shows it as the model's words, quoted,
+    /// never as RimHub's own heading.
+    pub said_title: Option<String>,
     /// What the card says, one line to a change, in the mods' shown names.
     pub lines: Vec<String>,
     /// Run in order on Approve. Mods are named `#uid`.
@@ -75,7 +81,7 @@ impl State {
             self.proposals
                 .iter()
                 .map(|p| {
-                    json!({ "id": p.id, "title": p.title, "status": p.status, "lines": p.lines,
+                    json!({ "id": p.id, "title": p.title, "assistant_title": p.said_title, "status": p.status, "lines": p.lines,
                             "actions": p.actions })
                 })
                 .collect(),
@@ -121,6 +127,18 @@ pub fn tools() -> Vec<Tool> {
     ]
 }
 
+/// What the hunt does, in the words of its card: it is more than a change to the order.
+const HUNT_CARD: &str = "Start the mod hunt. It switches mods off in rounds in RimHub's list (the game only gets it when you Save), keeps your current list as \"Before the mod hunt\", writes its progress to bisect.json in RimHub's data folder, copies your newest save to save-before-search there, and deletes older copies beyond the newest three.";
+
+/// `line`, with the other mods an Action will also touch named, as `verb`.
+fn also(app: &App, line: String, others: &[u32], verb: &str) -> String {
+    if others.is_empty() {
+        return line;
+    }
+    let names: Vec<String> = others.iter().map(|&u| name_of(app, u)).collect();
+    format!("{line} (also {verb}: {})", names.join(", "))
+}
+
 fn name_of(app: &App, uid: u32) -> String {
     app.mods
         .get(uid)
@@ -155,7 +173,16 @@ fn names_of(args: &Value, key: &str) -> Result<Vec<String>, String> {
 
 /// Runs a `propose_*` tool: a card, and nothing else.
 pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
-    let title = args.get("title").and_then(Value::as_str).map(str::to_owned);
+    let said_title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(|t| {
+            t.chars()
+                .filter(|c| !c.is_control())
+                .take(TITLE_CHARS)
+                .collect::<String>()
+        })
+        .filter(|t| !t.trim().is_empty());
     let (mut actions, mut lines, mut mods) = (Vec::new(), Vec::new(), Vec::new());
     let default_title = match name {
         "propose_order" => {
@@ -172,11 +199,15 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
                     (None, Some(t)) => (mod_named(app, t)?, true),
                     _ => return Err("A move needs exactly one of `before` or `after`".into()),
                 };
-                if side_of(app, target) != Some(Side::Active) {
-                    return Err(format!(
-                        "{} is not in the load order, so nothing can go next to it",
-                        name_of(app, target)
-                    ));
+                // A move of a mod that isn't active would switch it on without its
+                // requirements, so both ends must be in the load order.
+                for end in [uid, target] {
+                    if side_of(app, end) != Some(Side::Active) {
+                        return Err(format!(
+                            "{} is not in the load order. Moves are for active mods; use propose_activation to turn it on first",
+                            name_of(app, end)
+                        ));
+                    }
                 }
                 if uid == target {
                     return Err("A mod can't be moved next to itself".into());
@@ -206,8 +237,16 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
                 actions.push(Action::ActivateWithRequirements {
                     name: format!("#{uid}"),
                 });
-                lines.push(format!("Turn on {}", name_of(app, uid)));
+                // What the Action will also switch on, worked out now so the card says so.
+                let needed = app.deps().of(uid).inactive_pull_in.clone();
+                lines.push(also(
+                    app,
+                    format!("Turn on {}", name_of(app, uid)),
+                    &needed,
+                    "turns on",
+                ));
                 mods.push(uid);
+                mods.extend(needed);
             }
             for n in names_of(args, "off")? {
                 let uid = mod_named(app, &n)?;
@@ -217,8 +256,15 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
                 actions.push(Action::DeactivateWithDependents {
                     name: format!("#{uid}"),
                 });
-                lines.push(format!("Turn off {}", name_of(app, uid)));
+                let dependents = app.deps().breaking_active_dependents(&app.mods, uid);
+                lines.push(also(
+                    app,
+                    format!("Turn off {}", name_of(app, uid)),
+                    &dependents,
+                    "turns off",
+                ));
                 mods.push(uid);
+                mods.extend(dependents);
             }
             if actions.is_empty() {
                 return Err("Name at least one mod in `on` or `off`".into());
@@ -232,7 +278,7 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
         }
         "propose_hunt" => {
             actions.push(Action::HuntStart);
-            lines.push("Start the mod hunt".into());
+            lines.push(HUNT_CARD.into());
             "Mod hunt"
         }
         _ => return Err(format!("No tool is named {name:?}")),
@@ -248,7 +294,8 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
     mods.dedup();
     let id = app.assistant.add(Proposal {
         id: 0,
-        title: title.unwrap_or_else(|| default_title.into()),
+        title: default_title.into(),
+        said_title,
         lines: lines.clone(),
         actions,
         mods,
@@ -333,14 +380,16 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         return Err(why);
     }
     // Exactly the listed Actions, one undo step. A failure puts back what ran.
-    let prior = app.mods.undo_len();
+    // The group makes it one step even when the undo stack is full, and a failure puts back
+    // the order it began from without touching undo or redo.
+    app.mods.begin_group();
     for a in &p.actions {
         if let Err(why) = app.run(a) {
-            while app.mods.undo_len() > prior && app.mods.undo() {}
+            app.mods.abort_group();
             return Err(why);
         }
     }
-    app.mods.squash_undo_since(prior);
+    app.mods.end_group();
     set(app, Status::Approved);
     Ok(tr_n!(
         p.actions.len(),

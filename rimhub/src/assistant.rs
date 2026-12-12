@@ -17,4 +17,6 @@ pub use proposals::{State, run};
 mod tools_tests;
 
 #[cfg(test)]
+mod hardening_tests;
+#[cfg(test)]
 mod proposals_tests;

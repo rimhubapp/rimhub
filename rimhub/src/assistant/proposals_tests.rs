@@ -6,13 +6,13 @@ use rimstack_core::mods::library::Library;
 use serde_json::json;
 
 use super::proposals::Status;
-use super::tools::call;
+use super::tools::call_now;
 use crate::app::{Action, App};
 use crate::game::Game;
 use crate::model::{Mods, Side};
 
 /// 8 active mods and 3 spare ones, made up, with a `ModsConfig.xml` in a folder of its own.
-fn app(tag: &str) -> (App, std::path::PathBuf) {
+pub(super) fn app(tag: &str) -> (App, std::path::PathBuf) {
     let mut active = demo::generate(8);
     for (i, m) in active.iter_mut().enumerate() {
         m.id = format!("test.mod{i}");
@@ -45,7 +45,7 @@ fn app(tag: &str) -> (App, std::path::PathBuf) {
     (app, config)
 }
 
-fn order(app: &App) -> Vec<String> {
+pub(super) fn order(app: &App) -> Vec<String> {
     app.mods
         .list(Side::Active)
         .iter()
@@ -53,8 +53,8 @@ fn order(app: &App) -> Vec<String> {
         .collect()
 }
 
-fn propose_both(app: &mut App) -> (u64, u64) {
-    let moved = call(
+pub(super) fn propose_both(app: &mut App) -> (u64, u64) {
+    let moved = call_now(
         app,
         "propose_order",
         &json!({ "moves": [
@@ -62,7 +62,7 @@ fn propose_both(app: &mut App) -> (u64, u64) {
             { "name": "Made-up 0", "after": "test.mod7" } ] }),
     )
     .unwrap();
-    let switched = call(
+    let switched = call_now(
         app,
         "propose_activation",
         &json!({ "on": ["Spare 1"], "off": ["Made-up 3"] }),
@@ -180,7 +180,7 @@ fn a_stale_proposal_is_refused_with_a_reason() {
 
     // A proposal naming a mod that doesn't exist is refused when it is made.
     let (mut c, _) = app("stale-unknown");
-    let refused = call(
+    let refused = call_now(
         &mut c,
         "propose_order",
         &json!({ "moves": [{ "name": "No Such Mod", "before": "Made-up 1" }] }),
@@ -188,7 +188,7 @@ fn a_stale_proposal_is_refused_with_a_reason() {
     assert!(refused.unwrap_err().contains("No Such Mod"));
     assert!(c.assistant.proposals.is_empty());
     // And the ones that would be a write are not proposals.
-    assert!(call(&mut c, "propose_save", &json!({})).is_err());
+    assert!(call_now(&mut c, "propose_save", &json!({})).is_err());
 }
 
 #[test]

@@ -78,8 +78,8 @@ fn no_never_action_is_exposed() {
     }
     // A `never` Action can't be reached by naming it.
     let mut app = App::demo();
-    assert!(call(&mut app, "save", &json!({})).is_err());
-    assert!(call(&mut app, "play", &json!({})).is_err());
+    assert!(call_now(&mut app, "save", &json!({})).is_err());
+    assert!(call_now(&mut app, "play", &json!({})).is_err());
     assert!(
         describe()
             .as_array()
@@ -117,7 +117,10 @@ fn read_mod_file_stays_in_the_mods_folder_and_pages() {
     // Even a link that points back inside is not followed.
     assert!(link(&mod_dir.join("Self"), &mod_dir.join("Defs")));
     assert!(read("Self/a.xml").is_err(), "link inside the folder");
-    let listed = files::Files::Dir(mod_dir.clone()).list("**/*.xml").0;
+    let listed = files::Files::Dir(mod_dir.clone())
+        .list("**/*.xml")
+        .unwrap()
+        .0;
     assert!(
         listed
             .iter()
@@ -168,7 +171,8 @@ fn find_def_finds_a_def_and_its_patches_in_made_up_mods() {
         "<Patch>\n<Operation Class=\"PatchOperationReplace\">\n<xpath>Defs/ThingDef[defName=\"MadeUp_Revolver\"]/label</xpath>\n</Operation></Patch>",
     );
     write("Patches/Defs/Unrelated.xml", "<Defs/>");
-    let guns = files::Files::Dir(root.join("Guns")).find_def("MadeUp_Revolver");
+    let guns = files::Files::Dir(root.join("Guns"))
+        .find_def("MadeUp_Revolver", &mut files::DEF_BYTES.clone());
     assert_eq!(
         guns,
         vec![files::DefHit {
@@ -177,7 +181,8 @@ fn find_def_finds_a_def_and_its_patches_in_made_up_mods() {
             line: 3
         }]
     );
-    let patches = files::Files::Dir(root.join("Patches")).find_def("MadeUp_Revolver");
+    let patches = files::Files::Dir(root.join("Patches"))
+        .find_def("MadeUp_Revolver", &mut files::DEF_BYTES.clone());
     assert_eq!(patches.len(), 1);
     assert_eq!(
         (patches[0].kind, patches[0].file.as_str()),
@@ -190,7 +195,7 @@ fn find_def_finds_a_def_and_its_patches_in_made_up_mods() {
     let name = app.mods.get(uid).unwrap().name.clone();
     let slug: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let def = format!("{slug}_Workbench");
-    let said = call(&mut app, "find_def", &json!({ "def_name": def })).unwrap();
+    let said = call_now(&mut app, "find_def", &json!({ "def_name": def })).unwrap();
     let found = said["found"].as_array().unwrap();
     assert!(
         found
@@ -198,7 +203,7 @@ fn find_def_finds_a_def_and_its_patches_in_made_up_mods() {
             .any(|f| f["mod"]["name"] == name && f["kind"] == "def"),
         "{said}"
     );
-    let none = call(
+    let none = call_now(
         &mut app,
         "find_def",
         &json!({ "def_name": "NoSuchDef_Anywhere" }),
@@ -227,40 +232,40 @@ fn log_errors_matches_the_log_screens_groups() {
     .unwrap();
     let mut app = App::demo();
     assert!(
-        call(&mut app, "log_errors", &json!({})).is_err(),
+        call_now(&mut app, "log_errors", &json!({})).is_err(),
         "no log loaded yet"
     );
     app.logs.loaded = Some(std::sync::Arc::new(loaded));
     let log = app.logs.loaded.clone().unwrap();
     assert!(!log.groups.is_empty());
 
-    let all = call(&mut app, "log_errors", &json!({})).unwrap();
+    let all = call_now(&mut app, "log_errors", &json!({})).unwrap();
     assert_eq!(all["groups_total"], log.groups.len());
     for (i, said) in all["groups"].as_array().unwrap().iter().enumerate() {
         assert_eq!(said["count"], log.groups[i].count);
         assert_eq!(said["title"], log.groups[i].title_and_detail().0);
         assert_eq!(said["line"], log.groups[i].line);
     }
-    let one = call(&mut app, "log_errors", &json!({ "group": 0 })).unwrap();
+    let one = call_now(&mut app, "log_errors", &json!({ "group": 0 })).unwrap();
     assert_eq!(one["head"], log.groups[0].head);
     assert_eq!(
         one["trace"].as_array().unwrap().len(),
         log.groups[0].trace.len().min(40)
     );
-    assert!(call(&mut app, "log_errors", &json!({ "group": 9999 })).is_err());
-    let lines = call(&mut app, "log_lines", &json!({ "from": 0, "to": 3 })).unwrap();
+    assert!(call_now(&mut app, "log_errors", &json!({ "group": 9999 })).is_err());
+    let lines = call_now(&mut app, "log_lines", &json!({ "from": 0, "to": 3 })).unwrap();
     assert_eq!(lines["lines"][0], log.line(0));
 }
 
 #[test]
 fn listings_say_when_they_are_cut() {
     let mut app = App::demo();
-    let first = call(&mut app, "list_mods", &json!({})).unwrap();
+    let first = call_now(&mut app, "list_mods", &json!({})).unwrap();
     assert_eq!(first["mods"].as_array().unwrap().len(), 60);
     assert_eq!(first["trimmed"], true);
-    let order = call(&mut app, "load_order", &json!({ "from": 0, "len": 10 })).unwrap();
+    let order = call_now(&mut app, "load_order", &json!({ "from": 0, "len": 10 })).unwrap();
     assert_eq!(order["order"].as_array().unwrap().len(), 10);
     assert_eq!(order["next_from"], 10);
-    let state = call(&mut app, "state", &json!({})).unwrap();
+    let state = call_now(&mut app, "state", &json!({})).unwrap();
     assert!(state["active"].as_u64().unwrap_or(0) > 0, "{state}");
 }
