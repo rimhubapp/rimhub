@@ -416,7 +416,7 @@ fn ctrl_j_toggles_it_and_the_docked_panel_shares_the_conversation() {
     });
     step(&mut rt, 3);
     assert!(rt.state.chat.float_open);
-    // With the docked panel open as well, both draw and both are the one chat.
+    // With the docked panel open as well, only it draws: one chat on screen.
     rt.update(|s, _| {
         s.apply(&Action::Open {
             panel: crate::layout::Panel::Assistant,
@@ -424,7 +424,7 @@ fn ctrl_j_toggles_it_and_the_docked_panel_shares_the_conversation() {
         .unwrap();
     });
     step(&mut rt, 3);
-    assert!(rt.find("assistant-float").is_some());
+    assert!(rt.find("assistant-float").is_none());
     rt.key(KeyEvent {
         key: Key::Command('j'),
         mods: ctrl,
@@ -541,4 +541,291 @@ fn settings_has_an_assistant_section_with_every_control() {
     rt.click("settings-assistant-revoke-custom");
     step(&mut rt, 3);
     assert!(!rt.state.settings.prefs.assistant.allowed(Backend::Custom));
+}
+
+// ---- the review's edges ----
+
+fn slow() -> Say {
+    Say::Slow(vec![text("Working on it. "), text("Done."), finish()], 400)
+}
+
+/// Polls until `done` holds (or fails the test after a few seconds).
+fn until(a: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+    for _ in 0..400 {
+        review::tick(a);
+        chat::poll(a);
+        if done(a) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("never happened: {what}");
+}
+
+#[test]
+fn the_daily_cap_counts_local_days_and_a_clock_set_back_does_not_reset_it() {
+    static NOW: AtomicU64 = AtomicU64::new(5_000_000);
+    fn clock() -> u64 {
+        NOW.load(Ordering::Relaxed)
+    }
+    let fake = Fake::start(vec![answer(), answer()]);
+    let (mut a, log) = setup("review-clock", &fake, Mode::AfterSession);
+    a.chat.review.clock = clock;
+    a.apply(&Action::AssistantReviewsPerDay { count: 1 })
+        .unwrap();
+    assert!(review::local_day(86_400 * 3) > review::local_day(86_400 * 2));
+    write_log(&log, &["Clock problem one"]);
+    session_ends(&mut a, 1);
+    settle(&mut a);
+    assert_eq!(fake.count(), 1);
+    // The clock goes back two days: the day kept is later than "today", and still counts.
+    NOW.store(5_000_000 - 2 * 86_400, Ordering::Relaxed);
+    assert_eq!(review::made_today(&a), 1);
+    append(&log, "Clock problem two");
+    session_ends(&mut a, 2);
+    settle(&mut a);
+    assert_eq!(
+        fake.count(),
+        1,
+        "no extra reviews by setting the clock back"
+    );
+    // Later than the stored day, it resets.
+    NOW.store(5_000_000 + 2 * 86_400, Ordering::Relaxed);
+    assert_eq!(review::made_today(&a), 0);
+}
+
+#[test]
+fn a_review_that_fails_is_not_counted_or_remembered_and_is_tried_again() {
+    let fake = Fake::start(vec![
+        Say::Json(401, serde_json::json!({ "error": "no" })),
+        answer(),
+    ]);
+    let (mut a, log) = setup("review-fail", &fake, Mode::Off);
+    write_log(&log, &["Flaky problem"]);
+    a.apply(&Action::AssistantReviewNow).unwrap();
+    settle(&mut a);
+    assert_eq!(fake.count(), 1);
+    assert!(a.settings.prefs.assistant.reviewed.is_empty());
+    assert_eq!(review::made_today(&a), 0);
+    a.apply(&Action::AssistantReviewNow).unwrap();
+    settle(&mut a);
+    assert_eq!(fake.count(), 2);
+    assert!(asked(&fake, 1).contains("Flaky problem"));
+    assert_eq!(a.settings.prefs.assistant.reviewed.len(), 1);
+    assert_eq!(review::made_today(&a), 1);
+}
+
+#[test]
+fn a_session_that_ends_while_the_assistant_is_busy_is_reviewed_when_it_is_idle() {
+    let fake = Fake::start(vec![slow(), answer()]);
+    let (mut a, log) = setup("review-retry", &fake, Mode::AfterSession);
+    write_log(&log, &["Busy problem"]);
+    a.apply(&Action::AssistantAsk {
+        text: "hello".into(),
+    })
+    .unwrap();
+    session_ends(&mut a, 1);
+    until(&mut a, "the review's request", |_| fake.count() == 2);
+    settle(&mut a);
+    assert!(asked(&fake, 1).contains("Busy problem"));
+    assert_eq!(reviews(&a), 1);
+}
+
+#[test]
+fn a_question_asked_during_a_review_goes_next_and_the_review_leaves_no_history() {
+    let fake = Fake::start(vec![slow(), answer()]);
+    let (mut a, log) = setup("review-queue", &fake, Mode::Off);
+    write_log(&log, &["Queued problem"]);
+    a.apply(&Action::AssistantReviewNow).unwrap();
+    until(&mut a, "the review to start", |a| a.chat.is_running());
+    a.apply(&Action::AssistantAsk {
+        text: "and then?".into(),
+    })
+    .unwrap();
+    assert!(
+        a.chat
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::Note(n) if n.contains("your question is next")))
+    );
+    assert!(a.chat.review.queued.is_some());
+    until(&mut a, "the question to be sent", |_| fake.count() == 2);
+    settle(&mut a);
+    let second = fake.body(1)["messages"].to_string();
+    assert!(second.contains("and then?"));
+    assert!(
+        !second.contains("automatic review") && !second.contains("Queued problem"),
+        "the review's prompt stays out of the history"
+    );
+    // Its summary entry is still in the transcript.
+    assert_eq!(reviews(&a), 1);
+    assert!(
+        a.chat
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::You { text, .. } if text == "and then?"))
+    );
+}
+
+#[test]
+fn stopping_during_a_review_cancels_only_the_review() {
+    let fake = Fake::start(vec![slow(), answer()]);
+    let (mut a, log) = setup("review-stop", &fake, Mode::Off);
+    write_log(&log, &["Stopped problem"]);
+    a.apply(&Action::AssistantReviewNow).unwrap();
+    until(&mut a, "the review request", |_| fake.count() == 1);
+    a.apply(&Action::AssistantAsk {
+        text: "my question".into(),
+    })
+    .unwrap();
+    a.apply(&Action::AssistantStop).unwrap();
+    assert!(
+        a.chat.review.queued.is_some(),
+        "the question is still waiting"
+    );
+    until(&mut a, "the question to be sent", |_| fake.count() == 2);
+    settle(&mut a);
+    assert!(
+        a.settings.prefs.assistant.reviewed.is_empty(),
+        "not counted"
+    );
+    let body = fake.body(1)["messages"].to_string();
+    let tail: String = body
+        .chars()
+        .rev()
+        .take(1500)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    assert!(!body.contains("Stopped problem"), "{tail}");
+}
+
+#[test]
+fn the_badge_waits_until_the_chat_can_be_seen() {
+    let mut a = chat_ready("badge-visible");
+    a.chat.review.unseen = 1;
+    // Docked, but another panel fills the screen: not seen.
+    a.apply(&Action::Open {
+        panel: crate::layout::Panel::Assistant,
+    })
+    .unwrap();
+    a.apply(&Action::Maximize {
+        panel: crate::layout::Panel::Active,
+    })
+    .unwrap();
+    review::tick(&mut a);
+    assert_eq!(a.chat.review.unseen, 1);
+    a.apply(&Action::Restore).unwrap();
+    review::tick(&mut a);
+    assert_eq!(a.chat.review.unseen, 0);
+}
+
+#[test]
+fn with_the_docked_panel_showing_the_bubble_and_ctrl_j_use_it_not_a_second_copy() {
+    let mut a = chat_ready("float-docked");
+    a.apply(&Action::Open {
+        panel: crate::layout::Panel::Assistant,
+    })
+    .unwrap();
+    let mut rt = window(a);
+    rt.click("assistant-bubble");
+    step(&mut rt, 3);
+    assert!(!rt.state.chat.float_open, "no second chat");
+    assert!(rt.find("assistant-float").is_none());
+    let inputs = rt
+        .elements()
+        .iter()
+        .filter(|e| !e.exiting && e.key.as_deref() == Some("assistant-input"))
+        .count();
+    assert_eq!(inputs, 1, "one question box on screen");
+    rt.key(KeyEvent {
+        key: Key::Command('j'),
+        mods: rune::Mods {
+            ctrl: true,
+            ..Default::default()
+        },
+    });
+    step(&mut rt, 3);
+    assert!(!rt.state.chat.float_open);
+}
+
+#[test]
+fn ctrl_j_does_nothing_under_a_modal() {
+    let mut rt = window(chat_ready("float-key-modal"));
+    rt.update(|s, _| {
+        s.apply(&Action::PaletteOpen { query: None }).unwrap();
+    });
+    rt.key(KeyEvent {
+        key: Key::Command('j'),
+        mods: rune::Mods {
+            ctrl: true,
+            ..Default::default()
+        },
+    });
+    step(&mut rt, 3);
+    assert!(!rt.state.chat.float_open);
+}
+
+#[test]
+fn the_bubble_is_dragged_to_a_corner_and_a_click_still_opens_the_chat() {
+    let mut rt = window(chat_ready("bubble-drag"));
+    let at = |rt: &Runtime<App>| rect_of(rt, "assistant-bubble");
+    let r = at(&rt);
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    // Dragged to the top left of the window.
+    rt.pointer_down(x, y);
+    rt.frame(2.0 / 60.0);
+    rt.pointer_move(x - 400.0, y - 250.0);
+    rt.frame(3.0 / 60.0);
+    rt.pointer_move(60.0, 80.0);
+    rt.frame(4.0 / 60.0);
+    rt.pointer_up(60.0, 80.0);
+    step(&mut rt, 3);
+    assert_eq!(
+        rt.state.settings.prefs.assistant.bubble_corner,
+        chat::Corner::TopLeft
+    );
+    assert!(!rt.state.chat.float_open, "a drag is not a click");
+    let moved = at(&rt);
+    assert!(
+        moved[0] < 100.0 && moved[1] >= 40.0,
+        "{moved:?} clears the top bar"
+    );
+    // The chat opens toward the centre from there.
+    rt.click("assistant-bubble");
+    step(&mut rt, 3);
+    assert!(rt.state.chat.float_open);
+    let float = rect_of(&rt, "assistant-float");
+    assert!(
+        float[1] >= moved[1] + moved[3],
+        "{float:?} below the bubble"
+    );
+    assert!(float[0] < 100.0);
+}
+
+#[test]
+fn the_tour_skips_the_assistant_step_when_the_bubble_is_off() {
+    let mut a = chat_ready("tour-skip");
+    let at = crate::tour::STEPS
+        .iter()
+        .position(|s| s.anchors.contains(&"assistant-bubble"))
+        .unwrap();
+    a.apply(&Action::TourStart).unwrap();
+    a.apply(&Action::TourStep { to: at }).unwrap();
+    assert_eq!(a.tour.step, Some(at));
+    a.apply(&Action::AssistantBubble { show: false }).unwrap();
+    a.apply(&Action::TourStep { to: at - 1 }).unwrap();
+    a.apply(&Action::TourStep { to: at }).unwrap();
+    assert_eq!(a.tour.step, Some(at + 1), "forward skips it");
+    a.apply(&Action::TourStep { to: at }).unwrap();
+    assert_eq!(a.tour.step, Some(at - 1), "back skips it too");
+}
+
+fn rect_of(rt: &Runtime<App>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key} is laid out"))
+        .rect
 }

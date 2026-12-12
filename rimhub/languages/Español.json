@@ -3352,5 +3352,9 @@
  "{}  ({}+J)": "{}  ({}+J)",
  "{} new error group": "{} grupo de errores nuevo",
  "{} new error groups": "{} grupos de errores nuevos",
- "{} of {} used today. Only error groups not reviewed before are sent.": "{} de {} usadas hoy. Solo se envían los grupos de errores no revisados antes."
+ "{} of {} used today. Only error groups not reviewed before are sent.": "{} de {} usadas hoy. Solo se envían los grupos de errores no revisados antes.",
+ "A question is already waiting for the review": "Ya hay una pregunta esperando a la revisión",
+ "Automatic review running: your question is next": "Revisión automática en curso: tu pregunta va después",
+ "Moved the assistant button": "Botón del asistente movido",
+ "The assistant is open in its panel": "El asistente está abierto en su panel"
 }

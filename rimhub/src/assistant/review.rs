@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{Endpoint, Entry, Msg, prepare, ready, spawn_turn, waker_of};
 use crate::app::App;
@@ -112,7 +113,17 @@ pub struct Review {
     reading: bool,
     /// Error groups in the review turn under way.
     pub(super) running: Option<usize>,
-    watcher: Option<Arc<AtomicBool>>,
+    /// What the turn under way will record as reviewed if it succeeds: counted and remembered
+    /// only then, so a failed or stopped review costs the player nothing and is tried again.
+    pending: Vec<String>,
+    /// Where the chat's history stood before the review's prompt, so it can be taken out again.
+    mark: Option<usize>,
+    /// A question asked while the review was being written: it goes next.
+    pub queued: Option<String>,
+    /// A review that found the assistant busy: it runs when the assistant is idle.
+    retry: Option<Reason>,
+    /// The watcher thread's stop flag and the log it watches.
+    watcher: Option<(Arc<AtomicBool>, PathBuf)>,
 }
 
 pub fn real_clock() -> u64 {
@@ -133,6 +144,10 @@ impl Default for Review {
             sessions_seen: 0,
             reading: false,
             running: None,
+            pending: Vec::new(),
+            mark: None,
+            queued: None,
+            retry: None,
             watcher: None,
         }
     }
@@ -144,6 +159,16 @@ impl Review {
         self.sessions_seen = finished;
         self.stamp = None;
         self.dirty_since = None;
+    }
+
+    /// The review turn is over or abandoned: its prompt leaves the history (the summary entry
+    /// in the transcript stays), and what it would have recorded is dropped.
+    pub fn abandon(&mut self, messages: &mut Vec<Value>) {
+        if let Some(mark) = self.mark.take() {
+            messages.truncate(mark);
+        }
+        self.running = None;
+        self.pending.clear();
     }
 
     pub fn is_busy(&self) -> bool {
@@ -193,17 +218,29 @@ fn log_path(app: &App) -> Option<PathBuf> {
     })
 }
 
-fn day(app: &App) -> u64 {
-    (app.chat.review.clock)() / 86_400
+/// The local calendar day of `secs`, as a number that grows by one a day.
+pub fn local_day(secs: u64) -> u64 {
+    use chrono::{Datelike, TimeZone};
+    chrono::Local
+        .timestamp_opt(i64::try_from(secs).unwrap_or(0), 0)
+        .single()
+        .map_or(secs / 86_400, |t| {
+            u64::try_from(t.date_naive().num_days_from_ce()).unwrap_or(0)
+        })
 }
 
-/// Reviews already made today.
+fn day(app: &App) -> u64 {
+    local_day((app.chat.review.clock)())
+}
+
+/// Reviews already made today. A day stored later than today (the clock went back) still
+/// counts as today, so setting the clock back can't hand out more reviews.
 pub fn made_today(app: &App) -> u32 {
     made_today_in(&app.settings.prefs.assistant, day(app))
 }
 
 pub fn made_today_in(cfg: &super::Config, today: u64) -> u32 {
-    if cfg.review_day == today {
+    if cfg.review_day >= today {
         cfg.reviews_today
     } else {
         0
@@ -232,24 +269,55 @@ fn gate(app: &App, reason: Reason) -> Result<Endpoint, Refusal> {
     Ok(ep)
 }
 
-/// Runs each frame: starts the watcher in a window during play, notices a finished session, and
-/// fires a review once a change has waited out the debounce. Cheap; never touches the disk.
+/// Whether the chat can be seen: floating, or docked on this screen.
+fn looking(app: &App) -> bool {
+    app.chat.float_open || super::docked_visible(app)
+}
+
+/// Sends the question that waited for a review, once nothing is being written.
+pub fn send_queued(app: &mut App) {
+    if app.chat.review.running.is_some() || app.chat.is_running() {
+        return;
+    }
+    if let Some(text) = app.chat.review.queued.take()
+        && let Err(why) = super::ask(app, &text)
+    {
+        app.notice = why;
+    }
+}
+
+/// Runs each frame: starts the watcher in a window while a game runs, notices a finished
+/// session, and fires a review once a change has waited out the debounce. Cheap; never touches
+/// the disk.
 pub fn tick(app: &mut App) -> bool {
     let mode = app.settings.prefs.assistant.review;
     let finished = app.sessions.finished;
-    let looking = app.layout.contains(&crate::layout::Panel::Assistant);
-    if app.chat.float_open || looking {
+    if looking(app) {
         app.chat.review.unseen = 0;
     }
+    send_queued(app);
     if mode == Mode::Off || !app.chat.net {
         // Turning it on later doesn't review games played before.
         app.chat.review.sessions_seen = finished;
-        stop_watcher(app);
+        app.chat.review.retry = None;
+        stop_watcher(app, true);
         return false;
+    }
+    // A review that found the assistant busy runs once it is idle.
+    if let Some(reason) = app.chat.review.retry
+        && !app.chat.is_running()
+        && !app.chat.review.is_busy()
+    {
+        app.chat.review.retry = None;
+        match start(app, reason) {
+            Err(Refusal::Busy) => app.chat.review.retry = Some(reason),
+            Err(Refusal::Why(why)) => app.chat.review.last = why,
+            Ok(()) => {}
+        }
     }
     match mode {
         Mode::AfterSession => {
-            stop_watcher(app);
+            stop_watcher(app, true);
             if finished > app.chat.review.sessions_seen {
                 match start(app, Reason::Session) {
                     Err(Refusal::Busy) => {}
@@ -263,7 +331,12 @@ pub fn tick(app: &mut App) -> bool {
         }
         Mode::DuringPlay => {
             app.chat.review.sessions_seen = finished;
-            start_watcher(app);
+            // Only while a game runs; a change the game left unreviewed still fires.
+            if app.live.running {
+                start_watcher(app);
+            } else {
+                stop_watcher(app, false);
+            }
             let now = (app.chat.review.clock)();
             if let Some(since) = app.chat.review.dirty_since
                 && now >= since + DEBOUNCE_SECS
@@ -285,12 +358,25 @@ pub fn tick(app: &mut App) -> bool {
 
 fn start_watcher(app: &mut App) {
     // Only a window with a log to watch; tests feed `on_stamp` themselves.
-    if app.chat.review.watcher.is_some() || app.waker.is_none() || app.chat.review.log.is_some() {
+    if app.waker.is_none() || app.chat.review.log.is_some() {
         return;
     }
     let Some(path) = log_path(app) else { return };
+    // The log moved (another game folder): watch the new one.
+    if app
+        .chat
+        .review
+        .watcher
+        .as_ref()
+        .is_some_and(|(_, was)| *was != path)
+    {
+        stop_watcher(app, true);
+    }
+    if app.chat.review.watcher.is_some() {
+        return;
+    }
     let stop = Arc::new(AtomicBool::new(false));
-    app.chat.review.watcher = Some(stop.clone());
+    app.chat.review.watcher = Some((stop.clone(), path.clone()));
     let (tx, wake) = (app.chat.tx.clone(), waker_of(app));
     std::thread::spawn(move || {
         while !stop.load(Ordering::Relaxed) {
@@ -308,12 +394,17 @@ fn start_watcher(app: &mut App) {
     });
 }
 
-fn stop_watcher(app: &mut App) {
-    if let Some(stop) = app.chat.review.watcher.take() {
+/// Stops the watcher thread. `forget` also drops a change waiting out its debounce; without it
+/// a game's last errors are still reviewed after it exits.
+fn stop_watcher(app: &mut App, forget: bool) {
+    if let Some((stop, _)) = app.chat.review.watcher.take() {
         stop.store(true, Ordering::Relaxed);
+        app.chat.review.stamp = None;
     }
-    app.chat.review.stamp = None;
-    app.chat.review.dirty_since = None;
+    if forget {
+        app.chat.review.stamp = None;
+        app.chat.review.dirty_since = None;
+    }
 }
 
 /// What the watcher saw of the log. The first sight is the baseline; a later change starts the
@@ -401,6 +492,10 @@ pub fn on_read(app: &mut App, reason: Reason, read: Result<Vec<Found>, String>) 
     let ep = match gate(app, reason) {
         Ok(ep) => ep,
         Err(Refusal::Busy) => {
+            // Not lost: it runs when the assistant is idle (a manual one just says so).
+            if reason != Reason::Now {
+                app.chat.review.retry = Some(reason);
+            }
             say(
                 app,
                 reason,
@@ -414,17 +509,6 @@ pub fn on_read(app: &mut App, reason: Reason, read: Result<Vec<Found>, String>) 
         }
     };
     let sent: Vec<Found> = new.into_iter().take(MAX_GROUPS).collect();
-    let today = day(app);
-    let cfg = &mut app.settings.prefs.assistant;
-    if cfg.review_day != today {
-        cfg.review_day = today;
-        cfg.reviews_today = 0;
-    }
-    cfg.reviews_today += 1;
-    cfg.reviewed.extend(sent.iter().map(|f| f.print.clone()));
-    let over = cfg.reviewed.len().saturating_sub(MAX_KEPT);
-    cfg.reviewed.drain(..over);
-    app.settings.changed();
     ask(app, ep, &sent);
 }
 
@@ -449,6 +533,7 @@ fn ask(app: &mut App, ep: Endpoint, sent: &[Found]) {
     // What "Ask about this" attached to the player's next question isn't part of a review.
     let attached = std::mem::take(&mut app.chat.attached);
     let from_logs = std::mem::take(&mut app.chat.from_logs);
+    app.chat.review.mark = Some(app.chat.messages.len());
     let prepared = prepare(app, &text);
     app.chat.attached = attached;
     app.chat.from_logs = from_logs;
@@ -462,21 +547,39 @@ fn ask(app: &mut App, ep: Endpoint, sent: &[Found]) {
         "{} new error groups"
     )));
     app.chat.review.running = Some(n);
+    app.chat.review.pending = sent.iter().map(|f| f.print.clone()).collect();
     app.chat.review.last = tr!("Reviewing {} new error groups", n);
     spawn_turn(app, ep);
 }
 
-/// A review turn finished: the badge, and a line in the status bar.
+/// A review turn finished. Its prompt and answer leave the model's history (the summary
+/// entry stays in the transcript). Only a review that succeeded is counted against the day and
+/// remembered, so one that failed or was stopped is tried again. Then the badge and a line in
+/// the status bar.
 pub fn finished(app: &mut App, ok: bool) {
-    let Some(n) = app.chat.review.running.take() else {
+    let Some(n) = app.chat.review.running else {
         return;
     };
+    let mut messages = std::mem::take(&mut app.chat.messages);
+    let pending = std::mem::take(&mut app.chat.review.pending);
+    app.chat.review.abandon(&mut messages);
+    app.chat.messages = messages;
     if !ok {
         app.chat.review.last = tr("The review didn't finish").into();
         return;
     }
-    let looking = app.chat.float_open || app.layout.contains(&crate::layout::Panel::Assistant);
-    if !looking {
+    let today = day(app);
+    let cfg = &mut app.settings.prefs.assistant;
+    if today > cfg.review_day {
+        cfg.review_day = today;
+        cfg.reviews_today = 0;
+    }
+    cfg.reviews_today += 1;
+    cfg.reviewed.extend(pending);
+    let over = cfg.reviewed.len().saturating_sub(MAX_KEPT);
+    cfg.reviewed.drain(..over);
+    app.settings.changed();
+    if !looking(app) {
         app.chat.review.unseen += 1;
     }
     let said = crate::tr_n!(

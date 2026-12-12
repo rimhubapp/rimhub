@@ -72,9 +72,32 @@ pub struct Config {
     pub reviewed: Vec<String>,
     /// The round button at the window's corner that opens the assistant.
     pub bubble: bool,
+    /// Which corner of the window it sits in.
+    pub bubble_corner: Corner,
     /// The floating chat's size, remembered.
     pub float_w: f32,
     pub float_h: f32,
+}
+
+/// A corner of the window: where the bubble rests, and which way the chat opens from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+impl Corner {
+    pub fn right(self) -> bool {
+        matches!(self, Corner::TopRight | Corner::BottomRight)
+    }
+
+    pub fn bottom(self) -> bool {
+        matches!(self, Corner::BottomLeft | Corner::BottomRight)
+    }
 }
 
 /// The floating chat's usual size and the limits of what it can be dragged to.
@@ -99,6 +122,7 @@ impl Default for Config {
             reviews_today: 0,
             reviewed: Vec::new(),
             bubble: true,
+            bubble_corner: Corner::BottomRight,
             float_w: FLOAT_USUAL.0,
             float_h: FLOAT_USUAL.1,
         }
@@ -236,6 +260,12 @@ pub struct Chat {
     pub net: bool,
     /// The floating chat is open (not remembered between runs).
     pub float_open: bool,
+    /// The bubble is being dragged: how far it has moved from its corner.
+    pub bubble_drag: Option<(f32, f32)>,
+    /// The press now ending was a drag, not a click.
+    pub bubble_moved: bool,
+    /// The next frame puts the caret in the docked assistant's question box.
+    pub want_focus: bool,
     /// The chat's size when its corner was grabbed.
     pub float_start: (f32, f32),
     /// Passive error review: the watcher, the cap and the badge.
@@ -271,6 +301,9 @@ impl Default for Chat {
             session_only: BTreeSet::new(),
             net: false,
             float_open: false,
+            bubble_drag: None,
+            bubble_moved: false,
+            want_focus: false,
             float_start: FLOAT_USUAL,
             review: review::Review::default(),
             keys: BTreeMap::new(),
@@ -342,7 +375,7 @@ impl Chat {
     }
 
     fn stop(&mut self) -> bool {
-        self.review.running = None;
+        self.review.abandon(&mut self.messages);
         match self.running.take() {
             Some(r) => {
                 r.cancel.store(true, Ordering::Relaxed);
@@ -368,7 +401,8 @@ impl Chat {
             "review": {
                 "mode": cfg.review,
                 "per_day": cfg.reviews_per_day,
-                "today": review::made_today_in(cfg, (self.review.clock)() / 86_400),
+                "today": review::made_today_in(cfg, review::local_day((self.review.clock)())),
+                "queued": self.review.queued.is_some(),
                 "fingerprints": cfg.reviewed.len(),
                 "unseen": self.review.unseen,
                 "last": self.review.last,
@@ -380,6 +414,17 @@ impl Chat {
 }
 
 /// The endpoint for the chosen backend, if it is set up far enough to ask.
+/// The docked Assistant panel is on the screen being shown and not hidden behind a maximized
+/// panel: then the bubble and Ctrl+J use it instead of the floating chat.
+pub fn docked_visible(app: &App) -> bool {
+    use crate::layout::Panel;
+    app.layout.contains(&Panel::Assistant)
+        && app
+            .layout
+            .maximized()
+            .is_none_or(|p| *p == Panel::Assistant)
+}
+
 pub fn endpoint_of(app: &App) -> Option<Endpoint> {
     let cfg = &app.settings.prefs.assistant;
     let backend = cfg.backend?;
@@ -561,6 +606,19 @@ fn ask(app: &mut App, text: &str) -> Result<String, String> {
     }
     if text.chars().count() > MAX_QUESTION {
         return Err(tr!("A question is {} characters at most", MAX_QUESTION));
+    }
+    if app.chat.review.running.is_some() {
+        // An automatic review is being written: the question goes next.
+        ready(app)?;
+        if app.chat.review.queued.is_some() {
+            return Err(tr("A question is already waiting for the review").into());
+        }
+        app.chat.review.queued = Some(text.to_owned());
+        app.chat.input = TextEdit::new("");
+        app.chat.push(Entry::Note(
+            tr("Automatic review running: your question is next").into(),
+        ));
+        return Ok(tr("Automatic review running: your question is next").into());
     }
     if app.chat.is_running() {
         return Err(tr("The assistant is still answering; Esc stops it").into());
@@ -762,7 +820,7 @@ fn turn_msg(app: &mut App, epoch: u64, msg: TurnMsg) {
             flush_said(app);
             app.chat.running = None;
             app.chat.waiting = None;
-            review::finished(app, result.is_ok());
+            let ok = result.is_ok();
             if result.is_ok() || !matches!(result, Err(Failure::Cancelled)) {
                 app.chat.messages = messages;
             }
@@ -771,6 +829,8 @@ fn turn_msg(app: &mut App, epoch: u64, msg: TurnMsg) {
                 Err(Failure::Cancelled) => {}
                 Err(f) => app.chat.error = Some(f),
             }
+            // After the history is the turn's own: a review leaves only its summary entry.
+            review::finished(app, ok);
             if app.settings.prefs.assistant.backend == Some(Backend::OpenRouter)
                 && let Some(ep) = endpoint_of(app)
             {
@@ -1140,6 +1200,13 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             Ok(tr!("At most {} automatic reviews a day", count))
         }
         Action::AssistantFloat { open } => {
+            if *open && docked_visible(app) {
+                // One chat on screen: the docked one takes the caret.
+                app.chat.float_open = false;
+                app.chat.want_focus = true;
+                app.chat.review.unseen = 0;
+                return Ok(tr("The assistant is open in its panel").into());
+            }
             app.chat.float_open = *open;
             if *open {
                 app.chat.review.unseen = 0;
@@ -1159,6 +1226,12 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             cfg.float_h = height.clamp(FLOAT_MIN.1, FLOAT_MAX.1).round();
             app.settings.changed();
             Ok(tr("Sized the assistant window").into())
+        }
+        Action::AssistantBubbleCorner { corner } => {
+            app.settings.prefs.assistant.bubble_corner = *corner;
+            app.chat.bubble_drag = None;
+            app.settings.changed();
+            Ok(tr("Moved the assistant button").into())
         }
         Action::AssistantBubble { show } => {
             app.settings.prefs.assistant.bubble = *show;

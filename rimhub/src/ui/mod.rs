@@ -125,9 +125,14 @@ pub fn open_pending(s: &mut App, tx: &mut Tx) -> bool {
     // Text an action left for the clipboard (a setup code, a trace, a package ID), whichever
     // button, key or palette entry ran it.
     let copied = s.clipboard.take().map(|text| tx.copy(text)).is_some();
+    // The assistant button was pressed while its docked panel is on screen.
+    let focus = std::mem::take(&mut s.chat.want_focus);
+    if focus {
+        tx.focus_when_shown("assistant-input", true);
+    }
     // A mod's or a tag's menu asked for by an action or a key.
     let menu = menus::open_wanted(s, tx);
-    !queued.is_empty() || copied || menu
+    !queued.is_empty() || copied || menu || focus
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -366,7 +371,12 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // Ctrl+J: the assistant's floating chat, from any screen.
     if ev.is_command('j') {
-        let open = !s.chat.float_open;
+        // Not under a dialog, the palette or the picture viewer.
+        if bubble::covered(s) {
+            return false;
+        }
+        // With the docked panel on screen, the key takes the caret there.
+        let open = !s.chat.float_open || crate::assistant::chat::docked_visible(s);
         act(s, Action::AssistantFloat { open });
         if open {
             tx.focus_when_shown("assistant-input", true);

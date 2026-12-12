@@ -3357,5 +3357,9 @@
  "{}  ({}+J)": "{}  ({}+J)",
  "{} new error group": "{} новая группа ошибок",
  "{} new error groups": "{} новые группы ошибок|{} новых групп ошибок",
- "{} of {} used today. Only error groups not reviewed before are sent.": "Сегодня использовано {} из {}. Отправляются только группы ошибок, которые ещё не просматривались."
+ "{} of {} used today. Only error groups not reviewed before are sent.": "Сегодня использовано {} из {}. Отправляются только группы ошибок, которые ещё не просматривались.",
+ "A question is already waiting for the review": "Один вопрос уже ждёт обзора",
+ "Automatic review running: your question is next": "Идёт автоматический обзор: ваш вопрос следующий",
+ "Moved the assistant button": "Кнопка помощника перемещена",
+ "The assistant is open in its panel": "Помощник открыт в своей панели"
 }

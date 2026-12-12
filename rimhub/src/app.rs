@@ -1727,6 +1727,10 @@ pub enum Action {
         width: f32,
         height: f32,
     },
+    /// Moves the round assistant button to a corner of the window.
+    AssistantBubbleCorner {
+        corner: crate::assistant::chat::Corner,
+    },
     /// Shows or hides the round assistant button at the window's corner.
     AssistantBubble {
         show: bool,
@@ -3205,6 +3209,7 @@ impl App {
             | Action::AssistantReviewsPerDay { .. }
             | Action::AssistantFloat { .. }
             | Action::AssistantFloatSize { .. }
+            | Action::AssistantBubbleCorner { .. }
             | Action::AssistantBubble { .. } => return crate::assistant::chat::run(self, action),
             Action::NoticesOpen
             | Action::NoticesClose

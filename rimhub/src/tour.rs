@@ -174,6 +174,16 @@ pub fn step(s: &mut App, to: usize) -> Result<String, String> {
     if to >= STEPS.len() {
         return Err(tr("The tour has no such step").into());
     }
+    // A step about the assistant's button has nothing to point at when the button is off.
+    let from = s.tour.step.unwrap_or(0);
+    let mut to = to;
+    while to > 0
+        && to < STEPS.len() - 1
+        && STEPS[to].anchors.contains(&"assistant-bubble")
+        && !s.settings.prefs.assistant.bubble
+    {
+        to = if to > from { to + 1 } else { to - 1 };
+    }
     if s.tour.step != Some(to) {
         s.tour.rects.clear();
     }

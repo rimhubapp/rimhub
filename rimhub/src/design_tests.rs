@@ -1636,6 +1636,55 @@ fn the_assistant_bubble_float_and_settings_fit_900_px_in_three_themes() {
             let r = rect(&rt, key);
             assert!(inside(r, float), "{name:?} {key} {r:?} outside {float:?}");
         }
+        // Whichever corner the bubble rests in, it clears the top bar and the status bar, and
+        // the chat opens toward the centre without covering either or the bubble.
+        for corner in [
+            chat::Corner::TopLeft,
+            chat::Corner::TopRight,
+            chat::Corner::BottomLeft,
+            chat::Corner::BottomRight,
+        ] {
+            let mut a = App::demo();
+            a.apply(&Action::ThemeSet { theme: name }).unwrap();
+            chat::made_up_review(&mut a);
+            a.apply(&Action::AssistantBubbleCorner { corner }).unwrap();
+            a.apply(&Action::AssistantFloatSize {
+                width: 720.0,
+                height: 900.0,
+            })
+            .unwrap();
+            let mut rt = runtime(a, (w, h));
+            let (bubble, top, status) = (
+                rect(&rt, "assistant-bubble"),
+                [0.0, 0.0, w, 40.0],
+                rect(&rt, "status"),
+            );
+            assert!(inside(bubble, window), "{name:?} {corner:?} {bubble:?}");
+            assert!(
+                bubble[1] >= top[1] + top[3] - 0.5,
+                "{name:?} {corner:?} over the top bar"
+            );
+            assert!(
+                bubble[1] + bubble[3] <= status[1] + 0.5,
+                "{name:?} {corner:?} over the status bar"
+            );
+            rt.update(|s, _| {
+                s.apply(&Action::AssistantFloat { open: true }).unwrap();
+            });
+            rt.frame(2.0 / 60.0);
+            rt.settle_all();
+            rt.frame(3.0 / 60.0);
+            let float = rect(&rt, "assistant-float");
+            assert!(inside(float, window), "{name:?} {corner:?} float {float:?}");
+            assert!(
+                float[1] + float[3] <= status[1] + 0.5,
+                "{name:?} {corner:?} chat over the status bar"
+            );
+            assert!(
+                float[1] >= top[1] + top[3] - 0.5,
+                "{name:?} {corner:?} chat over the top bar"
+            );
+        }
         // The Settings section, in the same window.
         let mut a = App::demo();
         a.apply(&Action::ThemeSet { theme: name }).unwrap();

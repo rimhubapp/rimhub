@@ -1,27 +1,34 @@
-//! The assistant's round button at the window's bottom-right corner, and the floating chat it
-//! opens above itself. Both are overlays: they stay on every screen, the chat keeps its
-//! conversation while the player moves between screens, and neither covers the status bar.
+//! The assistant's round button at a corner of the window, and the floating chat it opens beside
+//! itself. Both are overlays: they stay on every screen, the chat keeps its conversation while
+//! the player moves between screens, and neither covers the top bar or the status bar.
+//!
+//! The bubble can be pressed and dragged: a click without movement opens the chat, a drag moves
+//! it and, on release, it settles in the nearest of the four corners (remembered). The chat opens
+//! toward the window's centre from whichever corner the bubble is in.
 //!
 //! They are drawn before the modal layers (the palette, confirmations, the tour), so those sit
 //! on top, and the bubble is left out while one is open. The chat's body is the Assistant
 //! panel's own (`assistant::body`), so the docked panel and the floating chat are one
-//! conversation. Esc minimises it when the focus is inside it; a running answer is stopped first.
+//! conversation; when the docked panel is on screen the bubble takes the player there instead
+//! of drawing a second copy. Esc minimises the chat; a running answer is stopped first.
 
 use crate::language::tr;
 use crate::tr;
 use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, Tx, col, el, icon, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
 
-use super::chrome::STATUS;
+use super::chrome::{STATUS, TOP};
 use super::{act, lucide, surfaces};
 use crate::app::{Action, App};
-use crate::assistant::chat::{FLOAT_MAX, FLOAT_MIN};
+use crate::assistant::chat::{Corner, FLOAT_MAX, FLOAT_MIN, docked_visible};
 
-pub const BUBBLE: f32 = 44.0;
+pub const BUBBLE: f32 = 40.0;
 /// Space kept round the bubble and the chat.
 const GAP: f32 = 12.0;
-/// The chat's bottom is this far above the bubble's top.
+/// Between the bubble and the chat.
 const LIFT: f32 = 8.0;
+/// A press that travels less than this is a click.
+const CLICK: f32 = 4.0;
 
 /// A modal thing is open: the bubble waits until it is gone. (Not the tour: it points at the
 /// bubble, and its own layer already dims it.)
@@ -33,39 +40,76 @@ pub fn covered(s: &App) -> bool {
         || s.mod_menu.keys_open
 }
 
-/// Where the bubble sits: above the status bar, `GAP` from the right edge.
-pub fn bubble_rect(window: (f32, f32)) -> [f32; 4] {
-    [
-        window.0 - GAP - BUBBLE,
-        window.1 - STATUS - GAP - BUBBLE,
-        BUBBLE,
-        BUBBLE,
-    ]
+/// Where the bubble rests in `corner`: clear of the top bar and the status bar.
+pub fn bubble_rect(window: (f32, f32), corner: Corner) -> [f32; 4] {
+    let x = if corner.right() {
+        window.0 - GAP - BUBBLE
+    } else {
+        GAP
+    };
+    let y = if corner.bottom() {
+        window.1 - STATUS - GAP - BUBBLE
+    } else {
+        TOP + GAP
+    };
+    [x, y, BUBBLE, BUBBLE]
 }
 
-/// The floating chat: its remembered size, kept inside the window and above the bubble.
+/// The corner nearest the point (a dragged bubble's centre).
+pub fn nearest_corner(window: (f32, f32), at: (f32, f32)) -> Corner {
+    match (at.0 > window.0 / 2.0, at.1 > window.1 / 2.0) {
+        (false, false) => Corner::TopLeft,
+        (true, false) => Corner::TopRight,
+        (false, true) => Corner::BottomLeft,
+        (true, true) => Corner::BottomRight,
+    }
+}
+
+/// The floating chat: its remembered size, kept inside the window, opening toward the centre
+/// from the bubble's corner.
 pub fn float_rect(s: &App, window: (f32, f32)) -> [f32; 4] {
     let cfg = &s.settings.prefs.assistant;
-    let bubble = bubble_rect(window);
-    let bottom = bubble[1] - LIFT;
+    let corner = cfg.bubble_corner;
+    let bubble = bubble_rect(window, corner);
     let w = cfg.float_w.min(window.0 - 2.0 * GAP).max(160.0);
-    let h = cfg.float_h.min(bottom - GAP).max(160.0);
-    [window.0 - GAP - w, bottom - h, w, h]
+    let x = if corner.right() {
+        window.0 - GAP - w
+    } else {
+        GAP
+    };
+    if corner.bottom() {
+        let bottom = bubble[1] - LIFT;
+        let h = cfg.float_h.min(bottom - TOP - GAP).max(160.0);
+        [x, bottom - h, w, h]
+    } else {
+        let top = bubble[1] + BUBBLE + LIFT;
+        let h = cfg.float_h.min(window.1 - STATUS - GAP - top).max(160.0);
+        [x, top, w, h]
+    }
 }
 
 pub fn overlay(s: &App, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
     if covered(s) {
         return;
     }
-    if s.chat.float_open {
+    let docked = docked_visible(s);
+    // One chat on screen: the docked panel's, when it is there.
+    if s.chat.float_open && !docked {
         layer.push(float(s, k, float_rect(s, window)));
     }
-    if s.settings.prefs.assistant.bubble && !s.chat.float_open {
-        layer.push(bubble(s, k, bubble_rect(window)));
+    if s.settings.prefs.assistant.bubble && (!s.chat.float_open || docked) {
+        layer.push(bubble(s, k, window));
     }
 }
 
-fn bubble(s: &App, k: &Kit, at: [f32; 4]) -> El {
+fn bubble(s: &App, k: &Kit, window: (f32, f32)) -> El {
+    let corner = s.settings.prefs.assistant.bubble_corner;
+    let mut at = bubble_rect(window, corner);
+    let dragging = s.chat.bubble_drag;
+    if let Some((dx, dy)) = dragging {
+        at[0] += dx;
+        at[1] += dy;
+    }
     let unseen = s.chat.review.unseen;
     let label = match unseen {
         0 => tr("Assistant").to_owned(),
@@ -89,6 +133,7 @@ fn bubble(s: &App, k: &Kit, at: [f32; 4]) -> El {
                     .color(tone.fg),
             )
     });
+    let rest = bubble_rect(window, corner);
     let round = el()
         .key("assistant-bubble")
         .role("button")
@@ -100,10 +145,45 @@ fn bubble(s: &App, k: &Kit, at: [f32; 4]) -> El {
         .fill(k.c.bg_icon_button_contrast)
         .hover(k.c.submit_hover)
         .center()
-        .cursor(Cursor::Pointer)
-        .child(icon(&rune_kit::glyphs::SPARKLE, 20.0).color(k.c.submit_icon))
+        .cursor(if dragging.is_some() {
+            Cursor::Grabbing
+        } else {
+            Cursor::Pointer
+        })
+        .child(icon(&rune_kit::glyphs::SPARKLE, 18.0).color(k.c.submit_icon))
         .children(badge)
-        .on_press(|s: &mut App| act(s, Action::AssistantFloat { open: true }));
+        .on_press(|s: &mut App| {
+            // The release of a drag is not a click.
+            if std::mem::take(&mut s.chat.bubble_moved) {
+                return;
+            }
+            act(s, Action::AssistantFloat { open: true })
+        })
+        .on_drag(move |s: &mut App, d: &mut Drag, _: &mut Tx| match d.phase {
+            Phase::Down => {
+                s.chat.bubble_moved = false;
+                s.chat.bubble_drag = None;
+            }
+            Phase::Move => {
+                if d.dx.abs() > CLICK || d.dy.abs() > CLICK || s.chat.bubble_moved {
+                    s.chat.bubble_moved = true;
+                    s.chat.bubble_drag = Some((d.dx, d.dy));
+                }
+            }
+            Phase::Up => {
+                s.chat.bubble_drag = None;
+                if d.cancelled() {
+                    return;
+                }
+                if s.chat.bubble_moved {
+                    let centre = (rest[0] + BUBBLE / 2.0 + d.dx, rest[1] + BUBBLE / 2.0 + d.dy);
+                    let corner = nearest_corner(window, centre);
+                    act(s, Action::AssistantBubbleCorner { corner });
+                } else {
+                    act(s, Action::AssistantFloat { open: true });
+                }
+            }
+        });
     let round = k.elevate(round, &k.elevation.overlay);
     // The tour points at it.
     let round = super::tour::mark(s, round, "assistant-bubble");
@@ -124,6 +204,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn float(s: &App, k: &Kit, at: [f32; 4]) -> El {
+    let corner = s.settings.prefs.assistant.bubble_corner;
     let minimise = IconButton::new(&lucide::MINUS)
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Small)
@@ -148,17 +229,29 @@ fn float(s: &App, k: &Kit, at: [f32; 4]) -> El {
         )
         .child(el().grow(1.0))
         .child(minimise);
-    // The top-left corner sizes it: the chat grows up and to the left.
+    // The corner facing the window's centre sizes it: the chat grows away from the bubble.
+    let (gx, gy) = (
+        if corner.right() { 0.0 } else { at[2] - 14.0 },
+        if corner.bottom() { 0.0 } else { at[3] - 14.0 },
+    );
+    let (sx, sy) = (
+        if corner.right() { -1.0 } else { 1.0 },
+        if corner.bottom() { -1.0 } else { 1.0 },
+    );
     let grip = el()
         .key("assistant-float-resize")
-        .absolute(0.0, 0.0)
+        .absolute(gx, gy)
         .size(14.0, 14.0)
         .role("separator")
         .label(tr("Size the assistant window"))
         .help(tr("Drag to size the window"))
         .focusable(true)
-        .cursor(Cursor::ResizeNwse)
-        .on_drag(|s: &mut App, d: &mut Drag, _: &mut Tx| {
+        .cursor(if corner.right() == corner.bottom() {
+            Cursor::ResizeNwse
+        } else {
+            Cursor::ResizeNesw
+        })
+        .on_drag(move |s: &mut App, d: &mut Drag, _: &mut Tx| {
             if d.phase == Phase::Down {
                 let cfg = &s.settings.prefs.assistant;
                 s.chat.float_start = (cfg.float_w, cfg.float_h);
@@ -170,7 +263,7 @@ fn float(s: &App, k: &Kit, at: [f32; 4]) -> El {
             let (w, h) = s.chat.float_start;
             let (w, h) = match d.cancelled() {
                 true => (w, h),
-                false => (w - d.dx, h - d.dy),
+                false => (w + sx * d.dx, h + sy * d.dy),
             };
             act(
                 s,

@@ -3352,5 +3352,9 @@
  "{}  ({}+J)": "{}  ({}+J)",
  "{} new error group": "새 오류 그룹 {}개",
  "{} new error groups": "새 오류 그룹 {}개",
- "{} of {} used today. Only error groups not reviewed before are sent.": "오늘 {}/{}회 사용. 아직 검토하지 않은 오류 그룹만 전송됩니다."
+ "{} of {} used today. Only error groups not reviewed before are sent.": "오늘 {}/{}회 사용. 아직 검토하지 않은 오류 그룹만 전송됩니다.",
+ "A question is already waiting for the review": "이미 검토를 기다리는 질문이 있습니다",
+ "Automatic review running: your question is next": "자동 검토 중: 질문은 다음 순서입니다",
+ "Moved the assistant button": "도우미 버튼을 옮겼습니다",
+ "The assistant is open in its panel": "도우미가 해당 패널에 열려 있습니다"
 }

@@ -527,6 +527,7 @@ pub fn class(action: &Action) -> Class {
         | A::AssistantReviewsPerDay { .. }
         | A::AssistantFloat { .. }
         | A::AssistantFloatSize { .. }
+        | A::AssistantBubbleCorner { .. }
         | A::AssistantBubble { .. } => Class::Never,
     }
 }
