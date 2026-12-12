@@ -38,8 +38,8 @@ pub struct Prefs {
     /// After a game started from RimHub ends, ask whether its mods worked. Off until the player
     /// turns it on (Settings, or the first run).
     pub ask_after_games: bool,
-    /// Where answers are sent: the address of a reports server. Empty until the player sets one,
-    /// and with it empty nothing is ever sent.
+    /// Where answers are sent: the address of a reports server. New installs get RimHub's own
+    /// (`brand::REPORTS_URL`); with it empty nothing is ever sent.
     pub reports_url: String,
     /// Mods whose replacement isn't suggested again, by the key the replacements list uses (the
     /// Workshop id; RimStack's `replacementsIgnored`).
@@ -384,7 +384,7 @@ impl Default for Prefs {
             check_updates: false,
             databases_off: crate::community::Database::OFF_AT_START.to_vec(),
             ask_after_games: false,
-            reports_url: String::new(),
+            reports_url: crate::brand::REPORTS_URL.to_owned(),
             replacements_ignored: Vec::new(),
             setup_done: false,
             tour_seen: false,
