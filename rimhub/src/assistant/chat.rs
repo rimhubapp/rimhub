@@ -1,0 +1,881 @@
+//! The assistant's conversation, as the window holds it (A5): which backend, the player's
+//! consent, the key, the transcript, and the thread that runs a question. The wire protocol is
+//! `openai.rs`; this joins it to the `App`: tools run here, on the window's thread (the file
+//! reads of a `Job` run on the worker), proposals become cards, and nothing is sent before the
+//! player has said yes to that backend.
+//!
+//! Every change is an `Action` (`AssistantUse`, `AssistantAsk`, ...). Only `AssistantSetKey`
+//! carries a secret, and a [`Secret`] never prints or serialises.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rune::TextEdit;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::context::{self, Snapshot};
+use super::openai::{
+    self, Backend, DEFAULT_MAX_CHARS, DEFAULT_STEPS, Endpoint, Event, Failure, Finish, Model,
+    STEPS, Secret, Usage,
+};
+use super::redact::{Env, Redactor, Reply};
+use super::tools::{self, Outcome};
+use crate::app::{Action, App};
+use crate::language::tr;
+use crate::workshop::key::{Account, Memory, Vault};
+use crate::{tr, tr_n};
+
+/// Entries the transcript keeps; the oldest go first.
+pub const MAX_ENTRIES: usize = 300;
+/// The free tier's requests a day, and with $10 bought.
+pub const FREE_DAILY: u32 = 50;
+pub const PAID_DAILY: u32 = 1_000;
+
+/// What the assistant keeps in `settings.json`. Never a key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// The backend the panel uses; `None` shows the setup cards.
+    pub backend: Option<Backend>,
+    /// The backends the player said yes to: nothing is sent to any other.
+    pub consented: BTreeSet<Backend>,
+    pub custom_url: String,
+    /// The chosen model of each backend, by `Backend::id`.
+    pub models: BTreeMap<String, String>,
+    /// Backends whose key is in the credential store (so the store is asked only then).
+    pub keys_kept: BTreeSet<Backend>,
+    /// Model steps one question may take (4 to 20).
+    pub steps: usize,
+    /// Requests to a free model today: the day (days since 1970) and the count.
+    pub day: u64,
+    pub requests: u32,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            backend: None,
+            consented: BTreeSet::new(),
+            custom_url: String::new(),
+            models: BTreeMap::new(),
+            keys_kept: BTreeSet::new(),
+            steps: DEFAULT_STEPS,
+            day: 0,
+            requests: 0,
+        }
+    }
+}
+
+fn today() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86_400)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToolState {
+    Running,
+    Done(String),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    You {
+        text: String,
+        attached: Vec<String>,
+    },
+    /// The model's words: `raw` as it wrote them (placeholders), `shown` with the real names.
+    Said {
+        raw: String,
+        shown: String,
+    },
+    Tool {
+        id: String,
+        name: String,
+        args: String,
+        state: ToolState,
+    },
+    /// A proposal card, by id in `App::assistant`.
+    Proposal(u64),
+    Note(String),
+}
+
+enum Msg {
+    Key(Backend, Result<Option<String>, String>),
+    KeySaved(Backend, Result<(), String>),
+    Models(Backend, Result<Vec<Model>, Failure>),
+    Usage(Result<Usage, Failure>),
+    Turn(u64, TurnMsg),
+}
+
+enum TurnMsg {
+    Event(Event),
+    Tool {
+        name: String,
+        args: Value,
+        reply: Sender<Result<Outcome, String>>,
+    },
+    Done(Result<Finish, Failure>, Vec<Value>),
+}
+
+struct Running {
+    epoch: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+pub struct Chat {
+    pub input: TextEdit,
+    pub key_input: TextEdit,
+    pub url_input: TextEdit,
+    pub entries: Vec<Entry>,
+    /// What "Ask about this" attached to the next question.
+    pub attached: Vec<String>,
+    /// The next question came from the Logs screen: the selected group's lines go with it.
+    pub from_logs: bool,
+    pub models: Vec<Model>,
+    pub loading_models: bool,
+    pub picking_model: bool,
+    pub usage: Option<Usage>,
+    /// "What's sent" for the next question, when shown.
+    pub preview: Option<String>,
+    /// How the last question failed; the panel words it and offers Retry.
+    pub error: Option<Failure>,
+    /// A `429` is being waited out, seconds.
+    pub waiting: Option<u64>,
+    /// A key that couldn't be kept in the credential store lives here for this run only.
+    pub session_only: BTreeSet<Backend>,
+    /// The window can reach the network; headless runs and tests can't unless this is set.
+    pub net: bool,
+    keys: BTreeMap<Backend, Secret>,
+    vaults: BTreeMap<Backend, Arc<dyn Vault>>,
+    window: bool,
+    messages: Vec<Value>,
+    redactor: Arc<Mutex<Redactor>>,
+    running: Option<Running>,
+    epoch: u64,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+}
+
+impl Default for Chat {
+    fn default() -> Chat {
+        let (tx, rx) = channel();
+        Chat {
+            input: TextEdit::new(""),
+            key_input: TextEdit::new(""),
+            url_input: TextEdit::new(""),
+            entries: Vec::new(),
+            attached: Vec::new(),
+            from_logs: false,
+            models: Vec::new(),
+            loading_models: false,
+            picking_model: false,
+            usage: None,
+            preview: None,
+            error: None,
+            waiting: None,
+            session_only: BTreeSet::new(),
+            net: false,
+            keys: BTreeMap::new(),
+            vaults: BTreeMap::new(),
+            window: false,
+            messages: Vec::new(),
+            redactor: Arc::new(Mutex::new(Redactor::default())),
+            running: None,
+            epoch: 0,
+            tx,
+            rx,
+        }
+    }
+}
+
+impl Chat {
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// A key is held for `backend` (in memory; its text is never shown).
+    pub fn has_key(&self, backend: Backend) -> bool {
+        self.keys.contains_key(&backend)
+    }
+
+    /// Installs a key without the credential store: tests, and the session-only fallback.
+    pub fn hold_key(&mut self, backend: Backend, key: Secret) {
+        self.keys.insert(backend, key);
+    }
+
+    fn vault(&mut self, backend: Backend) -> Arc<dyn Vault> {
+        let window = self.window;
+        self.vaults
+            .entry(backend)
+            .or_insert_with(|| match window {
+                true => Arc::new(Account::assistant(backend.id())),
+                false => Arc::new(Memory::default()),
+            })
+            .clone()
+    }
+
+    /// For tests: the store for `backend`.
+    pub fn use_vault(&mut self, backend: Backend, vault: Arc<dyn Vault>) {
+        self.vaults.insert(backend, vault);
+    }
+
+    fn push(&mut self, entry: Entry) {
+        self.entries.push(entry);
+        let over = self.entries.len().saturating_sub(MAX_ENTRIES);
+        if over > 0 {
+            self.entries.drain(..over);
+        }
+    }
+
+    fn shown(&self, raw: &str) -> String {
+        let r = self.redactor.lock().unwrap_or_else(|e| e.into_inner());
+        r.restore(&Reply::new(raw)).as_str().to_owned()
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.messages.clear();
+        self.attached.clear();
+        self.from_logs = false;
+        self.error = None;
+        self.waiting = None;
+        self.preview = None;
+        *self.redactor.lock().unwrap_or_else(|e| e.into_inner()) = Redactor::default();
+    }
+
+    fn stop(&mut self) -> bool {
+        match self.running.take() {
+            Some(r) => {
+                r.cancel.store(true, Ordering::Relaxed);
+                self.waiting = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `--describe`'s view: never the key.
+    pub fn describe(&self, cfg: &Config) -> Value {
+        json!({
+            "backend": cfg.backend.map(Backend::id),
+            "consented": cfg.consented.iter().map(|b| b.id()).collect::<Vec<_>>(),
+            "model": cfg.backend.and_then(|b| cfg.models.get(b.id())),
+            "key_kept": cfg.keys_kept.iter().map(|b| b.id()).collect::<Vec<_>>(),
+            "has_key": cfg.backend.is_some_and(|b| self.has_key(b)),
+            "running": self.is_running(),
+            "entries": self.entries.len(),
+            "steps": cfg.steps,
+        })
+    }
+}
+
+/// The endpoint for the chosen backend, if it is set up far enough to ask.
+fn endpoint(app: &App) -> Option<Endpoint> {
+    let cfg = &app.settings.prefs.assistant;
+    let backend = cfg.backend?;
+    let base = match backend {
+        Backend::Custom => cfg.custom_url.trim().trim_end_matches('/').to_owned(),
+        b => b.default_url().to_owned(),
+    };
+    Some(Endpoint {
+        backend,
+        base,
+        model: cfg.models.get(backend.id()).cloned().unwrap_or_default(),
+        key: app.chat.keys.get(&backend).cloned(),
+    })
+}
+
+/// Sets the window up: its credential store, and the key of the chosen backend if one is kept.
+pub fn attach(app: &mut App, headless: bool) {
+    if headless || app.game.is_none() {
+        return;
+    }
+    app.chat.window = true;
+    app.chat.net = true;
+    if let Some(b) = app.settings.prefs.assistant.backend {
+        read_key(app, b);
+    }
+}
+
+fn waker_of(app: &App) -> impl Fn() + Send + 'static + use<> {
+    let w = app.waker.clone();
+    move || {
+        if let Some(w) = &w {
+            w();
+        }
+    }
+}
+
+/// Asks the credential store for a kept key, off the window's thread.
+fn read_key(app: &mut App, backend: Backend) {
+    if !backend.needs_key()
+        || app.chat.has_key(backend)
+        || !app.settings.prefs.assistant.keys_kept.contains(&backend)
+    {
+        return;
+    }
+    let vault = app.chat.vault(backend);
+    let (tx, wake) = (app.chat.tx.clone(), waker_of(app));
+    std::thread::spawn(move || {
+        let _ = tx.send(Msg::Key(backend, vault.get()));
+        wake();
+    });
+}
+
+/// After consent, a key or a model changes: look at what the server offers and what is used.
+fn refresh(app: &mut App) {
+    let Some(ep) = endpoint(app) else { return };
+    let cfg = &app.settings.prefs.assistant;
+    if !app.chat.net || !cfg.consented.contains(&ep.backend) {
+        return;
+    }
+    if ep.backend == Backend::Custom && ep.base.is_empty() {
+        return;
+    }
+    if ep.backend.needs_key() && ep.key.is_none() {
+        return;
+    }
+    app.chat.loading_models = true;
+    let (tx, wake) = (app.chat.tx.clone(), waker_of(app));
+    let ep2 = ep.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(Msg::Models(ep2.backend, openai::models(&ep2)));
+        wake();
+    });
+    if ep.backend == Backend::OpenRouter {
+        let (tx, wake) = (app.chat.tx.clone(), waker_of(app));
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Usage(openai::usage(&ep)));
+            wake();
+        });
+    }
+}
+
+/// The messages a question adds to the chat, and the "What's sent" text for them. The system
+/// message and the context go with the first question only; later ones add the question and
+/// whatever was attached.
+struct Prepared {
+    add: Vec<Value>,
+    preview: String,
+}
+
+fn prepare(app: &mut App, text: &str) -> Prepared {
+    let first = app.chat.messages.is_empty();
+    let from_logs = app.chat.from_logs;
+    let attached = app.chat.attached.clone();
+    if first {
+        let env = Env::of(app);
+        *app.chat.redactor.lock().unwrap_or_else(|e| e.into_inner()) = Redactor::new(&env);
+    }
+    let redactor = app.chat.redactor.clone();
+    let mut r = redactor.lock().unwrap_or_else(|e| e.into_inner());
+    if first {
+        let mut snap = Snapshot::of(app, from_logs);
+        snap.attached = attached;
+        let built = context::build(&snap, text, &mut r, context::DEFAULT_BUDGET);
+        let user = format!("{}\n\nQuestion:\n{}", built.context, built.question);
+        Prepared {
+            preview: context::whats_sent(&built),
+            add: vec![
+                json!({ "role": "system", "content": built.system }),
+                json!({ "role": "user", "content": user }),
+            ],
+        }
+    } else {
+        let mut parts: Vec<String> = attached
+            .iter()
+            .map(|a| format!("Attached: {}", r.redact(a)))
+            .collect();
+        parts.push(r.redact(text));
+        let body = parts.join("\n");
+        Prepared {
+            preview: format!(
+                "{}\n\n== Your question ==\n{body}\n",
+                tr(
+                    "What RimHub sends with your next message. Your name, folders, Steam id and save names are replaced."
+                )
+            ),
+            add: vec![json!({ "role": "user", "content": body })],
+        }
+    }
+}
+
+fn ready(app: &App) -> Result<Endpoint, String> {
+    if !app.chat.net {
+        return Err(tr(
+            "The assistant works only in the window: headless runs never use the network",
+        )
+        .into());
+    }
+    let ep = endpoint(app).ok_or_else(|| tr("Set up the assistant first"))?;
+    if !app.settings.prefs.assistant.consented.contains(&ep.backend) {
+        return Err(tr!(
+            "Nothing is sent until you allow it: allow {} first",
+            tr(ep.backend.label())
+        ));
+    }
+    if ep.backend == Backend::Custom && ep.base.is_empty() {
+        return Err(tr("Enter the server's address first").into());
+    }
+    if ep.backend.needs_key() && ep.key.is_none() {
+        return Err(tr!("Add your {} key first", tr(ep.backend.label())));
+    }
+    if ep.model.is_empty() {
+        return Err(tr("Pick a model first").into());
+    }
+    Ok(ep)
+}
+
+fn ask(app: &mut App, text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(tr("Type a question first").into());
+    }
+    if app.chat.is_running() {
+        return Err(tr("The assistant is still answering; Esc stops it").into());
+    }
+    let ep = ready(app)?;
+    let prepared = prepare(app, text);
+    let attached = std::mem::take(&mut app.chat.attached);
+    app.chat.from_logs = false;
+    app.chat.messages.extend(prepared.add);
+    app.chat.error = None;
+    app.chat.preview = None;
+    app.chat.input = TextEdit::new("");
+    app.chat.push(Entry::You {
+        text: text.to_owned(),
+        attached,
+    });
+    spawn_turn(app, ep);
+    Ok(tr("Asked the assistant").into())
+}
+
+fn spawn_turn(app: &mut App, ep: Endpoint) {
+    let cfg = &app.settings.prefs.assistant;
+    let steps = cfg.steps.clamp(*STEPS.start(), *STEPS.end());
+    // About 4 characters a token, and room left for the answer.
+    let max_chars = app
+        .chat
+        .models
+        .iter()
+        .find(|m| m.id == ep.model)
+        .and_then(|m| m.context)
+        .map_or(DEFAULT_MAX_CHARS, |c| {
+            (c as usize * 3).clamp(8_000, 400_000)
+        });
+    let c = &mut app.chat;
+    c.epoch += 1;
+    let epoch = c.epoch;
+    let cancel = Arc::new(AtomicBool::new(false));
+    c.running = Some(Running {
+        epoch,
+        cancel: cancel.clone(),
+    });
+    let mut messages = c.messages.clone();
+    let (tx, redactor) = (c.tx.clone(), c.redactor.clone());
+    let wake = waker_of(app);
+    std::thread::spawn(move || {
+        let turn = openai::Turn {
+            endpoint: &ep,
+            tools: openai::tool_schemas(),
+            steps,
+            max_chars,
+            cancel: &cancel,
+            redactor: &redactor,
+        };
+        let (etx, ewake) = (tx.clone(), &wake);
+        let mut emit = |e: Event| {
+            let _ = etx.send(Msg::Turn(epoch, TurnMsg::Event(e)));
+            ewake();
+        };
+        let (ttx, twake, tcancel) = (tx.clone(), &wake, cancel.clone());
+        let mut run = |name: &str, args: &Value| -> Result<Value, String> {
+            let (reply, answer) = channel();
+            let _ = ttx.send(Msg::Turn(
+                epoch,
+                TurnMsg::Tool {
+                    name: name.to_owned(),
+                    args: args.clone(),
+                    reply,
+                },
+            ));
+            twake();
+            loop {
+                if tcancel.load(Ordering::Relaxed) {
+                    return Err("Stopped".into());
+                }
+                match answer.recv_timeout(Duration::from_millis(100)) {
+                    // File reads run here, never on the window's thread.
+                    Ok(Ok(Outcome::Done(v))) => return Ok(v),
+                    Ok(Ok(Outcome::Job(job))) => return job.run(),
+                    Ok(Err(why)) => return Err(why),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(_) => return Err("The window closed".into()),
+                }
+            }
+        };
+        let done = openai::run_turn(&turn, &mut messages, &mut run, &mut emit);
+        let _ = tx.send(Msg::Turn(epoch, TurnMsg::Done(done, messages)));
+        wake();
+    });
+}
+
+/// Lands what the threads sent: events into the transcript, tool calls run, answers in.
+pub fn poll(app: &mut App) -> bool {
+    let mut changed = false;
+    while let Ok(msg) = app.chat.rx.try_recv() {
+        changed = true;
+        match msg {
+            Msg::Key(b, Ok(Some(key))) => {
+                app.chat.keys.insert(b, Secret::new(key));
+                refresh(app);
+            }
+            Msg::Key(_, _) => {}
+            Msg::KeySaved(b, Ok(())) => {
+                app.chat.session_only.remove(&b);
+                if app.settings.prefs.assistant.keys_kept.insert(b) {
+                    app.settings.changed();
+                }
+            }
+            Msg::KeySaved(b, Err(_)) => {
+                // No credential store: the key stays for this run, and the player is told.
+                let first = app.chat.session_only.insert(b);
+                if first {
+                    app.notice = tr(
+                        "No credential store is available, so the key is kept for this session only",
+                    )
+                    .into();
+                }
+            }
+            Msg::Models(b, result) => {
+                app.chat.loading_models = false;
+                if Some(b) != app.settings.prefs.assistant.backend {
+                    continue;
+                }
+                match result {
+                    Ok(list) => {
+                        app.chat.error = None;
+                        let cfg = &mut app.settings.prefs.assistant;
+                        let kept = cfg.models.get(b.id()).cloned().unwrap_or_default();
+                        // A model that is gone from OpenRouter's list is replaced; a local
+                        // server's name the player typed stays.
+                        let gone = b == Backend::OpenRouter && !list.iter().any(|m| m.id == kept);
+                        if (kept.is_empty() || gone)
+                            && let Some(first) = list.first()
+                        {
+                            cfg.models.insert(b.id().to_owned(), first.id.clone());
+                            app.settings.changed();
+                        }
+                        app.chat.models = list;
+                    }
+                    Err(f) => {
+                        app.chat.models.clear();
+                        app.chat.error = Some(f);
+                    }
+                }
+            }
+            Msg::Usage(result) => {
+                if let Ok(u) = result {
+                    app.chat.usage = Some(u);
+                }
+            }
+            Msg::Turn(epoch, turn) => turn_msg(app, epoch, turn),
+        }
+    }
+    changed
+}
+
+fn turn_msg(app: &mut App, epoch: u64, msg: TurnMsg) {
+    let current = app.chat.running.as_ref().is_some_and(|r| r.epoch == epoch);
+    if !current {
+        // A stopped turn: free its tool call if it waits.
+        if let TurnMsg::Tool { reply, .. } = msg {
+            let _ = reply.send(Err(tr("Stopped").into()));
+        }
+        return;
+    }
+    match msg {
+        TurnMsg::Event(e) => event(app, e),
+        TurnMsg::Tool { name, args, reply } => {
+            let result = tools::call(app, &name, &args);
+            if let Ok(Outcome::Done(v)) = &result
+                && let Some(id) = v.get("proposal").and_then(Value::as_u64)
+            {
+                app.chat.push(Entry::Proposal(id));
+            }
+            let _ = reply.send(result);
+        }
+        TurnMsg::Done(result, messages) => {
+            app.chat.running = None;
+            app.chat.waiting = None;
+            if result.is_ok() || !matches!(result, Err(Failure::Cancelled)) {
+                app.chat.messages = messages;
+            }
+            match result {
+                Ok(_) => {}
+                Err(Failure::Cancelled) => {}
+                Err(f) => app.chat.error = Some(f),
+            }
+            if app.settings.prefs.assistant.backend == Some(Backend::OpenRouter)
+                && let Some(ep) = endpoint(app)
+            {
+                let (tx, wake) = (app.chat.tx.clone(), waker_of(app));
+                std::thread::spawn(move || {
+                    let _ = tx.send(Msg::Usage(openai::usage(&ep)));
+                    wake();
+                });
+            }
+        }
+    }
+}
+
+fn event(app: &mut App, e: Event) {
+    match e {
+        Event::Delta(s) => {
+            if let Some(Entry::Said { raw, .. }) = app.chat.entries.last_mut() {
+                raw.push_str(&s);
+                let text = raw.clone();
+                let shown = app.chat.shown(&text);
+                if let Some(Entry::Said { shown: sh, .. }) = app.chat.entries.last_mut() {
+                    *sh = shown;
+                }
+            } else {
+                let shown = app.chat.shown(&s);
+                app.chat.push(Entry::Said { raw: s, shown });
+            }
+            app.chat.waiting = None;
+        }
+        Event::Tool { id, name, args } => {
+            let args = app.chat.shown(&args);
+            app.chat.push(Entry::Tool {
+                id,
+                name,
+                args,
+                state: ToolState::Running,
+            });
+        }
+        Event::ToolDone { id, ok, note } => {
+            let note = app.chat.shown(&note);
+            for entry in app.chat.entries.iter_mut().rev() {
+                if let Entry::Tool { id: i, state, .. } = entry
+                    && *i == id
+                {
+                    *state = match ok {
+                        true => ToolState::Done(note),
+                        false => ToolState::Failed(note),
+                    };
+                    break;
+                }
+            }
+        }
+        Event::Request => {
+            let cfg = &mut app.settings.prefs.assistant;
+            let free = cfg.backend == Some(Backend::OpenRouter)
+                && cfg
+                    .models
+                    .get(Backend::OpenRouter.id())
+                    .is_some_and(|m| m.ends_with(":free"));
+            if free {
+                let day = today();
+                if cfg.day != day {
+                    cfg.day = day;
+                    cfg.requests = 0;
+                }
+                cfg.requests += 1;
+                app.settings.changed();
+            }
+        }
+        Event::Waiting(s) => app.chat.waiting = Some(s),
+        Event::StepCap(n) => app.chat.push(Entry::Note(tr_n!(
+            n,
+            "Stopped after {} step: answering with what it has",
+            "Stopped after {} steps: answering with what it has"
+        ))),
+        Event::AnswerOnly => app.chat.push(Entry::Note(
+            tr("This server can't use tools, so it answers from the context only").into(),
+        )),
+    }
+}
+
+/// The count shown in the free tier's chip: requests made today.
+pub fn requests_today(cfg: &Config) -> u32 {
+    if cfg.day == today() { cfg.requests } else { 0 }
+}
+
+/// `AssistantUse` and the other assistant Actions.
+pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
+    match action {
+        Action::AssistantUse { backend } => {
+            let b = *backend;
+            app.settings.prefs.assistant.backend = Some(b);
+            app.chat.models.clear();
+            app.chat.usage = None;
+            app.chat.error = None;
+            app.chat.picking_model = false;
+            if b == Backend::Custom {
+                app.chat.url_input =
+                    TextEdit::new(app.settings.prefs.assistant.custom_url.as_str());
+            }
+            app.settings.changed();
+            read_key(app, b);
+            refresh(app);
+            Ok(tr!("Using {}", tr(b.label())))
+        }
+        Action::AssistantSwitch => {
+            app.chat.stop();
+            app.settings.prefs.assistant.backend = None;
+            app.chat.models.clear();
+            app.chat.usage = None;
+            app.chat.error = None;
+            app.settings.changed();
+            Ok(tr("Choose how the assistant answers").into())
+        }
+        Action::AssistantConsent { backend, allow } => {
+            let cfg = &mut app.settings.prefs.assistant;
+            if *allow {
+                cfg.consented.insert(*backend);
+            } else {
+                cfg.consented.remove(backend);
+                app.chat.stop();
+                app.chat.models.clear();
+                app.chat.usage = None;
+            }
+            app.settings.changed();
+            if *allow {
+                refresh(app);
+                Ok(tr!(
+                    "The assistant may send questions to {}",
+                    tr(backend.label())
+                ))
+            } else {
+                Ok(tr!("Nothing more is sent to {}", tr(backend.label())))
+            }
+        }
+        Action::AssistantUrl { url } => {
+            let url = url.trim();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err(tr("The address must start with http:// or https://").into());
+            }
+            let cfg = &mut app.settings.prefs.assistant;
+            cfg.custom_url = url.trim_end_matches('/').to_owned();
+            cfg.models.remove(Backend::Custom.id());
+            app.chat.models.clear();
+            app.settings.changed();
+            refresh(app);
+            Ok(tr("Saved the server's address").into())
+        }
+        Action::AssistantModel { id } => {
+            let b = app
+                .settings
+                .prefs
+                .assistant
+                .backend
+                .ok_or_else(|| tr("Set up the assistant first"))?;
+            let id = id.trim();
+            if id.is_empty() || id.chars().count() > 200 {
+                return Err(tr("A model's name is 1 to 200 characters").into());
+            }
+            app.settings
+                .prefs
+                .assistant
+                .models
+                .insert(b.id().to_owned(), id.to_owned());
+            app.chat.picking_model = false;
+            app.settings.changed();
+            Ok(tr!("Using the model {}", id))
+        }
+        Action::AssistantSetKey { key } => {
+            let b = app
+                .settings
+                .prefs
+                .assistant
+                .backend
+                .ok_or_else(|| tr("Set up the assistant first"))?;
+            if key.is_empty() {
+                return Err(tr("The key is empty").into());
+            }
+            app.chat.keys.insert(b, key.clone());
+            app.chat.key_input = TextEdit::new("");
+            let vault = app.chat.vault(b);
+            let (tx, wake, secret) = (app.chat.tx.clone(), waker_of(app), key.reveal().to_owned());
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::KeySaved(b, vault.set(&secret)));
+                wake();
+            });
+            refresh(app);
+            Ok(tr("Keeping the key in the system's credential store").into())
+        }
+        Action::AssistantForgetKey => {
+            let b = app
+                .settings
+                .prefs
+                .assistant
+                .backend
+                .ok_or_else(|| tr("Set up the assistant first"))?;
+            if app.chat.keys.remove(&b).is_none()
+                && !app.settings.prefs.assistant.keys_kept.contains(&b)
+            {
+                return Err(tr("No key is kept").into());
+            }
+            app.chat.stop();
+            app.chat.usage = None;
+            app.chat.models.clear();
+            app.settings.prefs.assistant.keys_kept.remove(&b);
+            app.chat.session_only.remove(&b);
+            app.settings.changed();
+            let vault = app.chat.vault(b);
+            std::thread::spawn(move || {
+                let _ = vault.delete();
+            });
+            Ok(tr("Forgot the key").into())
+        }
+        Action::AssistantAsk { text } => ask(app, text),
+        Action::AssistantStop => match app.chat.stop() {
+            true => {
+                app.chat.push(Entry::Note(tr("Stopped").into()));
+                Ok(tr("Stopped the assistant").into())
+            }
+            false => Err(tr("The assistant isn't answering").into()),
+        },
+        Action::AssistantNew => {
+            app.chat.stop();
+            app.chat.clear();
+            Ok(tr("Started a new chat").into())
+        }
+        Action::AssistantPreview { show } => {
+            if !show {
+                app.chat.preview = None;
+                return Ok(tr("Closed what's sent").into());
+            }
+            let text = app.chat.input.text.clone();
+            let p = prepare(app, text.trim());
+            app.chat.preview = Some(p.preview);
+            // The redaction table of a chat that hasn't begun was only for the preview.
+            if app.chat.messages.is_empty() {
+                *app.chat.redactor.lock().unwrap_or_else(|e| e.into_inner()) = Redactor::default();
+            }
+            Ok(tr("Showing what would be sent").into())
+        }
+        Action::AssistantRetry => {
+            app.chat.error = None;
+            app.chat.loading_models = false;
+            refresh(app);
+            Ok(tr("Trying again").into())
+        }
+        Action::AssistantSteps { steps } => {
+            if !STEPS.contains(steps) {
+                return Err(tr!("Steps are {} to {}", STEPS.start(), STEPS.end()));
+            }
+            app.settings.prefs.assistant.steps = *steps;
+            app.settings.changed();
+            Ok(tr!("A question takes {} steps at most", steps))
+        }
+        _ => Err(tr("Not an assistant action").into()),
+    }
+}

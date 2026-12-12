@@ -506,7 +506,20 @@ pub fn class(action: &Action) -> Class {
         | A::ModColumnMove { .. }
         | A::AssistantApprove { .. }
         | A::AssistantDismiss { .. }
-        | A::AssistantView { .. } => Class::Never,
+        | A::AssistantView { .. }
+        | A::AssistantUse { .. }
+        | A::AssistantSwitch
+        | A::AssistantConsent { .. }
+        | A::AssistantUrl { .. }
+        | A::AssistantModel { .. }
+        | A::AssistantSetKey { .. }
+        | A::AssistantForgetKey
+        | A::AssistantAsk { .. }
+        | A::AssistantStop
+        | A::AssistantNew
+        | A::AssistantPreview { .. }
+        | A::AssistantRetry
+        | A::AssistantSteps { .. } => Class::Never,
     }
 }
 
@@ -682,7 +695,7 @@ fn number(args: &Value, key: &str) -> Result<Option<u64>, String> {
     }
 }
 
-fn mod_of(app: &App, name: &str) -> Result<u32, String> {
+pub(super) fn mod_of(app: &App, name: &str) -> Result<u32, String> {
     app.find(name)
         .ok_or_else(|| format!("No mod is named {name:?}"))
 }

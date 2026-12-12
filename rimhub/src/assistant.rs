@@ -5,8 +5,10 @@
 // The backends and the panel that call these come in later packages.
 #![allow(dead_code)]
 
+pub mod chat;
 pub mod context;
 pub mod files;
+pub mod openai;
 pub mod proposals;
 pub mod redact;
 pub mod skills;
@@ -14,6 +16,8 @@ pub mod tools;
 
 pub use proposals::{State, run};
 
+#[cfg(test)]
+mod openai_tests;
 #[cfg(test)]
 mod tools_tests;
 
