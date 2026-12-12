@@ -153,6 +153,12 @@ enum Msg {
     Models(Backend, Result<Vec<Model>, Failure>),
     Usage(Result<Usage, Failure>),
     Turn(u64, TurnMsg),
+    /// A tool call from the MCP server (A7).
+    Mcp {
+        name: String,
+        args: Value,
+        reply: Sender<Result<Outcome, String>>,
+    },
 }
 
 enum TurnMsg {
@@ -353,6 +359,19 @@ fn waker_of(app: &App) -> impl Fn() + Send + 'static + use<> {
             w();
         }
     }
+}
+
+/// What the MCP server (A7) calls to run a tool on the window's thread: the call is queued for
+/// [`poll`], which runs it and answers.
+pub fn mcp_dispatch(app: &App) -> super::mcp::Dispatch {
+    let line = Mutex::new((app.chat.tx.clone(), waker_of(app)));
+    Arc::new(move |name, args| {
+        let (reply, answer) = channel();
+        let line = line.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = line.0.send(Msg::Mcp { name, args, reply });
+        (line.1)();
+        answer
+    })
 }
 
 /// Asks the credential store for a kept key, off the window's thread.
@@ -633,6 +652,15 @@ pub fn poll(app: &mut App) -> bool {
                 }
             }
             Msg::Turn(epoch, turn) => turn_msg(app, epoch, turn),
+            Msg::Mcp { name, args, reply } => {
+                let result = tools::call(app, &name, &args);
+                if let Ok(Outcome::Done(v)) = &result
+                    && let Some(id) = v.get("proposal").and_then(Value::as_u64)
+                {
+                    app.chat.push(Entry::Proposal(id));
+                }
+                let _ = reply.send(result);
+            }
         }
     }
     changed
