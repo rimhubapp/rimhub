@@ -2531,6 +2531,10 @@ fn main() {
     if let Some(code) = downloads::steamworks_request() {
         std::process::exit(code);
     }
+    // The stdio relay an agent spawns to reach the assistant's MCP server (A7).
+    if let Some(code) = assistant::mcp::bridge_from_args() {
+        std::process::exit(code);
+    }
     if agent::wants_describe() {
         let app = agent::startup();
         println!(
