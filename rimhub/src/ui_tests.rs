@@ -2417,6 +2417,45 @@ fn timelapse_runtime(name: &str, size: (f32, f32)) -> Runtime<App> {
 }
 
 #[test]
+fn the_preview_leaves_the_transport_and_scrub_bar_on_screen_in_any_window() {
+    for size in [
+        (2000.0, 1050.0),
+        (1280.0, 640.0),
+        (900.0, 560.0),
+        (700.0, 900.0),
+    ] {
+        for source in [false, true] {
+            let mut rt = timelapse_runtime("fits", size);
+            if source {
+                let edit = crate::timelapse::editor::Edit {
+                    size: Some(crate::timelapse::project::Size::Source),
+                    ..Default::default()
+                };
+                rt.state.apply(&Action::TimelapseEdit { edit }).unwrap();
+                rt.frame(1.0 / 60.0);
+                rt.settle_all();
+                rt.frame(1.0 / 60.0);
+            }
+            let at = format!("{size:?} source={source}");
+            let [px, py, pw, ph] = rect(&rt, "timelapse-preview");
+            let [_, sy, _, sh] = rect(&rt, "timelapse-scrub");
+            let [_, _, _, ty_h] = rect(&rt, "timelapse-play");
+            assert!(
+                px >= 0.0 && px + pw <= size.0,
+                "{at}: preview inside the width"
+            );
+            assert!(py + ph <= sy, "{at}: preview above the scrub bar");
+            // The status bar takes the foot of the window.
+            assert!(
+                sy + sh <= size.1 - 24.0,
+                "{at}: scrub bar on screen ({sy}+{sh})"
+            );
+            assert!(ty_h > 0.0);
+        }
+    }
+}
+
+#[test]
 fn dragging_the_scrub_bar_moves_the_playhead_and_the_keys_play_and_step() {
     let mut rt = timelapse_runtime("scrub", SIZE);
     let total = rt.state.timelapse.editor.as_ref().unwrap().sel.play.len();

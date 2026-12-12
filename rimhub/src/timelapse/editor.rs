@@ -638,6 +638,11 @@ fn apply_edit(s: &mut App, e: &Edit) -> Result<String, String> {
         p2.view.x = clamp01(x);
         p2.view.y = clamp01(y);
     }
+    // Keep the centre where the picture can still fill the frame, so dragging past an edge
+    // doesn't pile up and the next drag moves at once.
+    if let source @ (1.., 1..) = editor(s)?.source {
+        p2.view = compose::kept_inside(source, p2.out_size(source), p2.fit, p2.view);
+    }
     let o = &mut p2.overlay;
     if let Some(v) = e.date {
         o.date = v;
