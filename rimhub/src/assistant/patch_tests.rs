@@ -306,14 +306,17 @@ fn a_folder_of_that_name_that_rimhub_did_not_make_is_never_written_into() {
     assert!(f.app.apply(&Action::AssistantApprove { id }).is_err());
     assert_eq!(tree(&theirs).len(), 1);
 
-    // RimHub's package ID alone (the marker lost) still counts as RimHub's.
+    // RimHub's package ID alone is not proof: only the marker file is.
     fs::remove_dir_all(&theirs).unwrap();
     fs::create_dir_all(theirs.join("About")).unwrap();
     fs::write(
         theirs.join("About/About.xml"),
-        "<ModMetaData><packageId>RimHub.Patches</packageId></ModMetaData>",
+        "<ModMetaData><packageId>rimhub.patches</packageId></ModMetaData>",
     )
     .unwrap();
+    assert!(f.app.apply(&Action::AssistantApprove { id }).is_err());
+    assert!(!theirs.join("Patches").exists());
+    fs::write(theirs.join("About/RimHubPatches.marker"), "x").unwrap();
     f.app.apply(&Action::AssistantApprove { id }).unwrap();
     assert!(theirs.join("Patches/Fix.xml").is_file());
 }
@@ -494,4 +497,172 @@ fn the_content_names_propose_patch_exactly_where_the_tool_exists() {
     }
     let xml = &texts.iter().find(|(n, _)| n == "xml-patching").unwrap().1;
     assert!(xml.contains("RimHub Patches"));
+}
+
+#[test]
+fn an_xml_declaration_of_another_encoding_is_refused() {
+    let patch_with =
+        |decl: &str| format!("{decl}<Patch><Operation Class=\"PatchOperationRemove\"/></Patch>");
+    for bad in [
+        "<?xml version=\"1.0\" encoding=\"utf-16\"?>",
+        "<?xml version='1.0' encoding='ISO-8859-1'?>",
+    ] {
+        let why = patch::validate(&patch_with(bad)).unwrap_err();
+        assert!(why.contains("UTF-8"), "{why}");
+    }
+    patch::validate(&patch_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")).unwrap();
+    patch::validate(&patch_with("<?xml version=\"1.0\"?>")).unwrap();
+}
+
+#[test]
+fn the_card_says_when_it_replaces_a_file_and_approval_checks_again() {
+    let mut f = fixture();
+    let first = propose(&mut f.app, "Fix.xml", GOOD).unwrap();
+    assert!(
+        !f.app
+            .assistant
+            .get(first)
+            .unwrap()
+            .patch
+            .as_ref()
+            .unwrap()
+            .replaces
+    );
+    // A file of that name appears (any case) after the card was made.
+    let other = propose(&mut f.app, "Other.xml", GOOD).unwrap();
+    f.app
+        .apply(&Action::AssistantApproveOnly { id: other })
+        .unwrap();
+    let patches = f.mods.join(MOD_FOLDER).join("Patches");
+    fs::write(patches.join("FIX.xml"), "theirs").unwrap();
+    let why = f
+        .app
+        .apply(&Action::AssistantApproveOnly { id: first })
+        .unwrap_err();
+    assert!(why.contains("would be replaced"), "{why}");
+    assert!(
+        f.app
+            .assistant
+            .get(first)
+            .unwrap()
+            .patch
+            .as_ref()
+            .unwrap()
+            .replaces
+    );
+    assert_eq!(fs::read(patches.join("FIX.xml")).unwrap(), b"theirs");
+    // Seen again, it is a choice the player made: approve replaces it, keeping the old bytes.
+    f.app
+        .apply(&Action::AssistantApproveOnly { id: first })
+        .unwrap();
+    assert_eq!(fs::read(patches.join("FIX.xml")).unwrap(), GOOD.as_bytes());
+    // A new card for the same name says so from the start.
+    let second = propose(&mut f.app, "fix", GOOD).unwrap();
+    assert!(
+        f.app
+            .assistant
+            .get(second)
+            .unwrap()
+            .patch
+            .as_ref()
+            .unwrap()
+            .replaces
+    );
+}
+
+#[test]
+fn rimhubs_own_about_gains_the_games_version() {
+    let f = fixture();
+    let job = |version: &str| patch::Job {
+        mods_dir: f.mods.clone(),
+        own: Some(f.own.clone()),
+        file: "A.xml".into(),
+        xml: GOOD.into(),
+        version: version.into(),
+    };
+    patch::write(&job("1.5")).unwrap();
+    patch::write(&job("1.6")).unwrap();
+    patch::write(&job("1.6")).unwrap();
+    let about = fs::read_to_string(f.mods.join(MOD_FOLDER).join("About/About.xml")).unwrap();
+    assert_eq!(about.matches("<li>1.5</li>").count(), 1, "{about}");
+    assert_eq!(about.matches("<li>1.6</li>").count(), 1, "{about}");
+    assert!(about.contains("rimhub.patches"));
+}
+
+#[test]
+fn backups_are_pruned_and_a_used_one_is_deleted() {
+    let f = fixture();
+    let job = |xml: &str| patch::Job {
+        mods_dir: f.mods.clone(),
+        own: Some(f.own.clone()),
+        file: "A.xml".into(),
+        xml: xml.into(),
+        version: "1.6".into(),
+    };
+    patch::write(&job("v0")).unwrap();
+    let mut last = None;
+    for n in 1..=60 {
+        last = Some(patch::write(&job(&format!("v{n}"))).unwrap());
+    }
+    let sets = fs::read_dir(f.own.join("assistant-patches/backups"))
+        .unwrap()
+        .count();
+    assert_eq!(sets, 50);
+    patch::undo(Some(&f.own), &last.unwrap().undo).unwrap();
+    let sets = fs::read_dir(f.own.join("assistant-patches/backups"))
+        .unwrap()
+        .count();
+    assert_eq!(sets, 49, "the set a restore used is deleted");
+}
+
+#[test]
+fn dismissing_is_refused_while_the_write_runs() {
+    let mut f = fixture();
+    f.app.waker = Some(Arc::new(|| {}));
+    let id = propose(&mut f.app, "Fix.xml", GOOD).unwrap();
+    f.app.apply(&Action::AssistantApprove { id }).unwrap();
+    assert!(patch::writing(&f.app, id));
+    let why = f.app.apply(&Action::AssistantDismiss { id }).unwrap_err();
+    assert!(why.contains("being written"), "{why}");
+    let start = Instant::now();
+    while !patch::poll(&mut f.app) {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(f.app.assistant.get(id).unwrap().status, Status::Approved);
+}
+
+#[test]
+fn a_mods_folder_that_is_a_link_is_followed_once() {
+    let f = fixture();
+    let real = f.mods.parent().unwrap().join("RealMods");
+    fs::rename(&f.mods, &real).unwrap();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_dir(&real, &f.mods);
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&real, &f.mods);
+    if linked.is_err() {
+        return; // no right to make links here
+    }
+    let job = patch::Job {
+        mods_dir: f.mods.clone(),
+        own: Some(f.own.clone()),
+        file: "A.xml".into(),
+        xml: GOOD.into(),
+        version: "1.6".into(),
+    };
+    patch::write(&job).unwrap();
+    assert!(real.join(MOD_FOLDER).join("Patches/A.xml").is_file());
+    // A link below it is still refused.
+    let outside = f.mods.parent().unwrap().join("Outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::remove_dir_all(real.join(MOD_FOLDER).join("Patches")).unwrap();
+    #[cfg(windows)]
+    let below = std::os::windows::fs::symlink_dir(&outside, real.join(MOD_FOLDER).join("Patches"));
+    #[cfg(unix)]
+    let below = std::os::unix::fs::symlink(&outside, real.join(MOD_FOLDER).join("Patches"));
+    if below.is_ok() {
+        assert!(patch::write(&job).is_err());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    }
 }

@@ -3284,7 +3284,11 @@
  "Write this patch into RimHub Patches and leave that mod as it is.": "Zapisuje tę łatkę w RimHub Patches i zostawia ten mod bez zmian.",
  "Patches {} ({})": "Łata {} ({})",
  "1. Write Patches/{} into RimHub Patches, a local mod RimHub keeps (made the first time, never in the patched mod's folder)": "1. Zapisać Patches/{} w RimHub Patches, lokalnym modzie RimHub (tworzonym za pierwszym razem, nigdy w folderze łatanego moda)",
- "2. Turn on RimHub Patches, if it is off (Write only skips this)": "2. Włączyć RimHub Patches, jeśli jest wyłączony (Tylko zapisz to pomija)",
  "The patch's XML": "XML łatki",
- "Nothing is written until you approve. History can take the patch back.": "Nic nie jest zapisywane, dopóki nie zatwierdzisz. Historia może cofnąć łatkę."
+ "Nothing is written until you approve. History can take the patch back.": "Nic nie jest zapisywane, dopóki nie zatwierdzisz. Historia może cofnąć łatkę.",
+ "2. Optional: turn on RimHub Patches, if it is off (Write only skips this)": "2. Opcjonalnie: włączyć RimHub Patches, jeśli jest wyłączony (Tylko zapisz to pomija)",
+ "Replaces Patches/{}": "Zastępuje Patches/{}",
+ "Patches/{} exists now and would be replaced. Check the card, then approve again.": "Patches/{} już istnieje i zostałby zastąpiony. Sprawdź kartę i zatwierdź ponownie.",
+ "The patch is being written; wait for it to finish": "Łatka jest właśnie zapisywana; poczekaj, aż się skończy",
+ "The game's Mods folder is not a folder RimHub can write to": "Folder Mods gry nie jest folderem, do którego RimHub może zapisywać"
 }

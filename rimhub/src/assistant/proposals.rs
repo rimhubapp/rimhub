@@ -63,6 +63,8 @@ pub struct PatchCard {
     pub xml: String,
     /// Where it goes, with the player's folders hidden.
     pub dest: String,
+    /// A file of that name is there already, and approving replaces it.
+    pub replaces: bool,
 }
 
 #[derive(Debug, Default)]
@@ -319,7 +321,10 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
                 patch::MOD_FOLDER,
                 made.target
             ));
-            lines.push(format!("Turn on {}", patch::MOD_FOLDER));
+            lines.push(format!(
+                "Optionally turn on {} (the player may choose Write only)",
+                patch::MOD_FOLDER
+            ));
             warnings = notes;
             card = Some(made);
             "XML patch"
@@ -348,7 +353,11 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
     });
     Ok(
         json!({ "proposal": id, "lines": lines, "warnings": warnings,
-               "note": "Shown to the player as a card. Nothing has changed; the player approves, and saves." }),
+               "note": if name == "propose_patch" {
+                   "Shown to the player as a card. Nothing has been written. If the player approves, the file is written at once; there is no Save for the patch itself, only for turning its mod on."
+               } else {
+                   "Shown to the player as a card. Nothing has changed; the player approves, and saves."
+               } }),
     )
 }
 
@@ -381,7 +390,18 @@ fn patch_card(app: &App, args: &Value) -> Result<(PatchCard, Vec<String>), Strin
     };
     let dest =
         super::redact::Redactor::new(&super::redact::Env::of(app)).redact(&shown.to_string_lossy());
+    let replaces = app
+        .game
+        .as_ref()
+        .and_then(|g| g.paths.local_mods())
+        .is_some_and(|dir| patch::existing(&dir, &file).is_some());
     let mut warnings = Vec::new();
+    if replaces {
+        warnings.push(format!(
+            "Patches/{file} exists already in {}; approving replaces it (History restores the old one)",
+            patch::MOD_FOLDER
+        ));
+    }
     if !xml.contains("PatchOperationFindMod") && !xml.contains("MayRequire") {
         warnings.push(format!(
             "The patch isn't guarded: it will log errors when {} is off. Add MayRequire=\"{}\" on the Operation or wrap it in PatchOperationFindMod",
@@ -395,6 +415,7 @@ fn patch_card(app: &App, args: &Value) -> Result<(PatchCard, Vec<String>), Strin
             file,
             xml: xml.to_owned(),
             dest,
+            replaces,
         },
         warnings,
     ))
@@ -468,6 +489,9 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         }
     };
     if let Action::AssistantDismiss { .. } = action {
+        if patch::writing(app, id) {
+            return Err(tr("The patch is being written; wait for it to finish").into());
+        }
         set(app, Status::Dismissed);
         return Ok(tr("Dismissed the assistant's proposal").into());
     }

@@ -3282,7 +3282,11 @@
  "Write this patch into RimHub Patches and leave that mod as it is.": "Escreve este patch em RimHub Patches e deixa esse mod como está.",
  "Patches {} ({})": "Altera {} ({})",
  "1. Write Patches/{} into RimHub Patches, a local mod RimHub keeps (made the first time, never in the patched mod's folder)": "1. Escrever Patches/{} em RimHub Patches, um mod local do RimHub (criado na primeira vez, nunca na pasta do mod alterado)",
- "2. Turn on RimHub Patches, if it is off (Write only skips this)": "2. Ativar RimHub Patches, se estiver desativado (Só escrever pula isso)",
  "The patch's XML": "O XML do patch",
- "Nothing is written until you approve. History can take the patch back.": "Nada é escrito até você aprovar. O histórico pode desfazer o patch."
+ "Nothing is written until you approve. History can take the patch back.": "Nada é escrito até você aprovar. O histórico pode desfazer o patch.",
+ "2. Optional: turn on RimHub Patches, if it is off (Write only skips this)": "2. Opcional: ativar RimHub Patches, se estiver desativado (Só escrever pula isso)",
+ "Replaces Patches/{}": "Substitui Patches/{}",
+ "Patches/{} exists now and would be replaced. Check the card, then approve again.": "Patches/{} já existe e seria substituído. Confira o cartão e aprove de novo.",
+ "The patch is being written; wait for it to finish": "O patch está sendo escrito; espere terminar",
+ "The game's Mods folder is not a folder RimHub can write to": "A pasta Mods do jogo não é uma pasta em que o RimHub possa escrever"
 }

@@ -1088,9 +1088,16 @@ fn patch_body(card: El, id: u64, patch: &PatchCard, k: &Kit) -> El {
     ))
     .child(small(
         format!("assistant-proposal-{id}-step-1"),
-        tr("2. Turn on RimHub Patches, if it is off (Write only skips this)").into(),
+        tr("2. Optional: turn on RimHub Patches, if it is off (Write only skips this)").into(),
         k.c.text_base,
     ))
+    .children(patch.replaces.then(|| {
+        small(
+            format!("assistant-proposal-{id}-replaces"),
+            tr!("Replaces Patches/{}", patch.file),
+            k.c.text_accent,
+        )
+    }))
     .child(
         text(patch.dest.clone())
             .key(format!("assistant-proposal-{id}-dest"))

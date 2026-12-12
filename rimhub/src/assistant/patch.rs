@@ -68,6 +68,27 @@ pub fn validate(xml: &str) -> Result<(), String> {
             xml.len()
         ));
     }
+    // The file is written as UTF-8, so a declaration of another encoding would be a lie.
+    let head = xml.trim_start_matches('\u{feff}').trim_start();
+    if let Some(declaration) = head
+        .strip_prefix("<?xml")
+        .and_then(|r| r.split("?>").next())
+    {
+        let lower = declaration.to_ascii_lowercase();
+        if let Some(at) = lower.find("encoding") {
+            let value: String = lower[at + 8..]
+                .chars()
+                .skip_while(|c| !matches!(c, '"' | '\''))
+                .skip(1)
+                .take_while(|c| !matches!(c, '"' | '\''))
+                .collect();
+            if value != "utf-8" {
+                return Err(format!(
+                    "The XML declaration says encoding {value:?}; patches are UTF-8. Drop the encoding or use utf-8"
+                ));
+            }
+        }
+    }
     let doc = roxmltree::Document::parse(xml)
         .map_err(|why| format!("The patch is not well-formed XML: {why}"))?;
     let root = doc.root_element();
@@ -204,6 +225,28 @@ pub struct Done {
     pub undo: Value,
 }
 
+/// Backup sets kept; older ones go when a new one is made.
+const PRUNE_TO: usize = 50;
+
+/// Keeps the newest `keep` backup sets (named `<seconds>-<n>`).
+fn prune(root: &Path, keep: usize) {
+    let Ok(read) = fs::read_dir(root) else { return };
+    let key = |name: &str| {
+        let (a, b) = name.split_once('-').unwrap_or((name, "0"));
+        (a.parse::<u64>().unwrap_or(0), b.parse::<u64>().unwrap_or(0))
+    };
+    let mut sets: Vec<String> = read
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    sets.sort_by_key(|n| key(n));
+    let extra = sets.len().saturating_sub(keep);
+    for name in &sets[..extra] {
+        let _ = fs::remove_dir_all(root.join(name));
+    }
+}
+
 static SETS: AtomicUsize = AtomicUsize::new(0);
 
 fn now() -> u64 {
@@ -220,30 +263,63 @@ fn is_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
 }
 
-/// RimHub made this folder: its marker is there, or its About.xml names RimHub's package.
+/// RimHub made this folder: its marker file is there. A package ID alone proves nothing, since
+/// a player's own mod could carry it.
 fn ours(folder: &Path) -> bool {
     let about_dir = folder.join("About");
-    if !plain_dir(&about_dir) {
-        return false;
+    plain_dir(&about_dir) && is_file(&about_dir.join(MARKER))
+}
+
+/// The versions `About.xml` lists, when it can be read.
+fn listed_versions(about_xml: &Path) -> Option<Vec<String>> {
+    let text = fs::read_to_string(about_xml).ok()?;
+    let doc = roxmltree::Document::parse(&text).ok()?;
+    let versions = doc
+        .descendants()
+        .find(|n| n.has_tag_name("supportedVersions"))?;
+    Some(
+        versions
+            .children()
+            .filter(|n| n.has_tag_name("li"))
+            .filter_map(|n| n.text().map(|t| t.trim().to_owned()))
+            .collect(),
+    )
+}
+
+/// RimHub's own About.xml is rewritten with the game's version added when it lacks it, so the
+/// game doesn't call the mod outdated. A file that can't be read is left alone.
+fn keep_version_listed(folder: &Path, version: &str) -> Result<(), String> {
+    let path = folder.join("About").join("About.xml");
+    if !is_file(&path) {
+        return Ok(());
     }
-    if is_file(&about_dir.join(MARKER)) {
-        return true;
+    let Some(mut listed) = listed_versions(&path) else {
+        return Ok(());
+    };
+    if listed.iter().any(|v| v == version) {
+        return Ok(());
     }
-    let about = about_dir.join("About.xml");
-    is_file(&about)
-        && fs::read_to_string(about)
-            .ok()
-            .and_then(|text| {
-                let doc = roxmltree::Document::parse(&text).ok()?;
-                let id = doc
-                    .descendants()
-                    .find(|n| n.has_tag_name("packageId"))?
-                    .text()?
-                    .trim()
-                    .to_ascii_lowercase();
-                Some(id == PACKAGE_ID)
-            })
-            .unwrap_or(false)
+    listed.push(version.to_owned());
+    let items: String = listed
+        .iter()
+        .map(|v| format!("    <li>{}</li>\n", escape(v)))
+        .collect();
+    let fresh = about(version).replace(&format!("    <li>{}</li>\n", escape(version)), &items);
+    put(&path, fresh.as_bytes())
+}
+
+/// The file in `Patches/` that `file` names, compared without case (Windows and macOS see
+/// `Fix.xml` and `fix.xml` as one file), by its real name. One folder listing.
+pub fn existing(mods_dir: &Path, file: &str) -> Option<String> {
+    let dir = mods_dir.join(MOD_FOLDER).join("Patches");
+    if !plain_dir(&dir) {
+        return None;
+    }
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .find(|name| name.eq_ignore_ascii_case(file))
 }
 
 /// Writes `bytes` to `target` through a temporary file beside it, so a failure never leaves
@@ -269,16 +345,28 @@ fn put(target: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// Writes the patch. Blocks on the disk: call it from a worker.
 pub fn write(job: &Job) -> Result<Done, String> {
-    if !plain_dir(&job.mods_dir) {
-        return Err(tr("The game's Mods folder was not found").into());
-    }
-    let folder = job.mods_dir.join(MOD_FOLDER);
+    // The Mods folder itself may be a link (kept on another drive): that one level is followed,
+    // once. Everything below it must be plain folders.
+    let mods_dir = match fs::symlink_metadata(&job.mods_dir) {
+        Err(_) => return Err(tr("The game's Mods folder was not found").into()),
+        Ok(_) if plain_dir(&job.mods_dir) => job.mods_dir.clone(),
+        Ok(_) => fs::canonicalize(&job.mods_dir)
+            .ok()
+            .filter(|real| plain_dir(real))
+            .ok_or_else(|| {
+                tr("The game's Mods folder is not a folder RimHub can write to").to_owned()
+            })?,
+    };
+    let folder = mods_dir.join(MOD_FOLDER);
     let file = clean_file(&job.file, "");
     let mut created_mod = false;
     match fs::symlink_metadata(&folder) {
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
+            // The folder itself first, and cleaned up only if this made it: one that appeared
+            // since the check above is somebody else's.
+            fs::create_dir(&folder)
+                .map_err(|why| tr!("Could not make {}: {}", folder.display(), why))?;
             let made = (|| -> std::io::Result<()> {
-                fs::create_dir(&folder)?;
                 fs::create_dir(folder.join("About"))?;
                 fs::write(folder.join("About").join("About.xml"), about(&job.version))?;
                 fs::write(
@@ -288,7 +376,6 @@ pub fn write(job: &Job) -> Result<Done, String> {
                 fs::create_dir(folder.join("Patches"))
             })();
             if let Err(why) = made {
-                // Only a folder made a moment ago, with nothing of the player's in it.
                 let _ = fs::remove_dir_all(&folder);
                 return Err(tr!("Could not make {}: {}", folder.display(), why));
             }
@@ -302,6 +389,7 @@ pub fn write(job: &Job) -> Result<Done, String> {
                     folder.display()
                 ));
             }
+            keep_version_listed(&folder, &job.version)?;
         }
     }
     let patches = folder.join("Patches");
@@ -337,6 +425,7 @@ pub fn write(job: &Job) -> Result<Done, String> {
                         why
                     )
                 })?;
+            prune(&backups(own), PRUNE_TO);
             Some(id)
         }
     };
@@ -405,6 +494,7 @@ pub fn undo(own: Option<&Path>, undo: &Value) -> Result<String, String> {
             let bytes = fs::read(&kept)
                 .map_err(|_| tr("The old file is no longer kept, so this can't be taken back"))?;
             put(&target, &bytes)?;
+            let _ = fs::remove_dir_all(backups(own).join(id));
             Ok(tr!(
                 "Took back the patch: put the earlier Patches/{} back",
                 file
@@ -437,6 +527,14 @@ impl std::fmt::Debug for Busy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Busy({:?})", self.kind)
     }
+}
+
+/// This proposal's write is running.
+pub fn writing(app: &App, proposal: u64) -> bool {
+    matches!(
+        app.assistant.busy.as_ref().map(|b| b.kind),
+        Some(Kind::Approve { proposal: p, .. }) if p == proposal
+    )
 }
 
 pub fn busy(app: &App) -> bool {
@@ -506,6 +604,22 @@ pub fn approve(
         return Err(tr("Still writing a patch").into());
     }
     let job = job_of(app, card)?;
+    // The file may have appeared since the card was made: say so before replacing it.
+    if !card.replaces && existing(&job.mods_dir, &card.file).is_some() {
+        if let Some(p) = app
+            .assistant
+            .proposals
+            .iter_mut()
+            .find(|p| p.id == proposal)
+            && let Some(c) = p.patch.as_mut()
+        {
+            c.replaces = true;
+        }
+        return Err(tr!(
+            "Patches/{} exists now and would be replaced. Check the card, then approve again.",
+            card.file
+        ));
+    }
     let (home, paths) = app
         .game
         .as_ref()

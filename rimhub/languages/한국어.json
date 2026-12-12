@@ -3282,7 +3282,11 @@
  "Write this patch into RimHub Patches and leave that mod as it is.": "이 패치를 RimHub Patches에 쓰고 그 모드는 그대로 둡니다.",
  "Patches {} ({})": "{} ({}) 패치",
  "1. Write Patches/{} into RimHub Patches, a local mod RimHub keeps (made the first time, never in the patched mod's folder)": "1. Patches/{}을(를) RimHub Patches에 씁니다. RimHub의 로컬 모드이며 처음 쓸 때 만들어지고, 패치 대상 모드의 폴더에는 쓰지 않습니다",
- "2. Turn on RimHub Patches, if it is off (Write only skips this)": "2. RimHub Patches가 꺼져 있으면 켭니다 (쓰기만은 이 단계를 건너뜁니다)",
  "The patch's XML": "패치의 XML",
- "Nothing is written until you approve. History can take the patch back.": "승인하기 전에는 아무것도 쓰지 않습니다. 기록에서 패치를 되돌릴 수 있습니다."
+ "Nothing is written until you approve. History can take the patch back.": "승인하기 전에는 아무것도 쓰지 않습니다. 기록에서 패치를 되돌릴 수 있습니다.",
+ "2. Optional: turn on RimHub Patches, if it is off (Write only skips this)": "2. 선택: RimHub Patches가 꺼져 있으면 켭니다 (쓰기만은 이 단계를 건너뜁니다)",
+ "Replaces Patches/{}": "Patches/{}을(를) 교체합니다",
+ "Patches/{} exists now and would be replaced. Check the card, then approve again.": "Patches/{}이(가) 이제 있어 교체됩니다. 카드를 확인한 뒤 다시 승인하세요.",
+ "The patch is being written; wait for it to finish": "패치를 쓰는 중입니다. 끝날 때까지 기다려 주세요",
+ "The game's Mods folder is not a folder RimHub can write to": "게임의 Mods 폴더는 RimHub가 쓸 수 있는 폴더가 아닙니다"
 }
