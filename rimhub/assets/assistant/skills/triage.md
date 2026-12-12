@@ -28,7 +28,7 @@ Goal: find the smallest change that fixes the problem, with the player in contro
 - Clear cause (missing dependency, wrong order, duplicate): fix that one thing.
   - Order: `propose_sort`, or `propose_order` for a single justified move.
   - Missing or extra mods: `propose_activation`.
-  - A def-level fix: a drafted XML patch (read `xml-patching`).
+  - A def-level fix: `propose_patch` (read `xml-patching`); the player approves it and can undo it.
 - Unclear cause or several suspects: `propose_hunt` (a bisect of the active mods). Explain that
   it takes several restarts and the player does the testing.
 

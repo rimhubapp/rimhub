@@ -505,6 +505,7 @@ pub fn class(action: &Action) -> Class {
         | A::LastStartOpen
         | A::ModColumnMove { .. }
         | A::AssistantApprove { .. }
+        | A::AssistantApproveOnly { .. }
         | A::AssistantDismiss { .. }
         | A::AssistantView { .. }
         | A::AssistantUse { .. }

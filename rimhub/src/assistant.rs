@@ -9,6 +9,7 @@ pub mod chat;
 pub mod context;
 pub mod files;
 pub mod openai;
+pub mod patch;
 pub mod proposals;
 pub mod redact;
 pub mod skills;
@@ -25,5 +26,7 @@ mod tools_tests;
 
 #[cfg(test)]
 mod hardening_tests;
+#[cfg(test)]
+mod patch_tests;
 #[cfg(test)]
 mod proposals_tests;
