@@ -202,6 +202,7 @@ fn go(
         max_chars: DEFAULT_MAX_CHARS,
         cancel,
         redactor: &red,
+        deadline: std::time::Instant::now() + Duration::from_secs(60),
     };
     let mut messages = vec![
         json!({ "role": "system", "content": "system" }),
@@ -367,14 +368,26 @@ fn a_429_with_a_short_retry_after_waits_once_then_the_message() {
     ]);
     let ep = fake.endpoint(None);
     let run = plain(&ep);
-    assert_eq!(run.result, Err(Failure::Limit { wait: Some(0) }));
+    assert_eq!(
+        run.result,
+        Err(Failure::Limit {
+            wait: Some(0),
+            daily: false
+        })
+    );
     assert_eq!(fake.count(), 2, "one wait, no more");
 
     // A long one isn't waited at all.
     let fake = Fake::start(vec![Say::Status(429, "Retry-After: 600", json!({}))]);
     let ep = fake.endpoint(None);
     let run = plain(&ep);
-    assert_eq!(run.result, Err(Failure::Limit { wait: Some(600) }));
+    assert_eq!(
+        run.result,
+        Err(Failure::Limit {
+            wait: Some(600),
+            daily: false
+        })
+    );
     assert_eq!(fake.count(), 1);
     assert!(run.result.unwrap_err().say(&ep).contains("10 minutes"));
 }
@@ -423,6 +436,7 @@ fn cancelling_stops_the_stream_in_the_middle() {
         max_chars: DEFAULT_MAX_CHARS,
         cancel: &cancel,
         redactor: &red,
+        deadline: std::time::Instant::now() + Duration::from_secs(60),
     };
     let mut messages = vec![json!({ "role": "user", "content": "hi" })];
     let mut got = 0;
@@ -666,7 +680,7 @@ fn headless_runs_never_use_the_network() {
     let (mut app, _dir) = app("headless");
     let cfg = &mut app.settings.prefs.assistant;
     cfg.backend = Some(Backend::Ollama);
-    cfg.consented.insert(Backend::Ollama);
+    cfg.allow(Backend::Ollama);
     cfg.models.insert("ollama".into(), "llama3".into());
     assert!(!app.chat.net);
     assert!(
@@ -691,11 +705,7 @@ fn a_question_runs_tools_on_the_window_and_proposals_become_cards() {
         Say::Sse(vec![text("I propose a hunt."), finish()]),
     ]);
     let mut app = chat_app("tools", &fake);
-    app.settings
-        .prefs
-        .assistant
-        .consented
-        .insert(Backend::Custom);
+    app.settings.prefs.assistant.allow(Backend::Custom);
     app.apply(&Action::AssistantAsk {
         text: "it crashes".into(),
     })
@@ -732,11 +742,7 @@ fn stop_ends_the_answer_and_a_new_chat_clears_it() {
     let many: Vec<Value> = (0..30).map(|i| text(&format!("w{i} "))).collect();
     let fake = Fake::start(vec![Say::Slow(many, 40)]);
     let mut app = chat_app("stop", &fake);
-    app.settings
-        .prefs
-        .assistant
-        .consented
-        .insert(Backend::Custom);
+    app.settings.prefs.assistant.allow(Backend::Custom);
     app.apply(&Action::AssistantAsk { text: "go".into() })
         .unwrap();
     assert!(
@@ -824,4 +830,221 @@ fn the_free_requests_of_the_day_start_again_each_day() {
         0,
         "another day starts again"
     );
+}
+
+#[test]
+fn consent_is_for_one_host_and_a_new_address_asks_again() {
+    let fake = Fake::start(vec![]);
+    let mut app = chat_app("host", &fake);
+    app.apply(&Action::AssistantConsent {
+        backend: Backend::Custom,
+        allow: true,
+    })
+    .unwrap();
+    assert!(app.settings.prefs.assistant.allowed(Backend::Custom));
+    app.apply(&Action::AssistantUrl {
+        url: "http://127.0.0.1:9/v1".into(),
+    })
+    .unwrap();
+    assert!(!app.settings.prefs.assistant.allowed(Backend::Custom));
+    app.settings
+        .prefs
+        .assistant
+        .models
+        .insert("custom".into(), "m".into());
+    let err = app
+        .apply(&Action::AssistantAsk { text: "hi".into() })
+        .unwrap_err();
+    assert!(err.contains("allow"), "{err}");
+    // Going back to the first address doesn't bring the consent back either.
+    app.apply(&Action::AssistantUrl {
+        url: fake.base.clone(),
+    })
+    .unwrap();
+    assert!(!app.settings.prefs.assistant.allowed(Backend::Custom));
+    assert_eq!(fake.count(), 0);
+}
+
+#[test]
+fn a_key_is_never_sent_over_plain_http_to_another_machine() {
+    let ep = Endpoint {
+        backend: Backend::Custom,
+        base: "http://models.example.invalid/v1".into(),
+        model: "m".into(),
+        key: Some(Secret::new("sk-made-up-key")),
+    };
+    assert!(!ep.secure());
+    let run = plain(&ep);
+    assert_eq!(run.result, Err(Failure::Insecure));
+    assert!(run.result.unwrap_err().say(&ep).contains("https"));
+    assert!(models(&ep).is_err());
+    for ok in [
+        "https://models.example.invalid/v1",
+        "http://localhost:1/v1",
+        "http://127.0.0.1:1/v1",
+        "http://[::1]:1/v1",
+    ] {
+        assert!(
+            Endpoint {
+                base: ok.into(),
+                ..ep.clone()
+            }
+            .secure(),
+            "{ok}"
+        );
+    }
+    // The address setting refuses it too.
+    let (mut app, _dir) = app("plain-http");
+    app.settings.prefs.assistant.backend = Some(Backend::Custom);
+    assert!(
+        app.apply(&Action::AssistantUrl {
+            url: "http://models.example.invalid/v1".into()
+        })
+        .is_err()
+    );
+    app.apply(&Action::AssistantUrl {
+        url: "https://models.example.invalid/v1".into(),
+    })
+    .unwrap();
+    app.apply(&Action::AssistantUrl {
+        url: "http://localhost:8080/v1".into(),
+    })
+    .unwrap();
+}
+
+#[test]
+fn streamed_text_is_restored_piece_by_piece_and_capped() {
+    use super::chat::{MAX_SAID, grow_said};
+    let red = redactor();
+    // Names the model quotes from its redacted context come back for the screen.
+    let (mut raw, mut shown, mut done) = (String::new(), String::new(), 0);
+    for piece in ["Look in ", "<us", "er>'s folder", " now"] {
+        grow_said(&mut raw, &mut shown, &mut done, piece, &red);
+    }
+    super::chat::flush_one(&raw, &mut shown, &mut done, &red);
+    assert_eq!(raw, "Look in <user>'s folder now");
+    assert_eq!(shown, "Look in madeup_user's folder now");
+    // A long answer stops growing and says so.
+    let (mut raw, mut shown, mut done) = (String::new(), String::new(), 0);
+    for _ in 0..(MAX_SAID / 1000 + 5) {
+        grow_said(&mut raw, &mut shown, &mut done, &"x".repeat(1000), &red);
+    }
+    assert!(
+        raw.len() < MAX_SAID + 1000 && shown.contains("cut:"),
+        "{}",
+        raw.len()
+    );
+    assert_eq!(done, usize::MAX);
+}
+
+#[test]
+fn the_step_note_never_costs_the_question_and_this_turns_results_shrink() {
+    let big = json!({ "data": "y".repeat(6_000) }).to_string();
+    let mut m = vec![
+        json!({ "role": "system", "content": "system" }),
+        json!({ "role": "user", "content": "the real question" }),
+        json!({ "role": "tool", "tool_call_id": "a", "content": big }),
+        json!({ "role": "user", "content": super::openai::STEP_NOTE }),
+    ];
+    fit(&mut m, 1_500);
+    assert!(m.iter().any(|x| x["content"] == "the real question"));
+    assert!(m[2]["content"].as_str().unwrap().contains("shortened"));
+    assert!(m.len() == 4);
+}
+
+#[test]
+fn retry_after_may_be_a_date_and_a_plain_429_does_not_claim_a_daily_limit() {
+    use super::openai::parse_retry_after;
+    assert_eq!(parse_retry_after(" 7 "), Some(7));
+    let soon = chrono::Utc::now() + chrono::Duration::seconds(90);
+    let header = soon.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+    let got = parse_retry_after(&header).unwrap();
+    assert!((85..=91).contains(&got), "{got}");
+    assert_eq!(parse_retry_after("Sun, 06 Nov 1994 08:49:37 GMT"), Some(0));
+    assert_eq!(parse_retry_after("soon"), None);
+    let fake = Fake::start(vec![Say::Status(
+        429,
+        "",
+        json!({ "error": { "message": "rate limited" } }),
+    )]);
+    let ep = fake.endpoint(None);
+    let f = plain(&ep).result.unwrap_err();
+    assert_eq!(
+        f,
+        Failure::Limit {
+            wait: None,
+            daily: false
+        }
+    );
+    assert!(!f.say(&ep).contains("today"));
+    let fake = Fake::start(vec![Say::Status(
+        429,
+        "",
+        json!({ "error": { "message": "Rate limit exceeded: free-models-per-day" } }),
+    )]);
+    let ep = fake.endpoint(None);
+    let f = plain(&ep).result.unwrap_err();
+    assert!(f.say(&ep).contains("today"));
+}
+
+#[test]
+fn tool_names_are_cut_and_a_silent_server_can_be_stopped_or_timed_out() {
+    let long = "n".repeat(300);
+    let fake = Fake::start(vec![
+        Say::Sse(vec![call(0, Some("c"), Some(&long), "{}")]),
+        Say::Sse(vec![text("ok"), finish()]),
+    ]);
+    let run = plain(&fake.endpoint(None));
+    assert!(run.ran.is_empty() || run.ran[0].0.chars().count() <= 64);
+    let seen = fake.body(1);
+    let call_name = seen["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|m| m.get("tool_calls"))
+        .unwrap()[0]["function"]["name"]
+        .as_str()
+        .unwrap()
+        .chars()
+        .count();
+    assert_eq!(call_name, 64);
+
+    // The server says one word and goes quiet; Esc lands at once, not when it speaks.
+    let fake = Fake::start(vec![Say::Slow(vec![text("a"), text("b")], 4_000)]);
+    let ep = fake.endpoint(None);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let started = std::time::Instant::now();
+    let run = go(&ep, 8, &cancel, |_, _| Ok(json!({})));
+    stopper.join().unwrap();
+    assert_eq!(run.result, Err(Failure::Cancelled));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // And a question past its time limit is ended.
+    let fake = Fake::start(vec![Say::Slow(vec![text("a"), text("b")], 4_000)]);
+    let ep = fake.endpoint(None);
+    let red = redactor();
+    let cancel = AtomicBool::new(false);
+    let t = Turn {
+        endpoint: &ep,
+        tools: tool_schemas(),
+        steps: 8,
+        max_chars: DEFAULT_MAX_CHARS,
+        cancel: &cancel,
+        redactor: &red,
+        deadline: std::time::Instant::now() + Duration::from_millis(400),
+    };
+    let mut messages = vec![json!({ "role": "user", "content": "hi" })];
+    let started = std::time::Instant::now();
+    let result = run_turn(&t, &mut messages, &mut |_, _| Ok(json!({})), &mut |_| {});
+    assert_eq!(result, Err(Failure::TimedOut));
+    assert!(started.elapsed() < Duration::from_secs(2));
 }

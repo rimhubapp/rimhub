@@ -20,6 +20,10 @@ use crate::assistant::chat::{self, Entry, FREE_DAILY, PAID_DAILY, ToolState};
 use crate::assistant::openai::{Backend, Failure, Secret};
 use crate::assistant::proposals::{Proposal, Status};
 
+/// Entries laid out: the last ones. Older ones stay in memory (bounded) but are not drawn, so a
+/// long chat costs no more to show than a short one.
+const SHOWN: usize = 60;
+
 /// How wide the chat reads: past this the lines get too long.
 const WIDE: f32 = 860.0;
 
@@ -36,7 +40,7 @@ fn view(s: &App) -> View {
     let Some(b) = cfg.backend else {
         return View::Setup;
     };
-    if !cfg.consented.contains(&b) {
+    if !cfg.allowed(b) {
         return View::Consent(b);
     }
     if b == Backend::Custom && cfg.custom_url.is_empty() {
@@ -186,7 +190,7 @@ fn setup(s: &App, k: &Kit) -> El {
             k,
         ));
         // What was allowed can be taken back here at any time.
-        if s.settings.prefs.assistant.consented.contains(&b) {
+        if s.settings.prefs.assistant.allowed(b) {
             buttons = buttons
                 .child(chip(
                     &format!("assistant-allowed-{}", b.id()),
@@ -213,7 +217,47 @@ fn setup(s: &App, k: &Kit) -> El {
             k,
         ));
     }
-    cards
+    cards.child(steps(s, k))
+}
+
+/// How many model steps one question may take, 4 to 20.
+fn steps(s: &App, k: &Kit) -> El {
+    let n = s.settings.prefs.assistant.steps;
+    let step = |key: &str, glyph, label: &str, to: usize| {
+        IconButton::new(glyph)
+            .variant(IconButtonVariant::Ghost)
+            .label(label.to_owned())
+            .disabled(!crate::assistant::openai::STEPS.contains(&to))
+            .on_press(move |s: &mut App| act(s, Action::AssistantSteps { steps: to }))
+            .build(k)
+            .key(key.to_owned())
+            .help(label.to_owned())
+    };
+    row()
+        .key("assistant-steps")
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .child(step(
+            "assistant-steps-fewer",
+            &lucide::MINUS,
+            tr("Fewer steps"),
+            n.saturating_sub(1),
+        ))
+        .child(
+            text(tr!("{} steps per question", n))
+                .key("assistant-steps-count")
+                .font(k.ty.small)
+                .color(k.c.text_base),
+        )
+        .child(step(
+            "assistant-steps-more",
+            &lucide::PLUS,
+            tr("More steps"),
+            n + 1,
+        ))
+        .child(small(tr("At the limit it answers with what it has."), k))
 }
 
 fn consent(s: &App, b: Backend, k: &Kit) -> El {
@@ -769,7 +813,21 @@ fn transcript(s: &App, k: &Kit) -> El {
             k,
         ));
     }
-    for (i, e) in c.entries.iter().enumerate() {
+    let hidden = c.entries.len().saturating_sub(SHOWN);
+    if hidden > 0 {
+        list = list.child(
+            text(tr!(
+                "{} earlier messages are not shown; New chat clears them",
+                hidden
+            ))
+            .key("assistant-hidden")
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .px(10.0)
+            .wrap(),
+        );
+    }
+    for (i, e) in c.entries.iter().enumerate().skip(hidden) {
         list = list.child(entry(s, i, e, k));
     }
     list.scroll_bar_styled(ScrollBarStyle::from_kit(k))

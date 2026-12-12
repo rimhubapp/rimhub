@@ -31,6 +31,10 @@ use crate::{tr, tr_n};
 
 /// Entries the transcript keeps; the oldest go first.
 pub const MAX_ENTRIES: usize = 300;
+/// One answer is kept up to this many bytes; the rest is dropped and the entry says so.
+pub const MAX_SAID: usize = 32 * 1024;
+/// A question may be this long.
+pub const MAX_QUESTION: usize = 8_000;
 /// The free tier's requests a day, and with $10 bought.
 pub const FREE_DAILY: u32 = 50;
 pub const PAID_DAILY: u32 = 1_000;
@@ -41,8 +45,9 @@ pub const PAID_DAILY: u32 = 1_000;
 pub struct Config {
     /// The backend the panel uses; `None` shows the setup cards.
     pub backend: Option<Backend>,
-    /// The backends the player said yes to: nothing is sent to any other.
-    pub consented: BTreeSet<Backend>,
+    /// What the player said yes to, as `<backend>@<scheme://host>`: nothing is sent to any other
+    /// backend or host, so a changed address asks again. Use [`Config::allowed`].
+    pub consented: BTreeSet<String>,
     pub custom_url: String,
     /// The chosen model of each backend, by `Backend::id`.
     pub models: BTreeMap<String, String>,
@@ -70,6 +75,40 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// The base address of `backend`'s requests.
+    pub fn base_of(&self, backend: Backend) -> String {
+        match backend {
+            Backend::Custom => self.custom_url.trim().trim_end_matches('/').to_owned(),
+            b => b.default_url().to_owned(),
+        }
+    }
+
+    fn consent_key(&self, backend: Backend) -> String {
+        format!(
+            "{}@{}",
+            backend.id(),
+            openai::origin_of(&self.base_of(backend))
+        )
+    }
+
+    /// The player has said yes to sending to this backend at its present address.
+    pub fn allowed(&self, backend: Backend) -> bool {
+        !(backend == Backend::Custom && self.custom_url.trim().is_empty())
+            && self.consented.contains(&self.consent_key(backend))
+    }
+
+    pub fn allow(&mut self, backend: Backend) {
+        let key = self.consent_key(backend);
+        self.consented.insert(key);
+    }
+
+    pub fn revoke(&mut self, backend: Backend) {
+        let key = self.consent_key(backend);
+        self.consented.remove(&key);
+    }
+}
+
 fn today() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -90,9 +129,12 @@ pub enum Entry {
         attached: Vec<String>,
     },
     /// The model's words: `raw` as it wrote them (placeholders), `shown` with the real names.
+    /// `done` is how much of `raw` is restored into `shown` (`usize::MAX` once the entry was
+    /// cut at [`MAX_SAID`]).
     Said {
         raw: String,
         shown: String,
+        done: usize,
     },
     Tool {
         id: String,
@@ -264,7 +306,8 @@ impl Chat {
     pub fn describe(&self, cfg: &Config) -> Value {
         json!({
             "backend": cfg.backend.map(Backend::id),
-            "consented": cfg.consented.iter().map(|b| b.id()).collect::<Vec<_>>(),
+            "consented": cfg.consented,
+            "allowed": cfg.backend.is_some_and(|b| cfg.allowed(b)),
             "model": cfg.backend.and_then(|b| cfg.models.get(b.id())),
             "key_kept": cfg.keys_kept.iter().map(|b| b.id()).collect::<Vec<_>>(),
             "has_key": cfg.backend.is_some_and(|b| self.has_key(b)),
@@ -332,7 +375,7 @@ fn read_key(app: &mut App, backend: Backend) {
 fn refresh(app: &mut App) {
     let Some(ep) = endpoint_of(app) else { return };
     let cfg = &app.settings.prefs.assistant;
-    if !app.chat.net || !cfg.consented.contains(&ep.backend) {
+    if !app.chat.net || !cfg.allowed(ep.backend) {
         return;
     }
     if ep.backend == Backend::Custom && ep.base.is_empty() {
@@ -414,7 +457,7 @@ fn ready(app: &App) -> Result<Endpoint, String> {
         .into());
     }
     let ep = endpoint_of(app).ok_or_else(|| tr("Set up the assistant first"))?;
-    if !app.settings.prefs.assistant.consented.contains(&ep.backend) {
+    if !app.settings.prefs.assistant.allowed(ep.backend) {
         return Err(tr!(
             "Nothing is sent until you allow it: allow {} first",
             tr(ep.backend.label())
@@ -436,6 +479,9 @@ fn ask(app: &mut App, text: &str) -> Result<String, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err(tr("Type a question first").into());
+    }
+    if text.chars().count() > MAX_QUESTION {
+        return Err(tr!("A question is {} characters at most", MAX_QUESTION));
     }
     if app.chat.is_running() {
         return Err(tr("The assistant is still answering; Esc stops it").into());
@@ -488,6 +534,7 @@ fn spawn_turn(app: &mut App, ep: Endpoint) {
             max_chars,
             cancel: &cancel,
             redactor: &redactor,
+            deadline: std::time::Instant::now() + openai::TURN_TIMEOUT,
         };
         let (etx, ewake) = (tx.clone(), &wake);
         let mut emit = |e: Event| {
@@ -612,6 +659,7 @@ fn turn_msg(app: &mut App, epoch: u64, msg: TurnMsg) {
             let _ = reply.send(result);
         }
         TurnMsg::Done(result, messages) => {
+            flush_said(app);
             app.chat.running = None;
             app.chat.waiting = None;
             if result.is_ok() || !matches!(result, Err(Failure::Cancelled)) {
@@ -635,19 +683,82 @@ fn turn_msg(app: &mut App, epoch: u64, msg: TurnMsg) {
     }
 }
 
+/// Adds streamed text to an answer. Only the new piece is restored (real names back for the
+/// screen), so a long answer costs no more per chunk than a short one. A placeholder cut by
+/// the chunk's end (`<us` of `<user>`) waits for the next chunk. Past [`MAX_SAID`] the rest is
+/// dropped and the answer says so.
+pub(super) fn grow_said(
+    raw: &mut String,
+    shown: &mut String,
+    done: &mut usize,
+    piece: &str,
+    redactor: &Mutex<Redactor>,
+) {
+    if *done == usize::MAX {
+        return;
+    }
+    if raw.len() >= MAX_SAID {
+        flush_one(raw, shown, done, redactor);
+        shown.push_str(" … (cut: the answer was too long to keep)");
+        *done = usize::MAX;
+        return;
+    }
+    raw.push_str(piece);
+    let mut end = raw.len();
+    if let Some(p) = raw[*done..].rfind('<') {
+        let at = *done + p;
+        if !raw[at..].contains('>') && raw.len() - at < 24 {
+            end = at;
+        }
+    }
+    if end > *done {
+        let r = redactor.lock().unwrap_or_else(|e| e.into_inner());
+        shown.push_str(r.restore(&Reply::new(&raw[*done..end])).as_str());
+        *done = end;
+    }
+}
+
+/// Restores whatever of an answer was held back at the end of a chunk.
+pub(super) fn flush_one(
+    raw: &str,
+    shown: &mut String,
+    done: &mut usize,
+    redactor: &Mutex<Redactor>,
+) {
+    if *done < raw.len() {
+        let r = redactor.lock().unwrap_or_else(|e| e.into_inner());
+        shown.push_str(r.restore(&Reply::new(&raw[*done..])).as_str());
+        *done = raw.len();
+    }
+}
+
+fn flush_said(app: &mut App) {
+    let redactor = app.chat.redactor.clone();
+    for e in app.chat.entries.iter_mut().rev().take(1) {
+        if let Entry::Said { raw, shown, done } = e
+            && *done != usize::MAX
+        {
+            flush_one(raw, shown, done, &redactor);
+        }
+    }
+}
+
 fn event(app: &mut App, e: Event) {
+    if !matches!(e, Event::Delta(_)) {
+        flush_said(app);
+    }
     match e {
         Event::Delta(s) => {
-            if let Some(Entry::Said { raw, .. }) = app.chat.entries.last_mut() {
-                raw.push_str(&s);
-                let text = raw.clone();
-                let shown = app.chat.shown(&text);
-                if let Some(Entry::Said { shown: sh, .. }) = app.chat.entries.last_mut() {
-                    *sh = shown;
-                }
-            } else {
-                let shown = app.chat.shown(&s);
-                app.chat.push(Entry::Said { raw: s, shown });
+            if !matches!(app.chat.entries.last(), Some(Entry::Said { .. })) {
+                app.chat.push(Entry::Said {
+                    raw: String::new(),
+                    shown: String::new(),
+                    done: 0,
+                });
+            }
+            let redactor = app.chat.redactor.clone();
+            if let Some(Entry::Said { raw, shown, done }) = app.chat.entries.last_mut() {
+                grow_said(raw, shown, done, &s, &redactor);
             }
             app.chat.waiting = None;
         }
@@ -739,9 +850,9 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         Action::AssistantConsent { backend, allow } => {
             let cfg = &mut app.settings.prefs.assistant;
             if *allow {
-                cfg.consented.insert(*backend);
+                cfg.allow(*backend);
             } else {
-                cfg.consented.remove(backend);
+                cfg.revoke(*backend);
                 app.chat.stop();
                 app.chat.models.clear();
                 app.chat.usage = None;
@@ -762,8 +873,18 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return Err(tr("The address must start with http:// or https://").into());
             }
+            // A key or a question over plain http to another machine would be readable on the
+            // way: only https, or an address on this PC.
+            if url.starts_with("http://") && !openai::is_loopback_url(url) {
+                return Err(
+                    tr("Use an https address, or one on this PC such as http://localhost").into(),
+                );
+            }
             let cfg = &mut app.settings.prefs.assistant;
             cfg.custom_url = url.trim_end_matches('/').to_owned();
+            // A new address is a new place to send to: it is asked about again.
+            cfg.consented.retain(|k| !k.starts_with("custom@"));
+            app.chat.stop();
             cfg.models.remove(Backend::Custom.id());
             app.chat.models.clear();
             app.settings.changed();
@@ -839,6 +960,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         Action::AssistantAskAbout { about, name } => ask_about(app, *about, name),
         Action::AssistantStop => match app.chat.stop() {
             true => {
+                flush_said(app);
                 app.chat.push(Entry::Note(tr("Stopped").into()));
                 Ok(tr("Stopped the assistant").into())
             }
@@ -950,7 +1072,7 @@ pub fn made_up(app: &mut App, hunt: bool) {
     use crate::model::Side;
     let cfg = &mut app.settings.prefs.assistant;
     cfg.backend = Some(Backend::OpenRouter);
-    cfg.consented.insert(Backend::OpenRouter);
+    cfg.allow(Backend::OpenRouter);
     cfg.keys_kept.insert(Backend::OpenRouter);
     cfg.models
         .insert("openrouter".into(), "made-up/gemma-31b:free".into());
@@ -994,6 +1116,7 @@ pub fn made_up(app: &mut App, hunt: bool) {
     );
     app.chat.push(Entry::Said {
         shown: said.clone(),
+        done: said.len(),
         raw: said,
     });
     let moves = json!({ "title": "Fix the patch order",

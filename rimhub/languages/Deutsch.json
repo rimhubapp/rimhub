@@ -3231,5 +3231,15 @@
  "Ask about a crash, a log line or your load order. It can only propose changes; you approve them.": "Frag nach einem Absturz, einer Logzeile oder deiner Ladereihenfolge. Er kann nur Änderungen vorschlagen; du genehmigst sie.",
  "Ask the assistant about this": "Den Assistenten dazu fragen",
  "Ask the assistant": "Den Assistenten fragen",
- "Open the assistant with this error attached to your next question.": "Den Assistenten mit diesem Fehler an deiner nächsten Frage öffnen."
+ "Open the assistant with this error attached to your next question.": "Den Assistenten mit diesem Fehler an deiner nächsten Frage öffnen.",
+ "A question is {} characters at most": "Eine Frage hat höchstens {} Zeichen",
+ "Use an https address, or one on this PC such as http://localhost": "Nutze eine https-Adresse oder eine auf diesem PC, etwa http://localhost",
+ "{} is limiting requests for now. Wait a little, or pick another model or a backend on this PC.": "{} begrenzt Anfragen gerade. Warte etwas oder wähle ein anderes Modell oder ein Backend auf diesem PC.",
+ "The address uses plain http, so the key was not sent. Use an https address.": "Die Adresse nutzt einfaches http, daher wurde der Schlüssel nicht gesendet. Nutze eine https-Adresse.",
+ "The question took too long and was stopped": "Die Frage dauerte zu lange und wurde gestoppt",
+ "{} earlier messages are not shown; New chat clears them": "{} frühere Nachrichten werden nicht angezeigt; Neuer Chat leert sie",
+ "Fewer steps": "Weniger Schritte",
+ "More steps": "Mehr Schritte",
+ "{} steps per question": "{} Schritte pro Frage",
+ "At the limit it answers with what it has.": "Am Limit antwortet er mit dem, was vorliegt."
 }

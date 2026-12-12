@@ -3235,5 +3235,15 @@
  "Ask about a crash, a log line or your load order. It can only propose changes; you approve them.": "Спросите о сбое, строке журнала или порядке загрузки. Он только предлагает изменения; одобряете их вы.",
  "Ask the assistant about this": "Спросить помощника об этом",
  "Ask the assistant": "Спросить помощника",
- "Open the assistant with this error attached to your next question.": "Открывает помощника с этой ошибкой, приложенной к следующему вопросу."
+ "Open the assistant with this error attached to your next question.": "Открывает помощника с этой ошибкой, приложенной к следующему вопросу.",
+ "A question is {} characters at most": "Вопрос — не более {} символов",
+ "Use an https address, or one on this PC such as http://localhost": "Используйте адрес https или адрес на этом ПК, например http://localhost",
+ "{} is limiting requests for now. Wait a little, or pick another model or a backend on this PC.": "{} временно ограничивает запросы. Подождите немного или выберите другую модель или бэкенд на этом ПК.",
+ "The address uses plain http, so the key was not sent. Use an https address.": "Адрес использует обычный http, поэтому ключ не был отправлен. Используйте адрес https.",
+ "The question took too long and was stopped": "Вопрос занял слишком много времени и был остановлен",
+ "{} earlier messages are not shown; New chat clears them": "Ранних сообщений не показано: {}; «Новый чат» их очистит",
+ "Fewer steps": "Меньше шагов",
+ "More steps": "Больше шагов",
+ "{} steps per question": "{} шагов на вопрос",
+ "At the limit it answers with what it has.": "На пределе отвечает тем, что есть."
 }

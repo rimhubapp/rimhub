@@ -33,6 +33,12 @@ pub const DEFAULT_STEPS: usize = 8;
 pub const STEPS: std::ops::RangeInclusive<usize> = 4..=20;
 /// What a request may hold, in characters (about 4 to a token), before old results shrink.
 pub const DEFAULT_MAX_CHARS: usize = 48_000;
+/// Added when the step cap is reached. `fit` knows it is not a question of the player's.
+pub(super) const STEP_NOTE: &str = "(RimHub: the step limit is reached, so no more tools. Answer now with what you have, and say what you could not check.)";
+/// A tool's name is cut here before it is kept or shown.
+const MAX_TOOL_NAME: usize = 64;
+/// A whole question, from the first request to the answer, may take this long.
+pub const TURN_TIMEOUT: Duration = Duration::from_secs(600);
 /// One streamed answer is read up to here, so a runaway server can't fill memory.
 const MAX_STREAM: u64 = 4 * 1024 * 1024;
 
@@ -156,11 +162,38 @@ impl Endpoint {
         rest.split('/').next().unwrap_or(rest).to_owned()
     }
 
-    fn loopback(&self) -> bool {
-        let host = self.host();
-        let name = host.rsplit_once(':').map_or(&*host, |(h, _)| h);
-        matches!(name, "localhost" | "127.0.0.1" | "[::1]")
+    /// A key may be sent: https, or a server on this PC.
+    pub fn secure(&self) -> bool {
+        self.base.starts_with("https://") || self.loopback()
     }
+
+    pub fn loopback(&self) -> bool {
+        is_loopback_url(&self.base)
+    }
+}
+
+/// The address names this PC (`localhost`, `127.0.0.1`, `[::1]`).
+pub fn is_loopback_url(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split('/').next().unwrap_or(rest);
+    let name = if host.starts_with('[') {
+        host.split_once(']')
+            .map_or(host, |(h, _)| &host[..=h.len()])
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    matches!(
+        name.to_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "[::1]"
+    )
+}
+
+/// `scheme://host[:port]`, lowercased: what a consent is given to.
+pub fn origin_of(url: &str) -> String {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let host = rest.split('/').next().unwrap_or(rest);
+    format!("{}://{}", scheme.to_lowercase(), host.to_lowercase())
 }
 
 /// Why a request failed, as data: the window words it in the player's language.
@@ -168,10 +201,16 @@ impl Endpoint {
 pub enum Failure {
     /// 401 or 403.
     Refused,
-    /// 429; `wait` is the `Retry-After` in seconds if there was one.
+    /// 429; `wait` is the `Retry-After` in seconds if there was one, `daily` when the answer
+    /// says it is a limit per day.
     Limit {
         wait: Option<u64>,
+        daily: bool,
     },
+    /// A key would go over plain http to a host that isn't this PC: nothing is sent.
+    Insecure,
+    /// The whole question took longer than it may.
+    TimedOut,
     /// No answer from the server at all.
     Unreachable,
     /// The server turned `tools` down.
@@ -193,18 +232,33 @@ impl Failure {
     pub fn say(&self, ep: &Endpoint) -> String {
         match self {
             Failure::Refused => tr!("{} refused the key", tr(ep.backend.label())),
-            Failure::Limit { wait: Some(s) } if *s >= 120 => tr!(
+            Failure::Limit { wait: Some(s), .. } if *s >= 120 => tr!(
                 "{} asks you to wait {} minutes. Pick another model or a backend on this PC.",
                 tr(ep.backend.label()),
                 s.div_ceil(60)
             ),
-            Failure::Limit { wait: Some(s) } => {
+            Failure::Limit { wait: Some(s), .. } => {
                 tr!("{} asks you to wait {} seconds.", tr(ep.backend.label()), s)
             }
-            Failure::Limit { wait: None } => tr!(
+            Failure::Limit {
+                wait: None,
+                daily: true,
+            } => tr!(
                 "Free limit reached for today on {}. Pick another model or a backend on this PC.",
                 tr(ep.backend.label())
             ),
+            Failure::Limit {
+                wait: None,
+                daily: false,
+            } => tr!(
+                "{} is limiting requests for now. Wait a little, or pick another model or a backend on this PC.",
+                tr(ep.backend.label())
+            ),
+            Failure::Insecure => {
+                tr("The address uses plain http, so the key was not sent. Use an https address.")
+                    .into()
+            }
+            Failure::TimedOut => tr("The question took too long and was stopped").into(),
             Failure::Unreachable if ep.backend.is_local() || ep.loopback() => {
                 tr!("Nothing answers at {}", ep.host())
             }
@@ -275,6 +329,10 @@ fn send(
     let agent = agent(ep);
     let url = ep.url(path);
     let key = ep.key.as_ref().filter(|k| !k.is_empty());
+    // A key goes only over https, or to a server on this PC.
+    if key.is_some() && !ep.secure() {
+        return Err(Failure::Insecure);
+    }
     let sent = match body {
         None => {
             let mut req = agent.get(&url).header("Accept", "application/json");
@@ -303,7 +361,7 @@ fn send(
         .headers()
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
+        .and_then(parse_retry_after);
     let text = response
         .body_mut()
         .with_config()
@@ -312,7 +370,10 @@ fn send(
         .unwrap_or_default();
     Err(match status {
         401 | 403 => Failure::Refused,
-        429 => Failure::Limit { wait },
+        429 => Failure::Limit {
+            wait,
+            daily: says_daily(&text),
+        },
         400 | 404 | 422
             if body.is_some_and(|b| b.get("tools").is_some()) && mentions_tools(&text) =>
         {
@@ -320,6 +381,23 @@ fn send(
         }
         _ => Failure::Status(status, why_of(&text, key)),
     })
+}
+
+/// `Retry-After`: a number of seconds, or an HTTP date.
+pub(super) fn parse_retry_after(v: &str) -> Option<u64> {
+    let v = v.trim();
+    if let Ok(n) = v.parse::<u64>() {
+        return Some(n);
+    }
+    let at = chrono::DateTime::parse_from_rfc2822(v).ok()?;
+    let secs = at.signed_duration_since(chrono::Utc::now()).num_seconds();
+    Some(secs.max(0) as u64)
+}
+
+/// The server says the limit is a daily one.
+fn says_daily(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("per-day") || t.contains("per day") || t.contains("daily")
 }
 
 fn mentions_tools(text: &str) -> bool {
@@ -462,6 +540,8 @@ pub struct Turn<'a> {
     pub max_chars: usize,
     pub cancel: &'a AtomicBool,
     pub redactor: &'a Mutex<Redactor>,
+    /// When the question must be over (`now + TURN_TIMEOUT`).
+    pub deadline: std::time::Instant,
 }
 
 /// How a turn ended.
@@ -507,25 +587,51 @@ fn stream_once(
         body["tools"] = Value::Array(t.tools.clone());
     }
     let response = send(t.endpoint, "/chat/completions", Some(&body))?;
-    let mut reader = BufReader::new(response.into_body().into_reader().take(MAX_STREAM));
+    // The lines are read on a thread of their own, so Esc and the turn's time limit are noticed
+    // while the server is silent. Dropping the receiver ends that thread at its next line.
+    let (lines, incoming) = std::sync::mpsc::sync_channel::<std::io::Result<Option<String>>>(64);
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(response.into_body().into_reader().take(MAX_STREAM));
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = lines.send(Ok(None));
+                    return;
+                }
+                Ok(_) => {
+                    if lines.send(Ok(Some(line))).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = lines.send(Err(e));
+                    return;
+                }
+            }
+        }
+    });
     let mut out = Streamed {
         text: String::new(),
         calls: Vec::new(),
     };
-    let mut line = String::new();
+    let mut line;
     let mut finished = false;
     loop {
         if t.cancel.load(Ordering::Relaxed) {
             return Err(Failure::Cancelled);
         }
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) if out.text.is_empty() && out.calls.is_empty() => {
+        if std::time::Instant::now() >= t.deadline {
+            return Err(Failure::TimedOut);
+        }
+        match incoming.recv_timeout(Duration::from_millis(100)) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Ok(Ok(Some(l))) => line = l,
+            Ok(Ok(None)) => break,
+            Ok(Err(_)) | Err(_) if out.text.is_empty() && out.calls.is_empty() => {
                 return Err(Failure::Unreachable);
             }
-            Err(_) => return Err(Failure::Broken(Broken::CutOff)),
+            Ok(Err(_)) | Err(_) => return Err(Failure::Broken(Broken::CutOff)),
         }
         let Some(data) = line.trim().strip_prefix("data:") else {
             continue;
@@ -543,7 +649,10 @@ fn stream_once(
             let why = e.get("message").and_then(Value::as_str).unwrap_or("");
             return Err(match code {
                 401 | 403 => Failure::Refused,
-                429 => Failure::Limit { wait: None },
+                429 => Failure::Limit {
+                    wait: None,
+                    daily: says_daily(why),
+                },
                 _ => Failure::Status(code, short(why, t.endpoint.key.as_ref())),
             });
         }
@@ -586,7 +695,8 @@ fn stream_once(
             }
             if let Some(f) = tc.get("function") {
                 if let Some(n) = f.get("name").and_then(Value::as_str) {
-                    call.name.push_str(n);
+                    let room = MAX_TOOL_NAME.saturating_sub(call.name.chars().count());
+                    call.name.extend(n.chars().take(room));
                 }
                 if let Some(a) = f.get("arguments").and_then(Value::as_str) {
                     call.args.push_str(a);
@@ -620,13 +730,16 @@ fn with_retry(
 ) -> Result<Streamed, Failure> {
     loop {
         match stream_once(t, messages, with_tools, emit) {
-            Err(Failure::Limit { wait: Some(s) }) if !*retried && s <= MAX_WAIT => {
+            Err(Failure::Limit { wait: Some(s), .. }) if !*retried && s <= MAX_WAIT => {
                 *retried = true;
                 emit(Event::Waiting(s));
                 let until = std::time::Instant::now() + Duration::from_secs(s);
                 while std::time::Instant::now() < until {
                     if t.cancel.load(Ordering::Relaxed) {
                         return Err(Failure::Cancelled);
+                    }
+                    if std::time::Instant::now() >= t.deadline {
+                        return Err(Failure::TimedOut);
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -653,8 +766,7 @@ pub fn run_turn(
         let last = step >= t.steps;
         if last && with_tools {
             emit(Event::StepCap(t.steps));
-            messages.push(json!({ "role": "user", "content":
-                "(RimHub: the step limit is reached, so no more tools. Answer now with what you have, and say what you could not check.)" }));
+            messages.push(json!({ "role": "user", "content": STEP_NOTE }));
         }
         fit(messages, t.max_chars);
         requests += 1;
@@ -768,9 +880,10 @@ pub fn fit(messages: &mut Vec<Value>, max: usize) {
     if size(messages) <= max {
         return;
     }
+    // The player's last question; RimHub's own step note after it doesn't count.
     let last_user = messages
         .iter()
-        .rposition(|m| m["role"] == "user")
+        .rposition(|m| m["role"] == "user" && m["content"] != STEP_NOTE)
         .unwrap_or(0);
     for m in messages.iter_mut().take(last_user) {
         if m["role"] == "tool" {
@@ -782,6 +895,7 @@ pub fn fit(messages: &mut Vec<Value>, max: usize) {
         }
     }
     // Then whole exchanges, from the oldest user message on, never the system message.
+    let mut last_user = last_user;
     while size(messages) > max {
         let Some(first) = messages.iter().position(|m| m["role"] == "user") else {
             break;
@@ -789,16 +903,27 @@ pub fn fit(messages: &mut Vec<Value>, max: usize) {
         let next = messages
             .iter()
             .skip(first + 1)
-            .position(|m| m["role"] == "user")
+            .position(|m| m["role"] == "user" && m["content"] != STEP_NOTE)
             .map(|p| p + first + 1);
         match next {
-            Some(n) if n <= last_user || n < messages.len() => {
-                if n > last_user {
-                    break;
-                }
+            Some(n) if n <= last_user => {
                 messages.drain(first..n);
+                last_user -= n - first;
             }
             _ => break,
+        }
+    }
+    // Last, this question's own tool results, oldest first, until it fits.
+    for i in last_user..messages.len() {
+        if size(messages) <= max {
+            break;
+        }
+        if messages[i]["role"] == "tool" {
+            let text = messages[i]["content"].as_str().unwrap_or("");
+            if text.chars().count() > 400 {
+                let v = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+                messages[i]["content"] = json!(format!("(shortened to fit) {}", note_of(&v)));
+            }
         }
     }
 }

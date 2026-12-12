@@ -59,14 +59,7 @@ fn a_backend_that_is_not_allowed_shows_its_consent_card_and_no_question_box() {
     assert!(rt.find("assistant-allow").is_some());
     rt.click("assistant-allow");
     step(&mut rt, 3);
-    assert!(
-        rt.state
-            .settings
-            .prefs
-            .assistant
-            .consented
-            .contains(&Backend::Ollama)
-    );
+    assert!(rt.state.settings.prefs.assistant.allowed(Backend::Ollama));
     assert!(rt.find("assistant-consent").is_none());
     assert!(rt.find("assistant-input").is_some());
 }
@@ -75,7 +68,7 @@ fn a_backend_that_is_not_allowed_shows_its_consent_card_and_no_question_box() {
 fn what_was_allowed_is_taken_back_from_the_setup_cards() {
     let (mut a, _dir) = app("panel-revoke");
     a.settings.prefs.assistant.backend = Some(Backend::Ollama);
-    a.settings.prefs.assistant.consented.insert(Backend::Ollama);
+    a.settings.prefs.assistant.allow(Backend::Ollama);
     let mut rt = open(a);
     assert!(rt.find("assistant-chat").is_some());
     rt.click("assistant-switch");
@@ -100,7 +93,7 @@ fn enter_asks_and_shift_enter_breaks_the_line() {
     let cfg = &mut a.settings.prefs.assistant;
     cfg.backend = Some(Backend::Custom);
     cfg.custom_url = fake.base.clone();
-    cfg.consented.insert(Backend::Custom);
+    cfg.allow(Backend::Custom);
     cfg.models.insert("custom".into(), "made-up/model".into());
     let mut rt = open(a);
     rt.click("assistant-input");
@@ -181,6 +174,24 @@ fn a_d_and_v_act_on_the_focused_proposal_card() {
             );
         }
     }
+}
+
+#[test]
+fn the_step_cap_is_set_from_the_setup_cards_within_four_to_twenty() {
+    let (a, _dir) = app("panel-steps");
+    let mut rt = open(a);
+    assert!(rt.find("assistant-steps").is_some());
+    rt.click("assistant-steps-more");
+    step(&mut rt, 2);
+    assert_eq!(rt.state.settings.prefs.assistant.steps, 9);
+    rt.state.settings.prefs.assistant.steps = 4;
+    step(&mut rt, 2);
+    rt.click("assistant-steps-fewer");
+    step(&mut rt, 2);
+    assert_eq!(
+        rt.state.settings.prefs.assistant.steps, 4,
+        "four is the least"
+    );
 }
 
 #[test]
