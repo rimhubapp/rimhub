@@ -3391,5 +3391,16 @@
  "The made-up pictures have no folder to open": "Die erfundenen Bilder haben keinen Ordner zum Öffnen",
  "Couldn't make {}: {}": "{} konnte nicht angelegt werden: {}",
  "{} isn't there any more": "{} ist nicht mehr da",
- "Open this folder": "Diesen Ordner öffnen"
+ "Open this folder": "Diesen Ordner öffnen",
+ "Showing every save": "Alle Spielstände werden angezeigt",
+ "Showing the first saves": "Die ersten Spielstände werden angezeigt",
+ "Show all {} saves": "Alle {} Spielstände anzeigen",
+ "… {} more": "… {} weitere",
+ "Mods over the run": "Mods im Verlauf",
+ "+{} added": "+{} hinzugefügt",
+ "{} removed": "{} entfernt",
+ "No change": "Keine Änderung",
+ "Days survived": "Überlebte Tage",
+ "Added: {}": "Hinzugefügt: {}",
+ "Removed: {}": "Entfernt: {}"
 }

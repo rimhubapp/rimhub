@@ -3395,5 +3395,16 @@
  "The made-up pictures have no folder to open": "У выдуманных снимков нет папки, которую можно открыть",
  "Couldn't make {}: {}": "Не удалось создать {}: {}",
  "{} isn't there any more": "{} больше нет",
- "Open this folder": "Открыть эту папку"
+ "Open this folder": "Открыть эту папку",
+ "Showing every save": "Показаны все сохранения",
+ "Showing the first saves": "Показаны первые сохранения",
+ "Show all {} saves": "Показать все сохранения ({})",
+ "… {} more": "… ещё {}",
+ "Mods over the run": "Моды за время игры",
+ "+{} added": "+{} добавлено",
+ "{} removed": "{} убрано",
+ "No change": "Без изменений",
+ "Days survived": "Прожито дней",
+ "Added: {}": "Добавлены: {}",
+ "Removed: {}": "Убраны: {}"
 }

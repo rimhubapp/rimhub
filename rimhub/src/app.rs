@@ -866,6 +866,10 @@ pub enum Action {
     StatsShowExcluded {
         show: bool,
     },
+    /// Lists every save of the selected world, not the newest few and the earliest.
+    StatsShowAllSaves {
+        show: bool,
+    },
     /// Lists every most-used and unused mod, not the first few.
     StatsAllMods {
         all: bool,
@@ -3060,6 +3064,7 @@ impl App {
             | Action::StatsExcludeWorld { .. }
             | Action::StatsExcludeSave { .. }
             | Action::StatsShowExcluded { .. }
+            | Action::StatsShowAllSaves { .. }
             | Action::StatsAllMods { .. }
             | Action::StatsShowMod { .. } => return crate::stats::run(self, action),
             Action::TimelapseScan

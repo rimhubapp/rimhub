@@ -3392,5 +3392,16 @@
  "The made-up pictures have no folder to open": "Zmyślone obrazy nie mają folderu do otwarcia",
  "Couldn't make {}: {}": "Nie udało się utworzyć {}: {}",
  "{} isn't there any more": "{} już nie istnieje",
- "Open this folder": "Otwórz ten folder"
+ "Open this folder": "Otwórz ten folder",
+ "Showing every save": "Pokazano wszystkie zapisy",
+ "Showing the first saves": "Pokazano pierwsze zapisy",
+ "Show all {} saves": "Pokaż wszystkie zapisy ({})",
+ "… {} more": "… jeszcze {}",
+ "Mods over the run": "Mody w trakcie gry",
+ "+{} added": "+{} dodanych",
+ "{} removed": "{} usuniętych",
+ "No change": "Bez zmian",
+ "Days survived": "Przeżyte dni",
+ "Added: {}": "Dodane: {}",
+ "Removed: {}": "Usunięte: {}"
 }

@@ -694,6 +694,7 @@ pub fn describe(app: &App) -> Value {
         {"do": "stats_exclude_world", "world": "Colony name", "excluded": true},
         {"do": "stats_exclude_save", "file": "Autosave-1.rws", "excluded": true},
         {"do": "stats_show_excluded", "show": true},
+        {"do": "stats_show_all_saves", "show": true},
         {"do": "stats_all_mods", "all": true},
         {"do": "stats_show_mod", "name": "A mod's shown name"},
     ]);

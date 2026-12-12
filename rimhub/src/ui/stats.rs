@@ -17,7 +17,8 @@ use rune_kit::{
 use super::{act, empty, lucide, surfaces};
 use crate::app::{Action, App};
 use crate::stats::{
-    Entry, LISTED, Totals, World, colony_of, date_said, hours_said, read::Facts, spaced,
+    Entry, LISTED, Totals, World, colony_of, date_said, days_survived, hours_said, mod_changes,
+    read::Facts, saves_view, spaced,
 };
 
 /// A world's row.
@@ -541,6 +542,11 @@ fn detail(s: &App, t: &Totals, k: &Kit) -> Option<El> {
                 k,
             ))
             .child(fact(
+                tr("Days survived").to_owned(),
+                days_survived(f).map_or_else(none, |d| d.to_string()),
+                k,
+            ))
+            .child(fact(
                 tr("Time played").to_owned(),
                 f.play_seconds
                     .map_or_else(none, |sec| hours_said(sec / 3600.0)),
@@ -567,6 +573,42 @@ fn detail(s: &App, t: &Totals, k: &Kit) -> Option<El> {
             ))
             .child(fact(tr("Last played").to_owned(), when(entry.modified), k));
     }
+    if let Some(changes) = mod_changes(s.stats.entries(), &w.saves, &s.stats.excluded_saves) {
+        let said = if changes.added.is_empty() && changes.removed.is_empty() {
+            tr("No change").to_owned()
+        } else {
+            [
+                (!changes.added.is_empty()).then(|| tr!("+{} added", changes.added.len())),
+                (!changes.removed.is_empty()).then(|| tr!("{} removed", changes.removed.len())),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+        };
+        card = card.child(fact(tr("Mods over the run").to_owned(), said, k));
+        for (label, names) in [
+            (tr("Added: {}"), &changes.added),
+            (tr("Removed: {}"), &changes.removed),
+        ] {
+            if names.is_empty() {
+                continue;
+            }
+            let shown = names.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+            let more = names.len().saturating_sub(6);
+            let list = if more > 0 {
+                format!("{shown} {}", tr!("… {} more", more))
+            } else {
+                shown
+            };
+            card = card.child(
+                text(label.replacen("{}", &list, 1))
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .wrap(),
+            );
+        }
+    }
     card = card.child(
         text(tr_n!(
             w.saves.len(),
@@ -577,8 +619,35 @@ fn detail(s: &App, t: &Totals, k: &Kit) -> Option<El> {
         .color(k.c.text_muted)
         .pt(8.0),
     );
-    for &at in &w.saves {
+    let expanded = s.stats.saves_expanded;
+    let view = saves_view(s.stats.entries(), &w.saves, expanded);
+    for &at in &view.head {
         card = card.child(save_row(s, at, w.newest == Some(at), k));
+    }
+    if view.hidden > 0 {
+        card = card.child(
+            text(tr!("… {} more", view.hidden))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .pl(4.0),
+        );
+    }
+    if let Some(at) = view.tail {
+        card = card.child(save_row(s, at, w.newest == Some(at), k));
+    }
+    if w.saves.len() > crate::stats::SAVES_SHOWN {
+        card = card.child(
+            Button::new(if expanded {
+                tr("Show fewer").to_owned()
+            } else {
+                tr!("Show all {} saves", w.saves.len())
+            })
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App| act(s, Action::StatsShowAllSaves { show: !expanded }))
+            .build(k)
+            .key("stats-saves-more"),
+        );
     }
     Some(card)
 }

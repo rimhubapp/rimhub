@@ -484,6 +484,9 @@ pub struct Stats {
     pub show_excluded: bool,
     /// The full lists of mods rather than the first few.
     pub all_mods: bool,
+    /// Every save of the selected world is listed, not the newest few and the earliest. Reset
+    /// when another world is selected.
+    pub saves_expanded: bool,
     /// The selected world's key.
     pub selected: Option<String>,
     /// Bumped when what's read or excluded changes.
@@ -537,6 +540,7 @@ impl Stats {
                 .find(|w| w.counted())
                 .or(totals.worlds.first())
                 .map(|w| w.key.clone());
+            self.saves_expanded = false;
         }
         self.persist(true);
         tr_n!(n, "{} save read", "{} saves read")
@@ -665,6 +669,109 @@ pub fn date_said(f: &Facts) -> Option<String> {
     Some(tr!("{} {}, {}", QUADRUMS[quadrum.min(3)], day, year))
 }
 
+/// A world with more saves than this lists the newest few, a gap, and the earliest.
+pub const SAVES_SHOWN: usize = 5;
+/// Saves listed at the top of a collapsed list.
+const SAVES_NEWEST: usize = 3;
+
+/// Which saves of a world the detail card lists.
+#[derive(Debug, PartialEq)]
+pub struct SavesView {
+    /// Newest first; the whole list when nothing is folded away.
+    pub head: Vec<usize>,
+    /// Saves left out of the list, between `head` and `tail`.
+    pub hidden: usize,
+    /// The earliest save, when the list is folded.
+    pub tail: Option<usize>,
+}
+
+/// Saves of `saves` (indices into `entries`) newest first by file time then game ticks, whatever
+/// order they came in.
+fn newest_first(entries: &[Entry], saves: &[usize]) -> Vec<usize> {
+    let mut sorted = saves.to_vec();
+    sorted.sort_by_key(|&at| {
+        let e = &entries[at];
+        let ticks = e.facts.as_ref().ok().and_then(|f| f.ticks_game);
+        (std::cmp::Reverse(e.modified), std::cmp::Reverse(ticks))
+    });
+    sorted
+}
+
+/// Folds a long list of saves to the newest three, a gap and the earliest.
+pub fn saves_view(entries: &[Entry], saves: &[usize], expanded: bool) -> SavesView {
+    let sorted = newest_first(entries, saves);
+    if expanded || sorted.len() <= SAVES_SHOWN {
+        return SavesView {
+            head: sorted,
+            hidden: 0,
+            tail: None,
+        };
+    }
+    let tail = sorted.last().copied();
+    SavesView {
+        hidden: sorted.len() - SAVES_NEWEST - 1,
+        head: sorted[..SAVES_NEWEST].to_vec(),
+        tail,
+    }
+}
+
+/// The mods a world gained and lost between its earliest and newest save (names).
+#[derive(Debug, Default, PartialEq)]
+pub struct ModChanges {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+/// Compares the mods of the earliest and newest readable save that count. `None` with fewer than
+/// two such saves. The official expansions don't count as changes.
+pub fn mod_changes(
+    entries: &[Entry],
+    saves: &[usize],
+    excluded: &BTreeSet<String>,
+) -> Option<ModChanges> {
+    let facts: Vec<&Facts> = newest_first(entries, saves)
+        .into_iter()
+        .filter(|&at| !excluded.contains(&entries[at].file))
+        .filter_map(|at| entries[at].facts.as_ref().ok())
+        .collect();
+    let (newest, earliest) = (facts.first()?, facts.last()?);
+    if facts.len() < 2 {
+        return None;
+    }
+    let keyed = |f: &Facts| -> Vec<(String, String)> {
+        let mut seen = HashSet::new();
+        f.mod_ids
+            .iter()
+            .enumerate()
+            .filter_map(|(n, saved)| {
+                let key = id::split_steam(saved).0;
+                if is_official(&key) || !seen.insert(key.clone()) {
+                    return None;
+                }
+                let name = f.mod_names.get(n).filter(|n| !n.is_empty());
+                Some((key, name.cloned().unwrap_or_else(|| saved.clone())))
+            })
+            .collect()
+    };
+    let (then, now) = (keyed(earliest), keyed(newest));
+    let has = |list: &[(String, String)], key: &str| list.iter().any(|(k, _)| k == key);
+    let only = |list: &[(String, String)], other: &[(String, String)]| -> Vec<String> {
+        list.iter()
+            .filter(|(k, _)| !has(other, k))
+            .map(|(_, n)| n.clone())
+            .collect()
+    };
+    Some(ModChanges {
+        added: only(&now, &then),
+        removed: only(&then, &now),
+    })
+}
+
+/// Whole in-game days the colony has lasted, from the game ticks (60,000 a day).
+pub fn days_survived(f: &Facts) -> Option<u64> {
+    f.ticks_game.map(|t| t / 60_000)
+}
+
 /// Hours as the screen says them: `1,234 h` over ten, one decimal under.
 pub fn hours_said(hours: f64) -> String {
     if hours >= 10.0 {
@@ -764,6 +871,9 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         Action::StatsSelect { world } => {
             let found = app.stats.find(&app.mods, world)?;
             app.show(Screen::Stats);
+            if app.stats.selected.as_ref() != Some(&found.key) {
+                app.stats.saves_expanded = false;
+            }
             app.stats.selected = Some(found.key.clone());
             // A world left out is shown again so the selection can be seen.
             if !found.counted() {
@@ -816,6 +926,13 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             match show {
                 true => tr("Showing what's left out").into(),
                 false => tr("Hiding what's left out").into(),
+            }
+        }
+        Action::StatsShowAllSaves { show } => {
+            app.stats.saves_expanded = *show;
+            match show {
+                true => tr("Showing every save").into(),
+                false => tr("Showing the first saves").into(),
             }
         }
         Action::StatsAllMods { all } => {
@@ -1460,5 +1577,82 @@ mod tests {
         assert_eq!(spaced("Cassandra"), "Cassandra");
         assert_eq!(hours_said(1234.4), "1,234 h");
         assert_eq!(hours_said(3.26), "3.3 h");
+    }
+
+    #[test]
+    fn long_save_lists_fold_to_newest_three_gap_and_earliest() {
+        // Handed over oldest first: the fold must not depend on the order.
+        let entries: Vec<Entry> = (0..8)
+            .map(|n| entry(&format!("S{n}.rws"), 100 + n, "a", 10 + n, 1.0, &["x"]))
+            .collect();
+        let all: Vec<usize> = (0..8).collect();
+        let v = saves_view(&entries, &all, false);
+        assert_eq!(v.head, vec![7, 6, 5]);
+        assert_eq!((v.hidden, v.tail), (4, Some(0)));
+        // Expanded, or five and under: everything, newest first, no gap.
+        assert_eq!(saves_view(&entries, &all, true).head.len(), 8);
+        let few = saves_view(&entries, &all[..5], false);
+        assert_eq!(
+            (few.head, few.hidden, few.tail),
+            (vec![4, 3, 2, 1, 0], 0, None)
+        );
+    }
+
+    #[test]
+    fn mods_over_the_run_compare_earliest_with_newest() {
+        let entries = vec![
+            entry("New.rws", 300, "a", 900_000, 3.0, &["a", "c", "d", "e"]),
+            entry("Mid.rws", 200, "a", 500_000, 2.0, &["a", "b", "c"]),
+            entry(
+                "Old.rws",
+                100,
+                "a",
+                100_000,
+                1.0,
+                &["a", "b", "ludeon.rimworld"],
+            ),
+        ];
+        let c = mod_changes(&entries, &[0, 1, 2], &none()).unwrap();
+        assert_eq!(c.added, vec!["C", "D", "E"]);
+        assert_eq!(c.removed, vec!["B"]);
+        // Leaving the oldest save out compares against the next one.
+        let out: BTreeSet<String> = ["Old.rws".to_owned()].into();
+        let c = mod_changes(&entries, &[0, 1, 2], &out).unwrap();
+        assert_eq!(
+            (c.added, c.removed),
+            (vec!["D".into(), "E".into()], vec!["B".into()])
+        );
+        assert_eq!(mod_changes(&entries, &[0], &none()), None);
+        assert_eq!(days_survived(entries[0].facts.as_ref().unwrap()), Some(15));
+    }
+
+    #[test]
+    fn showing_all_saves_goes_through_apply_and_resets_on_another_world() {
+        use crate::layout::Screen;
+        let mut app = App::demo();
+        app.apply(&Action::Screen {
+            screen: Screen::Stats,
+        })
+        .unwrap();
+        app.apply(&Action::StatsSelect {
+            world: "Hollow Creek".into(),
+        })
+        .unwrap();
+        app.apply(&Action::StatsShowAllSaves { show: true })
+            .unwrap();
+        assert!(app.stats.saves_expanded);
+        app.apply(&Action::StatsSelect {
+            world: "Hollow Creek".into(),
+        })
+        .unwrap();
+        assert!(app.stats.saves_expanded);
+        app.apply(&Action::StatsSelect {
+            world: "Ashfall Outpost".into(),
+        })
+        .unwrap();
+        assert!(!app.stats.saves_expanded);
+        app.apply(&Action::StatsShowAllSaves { show: false })
+            .unwrap();
+        assert!(!app.stats.saves_expanded);
     }
 }
