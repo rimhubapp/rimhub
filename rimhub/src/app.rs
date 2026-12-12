@@ -1644,6 +1644,19 @@ pub enum Action {
         column: crate::prefs::ModColumn,
         by: i32,
     },
+    /// Runs the Actions an assistant proposal lists, as one undo step; refused if the load order
+    /// moved since the proposal was made. Nothing reaches the game until Save.
+    AssistantApprove {
+        id: u64,
+    },
+    /// Drops a proposal; nothing changes.
+    AssistantDismiss {
+        id: u64,
+    },
+    /// Shows what a proposal is about on the Mods screen.
+    AssistantView {
+        id: u64,
+    },
 }
 
 pub struct App {
@@ -1729,6 +1742,8 @@ pub struct App {
     pub saves: crate::saves::Saves,
     /// The Stats screen: playtime and colony facts from the saves, grouped into worlds.
     pub stats: crate::stats::Stats,
+    /// The assistant's proposals, waiting for the player to approve or dismiss them.
+    pub assistant: crate::assistant::State,
     /// The game's mod settings files, listed and read off the window's thread; never written.
     pub mod_settings: crate::mod_settings::ModSettings,
     /// The Timelapse screen: Progress Renderer, its setup, and the frames it made.
@@ -1919,6 +1934,7 @@ impl App {
             wants_game: false,
             saves: Default::default(),
             stats: Default::default(),
+            assistant: Default::default(),
             mod_settings: Default::default(),
             timelapse: Default::default(),
             modpack: Default::default(),
@@ -3085,6 +3101,9 @@ impl App {
             | Action::ShortcutsOpen
             | Action::ShortcutsClose
             | Action::ModColumnMove { .. } => return crate::mod_menu::run(self, action),
+            Action::AssistantApprove { .. }
+            | Action::AssistantDismiss { .. }
+            | Action::AssistantView { .. } => return crate::assistant::run(self, action),
             Action::NoticesOpen
             | Action::NoticesClose
             | Action::NoticesClear

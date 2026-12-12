@@ -3093,5 +3093,16 @@
  "The GIF was cut short and was thrown away": "GIF оказался неполным и был удалён",
  "RimHub couldn't tell how much room the folder has, so it didn't check": "RimHub не смог узнать, сколько места в папке, и не проверял его",
  "That isn't an ffmpeg program": "Это не программа ffmpeg",
- "The ffmpeg.exe in that zip is larger than expected": "ffmpeg.exe в этом zip больше ожидаемого"
+ "The ffmpeg.exe in that zip is larger than expected": "ffmpeg.exe в этом zip больше ожидаемого",
+ "{} is no longer in the mod list, so this proposal is out of date. Ask again.": "{} больше нет в списке модов, поэтому это предложение устарело. Спросите снова.",
+ "{} has moved since this was proposed, so it is out of date. Ask again.": "{} был перемещён после этого предложения, поэтому оно устарело. Спросите снова.",
+ "The load order changed since this was proposed, so it is out of date. Ask again.": "Порядок загрузки изменился после этого предложения, поэтому оно устарело. Спросите снова.",
+ "Not an assistant action": "Это не действие помощника",
+ "That proposal is no longer there": "Этого предложения больше нет",
+ "Showing {} on the Mods screen": "Показываю {} на экране модов",
+ "That proposal was already approved": "Это предложение уже принято",
+ "That proposal was already dismissed": "Это предложение уже отклонено",
+ "Dismissed the assistant's proposal": "Предложение помощника отклонено",
+ "Applied {} change from the assistant. Undo takes it back; Save writes it.": "Применено {} изменение помощника. «Отменить» вернёт его; «Сохранить» запишет его.",
+ "Applied {} changes from the assistant. Undo takes them back; Save writes them.": "Применено изменений помощника: {}. «Отменить» вернёт их; «Сохранить» запишет их."
 }

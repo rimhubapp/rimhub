@@ -3090,5 +3090,16 @@
  "The GIF was cut short and was thrown away": "Plik GIF był niepełny i został odrzucony",
  "RimHub couldn't tell how much room the folder has, so it didn't check": "RimHub nie mógł ustalić, ile miejsca ma folder, więc tego nie sprawdził",
  "That isn't an ffmpeg program": "To nie jest program ffmpeg",
- "The ffmpeg.exe in that zip is larger than expected": "Plik ffmpeg.exe w tym zip jest większy, niż oczekiwano"
+ "The ffmpeg.exe in that zip is larger than expected": "Plik ffmpeg.exe w tym zip jest większy, niż oczekiwano",
+ "{} is no longer in the mod list, so this proposal is out of date. Ask again.": "{} nie ma już na liście modów, więc ta propozycja jest nieaktualna. Zapytaj ponownie.",
+ "{} has moved since this was proposed, so it is out of date. Ask again.": "{} został przesunięty od czasu tej propozycji, więc jest nieaktualna. Zapytaj ponownie.",
+ "The load order changed since this was proposed, so it is out of date. Ask again.": "Kolejność ładowania zmieniła się od czasu tej propozycji, więc jest nieaktualna. Zapytaj ponownie.",
+ "Not an assistant action": "To nie jest akcja asystenta",
+ "That proposal is no longer there": "Tej propozycji już nie ma",
+ "Showing {} on the Mods screen": "Pokazuję {} na ekranie modów",
+ "That proposal was already approved": "Ta propozycja została już zatwierdzona",
+ "That proposal was already dismissed": "Ta propozycja została już odrzucona",
+ "Dismissed the assistant's proposal": "Propozycja asystenta odrzucona",
+ "Applied {} change from the assistant. Undo takes it back; Save writes it.": "Zastosowano {} zmianę asystenta. Cofnij ją wycofa; Zapisz ją zapisze.",
+ "Applied {} changes from the assistant. Undo takes them back; Save writes them.": "Zastosowano {} zmian asystenta. Cofnij je wycofa; Zapisz je zapisze."
 }

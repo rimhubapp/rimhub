@@ -501,7 +501,10 @@ pub fn class(action: &Action) -> Class {
         | A::NoticesClear
         | A::ReportProblem
         | A::LastStartOpen
-        | A::ModColumnMove { .. } => Class::Never,
+        | A::ModColumnMove { .. }
+        | A::AssistantApprove { .. }
+        | A::AssistantDismiss { .. }
+        | A::AssistantView { .. } => Class::Never,
     }
 }
 
@@ -530,7 +533,7 @@ fn object(props: Value, required: &[&str]) -> Value {
 pub fn list() -> Vec<Tool> {
     let id = json!({ "type": "string", "description": "A mod's shown name, package ID or #uid" });
     let page = json!({ "type": "integer", "minimum": 0 });
-    let tools = vec![
+    let mut tools = vec![
         tool(
             "state",
             Kind::Read,
@@ -637,6 +640,7 @@ pub fn list() -> Vec<Tool> {
             json!({"do": "details_tab", "tab": "order"}),
         ),
     ];
+    tools.extend(super::proposals::tools());
     tools
 }
 
@@ -729,7 +733,7 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
             app.apply(&action)?;
             Ok(json!({ "ok": true, "said": app.notice }))
         }
-        Kind::Propose => Err("Proposals are not offered yet".into()),
+        Kind::Propose => super::proposals::call(app, name, args).map(fit),
         Kind::Read => read(app, name, args).map(fit),
     }
 }

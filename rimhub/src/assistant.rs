@@ -7,8 +7,14 @@
 
 pub mod context;
 pub mod files;
+pub mod proposals;
 pub mod redact;
 pub mod tools;
 
+pub use proposals::{State, run};
+
 #[cfg(test)]
 mod tools_tests;
+
+#[cfg(test)]
+mod proposals_tests;

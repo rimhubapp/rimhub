@@ -3088,5 +3088,16 @@
  "The GIF was cut short and was thrown away": "La GIF era incompleta ed è stata scartata",
  "RimHub couldn't tell how much room the folder has, so it didn't check": "RimHub non è riuscito a sapere quanto spazio ha la cartella, quindi non l'ha controllato",
  "That isn't an ffmpeg program": "Non è un programma ffmpeg",
- "The ffmpeg.exe in that zip is larger than expected": "Il ffmpeg.exe in quello zip è più grande del previsto"
+ "The ffmpeg.exe in that zip is larger than expected": "Il ffmpeg.exe in quello zip è più grande del previsto",
+ "{} is no longer in the mod list, so this proposal is out of date. Ask again.": "{} non è più nell'elenco dei mod, quindi questa proposta è obsoleta. Chiedi di nuovo.",
+ "{} has moved since this was proposed, so it is out of date. Ask again.": "{} è stato spostato dopo questa proposta, quindi è obsoleta. Chiedi di nuovo.",
+ "The load order changed since this was proposed, so it is out of date. Ask again.": "L'ordine di caricamento è cambiato dopo questa proposta, quindi è obsoleta. Chiedi di nuovo.",
+ "Not an assistant action": "Non è un'azione dell'assistente",
+ "That proposal is no longer there": "Quella proposta non c'è più",
+ "Showing {} on the Mods screen": "Mostro {} nella schermata dei mod",
+ "That proposal was already approved": "Quella proposta è già stata approvata",
+ "That proposal was already dismissed": "Quella proposta è già stata scartata",
+ "Dismissed the assistant's proposal": "Proposta dell'assistente scartata",
+ "Applied {} change from the assistant. Undo takes it back; Save writes it.": "Applicata {} modifica dell'assistente. Annulla la ripristina; Salva la scrive.",
+ "Applied {} changes from the assistant. Undo takes them back; Save writes them.": "Applicate {} modifiche dell'assistente. Annulla le ripristina; Salva le scrive."
 }

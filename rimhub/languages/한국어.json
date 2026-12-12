@@ -3088,5 +3088,16 @@
  "The GIF was cut short and was thrown away": "GIF가 중간에 끊겨서 버렸습니다",
  "RimHub couldn't tell how much room the folder has, so it didn't check": "RimHub가 폴더의 남은 공간을 알 수 없어 확인하지 않았습니다",
  "That isn't an ffmpeg program": "ffmpeg 프로그램이 아닙니다",
- "The ffmpeg.exe in that zip is larger than expected": "해당 zip의 ffmpeg.exe가 예상보다 큽니다"
+ "The ffmpeg.exe in that zip is larger than expected": "해당 zip의 ffmpeg.exe가 예상보다 큽니다",
+ "{} is no longer in the mod list, so this proposal is out of date. Ask again.": "{}이(가) 더 이상 모드 목록에 없어 이 제안은 오래되었습니다. 다시 물어보세요.",
+ "{} has moved since this was proposed, so it is out of date. Ask again.": "이 제안 이후 {}이(가) 이동되어 제안이 오래되었습니다. 다시 물어보세요.",
+ "The load order changed since this was proposed, so it is out of date. Ask again.": "이 제안 이후 로드 순서가 바뀌어 제안이 오래되었습니다. 다시 물어보세요.",
+ "Not an assistant action": "도우미의 동작이 아닙니다",
+ "That proposal is no longer there": "그 제안은 더 이상 없습니다",
+ "Showing {} on the Mods screen": "모드 화면에 {}을(를) 표시합니다",
+ "That proposal was already approved": "그 제안은 이미 승인되었습니다",
+ "That proposal was already dismissed": "그 제안은 이미 무시되었습니다",
+ "Dismissed the assistant's proposal": "도우미의 제안을 무시했습니다",
+ "Applied {} change from the assistant. Undo takes it back; Save writes it.": "도우미의 변경 {}개를 적용했습니다. 실행 취소로 되돌리고, 저장으로 기록합니다.",
+ "Applied {} changes from the assistant. Undo takes them back; Save writes them.": "도우미의 변경 {}개를 적용했습니다. 실행 취소로 되돌리고, 저장으로 기록합니다."
 }

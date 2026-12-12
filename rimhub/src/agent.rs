@@ -306,6 +306,7 @@ pub fn describe(app: &App) -> Value {
             {"do": "nudge", "name": active, "by": 1},
             {"do": "filter", "text": "vanilla"},
             {"do": "undo"}, {"do": "redo"},
+            {"do": "assistant_approve", "id": 1}, {"do": "assistant_dismiss", "id": 1}, {"do": "assistant_view", "id": 1},
             {"do": "preset", "preset": Preset::Workbench},
             {"do": "open", "panel": Panel::Swipe},
             {"do": "close", "panel": Panel::Overview},
@@ -876,6 +877,7 @@ pub fn describe(app: &App) -> Value {
             "your_rules": ["details-yours", "details-yours-after", "details-yours-before", "details-yours-cancel", "details-yours-<n>", "details-yours-<n>-remove", "details-yours-<n>-fix", "issues-item-<n>-fix (your_order: move)"],
         },
         "assistant_tools": crate::assistant::tools::describe(),
+        "assistant": { "proposals": app.assistant.describe() },
         "shortcuts": {
             "Ctrl/Cmd+K": "command palette (Up/Down move, Return runs, Escape closes)",
             "Ctrl/Cmd+F": "filter both mod lists",
