@@ -74,7 +74,7 @@ impl Problem {
 
 /// Both lists and every mod's category: a sort moves mods between categories, and undo puts
 /// them back too.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Snapshot {
     lists: [Vec<u32>; 2],
     categories: Vec<Category>,
@@ -187,6 +187,11 @@ pub struct Mods {
     /// The load order as last saved, to say what changed.
     saved: Vec<u32>,
     undo: Vec<Snapshot>,
+    /// While a group is open, the state it began from: edits inside it add no undo steps of
+    /// their own, and closing it adds one.
+    group: Option<Snapshot>,
+    /// The redo stack as the group found it, for an abort to put back.
+    group_redo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// Bumped whenever the rows change, so lazily built rows know to build again.
     revision: u64,
@@ -250,6 +255,8 @@ impl Mods {
             hide_left_out: false,
             dimmed: [false; 2],
             undo: Vec::new(),
+            group: None,
+            group_redo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
             game: MADE_UP_GAME,
@@ -859,11 +866,45 @@ impl Mods {
     }
 
     fn remember(&mut self) {
+        if self.group.is_some() {
+            return;
+        }
         self.undo.push(self.snapshot());
         if self.undo.len() > UNDO_DEPTH {
             self.undo.remove(0);
         }
         self.redo.clear();
+    }
+
+    /// Starts a group of edits that end as one undo step, however full the undo stack is.
+    pub fn begin_group(&mut self) {
+        self.group = Some(self.snapshot());
+        self.group_redo = self.redo.clone();
+    }
+
+    /// Ends the group: one undo step if anything changed.
+    pub fn end_group(&mut self) {
+        let Some(start) = self.group.take() else {
+            return;
+        };
+        let now = self.snapshot();
+        if start.lists != now.lists || start.categories != now.categories {
+            self.undo.push(start);
+            if self.undo.len() > UNDO_DEPTH {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+        self.group_redo.clear();
+    }
+
+    /// Ends the group and puts back what it started from, leaving undo and redo as they were.
+    pub fn abort_group(&mut self) {
+        if let Some(start) = self.group.take() {
+            self.restore(start);
+            self.redo = std::mem::take(&mut self.group_redo);
+            self.refresh();
+        }
     }
 
     pub fn can_undo(&self) -> bool {

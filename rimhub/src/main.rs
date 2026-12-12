@@ -17,6 +17,7 @@
 
 mod agent;
 mod app;
+mod assistant;
 mod before_play;
 mod brand;
 mod columns;
