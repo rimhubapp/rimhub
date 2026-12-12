@@ -3386,5 +3386,9 @@
  "Set in the coding CLI itself": "Definido na própria CLI",
  "on this PC": "neste PC",
  "Runs Gemini CLI on this PC with your own login, in its ask-first mode, and refuses its file edits and commands. RimHub's tools don't work with it yet, so it answers from what RimHub sends.": "Executa o Gemini CLI neste PC com a sua própria sessão, no modo de perguntar primeiro, e recusa as suas edições de ficheiros e comandos. As ferramentas do RimHub ainda não funcionam com ele, por isso responde com o que o RimHub envia.",
- "{} left its safe mode, so RimHub ended the session.": "{} saiu do seu modo seguro, por isso o RimHub terminou a sessão."
+ "{} left its safe mode, so RimHub ended the session.": "{} saiu do seu modo seguro, por isso o RimHub terminou a sessão.",
+ "The made-up pictures have no folder to open": "As imagens inventadas não têm pasta para abrir",
+ "Couldn't make {}: {}": "Não foi possível criar {}: {}",
+ "{} isn't there any more": "{} já não está lá",
+ "Open this folder": "Abrir esta pasta"
 }

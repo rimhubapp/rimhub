@@ -321,6 +321,7 @@ pub fn class(action: &Action) -> Class {
         | A::TimelapsePreset { .. }
         | A::TimelapseField { .. }
         | A::TimelapseFramesFolder { .. }
+        | A::TimelapseOpenFramesFolder
         | A::TimelapseApply
         | A::TimelapseKeepReloaded { .. }
         | A::TimelapseIncludeManual { .. }

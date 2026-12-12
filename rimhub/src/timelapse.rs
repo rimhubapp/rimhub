@@ -373,6 +373,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             Ok(s.timelapse.setup.summary())
         }
         Action::TimelapseFramesFolder { path } => choose_folder(s, path),
+        Action::TimelapseOpenFramesFolder => open_frames_folder(s),
         Action::TimelapseApply => apply(s),
         Action::TimelapseKeepReloaded { on } => {
             s.timelapse.keep_reloaded = *on;
@@ -467,6 +468,23 @@ fn choose_folder(s: &mut App, path: &str) -> Result<String, String> {
     s.timelapse.chosen = Some(path.clone());
     start_frames(s);
     Ok(tr!("Pictures will go to {}", path.display()))
+}
+
+/// Opens the pictures' folder. RimHub's own one may not exist before the first picture, so it is
+/// made (it is under RimHub's folder); a folder the player chose has to be there already.
+fn open_frames_folder(s: &mut App) -> Result<String, String> {
+    if s.mod_settings.own.is_none() {
+        return Err(tr("The made-up pictures have no folder to open").into());
+    }
+    let path = folder(s);
+    if s.timelapse.chosen.is_none() {
+        std::fs::create_dir_all(&path)
+            .map_err(|e| tr!("Couldn't make {}: {}", path.display(), e))?;
+    } else if !path.is_dir() {
+        return Err(tr!("{} isn't there any more", path.display()));
+    }
+    s.opening.push(crate::info::Opening::Folder(path.clone()));
+    Ok(tr!("Opened {}", path.display()))
 }
 
 /// Keeps the folder list in RimHub's own folder, off the window's thread.
@@ -834,6 +852,25 @@ mod tests {
         made_up_pr(&mut s, true);
         s.apply(&Action::TimelapseScan).unwrap();
         assert!(s.apply(&Action::TimelapseApply).is_err());
+    }
+
+    #[test]
+    fn opening_the_pictures_folder_makes_rimhubs_own_one_but_not_a_missing_chosen_one() {
+        let p = place();
+        let mut s = app(&p);
+        s.apply(&Action::TimelapseOpenFramesFolder).unwrap();
+        assert!(folder(&s).is_dir());
+        assert!(matches!(
+            s.opening.last(),
+            Some(crate::info::Opening::Folder(f)) if *f == folder(&s)
+        ));
+        s.timelapse.chosen = Some(p.own.parent().unwrap().join("Gone"));
+        assert!(s.apply(&Action::TimelapseOpenFramesFolder).is_err());
+        assert!(
+            App::demo()
+                .apply(&Action::TimelapseOpenFramesFolder)
+                .is_err()
+        );
     }
 
     #[test]

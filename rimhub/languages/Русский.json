@@ -3391,5 +3391,9 @@
  "Set in the coding CLI itself": "Задаётся в самой консольной программе",
  "on this PC": "на этом ПК",
  "Runs Gemini CLI on this PC with your own login, in its ask-first mode, and refuses its file edits and commands. RimHub's tools don't work with it yet, so it answers from what RimHub sends.": "Запускает Gemini CLI на этом ПК с вашим собственным входом, в режиме «сначала спрашивать», и отклоняет его правки файлов и команды. Инструменты RimHub с ним пока не работают, поэтому он отвечает по тому, что отправляет RimHub.",
- "{} left its safe mode, so RimHub ended the session.": "{} вышел из безопасного режима, поэтому RimHub завершил сеанс."
+ "{} left its safe mode, so RimHub ended the session.": "{} вышел из безопасного режима, поэтому RimHub завершил сеанс.",
+ "The made-up pictures have no folder to open": "У выдуманных снимков нет папки, которую можно открыть",
+ "Couldn't make {}: {}": "Не удалось создать {}: {}",
+ "{} isn't there any more": "{} больше нет",
+ "Open this folder": "Открыть эту папку"
 }

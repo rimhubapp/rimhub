@@ -964,6 +964,8 @@ pub enum Action {
     TimelapseFramesFolder {
         path: String,
     },
+    /// Opens the folder new pictures go to in the file browser, making RimHub's own one first.
+    TimelapseOpenFramesFolder,
     /// Writes the setup into Progress Renderer's settings file: backed up, in History, refused
     /// while the game runs.
     TimelapseApply,
@@ -3065,6 +3067,7 @@ impl App {
             | Action::TimelapsePreset { .. }
             | Action::TimelapseField { .. }
             | Action::TimelapseFramesFolder { .. }
+            | Action::TimelapseOpenFramesFolder
             | Action::TimelapseApply
             | Action::TimelapseKeepReloaded { .. }
             | Action::TimelapseIncludeManual { .. }

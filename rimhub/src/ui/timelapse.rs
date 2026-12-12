@@ -436,11 +436,21 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
                         .color(k.c.text_muted),
                 )
                 .child(
-                    text(setup.folder.display().to_string())
+                    // The path opens the folder, as a link would.
+                    row()
                         .key("timelapse-frames-path")
-                        .font(k.ty.small)
-                        .color(k.c.text_base)
-                        .truncate(),
+                        .role("link")
+                        .label(tr("Open this folder"))
+                        .focusable(true)
+                        .min_w(0.0)
+                        .child(
+                            text(setup.folder.display().to_string())
+                                .font(k.ty.small)
+                                .color(k.c.text_accent)
+                                .truncate(),
+                        )
+                        .on_press(|s: &mut App| act(s, Action::TimelapseOpenFramesFolder))
+                        .help(tr("Open this folder")),
                 )
                 .children(default_folder.then(|| {
                     note(

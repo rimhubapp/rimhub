@@ -639,6 +639,7 @@ pub fn describe(app: &App) -> Value {
         {"do": "timelapse_preset", "preset": "detailed"},
         {"do": "timelapse_field", "key": "quality", "value": "90"},
         {"do": "timelapse_frames_folder", "path": "D:\\Timelapse\\frames"},
+        {"do": "timelapse_open_frames_folder"},
         {"do": "timelapse_apply"},
         {"do": "timelapse_keep_reloaded", "on": true},
         {"do": "timelapse_include_manual", "on": true},

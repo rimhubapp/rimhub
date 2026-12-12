@@ -3386,5 +3386,9 @@
  "Set in the coding CLI itself": "코딩 CLI에서 직접 설정",
  "on this PC": "이 PC에서",
  "Runs Gemini CLI on this PC with your own login, in its ask-first mode, and refuses its file edits and commands. RimHub's tools don't work with it yet, so it answers from what RimHub sends.": "이 PC에서 사용자의 로그인으로 Gemini CLI를 먼저 묻는 모드로 실행하고 파일 수정과 명령을 거부합니다. RimHub의 도구는 아직 함께 작동하지 않으므로 RimHub가 보내는 내용만으로 답합니다.",
- "{} left its safe mode, so RimHub ended the session.": "{}이(가) 안전 모드를 벗어나 RimHub가 세션을 종료했습니다."
+ "{} left its safe mode, so RimHub ended the session.": "{}이(가) 안전 모드를 벗어나 RimHub가 세션을 종료했습니다.",
+ "The made-up pictures have no folder to open": "가상의 사진에는 열 폴더가 없습니다",
+ "Couldn't make {}: {}": "{}을(를) 만들 수 없습니다: {}",
+ "{} isn't there any more": "{}이(가) 더 이상 없습니다",
+ "Open this folder": "이 폴더 열기"
 }
