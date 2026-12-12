@@ -183,7 +183,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .children(
-            (s.settings.prefs.nav == Nav::Rail).then(|| tour::mark(s, chrome::rail(s, &k), "rail")),
+            (s.settings.prefs.nav == Nav::Rail)
+                .then(|| tour::mark(s, chrome::rail(s, &k, cx.window_size().1), "rail")),
         )
         .child(work);
     let window = col()

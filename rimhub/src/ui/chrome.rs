@@ -255,9 +255,22 @@ fn rail_title(screen: Screen) -> &'static str {
     }
 }
 
+/// How tall each rail cell is and how far apart they sit, for a window `window_h` points
+/// tall. The cells grow and spread out when there's room, so a tall window doesn't pack twelve
+/// screens into the top half; at the shortest window (560) they fall back to the tightest fit.
+pub fn rail_spacing(window_h: f32) -> (f32, f32) {
+    // Top bar, status bar, the rail's own padding, and Settings at the foot.
+    const CHROME: f32 = 40.0 + 24.0 + 12.0 + 44.0;
+    let tabs = Screen::TABS.len() as f32;
+    let per = ((window_h - CHROME) / tabs).clamp(40.0, 60.0);
+    let cell = (per * 0.85).clamp(38.0, 48.0);
+    (cell, (per - cell).max(2.0))
+}
+
 /// A slim rail of screens down the left: a glyph with its name under it.
-pub fn rail(s: &App, k: &Kit) -> El {
+pub fn rail(s: &App, k: &Kit, window_h: f32) -> El {
     let sf = surfaces();
+    let (cell_h, gap) = rail_spacing(window_h);
     let item = |screen: Screen| {
         let on = s.screen == screen;
         let tone = if on { k.c.text_strong } else { k.c.text_muted };
@@ -282,9 +295,9 @@ pub fn rail(s: &App, k: &Kit) -> El {
             .a11y_selected(on)
             .focusable(true)
             .w(RAIL - 8.0)
-            // Twelve screens (Settings at the foot) fit the shortest window (900x560) at this height;
-            // more scroll in the rail.
-            .h(38.0)
+            // Twelve screens (Settings at the foot) fit the shortest window (900x560) at the
+            // smallest height; more scroll in the rail.
+            .h(cell_h)
             .gap(3.0)
             .items_center()
             .justify_center()
@@ -336,7 +349,7 @@ pub fn rail(s: &App, k: &Kit) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .gap(2.0)
+                .gap(gap)
                 .items_center()
                 .scroll(ScrollSpec::default())
                 .children(Screen::TABS.map(item)),
@@ -916,4 +929,19 @@ fn setup_buttons(s: &App, k: &Kit) -> El {
         .child(copy)
         .child(paste)
         .children(undo)
+}
+
+#[cfg(test)]
+mod rail_tests {
+    use super::rail_spacing;
+
+    #[test]
+    fn the_rail_spreads_out_in_a_tall_window_and_packs_in_a_short_one() {
+        assert_eq!(rail_spacing(560.0), (38.0, 2.0));
+        let (cell, gap) = rail_spacing(1000.0);
+        assert!(cell > 45.0 && gap > 6.0, "{cell} {gap}");
+        // Never past the cap, however tall the window.
+        let (cell, gap) = rail_spacing(4000.0);
+        assert!(cell <= 48.0 && cell + gap <= 60.0);
+    }
 }
