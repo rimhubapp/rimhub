@@ -1577,3 +1577,95 @@ fn the_assistant_fits_900_px_and_keeps_contrast_in_three_themes() {
     }
     crate::theme::install(&Theme::built_in(ThemeName::Midnight), 1.0);
 }
+
+/// The assistant's bubble, its floating chat and its Settings section at 900x560 points, in a
+/// light, a dark and the high-contrast theme: the chat stays inside the window and above the
+/// status bar, the bubble clears the status bar, and the Settings rows stay inside their column.
+#[test]
+fn the_assistant_bubble_float_and_settings_fit_900_px_in_three_themes() {
+    use crate::assistant::chat;
+    for name in [
+        ThemeName::Midnight,
+        ThemeName::Daylight,
+        ThemeName::Contrast,
+    ] {
+        let theme = Theme::built_in(name);
+        crate::theme::install(&theme, 1.0);
+        let (w, h) = (900.0_f32, 560.0_f32);
+        let window = [0.0, 0.0, w, h];
+        let mut a = App::demo();
+        a.apply(&Action::ThemeSet { theme: name }).unwrap();
+        chat::made_up_review(&mut a);
+        a.chat.review.unseen = 2;
+        // The remembered size is bigger than the window allows: it is cut to fit.
+        a.apply(&Action::AssistantFloatSize {
+            width: 720.0,
+            height: 900.0,
+        })
+        .unwrap();
+        let mut rt = runtime(a, (w, h));
+        let (bubble, badge) = (
+            rect(&rt, "assistant-bubble"),
+            rect(&rt, "assistant-bubble-badge"),
+        );
+        let status = rect(&rt, "status");
+        assert!(inside(bubble, window), "{name:?} bubble {bubble:?}");
+        assert!(
+            bubble[1] + bubble[3] <= status[1] + 0.5,
+            "{name:?}: the bubble covers the status bar"
+        );
+        assert!(badge[0] + badge[2] <= w + 0.5, "{name:?} badge {badge:?}");
+        rt.update(|s, _| {
+            s.apply(&Action::AssistantFloat { open: true }).unwrap();
+        });
+        rt.frame(2.0 / 60.0);
+        rt.settle_all();
+        rt.frame(3.0 / 60.0);
+        let float = rect(&rt, "assistant-float");
+        assert!(inside(float, window), "{name:?} float {float:?}");
+        assert!(
+            float[1] + float[3] <= status[1] + 0.5,
+            "{name:?}: the chat covers the status bar"
+        );
+        for key in [
+            "assistant-float-min",
+            "assistant-float-resize",
+            "assistant-input",
+            "assistant-send",
+        ] {
+            let r = rect(&rt, key);
+            assert!(inside(r, float), "{name:?} {key} {r:?} outside {float:?}");
+        }
+        // The Settings section, in the same window.
+        let mut a = App::demo();
+        a.apply(&Action::ThemeSet { theme: name }).unwrap();
+        chat::made_up(&mut a, false);
+        a.apply(&Action::SettingsOpen).unwrap();
+        a.apply(&Action::SettingsPage {
+            page: crate::settings_screen::Page::Assistant,
+        })
+        .unwrap();
+        a.apply(&Action::AssistantPreview { show: true }).unwrap();
+        let rt = runtime(a, (w, h));
+        let column = rect(&rt, "settings-column");
+        for key in [
+            "settings-assistant-backend",
+            "settings-assistant-consent",
+            "settings-assistant-forget-key",
+            "settings-assistant-steps",
+            "settings-assistant-sent",
+            "settings-assistant-preview",
+            "settings-assistant-bubble",
+            "settings-assistant-review-mode",
+            "settings-assistant-reviews-per-day",
+            "settings-assistant-review-now",
+        ] {
+            let r = rect(&rt, key);
+            assert!(
+                r[0] >= column[0] - 0.5 && r[0] + r[2] <= column[0] + column[2] + 0.5,
+                "{name:?} {key} {r:?} outside the column {column:?}"
+            );
+        }
+    }
+    crate::theme::install(&Theme::built_in(ThemeName::Midnight), 1.0);
+}

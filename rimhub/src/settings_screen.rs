@@ -40,16 +40,18 @@ pub enum Page {
     Appearance,
     LoadOrder,
     Workshop,
+    Assistant,
     Troubleshooting,
     About,
 }
 
 impl Page {
-    pub const ALL: [Page; 6] = [
+    pub const ALL: [Page; 7] = [
         Page::General,
         Page::Appearance,
         Page::LoadOrder,
         Page::Workshop,
+        Page::Assistant,
         Page::Troubleshooting,
         Page::About,
     ];
@@ -60,6 +62,7 @@ impl Page {
             Page::Appearance => named("Appearance"),
             Page::LoadOrder => named("Load order"),
             Page::Workshop => named("Workshop"),
+            Page::Assistant => named("Assistant"),
             Page::Troubleshooting => named("When the game misbehaves"),
             Page::About => named("About"),
         }
@@ -71,6 +74,7 @@ impl Page {
             Page::Appearance => "appearance",
             Page::LoadOrder => "load-order",
             Page::Workshop => "workshop",
+            Page::Assistant => "assistant",
             Page::Troubleshooting => "troubleshooting",
             Page::About => "about",
         }
@@ -487,6 +491,23 @@ pub fn changed(app: &App, page: Page) -> Vec<Action> {
                 Action::ModUpdatesEvery {
                     minutes: d.mod_check_minutes,
                 },
+            );
+        }
+        Page::Assistant => {
+            let (a, usual) = (&p.assistant, &d.assistant);
+            when(
+                a.review != usual.review,
+                Action::AssistantReviewMode { mode: usual.review },
+            );
+            when(
+                a.reviews_per_day != usual.reviews_per_day,
+                Action::AssistantReviewsPerDay {
+                    count: usual.reviews_per_day,
+                },
+            );
+            when(
+                a.bubble != usual.bubble,
+                Action::AssistantBubble { show: usual.bubble },
             );
         }
         Page::Troubleshooting => when(

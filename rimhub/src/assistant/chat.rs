@@ -29,6 +29,9 @@ use crate::language::tr;
 use crate::workshop::key::{Account, Memory, Vault};
 use crate::{tr, tr_n};
 
+#[path = "review.rs"]
+pub mod review;
+
 /// Entries the transcript keeps; the oldest go first.
 pub const MAX_ENTRIES: usize = 300;
 /// One answer is kept up to this many bytes; the rest is dropped and the entry says so.
@@ -58,7 +61,26 @@ pub struct Config {
     /// Requests to a free model today: the day (days since 1970) and the count.
     pub day: u64,
     pub requests: u32,
+    /// Passive error review: off unless the player turns it on (see `review.rs`).
+    pub review: review::Mode,
+    /// Automatic reviews allowed a day.
+    pub reviews_per_day: u32,
+    /// The day (days since 1970) and how many automatic reviews have run in it.
+    pub review_day: u64,
+    pub reviews_today: u32,
+    /// Fingerprints of the error groups already reviewed, oldest first, bounded.
+    pub reviewed: Vec<String>,
+    /// The round button at the window's corner that opens the assistant.
+    pub bubble: bool,
+    /// The floating chat's size, remembered.
+    pub float_w: f32,
+    pub float_h: f32,
 }
+
+/// The floating chat's usual size and the limits of what it can be dragged to.
+pub const FLOAT_USUAL: (f32, f32) = (380.0, 520.0);
+pub const FLOAT_MIN: (f32, f32) = (300.0, 320.0);
+pub const FLOAT_MAX: (f32, f32) = (720.0, 900.0);
 
 impl Default for Config {
     fn default() -> Config {
@@ -71,6 +93,14 @@ impl Default for Config {
             steps: DEFAULT_STEPS,
             day: 0,
             requests: 0,
+            review: review::Mode::Off,
+            reviews_per_day: review::DEFAULT_PER_DAY,
+            review_day: 0,
+            reviews_today: 0,
+            reviewed: Vec::new(),
+            bubble: true,
+            float_w: FLOAT_USUAL.0,
+            float_h: FLOAT_USUAL.1,
         }
     }
 }
@@ -145,6 +175,8 @@ pub enum Entry {
     /// A proposal card, by id in `App::assistant`.
     Proposal(u64),
     Note(String),
+    /// An automatic review begins here ("Automatic review"); the words after it are its answer.
+    Review(String),
 }
 
 enum Msg {
@@ -154,6 +186,8 @@ enum Msg {
     Usage(Result<Usage, Failure>),
     Turn(u64, TurnMsg),
     /// A tool call from the MCP server (A7).
+    ReviewStamp(Option<review::Stamp>),
+    ReviewRead(review::Reason, Result<Vec<review::Found>, String>),
     Mcp {
         name: String,
         args: Value,
@@ -200,6 +234,12 @@ pub struct Chat {
     pub session_only: BTreeSet<Backend>,
     /// The window can reach the network; headless runs and tests can't unless this is set.
     pub net: bool,
+    /// The floating chat is open (not remembered between runs).
+    pub float_open: bool,
+    /// The chat's size when its corner was grabbed.
+    pub float_start: (f32, f32),
+    /// Passive error review: the watcher, the cap and the badge.
+    pub review: review::Review,
     keys: BTreeMap<Backend, Secret>,
     vaults: BTreeMap<Backend, Arc<dyn Vault>>,
     window: bool,
@@ -230,6 +270,9 @@ impl Default for Chat {
             waiting: None,
             session_only: BTreeSet::new(),
             net: false,
+            float_open: false,
+            float_start: FLOAT_USUAL,
+            review: review::Review::default(),
             keys: BTreeMap::new(),
             vaults: BTreeMap::new(),
             window: false,
@@ -299,6 +342,7 @@ impl Chat {
     }
 
     fn stop(&mut self) -> bool {
+        self.review.running = None;
         match self.running.take() {
             Some(r) => {
                 r.cancel.store(true, Ordering::Relaxed);
@@ -321,6 +365,16 @@ impl Chat {
             "running": self.is_running(),
             "entries": self.entries.len(),
             "steps": cfg.steps,
+            "review": {
+                "mode": cfg.review,
+                "per_day": cfg.reviews_per_day,
+                "today": review::made_today_in(cfg, (self.review.clock)() / 86_400),
+                "fingerprints": cfg.reviewed.len(),
+                "unseen": self.review.unseen,
+                "last": self.review.last,
+            },
+            "bubble": cfg.bubble,
+            "float_open": self.float_open,
         })
     }
 }
@@ -658,6 +712,8 @@ pub fn poll(app: &mut App) -> bool {
                 }
             }
             Msg::Turn(epoch, turn) => turn_msg(app, epoch, turn),
+            Msg::ReviewStamp(stamp) => review::on_stamp(app, stamp),
+            Msg::ReviewRead(reason, read) => review::on_read(app, reason, read),
             Msg::Mcp {
                 name,
                 args,
@@ -706,6 +762,7 @@ fn turn_msg(app: &mut App, epoch: u64, msg: TurnMsg) {
             flush_said(app);
             app.chat.running = None;
             app.chat.waiting = None;
+            review::finished(app, result.is_ok());
             if result.is_ok() || !matches!(result, Err(Failure::Cancelled)) {
                 app.chat.messages = messages;
             }
@@ -897,6 +954,10 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 cfg.allow(*backend);
             } else {
                 cfg.revoke(*backend);
+                // What was allowed is what automatic review sends to.
+                if cfg.backend == Some(*backend) {
+                    cfg.review = review::Mode::Off;
+                }
                 app.chat.stop();
                 app.chat.models.clear();
                 app.chat.usage = None;
@@ -1042,6 +1103,74 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.settings.prefs.assistant.steps = *steps;
             app.settings.changed();
             Ok(tr!("A question takes {} steps at most", steps))
+        }
+        Action::AssistantReviewMode { mode } => {
+            let cfg = &app.settings.prefs.assistant;
+            if *mode != review::Mode::Off && !cfg.backend.is_some_and(|b| cfg.allowed(b)) {
+                return Err(tr(
+                    "Allow a backend first: automatic review sends redacted log errors to it",
+                )
+                .into());
+            }
+            app.settings.prefs.assistant.review = *mode;
+            app.settings.changed();
+            // A review of games played before it was turned on isn't wanted.
+            app.chat.review.reset_watch(app.sessions.finished);
+            Ok(match mode {
+                review::Mode::Off => tr("Automatic review is off").into(),
+                review::Mode::AfterSession => {
+                    tr("The assistant will review new errors after each game session").into()
+                }
+                review::Mode::DuringPlay => {
+                    tr("The assistant will review new errors while you play").into()
+                }
+            })
+        }
+        Action::AssistantReviewNow => review::now(app),
+        Action::AssistantReviewsPerDay { count } => {
+            if !review::PER_DAY.contains(count) {
+                return Err(tr!(
+                    "Reviews a day are {} to {}",
+                    review::PER_DAY.start(),
+                    review::PER_DAY.end()
+                ));
+            }
+            app.settings.prefs.assistant.reviews_per_day = *count;
+            app.settings.changed();
+            Ok(tr!("At most {} automatic reviews a day", count))
+        }
+        Action::AssistantFloat { open } => {
+            app.chat.float_open = *open;
+            if *open {
+                app.chat.review.unseen = 0;
+            }
+            Ok(match open {
+                true => tr("Opened the assistant"),
+                false => tr("Minimised the assistant"),
+            }
+            .into())
+        }
+        Action::AssistantFloatSize { width, height } => {
+            if !(width.is_finite() && height.is_finite()) {
+                return Err(tr("Not a size").into());
+            }
+            let cfg = &mut app.settings.prefs.assistant;
+            cfg.float_w = width.clamp(FLOAT_MIN.0, FLOAT_MAX.0).round();
+            cfg.float_h = height.clamp(FLOAT_MIN.1, FLOAT_MAX.1).round();
+            app.settings.changed();
+            Ok(tr("Sized the assistant window").into())
+        }
+        Action::AssistantBubble { show } => {
+            app.settings.prefs.assistant.bubble = *show;
+            if !show {
+                app.chat.float_open = false;
+            }
+            app.settings.changed();
+            Ok(match show {
+                true => tr("The assistant button is shown"),
+                false => tr("The assistant button is hidden: Ctrl+J or Ctrl+K opens the assistant"),
+            }
+            .into())
         }
         _ => Err(tr("Not an assistant action").into()),
     }
@@ -1212,4 +1341,67 @@ pub fn made_up(app: &mut App, hunt: bool) {
         ));
         app.chat.push(Entry::Proposal(id));
     }
+}
+
+/// The made-up transcript with an automatic review's result: two error groups summarised, a
+/// proposal waiting, and the bubble's badge lit.
+pub fn made_up_review(app: &mut App) {
+    use crate::model::Side;
+    let cfg = &mut app.settings.prefs.assistant;
+    cfg.backend = Some(Backend::OpenRouter);
+    cfg.allow(Backend::OpenRouter);
+    cfg.keys_kept.insert(Backend::OpenRouter);
+    cfg.models
+        .insert("openrouter".into(), "made-up/gemma-31b:free".into());
+    cfg.review = review::Mode::AfterSession;
+    app.chat
+        .hold_key(Backend::OpenRouter, Secret::new("made-up"));
+    app.chat.entries.clear();
+    let names: Vec<String> = app
+        .mods
+        .list(Side::Active)
+        .iter()
+        .skip(3)
+        .take(2)
+        .filter_map(|&u| app.mods.get(u).map(|m| m.name.clone()))
+        .collect();
+    let (first, second) = (names[0].clone(), names[1].clone());
+    app.chat.push(Entry::Review(tr_n!(
+        2,
+        "{} new error group",
+        "{} new error groups"
+    )));
+    for (id, name, args, note) in [
+        ("1", "log_errors", "{}", "2 groups"),
+        ("2", "find_def", "{\"def_name\":\"Gun_Revolver\"}", "2 mods"),
+    ] {
+        app.chat.push(Entry::Tool {
+            id: id.into(),
+            name: name.into(),
+            args: args.into(),
+            state: ToolState::Done(note.into()),
+        });
+    }
+    let said = format!(
+        "Two new errors this session. A patch from {first} fails because {second} removes the def it targets (logged 14 times), and a texture warning from {second} repeats. The patch is the one that matters: loading {first} after {second} should stop it."
+    );
+    app.chat.push(Entry::Said {
+        shown: said.clone(),
+        done: said.len(),
+        raw: said,
+    });
+    let moves = json!({ "title": "Fix the patch order",
+        "moves": [{ "name": first, "after": second }] });
+    if let Ok(v) = tools::call_now(app, "propose_order", &moves)
+        && let Some(id) = v.get("proposal").and_then(Value::as_u64)
+    {
+        app.chat.push(Entry::Proposal(id));
+    }
+    app.chat.review.unseen = 1;
+    app.chat.review.last = tr_n!(
+        2,
+        "Assistant reviewed {} new error group",
+        "Assistant reviewed {} new error groups"
+    );
+    app.notice = app.chat.review.last.clone();
 }

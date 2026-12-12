@@ -459,6 +459,18 @@ pub fn commands(s: &App) -> Vec<Entry> {
         &[],
         Action::TourStart,
     ));
+    out.push(entry(
+        "Go to",
+        if s.chat.float_open {
+            say!("Minimise the assistant")
+        } else {
+            say!("Open the assistant chat")
+        },
+        &["Mod", "J"],
+        Action::AssistantFloat {
+            open: !s.chat.float_open,
+        },
+    ));
     if !s.layout.contains(&Panel::Assistant) {
         out.push(entry(
             "Go to",

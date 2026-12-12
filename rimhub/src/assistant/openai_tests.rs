@@ -60,7 +60,7 @@ impl Fake {
         self.seen.lock().unwrap().len()
     }
 
-    fn body(&self, n: usize) -> Value {
+    pub(super) fn body(&self, n: usize) -> Value {
         self.seen.lock().unwrap()[n].body.clone()
     }
 

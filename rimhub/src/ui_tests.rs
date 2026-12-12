@@ -2060,7 +2060,10 @@ fn after_a_game(n: usize) -> App {
 
 #[test]
 fn yes_on_the_banner_opens_the_survey_and_a_click_answers_a_row() {
-    let mut rt = runtime(after_a_game(6));
+    let mut app = after_a_game(6);
+    // The assistant bubble would sit over the panel corner buttons in this small window.
+    app.settings.prefs.assistant.bubble = false;
+    let mut rt = runtime(app);
     rt.click("session-prompt-yes");
     rt.frame(2.0 / 60.0);
     rt.settle_all();

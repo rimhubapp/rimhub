@@ -26,7 +26,7 @@ pub struct Step {
     pub align: Align,
 }
 
-pub const STEPS: [Step; 9] = [
+pub const STEPS: [Step; 10] = [
     Step {
         anchors: &["rail", "tab-mods"],
         title: named("Move between screens"),
@@ -98,6 +98,15 @@ pub const STEPS: [Step; 9] = [
         ),
         side: Side::Right,
         align: Align::Start,
+    },
+    Step {
+        anchors: &["assistant-bubble"],
+        title: named("The assistant"),
+        body: named(
+            "This button opens the assistant on any screen. It explains errors and proposes fixes, and sends nothing until you allow it.",
+        ),
+        side: Side::Left,
+        align: Align::End,
     },
     Step {
         anchors: &["settings-open"],

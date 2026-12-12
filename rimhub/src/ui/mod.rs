@@ -3,6 +3,8 @@
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
 mod assistant;
+mod assistant_settings;
+mod bubble;
 mod cards;
 mod chrome;
 mod columns;
@@ -161,6 +163,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             }
         }
     }
+    // Under the modal layers, so a dialog, the palette or the tour covers it.
+    bubble::overlay(s, &k, cx.window_size(), &mut overlays);
     palette::overlay(s, &k, &mut overlays);
     gallery::overlay(s, &k, &mut overlays);
     selection::recycle_question(s, &k, &mut overlays);
@@ -360,6 +364,15 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         act(s, Action::HubRefresh { name: None });
         return true;
     }
+    // Ctrl+J: the assistant's floating chat, from any screen.
+    if ev.is_command('j') {
+        let open = !s.chat.float_open;
+        act(s, Action::AssistantFloat { open });
+        if open {
+            tx.focus_when_shown("assistant-input", true);
+        }
+        return true;
+    }
     if ev.is_command('k') {
         let open = !s.palette.open;
         act(
@@ -410,6 +423,12 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     view: Inspector::Details,
                 },
             );
+            return true;
+        }
+        // Nothing else wanted the key: it minimises the floating assistant. (From inside the
+        // chat its own handler does it first, and keeps the focus on the bubble.)
+        if s.chat.float_open {
+            act(s, Action::AssistantFloat { open: false });
             return true;
         }
         return false;

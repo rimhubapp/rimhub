@@ -521,7 +521,13 @@ pub fn class(action: &Action) -> Class {
         | A::AssistantPreview { .. }
         | A::AssistantRetry
         | A::AssistantSteps { .. }
-        | A::AssistantAskAbout { .. } => Class::Never,
+        | A::AssistantAskAbout { .. }
+        | A::AssistantReviewMode { .. }
+        | A::AssistantReviewNow
+        | A::AssistantReviewsPerDay { .. }
+        | A::AssistantFloat { .. }
+        | A::AssistantFloatSize { .. }
+        | A::AssistantBubble { .. } => Class::Never,
     }
 }
 
