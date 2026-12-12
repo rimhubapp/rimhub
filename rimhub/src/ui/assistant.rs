@@ -202,7 +202,7 @@ fn setup(s: &App, k: &Kit) -> El {
             Backend::Gemini,
             tr("Use my Gemini CLI"),
             tr(
-                "Runs Gemini CLI on this PC with your own login. RimHub keeps it in its ask-first mode and refuses its file edits and commands.",
+                "Runs Gemini CLI on this PC with your own login, in its ask-first mode, and refuses its file edits and commands. RimHub's tools don't work with it yet, so it answers from what RimHub sends.",
             ),
             tr("Use Gemini CLI"),
         ),

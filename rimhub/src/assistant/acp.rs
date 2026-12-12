@@ -24,7 +24,7 @@
 //! The consent line for Codex (6) and the redaction of what is sent and shown (8) live in
 //! `chat.rs`, which owns the consent and the redactor.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -43,10 +43,14 @@ use crate::tr;
 /// The name RimHub's MCP server goes by in `session/new`; a permission request is RimHub's own
 /// only if it names this server.
 pub const SERVER_NAME: &str = "rimhub";
+/// The adapters, pinned to the versions A0 checked: `npx` would otherwise run whatever is
+/// newest, with the player's login, on every start.
+pub const CLAUDE_ADAPTER: &str = "@agentclientprotocol/claude-agent-acp@0.101.0";
+pub const CODEX_ADAPTER: &str = "@agentclientprotocol/codex-acp@2.14.0";
 /// The one ACP protocol version RimHub speaks.
 pub const PROTOCOL: u64 = 1;
 /// A message line is read up to here; a longer one is dropped.
-const MAX_LINE: usize = 8 * 1024 * 1024;
+const MAX_LINE: usize = 1024 * 1024;
 /// `initialize` and `session/new` may take long: `npx` downloads the adapter on first use.
 const HANDSHAKE: Duration = Duration::from_secs(180);
 /// After `session/cancel`, how long the agent has before its process tree is killed.
@@ -114,8 +118,8 @@ impl Found {
             })
         };
         match backend {
-            Backend::ClaudeCode => npx("@agentclientprotocol/claude-agent-acp"),
-            Backend::Codex => npx("@agentclientprotocol/codex-acp"),
+            Backend::ClaudeCode => npx(CLAUDE_ADAPTER),
+            Backend::Codex => npx(CODEX_ADAPTER),
             Backend::Gemini => Some(Launch {
                 program: self.gemini.clone()?,
                 args: vec!["--experimental-acp".to_owned()],
@@ -134,17 +138,30 @@ pub fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
         false => &[""],
     };
     for dir in std::env::split_paths(path) {
-        if dir.as_os_str().is_empty() {
+        // A relative entry (`.`, an empty one) would run whatever the current folder holds.
+        if !dir.is_absolute() {
             continue;
         }
         for ext in exts {
             let at = dir.join(format!("{name}{ext}"));
-            if at.is_file() && runnable(&at) {
-                return Some(at);
+            if at.is_file()
+                && runnable(&at)
+                && let Ok(real) = at.canonicalize()
+            {
+                return Some(plain(real));
             }
         }
     }
     None
+}
+
+/// Windows' `\\?\C:\...` form is hard on `cmd.exe`: give the ordinary drive path back.
+fn plain(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
 }
 
 #[cfg(unix)]
@@ -216,6 +233,8 @@ pub enum AcpError {
     Timeout,
     /// The agent answered with an error.
     Rpc(String),
+    /// The agent left the safe mode on its own.
+    Drift,
     /// The window ended the session (not shown).
     Ended,
 }
@@ -247,6 +266,7 @@ impl AcpError {
             AcpError::Died => tr!("{} stopped unexpectedly", name),
             AcpError::Timeout => tr("The question took too long and was stopped").into(),
             AcpError::Rpc(why) => tr!("{} answered: {}", name, why),
+            AcpError::Drift => tr!("{} left its safe mode, so RimHub ended the session.", name),
             AcpError::Ended => tr("Stopped").into(),
         }
     }
@@ -421,7 +441,10 @@ pub fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
+        // By absolute path: a `taskkill.exe` in a folder we are run from isn't ours.
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let exe = Path::new(&root).join("System32").join("taskkill.exe");
+        let _ = Command::new(exe)
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .creation_flags(0x0800_0000)
             .stdin(Stdio::null())
@@ -467,6 +490,20 @@ struct Proc {
     stdin: ChildStdin,
     lines: Receiver<Line>,
     pid: Arc<AtomicU32>,
+    /// Closing it kills everything in it, even if RimHub itself dies first.
+    #[cfg(windows)]
+    job: Option<win32job::Job>,
+}
+
+/// A job object with kill-on-close that holds the child. A failure leaves `taskkill` to do it.
+#[cfg(windows)]
+fn job_for(child: &Child) -> Option<win32job::Job> {
+    use std::os::windows::io::AsRawHandle;
+    let mut info = win32job::ExtendedLimitInfo::new();
+    info.limit_kill_on_job_close();
+    let job = win32job::Job::create_with_limit_info(&info).ok()?;
+    job.assign_process(child.as_raw_handle() as isize).ok()?;
+    Some(job)
 }
 
 impl Proc {
@@ -490,13 +527,15 @@ impl Proc {
             cmd.process_group(0);
         }
         let mut child = cmd.spawn().map_err(|e| AcpError::Spawn(e.to_string()))?;
+        #[cfg(windows)]
+        let job = job_for(&child);
         pid.store(child.id(), Ordering::SeqCst);
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             kill_tree(child.id());
             pid.store(0, Ordering::SeqCst);
             return Err(AcpError::Spawn("no pipes".into()));
         };
-        let (tx, lines) = sync_channel(1024);
+        let (tx, lines) = sync_channel(64);
         std::thread::Builder::new()
             .name("rimhub-acp-read".into())
             .spawn(move || read_lines(stdout, tx))
@@ -506,6 +545,8 @@ impl Proc {
             stdin,
             lines,
             pid: pid.clone(),
+            #[cfg(windows)]
+            job,
         })
     }
 
@@ -524,6 +565,8 @@ impl Drop for Proc {
         if self.pid.swap(0, Ordering::SeqCst) != 0 {
             kill_tree(self.child.id());
         }
+        #[cfg(windows)]
+        drop(self.job.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -579,6 +622,17 @@ fn read_lines(stdout: impl Read, tx: SyncSender<Line>) {
 /// A response: the request's id, and its result or error.
 type Answer = (u64, Result<Value, AcpError>);
 
+/// What an adapter said about an MCP tool call, kept so a later permission request can be
+/// matched to it (Codex's request names nothing itself).
+pub struct Call {
+    pub server: String,
+    pub tool: String,
+    pub title: String,
+}
+
+/// Calls remembered; the oldest go first.
+const MAX_CALLS: usize = 256;
+
 struct Wire<'a> {
     proc: Proc,
     next: u64,
@@ -590,6 +644,13 @@ struct Wire<'a> {
     queued: VecDeque<String>,
     seen: Instant,
     quiet: bool,
+    calls: HashMap<String, Call>,
+    call_order: VecDeque<String>,
+    /// The mode `session/set_mode` put the agent in; any other is drift.
+    safe: Option<&'static str>,
+    /// Text streamed this turn, in bytes, and whether the cut was already reported.
+    said: usize,
+    cut: bool,
 }
 
 /// Runs a session from start to end; the error is why it ended ([`AcpError::Ended`] for a
@@ -624,6 +685,11 @@ fn drive(cfg: &Config, cmds: &Receiver<Cmd>, pid: &Arc<AtomicU32>, sink: &dyn Fn
         queued: early,
         seen: Instant::now(),
         quiet: false,
+        calls: HashMap::new(),
+        call_order: VecDeque::new(),
+        safe: None,
+        said: 0,
+        cut: false,
     };
     let error = wire.session().unwrap_err();
     // The agent is told, then the tree goes (when `wire` drops): a cancel doesn't stop the
@@ -689,12 +755,24 @@ impl Wire<'_> {
             })
             .collect();
         let cwd = self.cfg.scratch.to_string_lossy().into_owned();
+        let mut params = json!({ "cwd": cwd, "mcpServers": servers });
+        if self.cfg.backend == Backend::ClaudeCode {
+            // The adapter passes these on to Claude Code. No user, project or local settings
+            // (their allow rules and hooks could let a command run without a request), no
+            // built-in tools at all, and only the MCP servers given here. Checked against the
+            // real adapter: it then has no Write, Edit or Bash to ask about.
+            params["_meta"] = json!({ "claudeCode": { "options": {
+                "settingSources": [],
+                "tools": [],
+                "strictMcpConfig": true,
+                "disallowedTools": [
+                    "Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch",
+                    "WebSearch", "Task", "Agent"
+                ],
+            } } });
+        }
         let new = self
-            .request(
-                "session/new",
-                json!({ "cwd": cwd, "mcpServers": servers }),
-                HANDSHAKE,
-            )
+            .request("session/new", params, HANDSHAKE)
             .map_err(|e| match e {
                 // JSON-RPC's "authentication required" in the ACP schema.
                 AcpError::Rpc(why) if why.starts_with("-32000") => AcpError::Login,
@@ -718,6 +796,7 @@ impl Wire<'_> {
             AcpError::Rpc(_) => AcpError::ModeFailed,
             e => e,
         })?;
+        self.safe = Some(mode);
         (self.sink)(Out::Ready);
         loop {
             let text = match self.queued.pop_front() {
@@ -735,6 +814,8 @@ impl Wire<'_> {
                 },
             };
             self.quiet = false;
+            self.said = 0;
+            self.cut = false;
             self.seen = Instant::now();
             let sent = self.request(
                 "session/prompt",
@@ -838,7 +919,7 @@ impl Wire<'_> {
             }
             (Some("session/update"), None) => {
                 if let Some(u) = m.pointer("/params/update") {
-                    self.update(u);
+                    self.update(u)?;
                 }
                 Ok(None)
             }
@@ -861,7 +942,7 @@ impl Wire<'_> {
 
     fn agent_request(&mut self, method: &str, id: Value, params: &Value) -> Result<(), AcpError> {
         if method == "session/request_permission" {
-            let ours = is_ours(params, &self.cfg.tools);
+            let ours = is_ours(self.cfg.backend, params, &self.calls, &self.cfg.tools);
             let options = params.get("options").and_then(Value::as_array);
             let pick = |kinds: &[&str]| -> Option<String> {
                 options?
@@ -880,7 +961,11 @@ impl Wire<'_> {
                 false => pick(&["reject_once", "reject_always"]),
             };
             if !ours {
-                (self.sink)(Out::Blocked(describe(params)));
+                let id = params
+                    .pointer("/toolCall/toolCallId")
+                    .and_then(Value::as_str);
+                let title = id.and_then(|i| self.calls.get(i)).map(|c| c.title.as_str());
+                (self.sink)(Out::Blocked(describe(params, title)));
             }
             let outcome = match chosen {
                 Some(option) => json!({ "outcome": "selected", "optionId": option }),
@@ -895,7 +980,7 @@ impl Wire<'_> {
         self.refuse(id)
     }
 
-    fn update(&mut self, u: &Value) {
+    fn update(&mut self, u: &Value) -> Result<(), AcpError> {
         let kind = u.get("sessionUpdate").and_then(Value::as_str).unwrap_or("");
         let text = |v: &Value| v.as_str().map(str::to_owned);
         match kind {
@@ -903,35 +988,104 @@ impl Wire<'_> {
                 if u.pointer("/content/type").and_then(Value::as_str) == Some("text")
                     && let Some(t) = u.pointer("/content/text").and_then(text)
                 {
-                    (self.sink)(Out::Said(t));
+                    // One turn's text is bounded here too: past the cap one empty piece lets
+                    // the transcript say it was cut, and the rest is dropped.
+                    if self.said <= super::chat::MAX_SAID {
+                        self.said += t.len();
+                        (self.sink)(Out::Said(t));
+                    } else if !self.cut {
+                        self.cut = true;
+                        (self.sink)(Out::Said(String::new()));
+                    }
                 }
             }
-            "tool_call" => {
-                let id = u.get("toolCallId").and_then(text).unwrap_or_default();
-                let name = u
-                    .get("title")
-                    .and_then(text)
-                    .or_else(|| u.get("kind").and_then(text))
-                    .unwrap_or_else(|| "tool".to_owned());
-                let args = u
-                    .get("rawInput")
-                    .map(|v| clip(&v.to_string(), 400))
-                    .unwrap_or_default();
-                (self.sink)(Out::Tool { id, name, args });
-            }
-            "tool_call_update" => {
-                let status = u.get("status").and_then(Value::as_str).unwrap_or("");
-                if matches!(status, "completed" | "failed") {
+            "tool_call" | "tool_call_update" => {
+                self.remember(u);
+                if kind == "tool_call" {
                     let id = u.get("toolCallId").and_then(text).unwrap_or_default();
-                    let note = u.get("title").and_then(text).unwrap_or_default();
-                    (self.sink)(Out::ToolDone {
-                        id,
-                        ok: status == "completed",
-                        note,
-                    });
+                    let name = u
+                        .get("title")
+                        .and_then(text)
+                        .or_else(|| u.get("kind").and_then(text))
+                        .unwrap_or_else(|| "tool".to_owned());
+                    let args = u
+                        .get("rawInput")
+                        .map(|v| clip(&v.to_string(), 400))
+                        .unwrap_or_default();
+                    (self.sink)(Out::Tool { id, name, args });
+                } else {
+                    let status = u.get("status").and_then(Value::as_str).unwrap_or("");
+                    if matches!(status, "completed" | "failed") {
+                        let id = u.get("toolCallId").and_then(text).unwrap_or_default();
+                        let note = u.get("title").and_then(text).unwrap_or_default();
+                        (self.sink)(Out::ToolDone {
+                            id,
+                            ok: status == "completed",
+                            note,
+                        });
+                    }
+                }
+            }
+            // Once the safe mode is on, any other mode is the agent changing it by itself.
+            "current_mode_update" => {
+                if let Some(safe) = self.safe
+                    && u.get("currentModeId").and_then(Value::as_str) != Some(safe)
+                {
+                    return Err(AcpError::Drift);
+                }
+            }
+            "config_option_update" => {
+                if let Some(safe) = self.safe
+                    && let Some(options) = u.get("configOptions").and_then(Value::as_array)
+                    && options.iter().any(|o| {
+                        o.get("id").and_then(Value::as_str) == Some("mode")
+                            && o.get("currentValue").and_then(Value::as_str) != Some(safe)
+                    })
+                {
+                    return Err(AcpError::Drift);
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// Notes an MCP tool call (Codex marks them `_meta.is_mcp_tool_call` and puts the server
+    /// and tool in `rawInput`), bounded in number.
+    fn remember(&mut self, u: &Value) {
+        let Some(id) = u.get("toolCallId").and_then(Value::as_str) else {
+            return;
+        };
+        let title = u.get("title").and_then(Value::as_str).unwrap_or("");
+        if u.pointer("/_meta/is_mcp_tool_call") == Some(&Value::Bool(true))
+            && let (Some(server), Some(tool)) = (
+                u.pointer("/rawInput/server").and_then(Value::as_str),
+                u.pointer("/rawInput/tool").and_then(Value::as_str),
+            )
+        {
+            if self.calls.len() >= MAX_CALLS
+                && let Some(old) = self.call_order.pop_front()
+            {
+                self.calls.remove(&old);
+            }
+            if self
+                .calls
+                .insert(
+                    id.to_owned(),
+                    Call {
+                        server: server.to_owned(),
+                        tool: tool.to_owned(),
+                        title: title.to_owned(),
+                    },
+                )
+                .is_none()
+            {
+                self.call_order.push_back(id.to_owned());
+            }
+        } else if let Some(c) = self.calls.get_mut(id)
+            && !title.is_empty()
+        {
+            c.title = title.to_owned();
         }
     }
 }
@@ -946,81 +1100,60 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
-/// The words of a title, and the strings an adapter puts in `_meta`, split so that
-/// `mcp__rimhub__list_mods`, `rimhub: list_mods` and `rimhub/list_mods` all read as the words
-/// `rimhub` and `list_mods`.
-fn words(params: &Value) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut take = |s: &str| {
-        for w in s.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
-            for part in w.split("__") {
-                if !part.is_empty() {
-                    found.push(part.to_owned());
-                }
-            }
+/// The permission request is for one of RimHub's own MCP tools. Decided on structured fields
+/// only, never on words in a title or a path (a file named `rimhub list_mods` must not pass).
+/// Anything not recognised is refused.
+///
+/// - Claude Code (adapter): a `kind: "other"` request whose `_meta.claudeCode` names a tool
+///   `mcp__rimhub__<tool>` of the server `rimhub` that came `dynamic`ally, i.e. from our
+///   `session/new`, not from the player's own settings.
+/// - Codex (adapter): the request says only `_meta.is_mcp_tool_approval`; the `tool_call`
+///   before it with the same id (`_meta.is_mcp_tool_call`) names the server and tool.
+/// - Gemini CLI: nothing is allowed until its real payloads are known.
+pub fn is_ours(
+    backend: Backend,
+    params: &Value,
+    calls: &HashMap<String, Call>,
+    tools: &[String],
+) -> bool {
+    let known = |t: &str| tools.iter().any(|k| k == t);
+    match backend {
+        Backend::ClaudeCode => {
+            let call = params.get("toolCall");
+            let claude = call.and_then(|c| c.pointer("/_meta/claudeCode"));
+            let kind = call.and_then(|c| c.get("kind")).and_then(Value::as_str);
+            let server = claude.and_then(|c| c.pointer("/mcpServer/name"));
+            let source = claude.and_then(|c| c.pointer("/mcpServer/source"));
+            let name = claude
+                .and_then(|c| c.get("toolName"))
+                .and_then(Value::as_str);
+            kind == Some("other")
+                && server.and_then(Value::as_str) == Some(SERVER_NAME)
+                && source.and_then(Value::as_str) == Some("dynamic")
+                && name
+                    .and_then(|n| n.strip_prefix(&format!("mcp__{SERVER_NAME}__")))
+                    .is_some_and(known)
         }
-    };
-    if let Some(t) = params.pointer("/toolCall/title").and_then(Value::as_str) {
-        take(t);
-    }
-    // Only the tool and server names an adapter puts in its metadata, not any string in it.
-    for meta in [params.pointer("/toolCall/_meta"), params.pointer("/_meta")]
-        .into_iter()
-        .flatten()
-    {
-        collect_names(meta, 0, &mut take);
-    }
-    found
-}
-
-fn collect_names(v: &Value, depth: usize, take: &mut impl FnMut(&str)) {
-    if depth > 3 {
-        return;
-    }
-    if let Some(map) = v.as_object() {
-        for (k, v) in map {
-            let k = k.to_ascii_lowercase();
-            if let Some(s) = v.as_str()
-                && matches!(
-                    k.as_str(),
-                    "toolname"
-                        | "tool_name"
-                        | "tool"
-                        | "server"
-                        | "servername"
-                        | "server_name"
-                        | "mcp_server"
-                        | "mcpserver"
-                )
-            {
-                take(s);
-            } else {
-                collect_names(v, depth + 1, take);
+        Backend::Codex => {
+            if params.pointer("/_meta/is_mcp_tool_approval") != Some(&Value::Bool(true)) {
+                return false;
             }
+            params
+                .pointer("/toolCall/toolCallId")
+                .and_then(Value::as_str)
+                .and_then(|id| calls.get(id))
+                .is_some_and(|c| c.server == SERVER_NAME && known(&c.tool))
         }
+        _ => false,
     }
-}
-
-/// The permission request is for one of RimHub's own MCP tools: the title (or the adapter's
-/// metadata) names our server and one of our tools as whole words, and it isn't a shell, edit
-/// or fetch. Anything unclear is not ours, so it is refused.
-pub fn is_ours(params: &Value, tools: &[String]) -> bool {
-    let kind = params
-        .pointer("/toolCall/kind")
-        .and_then(Value::as_str)
-        .unwrap_or("other");
-    if !matches!(kind, "other" | "read") {
-        return false;
-    }
-    let w = words(params);
-    w.iter().any(|x| x == SERVER_NAME) && w.iter().any(|x| tools.contains(x))
 }
 
 /// What the agent tried, for "Blocked: ...".
-fn describe(params: &Value) -> String {
+fn describe(params: &Value, recorded: Option<&str>) -> String {
     let title = params
         .pointer("/toolCall/title")
         .and_then(Value::as_str)
+        .or(recorded.filter(|t| !t.is_empty()))
         .or_else(|| params.pointer("/toolCall/kind").and_then(Value::as_str))
         .unwrap_or("an action");
     let input = params.pointer("/toolCall/rawInput");

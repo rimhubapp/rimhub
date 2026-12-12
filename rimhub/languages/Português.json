@@ -3378,12 +3378,13 @@
  "Runs Codex on this PC with your own login. RimHub keeps it read-only and refuses its file edits and commands.": "Executa o Codex neste PC com a sua própria sessão. O RimHub mantém-no só de leitura e recusa as suas edições de ficheiros e comandos.",
  "Use Codex": "Usar o Codex",
  "Use my Gemini CLI": "Usar o meu Gemini CLI",
- "Runs Gemini CLI on this PC with your own login. RimHub keeps it in its ask-first mode and refuses its file edits and commands.": "Executa o Gemini CLI neste PC com a sua própria sessão. O RimHub mantém-no no modo de perguntar primeiro e recusa as suas edições de ficheiros e comandos.",
  "Use Gemini CLI": "Usar o Gemini CLI",
  "Questions go to {} on this PC, which sends them on with your own login.": "As perguntas vão para {} neste PC, que as reenvia com a sua própria sessão.",
  "RimHub starts it in an empty folder, in its ask-first mode, and refuses every edit and command it asks for. It can use RimHub's own tools.": "O RimHub inicia-o numa pasta vazia, no modo de perguntar primeiro, e recusa toda a edição e todo o comando que pedir. Pode usar as ferramentas do próprio RimHub.",
  "Codex can read any file on this PC without asking. RimHub can't stop that: keep secrets out of reach, or choose another backend.": "O Codex pode ler qualquer ficheiro deste PC sem perguntar. O RimHub não o pode impedir: mantenha os segredos fora do alcance ou escolha outro backend.",
  "Where questions are answered. Ollama and LM Studio run on this PC; nothing leaves it. A coding CLI shows here when it is installed.": "Onde as perguntas são respondidas. O Ollama e o LM Studio correm neste PC; nada sai dele. Uma CLI de programação aparece aqui quando está instalada.",
  "Set in the coding CLI itself": "Definido na própria CLI",
- "on this PC": "neste PC"
+ "on this PC": "neste PC",
+ "Runs Gemini CLI on this PC with your own login, in its ask-first mode, and refuses its file edits and commands. RimHub's tools don't work with it yet, so it answers from what RimHub sends.": "Executa o Gemini CLI neste PC com a sua própria sessão, no modo de perguntar primeiro, e recusa as suas edições de ficheiros e comandos. As ferramentas do RimHub ainda não funcionam com ele, por isso responde com o que o RimHub envia.",
+ "{} left its safe mode, so RimHub ended the session.": "{} saiu do seu modo seguro, por isso o RimHub terminou a sessão."
 }

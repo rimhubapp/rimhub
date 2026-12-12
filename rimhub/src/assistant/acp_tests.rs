@@ -130,17 +130,25 @@ fn run_fake(scn: &Value) {
                 };
                 match scn["prompt"].as_str().unwrap_or("chat") {
                     "perms" => {
+                        // The shapes Claude Code's adapter really sent (A0 logs).
+                        let claude = |tool: &str, server: &str, source: &str| {
+                            json!({ "toolCallId": "t", "name": tool, "status": "pending",
+                                "rawInput": {}, "title": tool, "kind": "other", "content": [],
+                                "_meta": { "claudeCode": { "toolName": tool,
+                                    "mcpServer": { "name": server, "source": source } } } })
+                        };
                         let bash = json!({ "toolCallId": "t1", "title": "Bash", "kind": "execute",
                             "rawInput": { "command": "rm -rf everything" } });
-                        let ours = json!({ "toolCallId": "t2", "title": "mcp__rimhub__list_mods",
-                            "kind": "other" });
+                        let ours = claude("mcp__rimhub__list_mods", "rimhub", "dynamic");
                         let write = json!({ "toolCallId": "t3", "title": "Write", "kind": "edit",
                             "rawInput": { "file_path": "hello.txt" } });
-                        let sneaky = json!({ "toolCallId": "t4",
-                            "title": "Bash: echo rimhub list_mods", "kind": "execute" });
-                        let other_server = json!({ "toolCallId": "t5",
-                            "title": "mcp__elsewhere__list_mods", "kind": "other" });
-                        for (n, call) in [bash, ours, write, sneaky, other_server]
+                        // A Read whose path carries our server's and a tool's names.
+                        let crafted = json!({ "toolCallId": "t4", "kind": "read",
+                            "title": "Read C:/x/mcp__rimhub__list_mods rimhub list_mods",
+                            "rawInput": { "file_path": "C:/x/mcp__rimhub__list_mods" } });
+                        let other_server = claude("mcp__dummy__list_mods", "dummy", "dynamic");
+                        let user_server = claude("mcp__rimhub__list_mods", "rimhub", "user");
+                        for (n, call) in [bash, ours, write, crafted, other_server, user_server]
                             .into_iter()
                             .enumerate()
                         {
@@ -169,6 +177,78 @@ fn run_fake(scn: &Value) {
                             "terminal/create",
                             json!({ "sessionId": "s1", "command": "dir" }),
                         );
+                    }
+                    "codex_perms" => {
+                        // Codex: the tool_call comes first, then a request that names nothing.
+                        let mcp = |id: &str, server: &str, tool: &str| {
+                            update(json!({ "sessionUpdate": "tool_call", "toolCallId": id,
+                                "kind": "execute", "title": format!("{server}: {tool}"),
+                                "status": "in_progress",
+                                "rawInput": { "server": server, "tool": tool, "arguments": {} },
+                                "_meta": { "is_mcp_tool_call": true } }))
+                        };
+                        mcp("exec-1", "rimhub", "list_mods");
+                        mcp("exec-2", "elsewhere", "list_mods");
+                        mcp("exec-3", "rimhub", "delete_everything");
+                        let copts = json!([
+                            { "optionId": "allow_once", "name": "Allow", "kind": "allow_once" },
+                            { "optionId": "allow_always", "name": "Always", "kind": "allow_always" },
+                            { "optionId": "cancel", "name": "Cancel", "kind": "reject_once" },
+                        ]);
+                        let approval = json!({ "is_mcp_tool_approval": true });
+                        let cases = [
+                            ("exec-1", "execute", Some(&approval)),
+                            ("exec-2", "execute", Some(&approval)),
+                            ("exec-3", "execute", Some(&approval)),
+                            ("exec-unknown", "execute", Some(&approval)),
+                            ("exec-1", "execute", None),
+                        ];
+                        for (n, (id, kind, meta)) in cases.into_iter().enumerate() {
+                            let mut params = json!({ "sessionId": "s1", "options": copts,
+                                "toolCall": { "toolCallId": id, "kind": kind,
+                                    "status": "pending" } });
+                            if let Some(m) = meta {
+                                params["_meta"] = m.clone();
+                            }
+                            ask(
+                                &mut lines,
+                                200 + n as u64,
+                                "session/request_permission",
+                                params,
+                            );
+                        }
+                    }
+                    "flood" => {
+                        for _ in 0..4 {
+                            update(json!({ "sessionUpdate": "agent_message_chunk",
+                                "content": { "type": "text", "text": "x".repeat(20_000) } }));
+                        }
+                    }
+                    "drift" => {
+                        update(json!({ "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "before" } }));
+                        let cfg = |mode: &str| {
+                            json!({ "sessionUpdate": "config_option_update",
+                            "configOptions": [
+                                { "id": "model", "currentValue": "m" },
+                                { "id": "mode", "currentValue": mode },
+                            ] })
+                        };
+                        // The safe mode again is no drift.
+                        update(cfg(scn["safe"].as_str().unwrap()));
+                        update(json!({ "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "still fine" } }));
+                        if scn["drift_with"] == "mode_update" {
+                            update(json!({ "sessionUpdate": "current_mode_update",
+                                "currentModeId": "auto" }));
+                        } else {
+                            update(cfg("auto"));
+                        }
+                        // Ignores a cancel: only the kill can end it.
+                        for line in lines.by_ref() {
+                            log(&line.unwrap());
+                        }
+                        return;
                     }
                     "hang" => {
                         let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -512,12 +592,13 @@ fn only_rimhubs_own_tools_are_allowed_and_everything_else_is_refused() {
     assert_eq!(picked(100), "reject", "a shell command");
     assert_eq!(picked(101), "allow", "RimHub's own tool, once");
     assert_eq!(picked(102), "reject", "a file edit");
-    assert_eq!(
-        picked(103),
-        "reject",
-        "a shell that only mentions our names"
-    );
+    assert_eq!(picked(103), "reject", "a Read whose path carries our names");
     assert_eq!(picked(104), "reject", "a tool of another server");
+    assert_eq!(
+        picked(105),
+        "reject",
+        "a rimhub server from the player's own settings"
+    );
     for id in [110, 111, 112] {
         assert_eq!(
             answer(id)["error"]["code"],
@@ -534,46 +615,264 @@ fn only_rimhubs_own_tools_are_allowed_and_everything_else_is_refused() {
             _ => None,
         })
         .collect();
-    assert_eq!(blocked.len(), 7, "{blocked:?}");
+    assert_eq!(blocked.len(), 8, "{blocked:?}");
     assert!(blocked[0].starts_with("Bash") && blocked[0].contains("rm -rf everything"));
     assert!(blocked[1].contains("Write") && blocked[1].contains("hello.txt"));
-    assert!(blocked.iter().all(|b| !b.contains("mcp__rimhub__")));
-    assert!(blocked[5].contains("fs/read_text_file") && blocked[5].contains("secret.txt"));
+    assert!(blocked[2].starts_with("Read"));
+    assert!(blocked[6].contains("fs/read_text_file") && blocked[6].contains("secret.txt"));
 }
 
 #[test]
-fn what_is_ours_is_decided_by_server_tool_and_kind() {
+fn what_is_ours_is_decided_on_structured_fields_only() {
     let tools = vec!["list_mods".to_owned(), "read_mod_file".to_owned()];
-    let ask = |title: &str, kind: &str| json!({ "toolCall": { "title": title, "kind": kind } });
-    for ours in [
+    let none = std::collections::HashMap::new();
+    let claude = |kind: &str, tool: &str, server: &str, source: &str| {
+        json!({ "toolCall": { "toolCallId": "toolu_1", "title": tool, "kind": kind,
+            "_meta": { "claudeCode": { "toolName": tool,
+                "mcpServer": { "name": server, "source": source } } } } })
+    };
+    let ours = |p: &Value| acp::is_ours(Backend::ClaudeCode, p, &none, &tools);
+    assert!(ours(&claude(
+        "other",
         "mcp__rimhub__list_mods",
-        "rimhub: list_mods",
-        "rimhub/read_mod_file",
-        "rimhub - list_mods",
-    ] {
-        assert!(acp::is_ours(&ask(ours, "other"), &tools), "{ours}");
+        "rimhub",
+        "dynamic"
+    )));
+    assert!(ours(&claude(
+        "other",
+        "mcp__rimhub__read_mod_file",
+        "rimhub",
+        "dynamic"
+    )));
+    // Each field matters.
+    assert!(!ours(&claude(
+        "execute",
+        "mcp__rimhub__list_mods",
+        "rimhub",
+        "dynamic"
+    )));
+    assert!(!ours(&claude(
+        "read",
+        "mcp__rimhub__list_mods",
+        "rimhub",
+        "dynamic"
+    )));
+    assert!(!ours(&claude(
+        "other",
+        "mcp__rimhub__list_mods",
+        "rimhub",
+        "user"
+    )));
+    assert!(!ours(&claude(
+        "other",
+        "mcp__rimhub__list_mods",
+        "other",
+        "dynamic"
+    )));
+    assert!(!ours(&claude(
+        "other",
+        "mcp__other__list_mods",
+        "rimhub",
+        "dynamic"
+    )));
+    assert!(!ours(&claude(
+        "other",
+        "mcp__rimhub__delete_all",
+        "rimhub",
+        "dynamic"
+    )));
+    assert!(!ours(&claude("other", "list_mods", "rimhub", "dynamic")));
+    // Words in a title or a path never count: a crafted Read, as the adapter would word it.
+    let crafted = json!({ "toolCall": { "toolCallId": "toolu_2", "kind": "read",
+        "title": "Read C:/x/rimhub/mcp__rimhub__list_mods",
+        "rawInput": { "file_path": "C:/x/rimhub/mcp__rimhub__list_mods" } } });
+    assert!(!ours(&crafted));
+    let titled = json!({ "toolCall": { "kind": "other", "title": "mcp__rimhub__list_mods" } });
+    assert!(!ours(&titled), "no metadata, no yes");
+
+    // Codex: the request names nothing; the tool_call before it does.
+    let mut calls = std::collections::HashMap::new();
+    let call = |server: &str, tool: &str| acp::Call {
+        server: server.into(),
+        tool: tool.into(),
+        title: String::new(),
+    };
+    calls.insert("exec-1".to_owned(), call("rimhub", "list_mods"));
+    calls.insert("exec-2".to_owned(), call("elsewhere", "list_mods"));
+    calls.insert("exec-3".to_owned(), call("rimhub", "delete_all"));
+    let codex = |id: &str, approval: bool| {
+        let mut p = json!({ "sessionId": "s", "toolCall": { "toolCallId": id,
+            "kind": "execute", "status": "pending" } });
+        if approval {
+            p["_meta"] = json!({ "is_mcp_tool_approval": true });
+        }
+        p
+    };
+    let ok = |p: &Value| acp::is_ours(Backend::Codex, p, &calls, &tools);
+    assert!(ok(&codex("exec-1", true)));
+    assert!(!ok(&codex("exec-1", false)));
+    assert!(!ok(&codex("exec-2", true)));
+    assert!(!ok(&codex("exec-3", true)));
+    assert!(!ok(&codex("exec-unknown", true)));
+    // A Claude-shaped request is not Codex's, and the other way round.
+    assert!(!acp::is_ours(
+        Backend::Codex,
+        &claude("other", "mcp__rimhub__list_mods", "rimhub", "dynamic"),
+        &calls,
+        &tools
+    ));
+    assert!(!acp::is_ours(
+        Backend::ClaudeCode,
+        &codex("exec-1", true),
+        &calls,
+        &tools
+    ));
+    // Gemini CLI: nothing until its payloads are known.
+    assert!(!acp::is_ours(
+        Backend::Gemini,
+        &claude("other", "mcp__rimhub__list_mods", "rimhub", "dynamic"),
+        &calls,
+        &tools
+    ));
+    assert!(!acp::is_ours(
+        Backend::Gemini,
+        &codex("exec-1", true),
+        &calls,
+        &tools
+    ));
+}
+
+#[test]
+fn codex_requests_are_matched_to_their_tool_call() {
+    let r = Rigging::new("codexperms");
+    let scn = json!({ "modes": ["read-only"], "prompt": "codex_perms" });
+    let (session, rx) = start(r.config(Backend::Codex, scn));
+    session.prompt("go".into());
+    let got = until(&rx, turn_or_closed);
+    assert_eq!(got.last(), Some(&Out::Turn(Ok("end_turn".into()))));
+    let seen = r.seen();
+    let picked = |id: u64| {
+        seen.iter()
+            .find(|m| m["id"] == id && m.get("method").is_none())
+            .unwrap()["result"]["outcome"]["optionId"]
+            .clone()
+    };
+    assert_eq!(picked(200), "allow_once", "RimHub's own tool");
+    assert_eq!(picked(201), "cancel", "another server's tool");
+    assert_eq!(picked(202), "cancel", "a tool RimHub doesn't have");
+    assert_eq!(
+        picked(203),
+        "cancel",
+        "a request with no tool call before it"
+    );
+    assert_eq!(picked(204), "cancel", "not marked as an MCP approval");
+    let blocked: Vec<&Out> = got
+        .iter()
+        .filter(|o| matches!(o, Out::Blocked(_)))
+        .collect();
+    assert_eq!(blocked.len(), 4);
+    // What Codex's request lacks, the recorded call supplies.
+    assert!(
+        matches!(blocked[0], Out::Blocked(w) if w == "elsewhere: list_mods"),
+        "{blocked:?}"
+    );
+}
+
+#[test]
+fn gemini_gets_no_yes_for_anything() {
+    let r = Rigging::new("gemini");
+    let scn = json!({ "modes": ["default"], "prompt": "perms" });
+    let (session, rx) = start(r.config(Backend::Gemini, scn));
+    session.prompt("go".into());
+    let got = until(&rx, turn_or_closed);
+    let blocked = got.iter().filter(|o| matches!(o, Out::Blocked(_))).count();
+    assert_eq!(
+        blocked, 9,
+        "all six permission requests and three client calls"
+    );
+}
+
+#[test]
+fn leaving_the_safe_mode_ends_the_session_and_kills_the_tree() {
+    for how in ["config", "mode_update"] {
+        let r = Rigging::new(&format!("drift-{how}"));
+        let scn = json!({ "modes": ["default"], "prompt": "drift", "safe": "default",
+            "drift_with": how });
+        let (session, rx) = start(r.config(Backend::ClaudeCode, scn));
+        session.prompt("go".into());
+        let agent = loop {
+            let pid = session.pid();
+            if pid != 0 {
+                break pid;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let got = until(&rx, |o| matches!(o, Out::Closed(_)));
+        assert_eq!(
+            got.last(),
+            Some(&Out::Closed(Some(AcpError::Drift))),
+            "{how}"
+        );
+        assert!(
+            got.contains(&Out::Said("still fine".into())),
+            "the safe mode again is no drift"
+        );
+        assert!(gone_soon(agent), "the agent is killed ({how})");
     }
-    assert!(!acp::is_ours(
-        &ask("mcp__rimhub__list_mods", "execute"),
-        &tools
-    ));
-    assert!(!acp::is_ours(
-        &ask("mcp__rimhub__delete_everything", "other"),
-        &tools
-    ));
-    assert!(!acp::is_ours(
-        &ask("mcp__other__list_mods", "other"),
-        &tools
-    ));
-    assert!(!acp::is_ours(&ask("list_mods", "other"), &tools));
-    assert!(!acp::is_ours(&ask("rimhub", "other"), &tools));
-    // An adapter that names the tool in metadata instead of the title.
-    let meta = json!({ "toolCall": { "title": "Approve?", "kind": "other",
-        "_meta": { "mcp_server": "rimhub", "tool": "list_mods" } } });
-    assert!(acp::is_ours(&meta, &tools));
-    let wrong = json!({ "toolCall": { "title": "Approve?", "kind": "other",
-        "_meta": { "mcp_server": "elsewhere", "tool": "list_mods" } } });
-    assert!(!acp::is_ours(&wrong, &tools));
+}
+
+#[test]
+fn a_turns_streamed_text_is_capped() {
+    let r = Rigging::new("flood");
+    let scn = json!({ "modes": ["default"], "prompt": "flood" });
+    let (session, rx) = start(r.config(Backend::ClaudeCode, scn));
+    session.prompt("go".into());
+    let got = until(&rx, turn_or_closed);
+    let said: Vec<usize> = got
+        .iter()
+        .filter_map(|o| match o {
+            Out::Said(t) => Some(t.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [20_000, 20_000, 0],
+        "two chunks, then one empty one that makes the cut show"
+    );
+}
+
+#[test]
+fn claude_code_is_started_without_user_settings_or_built_in_tools() {
+    let r = Rigging::new("claudeopts");
+    let (session, rx) = start(r.config(Backend::ClaudeCode, json!({ "modes": ["default"] })));
+    session.prompt("q".into());
+    until(&rx, turn_or_closed);
+    let new = &r.seen()[1]["params"];
+    let options = &new["_meta"]["claudeCode"]["options"];
+    assert_eq!(options["settingSources"], json!([]));
+    assert_eq!(options["tools"], json!([]));
+    assert_eq!(options["strictMcpConfig"], true);
+    for t in ["Bash", "Write", "Edit", "WebFetch"] {
+        assert!(options["disallowedTools"].to_string().contains(t), "{t}");
+    }
+    assert_eq!(new["mcpServers"][0]["name"], "rimhub");
+
+    let r = Rigging::new("codexopts");
+    let (session, rx) = start(r.config(Backend::Codex, json!({ "modes": ["read-only"] })));
+    session.prompt("q".into());
+    until(&rx, turn_or_closed);
+    assert!(r.seen()[1]["params"].get("_meta").is_none());
+}
+
+#[test]
+fn the_search_for_programs_skips_relative_folders() {
+    assert_eq!(Found::on(std::ffi::OsStr::new("")), Found::default());
+    assert_eq!(Found::on(std::ffi::OsStr::new(".")), Found::default());
+    assert_eq!(
+        Found::on(std::ffi::OsStr::new("target/debug")),
+        Found::default()
+    );
 }
 
 #[test]
@@ -693,9 +992,12 @@ fn clis_are_offered_by_what_is_on_the_path() {
         [Backend::ClaudeCode, Backend::Codex, Backend::Gemini]
     );
     let claude = all.launch(Backend::ClaudeCode).unwrap();
-    assert_eq!(claude.args, ["-y", "@agentclientprotocol/claude-agent-acp"]);
+    assert_eq!(
+        claude.args,
+        ["-y", "@agentclientprotocol/claude-agent-acp@0.101.0"]
+    );
     let codex = all.launch(Backend::Codex).unwrap();
-    assert_eq!(codex.args, ["-y", "@agentclientprotocol/codex-acp"]);
+    assert_eq!(codex.args, ["-y", "@agentclientprotocol/codex-acp@2.14.0"]);
     assert_eq!(
         all.launch(Backend::Gemini).unwrap().args,
         ["--experimental-acp"]
@@ -1002,7 +1304,7 @@ fn blocked_requests_appear_in_the_transcript() {
             _ => None,
         })
         .collect();
-    assert_eq!(notes.len(), 7, "{notes:?}");
+    assert_eq!(notes.len(), 8, "{notes:?}");
     assert!(notes[0].contains("rm -rf everything"));
 }
 
