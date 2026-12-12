@@ -34,9 +34,11 @@ what you are talking about; do not leave the view somewhere confusing.
 - `propose_activation{on[],off[]}` - turn mods on/off; dependencies come with the change.
 - `propose_sort` - run RimHub's sort. Preferred for general order problems.
 - `propose_hunt` - start a guided bisect to find a problem mod.
-- There is no patch tool yet: for an XML fix, draft the patch as an XML code block and say where it would go; RimHub cannot install patches yet, so the player adds it to their own local mod.
+- `propose_patch{target_mod,file,xml,title}` - an XML patch for one installed mod. Approved, it is
+  written as one file in RimHub's local mod "RimHub Patches" and can be undone from History. Read
+  `xml-patching` first.
 Give each proposal a short reason the player can read. Approving an order or activation proposal
-is one undo step; **Save** stays a separate press by the player.
+is one undo step (a patch is taken back from History instead); **Save** stays a separate press by the player.
 
 ### never exposed
 Save, Play/launch, Recycle/delete, Downloads, mod updates, Settings, SteamCmd and everything else.

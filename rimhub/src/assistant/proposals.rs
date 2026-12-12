@@ -9,6 +9,7 @@
 
 use serde_json::{Value, json};
 
+use super::patch;
 use super::tools::{self, Class, Kind, Tool};
 use crate::app::{Action, App};
 use crate::language::tr;
@@ -46,13 +47,32 @@ pub struct Proposal {
     /// The mods the actions name, and the active order when the proposal was made.
     mods: Vec<u32>,
     basis: Vec<u32>,
+    /// A patch proposal writes a file instead of running Actions.
+    pub patch: Option<PatchCard>,
     pub status: Status,
+}
+
+/// What a patch proposal shows and writes. Nothing on it has touched the disk.
+#[derive(Clone, Debug)]
+pub struct PatchCard {
+    /// The mod it patches, as named in the list, and its package ID.
+    pub target: String,
+    pub package: String,
+    /// Cleaned: one file under `Patches/`.
+    pub file: String,
+    pub xml: String,
+    /// Where it goes, with the player's folders hidden.
+    pub dest: String,
+    /// A file of that name is there already, and approving replaces it.
+    pub replaces: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct State {
     pub proposals: Vec<Proposal>,
     next: u64,
+    /// A patch being written or taken back on a worker.
+    pub busy: Option<patch::Busy>,
 }
 
 impl State {
@@ -82,7 +102,8 @@ impl State {
                 .iter()
                 .map(|p| {
                     json!({ "id": p.id, "title": p.title, "assistant_title": p.said_title, "status": p.status, "lines": p.lines,
-                            "actions": p.actions })
+                            "actions": p.actions,
+                            "patch": p.patch.as_ref().map(|c| json!({ "target": c.target, "file": c.file, "bytes": c.xml.len(), "destination": c.dest })) })
                 })
                 .collect(),
         )
@@ -118,6 +139,15 @@ pub fn tools() -> Vec<Tool> {
             "propose_sort",
             "Propose sorting the whole load order with RimHub's rules.",
             json!({ "type": "object", "properties": { "title": {"type": "string"} } }),
+        ),
+        make(
+            "propose_patch",
+            "Propose an XML patch for one installed mod. The player sees the XML and approves; RimHub then saves it as one file in its own local mod \"RimHub Patches\" (never in the target mod's folder), which can be undone from History. The XML must have the root <Patch>, only vanilla PatchOperation* classes, and be at most 64 KB. Guard it for the target mod with PatchOperationFindMod or MayRequire.",
+            json!({ "type": "object", "required": ["target_mod", "xml"], "properties": {
+                "target_mod": {"type": "string", "description": "The installed mod the patch is for: its name or package ID. Used for naming and guidance only."},
+                "file": {"type": "string", "description": "A file name for Patches/, such as FixWeapons.xml. Letters, digits, _ and - only; anything else is cleaned."},
+                "xml": {"type": "string", "description": "The whole patch file."},
+                "title": {"type": "string"} } }),
         ),
         make(
             "propose_hunt",
@@ -184,6 +214,8 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
         })
         .filter(|t| !t.trim().is_empty());
     let (mut actions, mut lines, mut mods) = (Vec::new(), Vec::new(), Vec::new());
+    let mut card = None;
+    let mut warnings: Vec<String> = Vec::new();
     let default_title = match name {
         "propose_order" => {
             let moves = args
@@ -281,6 +313,22 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
             lines.push(HUNT_CARD.into());
             "Mod hunt"
         }
+        "propose_patch" => {
+            let (made, notes) = patch_card(app, args)?;
+            lines.push(format!(
+                "Write Patches/{} into the local mod \"{}\" (made on first use); it patches {}",
+                made.file,
+                patch::MOD_FOLDER,
+                made.target
+            ));
+            lines.push(format!(
+                "Optionally turn on {} (the player may choose Write only)",
+                patch::MOD_FOLDER
+            ));
+            warnings = notes;
+            card = Some(made);
+            "XML patch"
+        }
         _ => return Err(format!("No tool is named {name:?}")),
     };
     if actions.len() > MOST_ACTIONS {
@@ -300,10 +348,77 @@ pub fn call(app: &mut App, name: &str, args: &Value) -> Result<Value, String> {
         actions,
         mods,
         basis: app.mods.list(Side::Active).to_vec(),
+        patch: card,
         status: Status::Pending,
     });
-    Ok(json!({ "proposal": id, "lines": lines,
-               "note": "Shown to the player as a card. Nothing has changed; the player approves, and saves." }))
+    Ok(
+        json!({ "proposal": id, "lines": lines, "warnings": warnings,
+               "note": if name == "propose_patch" {
+                   "Shown to the player as a card. Nothing has been written. If the player approves, the file is written at once; there is no Save for the patch itself, only for turning its mod on."
+               } else {
+                   "Shown to the player as a card. Nothing has changed; the player approves, and saves."
+               } }),
+    )
+}
+
+/// Checks a `propose_patch` call: the mod, the XML and the file name. No disk is read.
+fn patch_card(app: &App, args: &Value) -> Result<(PatchCard, Vec<String>), String> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    let target =
+        text("target_mod").ok_or("`target_mod` is required (the mod's name or package ID)")?;
+    let xml = text("xml").ok_or("`xml` is required (the whole patch file)")?;
+    let uid = mod_named(app, target)?;
+    let m = app.mods.get(uid).ok_or("That mod is not in the list")?;
+    // A mod that is listed but not on disk can't be patched; made-up data (no game folder) is
+    // let through, since nothing is written for it.
+    let real = app.game.as_ref().is_some_and(|g| g.paths.game.is_some());
+    if real && m.installed.is_none() {
+        return Err(format!(
+            "{} is not installed, so it can't be patched",
+            m.name
+        ));
+    }
+    patch::validate(xml)?;
+    let fallback = if m.id.is_empty() { &m.name } else { &m.id };
+    let file = patch::clean_file(text("file").unwrap_or(""), fallback);
+    let shown = match app.game.as_ref().and_then(|g| g.paths.local_mods()) {
+        Some(dir) => patch::destination(&dir, &file),
+        None => std::path::Path::new("<the game's Mods folder>")
+            .join(patch::MOD_FOLDER)
+            .join("Patches")
+            .join(&file),
+    };
+    let dest =
+        super::redact::Redactor::new(&super::redact::Env::of(app)).redact(&shown.to_string_lossy());
+    let replaces = app
+        .game
+        .as_ref()
+        .and_then(|g| g.paths.local_mods())
+        .is_some_and(|dir| patch::existing(&dir, &file).is_some());
+    let mut warnings = Vec::new();
+    if replaces {
+        warnings.push(format!(
+            "Patches/{file} exists already in {}; approving replaces it (History restores the old one)",
+            patch::MOD_FOLDER
+        ));
+    }
+    if !xml.contains("PatchOperationFindMod") && !xml.contains("MayRequire") {
+        warnings.push(format!(
+            "The patch isn't guarded: it will log errors when {} is off. Add MayRequire=\"{}\" on the Operation or wrap it in PatchOperationFindMod",
+            m.name, m.id
+        ));
+    }
+    Ok((
+        PatchCard {
+            target: m.name.clone(),
+            package: m.id.clone(),
+            file,
+            xml: xml.to_owned(),
+            dest,
+            replaces,
+        },
+        warnings,
+    ))
 }
 
 /// Why the proposal no longer fits the load order, or `None` when it does.
@@ -341,6 +456,7 @@ fn stale(app: &App, p: &Proposal) -> Option<String> {
 pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     let id = match action {
         Action::AssistantApprove { id }
+        | Action::AssistantApproveOnly { id }
         | Action::AssistantDismiss { id }
         | Action::AssistantView { id } => *id,
         _ => return Err(tr("Not an assistant action").into()),
@@ -373,8 +489,18 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         }
     };
     if let Action::AssistantDismiss { .. } = action {
+        if patch::writing(app, id) {
+            return Err(tr("The patch is being written; wait for it to finish").into());
+        }
         set(app, Status::Dismissed);
         return Ok(tr("Dismissed the assistant's proposal").into());
+    }
+    if let Some(card) = &p.patch {
+        let activate = matches!(action, Action::AssistantApprove { .. });
+        return patch::approve(app, id, card, activate);
+    }
+    if matches!(action, Action::AssistantApproveOnly { .. }) {
+        return Err(tr("Only a patch can be approved without turning anything on").into());
     }
     if let Some(why) = stale(app, &p) {
         return Err(why);

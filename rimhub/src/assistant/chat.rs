@@ -1112,6 +1112,39 @@ fn ask_about(app: &mut App, about: About, name: &str) -> Result<String, String> 
 
 /// A made-up conversation for scenes: a crash explained, with a load-order proposal waiting.
 /// `hunt` adds the mod hunt's card, which lists what the hunt writes.
+/// The made-up transcript with an XML patch proposal in place of the order card.
+pub fn made_up_patch(app: &mut App) {
+    use crate::model::Side;
+    made_up(app, false);
+    let Some(name) = app
+        .mods
+        .list(Side::Active)
+        .get(4)
+        .and_then(|&u| app.mods.get(u).map(|m| m.name.clone()))
+    else {
+        return;
+    };
+    let xml = "<Patch>
+  <Operation Class=\"PatchOperationConditional\" MayRequire=\"made.up\">
+    <xpath>Defs/ThingDef[defName=\"Gun_Revolver\"]/statBases/MarketValue</xpath>
+    <match Class=\"PatchOperationReplace\">
+      <xpath>Defs/ThingDef[defName=\"Gun_Revolver\"]/statBases/MarketValue</xpath>
+      <value><MarketValue>180</MarketValue></value>
+    </match>
+  </Operation>
+</Patch>
+";
+    if let Ok(v) = tools::call_now(
+        app,
+        "propose_patch",
+        &json!({ "target_mod": name, "file": "RevolverValue.xml", "xml": xml,
+                 "title": "Stop the revolver patch failing" }),
+    ) && let Some(id) = v.get("proposal").and_then(Value::as_u64)
+    {
+        app.chat.push(Entry::Proposal(id));
+    }
+}
+
 pub fn made_up(app: &mut App, hunt: bool) {
     use crate::model::Side;
     let cfg = &mut app.settings.prefs.assistant;

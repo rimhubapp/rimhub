@@ -307,7 +307,7 @@ pub fn describe(app: &App) -> Value {
             {"do": "nudge", "name": active, "by": 1},
             {"do": "filter", "text": "vanilla"},
             {"do": "undo"}, {"do": "redo"},
-            {"do": "assistant_approve", "id": 1}, {"do": "assistant_dismiss", "id": 1}, {"do": "assistant_view", "id": 1},
+            {"do": "assistant_approve", "id": 1}, {"do": "assistant_approve_only", "id": 1}, {"do": "assistant_dismiss", "id": 1}, {"do": "assistant_view", "id": 1},
             {"do": "preset", "preset": Preset::Workbench},
             {"do": "open", "panel": Panel::Swipe},
             {"do": "close", "panel": Panel::Overview},

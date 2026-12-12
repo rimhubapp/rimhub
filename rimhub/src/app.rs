@@ -1649,6 +1649,10 @@ pub enum Action {
     AssistantApprove {
         id: u64,
     },
+    /// Approves a patch proposal and writes the patch without turning RimHub Patches on.
+    AssistantApproveOnly {
+        id: u64,
+    },
     /// Drops a proposal; nothing changes.
     AssistantDismiss {
         id: u64,
@@ -1862,6 +1866,10 @@ fn journal_writers() -> crate::history::History {
     history.register(
         crate::timelapse::export::JOURNAL,
         crate::timelapse::export::take_back,
+    );
+    history.register(
+        crate::assistant::patch::JOURNAL,
+        crate::assistant::patch::take_back,
     );
     history.register(
         crate::mod_settings::write::JOURNAL,
@@ -3151,6 +3159,7 @@ impl App {
             | Action::ShortcutsClose
             | Action::ModColumnMove { .. } => return crate::mod_menu::run(self, action),
             Action::AssistantApprove { .. }
+            | Action::AssistantApproveOnly { .. }
             | Action::AssistantDismiss { .. }
             | Action::AssistantView { .. } => return crate::assistant::run(self, action),
             Action::AssistantUse { .. }
@@ -3439,7 +3448,8 @@ impl App {
         let shared = crate::rentry::poll(self)
             | crate::steamcmd::poll(self)
             | crate::swipe::poll(self)
-            | crate::assistant::chat::poll(self);
+            | crate::assistant::chat::poll(self)
+            | crate::assistant::patch::poll(self);
         let (lists, said) = self.lists.poll(self.waker.as_ref());
         if let Some(said) = said {
             self.notice = said;

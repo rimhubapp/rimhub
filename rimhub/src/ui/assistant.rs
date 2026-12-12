@@ -18,7 +18,7 @@ use super::{act, lucide, surfaces};
 use crate::app::{Action, App};
 use crate::assistant::chat::{self, Entry, FREE_DAILY, PAID_DAILY, ToolState};
 use crate::assistant::openai::{Backend, Failure, Secret};
-use crate::assistant::proposals::{Proposal, Status};
+use crate::assistant::proposals::{PatchCard, Proposal, Status};
 
 /// Entries laid out: the last ones. Older ones stay in memory (bounded) but are not drawn, so a
 /// long chat costs no more to show than a short one.
@@ -979,7 +979,10 @@ fn proposal(p: &Proposal, k: &Kit) -> El {
                 .wrap(),
         );
     }
-    for (n, line) in p.lines.iter().enumerate() {
+    if let Some(patch) = &p.patch {
+        card = patch_body(card, id, patch, k);
+    }
+    for (n, line) in p.lines.iter().enumerate().filter(|_| p.patch.is_none()) {
         card = card.child(
             text(line.clone())
                 .key(format!("assistant-proposal-{id}-line-{n}"))
@@ -998,7 +1001,30 @@ fn proposal(p: &Proposal, k: &Kit) -> El {
             .help(help.to_owned())
     };
     let mut actions = row().w_full().gap(8.0).flex_wrap().center_y();
-    if pending {
+    if pending && p.patch.is_some() {
+        actions = actions
+            .child(button(
+                "approve",
+                tr("Approve and turn on (A)").into(),
+                ButtonVariant::Submit,
+                Action::AssistantApprove { id },
+                tr("Write this patch into RimHub Patches and turn that mod on. Save writes the load order; History takes the patch back."),
+            ))
+            .child(button(
+                "approve-only",
+                tr("Write only").into(),
+                ButtonVariant::Neutral,
+                Action::AssistantApproveOnly { id },
+                tr("Write this patch into RimHub Patches and leave that mod as it is."),
+            ))
+            .child(button(
+                "dismiss",
+                tr("Dismiss (D)").into(),
+                ButtonVariant::GhostMuted,
+                Action::AssistantDismiss { id },
+                tr("Drop this proposal; nothing changes."),
+            ));
+    } else if pending {
         actions = actions
             .child(button(
                 "approve",
@@ -1015,20 +1041,89 @@ fn proposal(p: &Proposal, k: &Kit) -> El {
                 tr("Drop this proposal; nothing changes."),
             ));
     }
-    actions = actions.child(button(
-        "view",
-        tr("View on Mods (V)").into(),
-        ButtonVariant::Neutral,
-        Action::AssistantView { id },
-        tr("Show what this is about on the Mods screen."),
-    ));
+    if p.patch.is_none() {
+        actions = actions.child(button(
+            "view",
+            tr("View on Mods (V)").into(),
+            ButtonVariant::Neutral,
+            Action::AssistantView { id },
+            tr("Show what this is about on the Mods screen."),
+        ));
+    }
     card.child(actions).child(
-        text(tr(
-            "Nothing reaches the game until you Save; Undo keeps the old order.",
-        ))
+        text(tr(if p.patch.is_some() {
+            "Nothing is written until you approve. History can take the patch back."
+        } else {
+            "Nothing reaches the game until you Save; Undo keeps the old order."
+        }))
         .font(k.ty.text_xsmall)
         .color(k.c.text_faint)
         .wrap(),
+    )
+}
+
+/// The XML a patch proposal would write, as a bounded, selectable preview.
+const PREVIEW_HEIGHT: f32 = 220.0;
+
+/// A patch proposal's body: what it patches, the steps, where the file goes, and the XML.
+fn patch_body(card: El, id: u64, patch: &PatchCard, k: &Kit) -> El {
+    let small =
+        |key: String, line: String, color| text(line).key(key).font(k.ty.small).color(color).wrap();
+    card.child(small(
+        format!("assistant-proposal-{id}-target"),
+        if patch.package.is_empty() {
+            patch.target.clone()
+        } else {
+            tr!("Patches {} ({})", patch.target, patch.package)
+        },
+        k.c.text_base,
+    ))
+    .child(small(
+        format!("assistant-proposal-{id}-step-0"),
+        tr!(
+            "1. Write Patches/{} into RimHub Patches, a local mod RimHub keeps (made the first time, never in the patched mod's folder)",
+            patch.file
+        ),
+        k.c.text_base,
+    ))
+    .child(small(
+        format!("assistant-proposal-{id}-step-1"),
+        tr("2. Optional: turn on RimHub Patches, if it is off (Write only skips this)").into(),
+        k.c.text_base,
+    ))
+    .children(patch.replaces.then(|| {
+        small(
+            format!("assistant-proposal-{id}-replaces"),
+            tr!("Replaces Patches/{}", patch.file),
+            k.c.text_accent,
+        )
+    }))
+    .child(
+        text(patch.dest.clone())
+            .key(format!("assistant-proposal-{id}-dest"))
+            .font(k.ty.mono)
+            .color(k.c.text_muted)
+            .wrap()
+            .selectable(true),
+    )
+    .child(
+        col()
+            .key(format!("assistant-proposal-{id}-xml"))
+            .role("group")
+            .label(tr("The patch's XML"))
+            .w_full()
+            .max_h(PREVIEW_HEIGHT)
+            .padding(8.0)
+            .radius(6.0)
+            .border(1.0, k.c.border_weak)
+            .scroll(ScrollSpec::default())
+            .child(
+                text(patch.xml.clone())
+                    .font(k.ty.mono)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .selectable(true),
+            ),
     )
 }
 

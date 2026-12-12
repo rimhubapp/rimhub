@@ -145,6 +145,10 @@ fn initialize_and_the_tool_list_match_the_registry() {
     want.sort();
     assert_eq!(got, want);
     assert!(want.iter().any(|n| n == "propose_order"));
+    assert!(
+        got.iter().any(|n| n == "propose_patch"),
+        "the registry's patch tool is served"
+    );
     for t in listed["result"]["tools"].as_array().unwrap() {
         assert_eq!(t["inputSchema"]["type"], "object");
     }

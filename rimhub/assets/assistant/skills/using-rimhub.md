@@ -45,7 +45,9 @@ through the main screens.
 - Save keeps a backup and a take-back, so it can be undone.
 - If the game does not show a change, the likely cause is that Save was not pressed. Remind the
   player.
-- Approved proposals change the draft only; the player still presses Save.
+- Approved proposals change the draft only; the player still presses Save. The exception is an
+  XML patch (`propose_patch`): approving it writes one file into the "RimHub Patches" local mod
+  right away, and History can take it back.
 - Launching is the player's button. You cannot do it.
 
 ## Undo

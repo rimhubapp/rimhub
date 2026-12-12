@@ -188,6 +188,7 @@ enum AssistantScene {
     Setup,
     Chat,
     Proposal,
+    Patch,
 }
 
 fn assistant_scene(s: &mut App, which: AssistantScene) {
@@ -195,6 +196,7 @@ fn assistant_scene(s: &mut App, which: AssistantScene) {
         AssistantScene::Setup => {}
         AssistantScene::Chat => assistant::chat::made_up(s, false),
         AssistantScene::Proposal => assistant::chat::made_up(s, true),
+        AssistantScene::Patch => assistant::chat::made_up_patch(s),
     }
     act_all(
         s,
@@ -1760,6 +1762,9 @@ pub const SCENES: &[Scene] = &[
     ("assistant", |s| assistant_scene(s, AssistantScene::Chat)),
     ("assistant-proposal", |s| {
         assistant_scene(s, AssistantScene::Proposal)
+    }),
+    ("assistant-patch", |s| {
+        assistant_scene(s, AssistantScene::Patch)
     }),
     ("assistant-narrow", |s| {
         assistant_scene(s, AssistantScene::Chat)
