@@ -25,7 +25,7 @@ Exception ticking Pawn_Name: System.NullReferenceException: Object reference not
 ## Common headings
 - **Exception ticking X** - something failed during a game tick for one thing (a pawn, a building,
   a map). Look at the first mod frame.
-- **Exception in Verse.Root / UIRoot / MapInterface.MapInterfaceOnGUI** - a mod's UI or per-frame
+- **Root level exception in OnGUI() / Update()**, or a trace through `UIRoot` / `MapInterface.MapInterfaceOnGUI` - a mod's UI or per-frame
   code failed. These usually repeat every frame, so the log fills quickly. Read the **first**
   one only.
 - **NullReferenceException** in a mod's namespace - that mod's code met something missing: a def
@@ -48,8 +48,9 @@ Exception ticking Pawn_Name: System.NullReferenceException: Object reference not
 ## Once or every tick?
 - **Once at load** - usually a def, XML or patch problem. Often harmless, sometimes the cause of
   missing content.
-- **A few times, then no more** - RimWorld stops printing identical errors after a while, so the
-  count shown by `log_errors` is more honest than the visible lines.
+- **A few times, then no more** - messages sent with ErrorOnce print once only; and after a
+  flood RimWorld stops all logging ("Reached max messages limit. Stopping logging to avoid
+  spam."), so later errors may be missing entirely. Read the first errors, not the last.
 - **Every tick or frame** - a failing Tick or GUI method. It costs performance and can break
   gameplay; worth fixing even if the game seems fine.
 - **Only after a specific action** - note the action (open a tab, select a pawn, start a raid).

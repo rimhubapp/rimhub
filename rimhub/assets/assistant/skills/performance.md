@@ -48,8 +48,7 @@ first: an error repeating every tick is a common cause of a slow game (see `debu
    big save means colony size.
 3. If the player has a performance analyzer mod, ask them to read its report (it ranks mods by
    time spent). Do not recommend a specific one unless you saw it in their list.
-4. RimWorld's dev mode has performance and tick tools; the player can enable dev mode in the
-   options. Ask which methods use the most time.
+4. Dev mode offers limited tools; ranking time by method needs a performance analyzer mod.
 5. If nothing stands out, a hunt (`propose_hunt`) finds the culprit by bisecting. Say it takes
    several restarts.
 

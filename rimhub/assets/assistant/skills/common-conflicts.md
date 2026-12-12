@@ -14,7 +14,7 @@ or a `Config error in` on a def two mods touch.
 - Whichever patch or def loads last wins. Operations that `Replace`/`Remove` a node another
   patch expects (`Add` into it) cause failures for whoever runs second.
 - Fix options: reorder (`propose_sort` first), choose one of the two mods, or a tiny
-  compatibility patch via `propose_patch` that applies the value the player wants.
+  compatibility patch that applies the value the player wants (read `xml-patching`).
 
 ## Combat Extended (CE) and its compatibility patches
 CE rewrites weapons, armor, ammo and pawn stats. Content mods that add weapons, apparel or

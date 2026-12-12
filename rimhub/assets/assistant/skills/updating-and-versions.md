@@ -26,7 +26,7 @@ version.
 - It helps with a mod marked outdated: green is a reason to keep it, red a reason to suspect it
   if errors appear.
 - The **Did it work?** panel lets the player say which mods worked in their last game; nothing is
-  sent from that panel.
+  sent until the player reviews it and presses Send.
 - The mod lists' filter can narrow by this figure.
 
 ## Workshop updates and local copies

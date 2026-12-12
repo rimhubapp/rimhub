@@ -29,9 +29,8 @@ check. For a framework other mods rely on, the dependent mods have to go too.
 
 ## Backups
 - Saves are plain files in the game's saves folder. Copying the file is a backup.
-- RimHub copies the newest save before a mod hunt, so a hunt can be undone by going back to it.
-  Say this when proposing a hunt.
-- Do not claim RimHub backs up saves at other times unless a tool result says so.
+- RimHub copies the newest save before a mod hunt and when the player launches with Play, so
+  they can go back to it. Say this when proposing a hunt.
 - Autosaves rotate; copy a good save under a new name before experiments.
 - The **Saves** screen lists saves with the mods each used and what is missing or different now.
 
@@ -39,7 +38,8 @@ check. For a framework other mods rely on, the dependent mods have to go too.
 When loading, the game compares the save's mod list with the active one and warns about:
 - **missing mods** - the save used mods that are not active now;
 - **new mods** - active mods the save did not have;
-- **different order or version** - the same mods in another order, or at another version.
+- **different order** - the same mods in another order.
+Saves store mod IDs and names, not mod versions; a different game build is a separate warning.
 The player can still load, at their own risk. Advice:
 1. Do not load yet. Use **Saves** to see what differs (`state` and `load_order` help).
 2. If the difference is unintended (a mod got turned off, an update changed something), fix the

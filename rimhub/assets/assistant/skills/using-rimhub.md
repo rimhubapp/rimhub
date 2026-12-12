@@ -51,7 +51,6 @@ through the main screens.
 ## Undo
 - Moves, activations and approved proposals can be undone. An approved order or activation
   proposal is one undo step.
-- An approved XML patch is written to RimHub's own local mod "RimHub Patches" and can be undone.
 - After Save, the take-back can restore the previous state.
 - If you are not sure undo covers something, say so and point at the screen.
 

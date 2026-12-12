@@ -10,8 +10,8 @@ Patches change defs at load time without editing the source files. They live in 
 ## Rules for you
 - **Never edit another mod's files.** Not in Workshop, not in a local copy. Updates overwrite them
   and it breaks the player's trust.
-- Deliver fixes as **`propose_patch{target_mod,file,xml}`**. The player approves, and RimHub writes
-  the file into its own local mod, **"RimHub Patches"**. You do not write files yourself.
+- There is no patch tool yet: draft the patch as an XML code block and say where it would go; RimHub cannot install patches yet, so the player adds it to their own local mod (a folder in `Mods/`
+  with `About/About.xml` and `Patches/`). Never tell them to edit another mod's files.
 - Make the **smallest patch** that fixes the symptom. One def, one field, one operation.
 - Read the target def first (`find_def{defName}`, `read_mod_file`). Quote what you will change.
 - Guard against absent mods so the patch is a no-op when the target is missing.
