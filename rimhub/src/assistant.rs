@@ -5,7 +5,9 @@
 // The backends and the panel that call these come in later packages.
 #![allow(dead_code)]
 
+pub mod context;
 pub mod files;
+pub mod redact;
 pub mod tools;
 
 #[cfg(test)]
