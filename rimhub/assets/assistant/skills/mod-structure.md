@@ -57,5 +57,5 @@ whether `1.6` or a matching `LoadFolders` entry exists before blaming the player
 - Local mods live in RimWorld's `Mods/` folder next to the game; the player owns them.
 - A mod can exist twice (Workshop and local) with the same `packageId`: treat as a duplicate and
   advise keeping one.
-- **Never edit Workshop files.** Put fixes in RimHub's "RimHub Patches" local mod via `propose_patch`.
+- **Never edit Workshop files.** Fixes belong in a separate local patch mod (read `xml-patching`).
 - Mods unsubscribed in Steam may leave an empty folder; ignore it.
