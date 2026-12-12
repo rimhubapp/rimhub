@@ -12,17 +12,16 @@
 //! makes a card. No async runtime: one accept thread, and a thread per connection up to
 //! [`MAX_CONNECTIONS`].
 //!
-//! [`run_bridge`] is the `rimhub --mcp-bridge <port> <token-file>` relay for agents that can
+//! [`run_bridge`] is the `rimhub --mcp-bridge <port>` relay for agents that can
 //! only spawn a stdio server: it forwards each stdin line to the HTTP server and prints the
 //! answer.
 
 use std::io::{self, BufRead, Read, Write};
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -40,10 +39,14 @@ pub const MAX_CONNECTIONS: usize = 8;
 /// Reading a request, and waiting for the window to run a tool.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// A whole request, head and body, must arrive within this.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 const MAX_ANSWER: usize = 4 * 1024 * 1024;
 
 /// Asks the window's thread to run a tool (see `chat::mcp_dispatch`).
-pub type Dispatch = Arc<dyn Fn(String, Value) -> Receiver<Result<Outcome, String>> + Send + Sync>;
+/// The `Instant` is when the caller gives up: the window drops a call that is run after it.
+pub type Dispatch =
+    Arc<dyn Fn(String, Value, Instant) -> Receiver<Result<Outcome, String>> + Send + Sync>;
 
 struct Shared {
     token: String,
@@ -105,6 +108,14 @@ pub fn start(dispatch: Dispatch, redactor: Redactor) -> io::Result<Handle> {
     Ok(Handle { shared })
 }
 
+struct Slot(Arc<Shared>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.busy.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     for stream in listener.incoming() {
         if shared.stop.load(Ordering::SeqCst) {
@@ -120,8 +131,9 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         let spawned = std::thread::Builder::new()
             .name("rimhub-mcp-conn".into())
             .spawn(move || {
+                // Frees the slot even if a job panics.
+                let _slot = Slot(s.clone());
                 serve(stream, &s);
-                s.busy.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
             shared.busy.fetch_sub(1, Ordering::SeqCst);
@@ -161,7 +173,21 @@ enum Bad {
     Closed,
 }
 
-fn read_request(stream: &mut TcpStream) -> Result<Request, Bad> {
+/// Reads some bytes before `deadline`.
+fn read_some(stream: &mut TcpStream, chunk: &mut [u8], deadline: Instant) -> Result<usize, Bad> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(Bad::Status(408, "Request Timeout"));
+    }
+    let _ = stream.set_read_timeout(Some(left.min(READ_TIMEOUT)));
+    match stream.read(chunk) {
+        Ok(0) | Err(_) => Err(Bad::Closed),
+        Ok(n) => Ok(n),
+    }
+}
+
+/// The request line and headers, the body bytes that came with them, and the body's length.
+fn read_head(stream: &mut TcpStream, deadline: Instant) -> Result<(Request, Vec<u8>, usize), Bad> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let end = loop {
@@ -171,10 +197,8 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, Bad> {
         if buf.len() > MAX_HEAD {
             return Err(Bad::Status(431, "Request Header Fields Too Large"));
         }
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return Err(Bad::Closed),
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
+        let n = read_some(stream, &mut chunk, deadline)?;
+        buf.extend_from_slice(&chunk[..n]);
     };
     let head = std::str::from_utf8(&buf[..end]).map_err(|_| Bad::Status(400, "Bad Request"))?;
     let mut lines = head.split("\r\n");
@@ -188,7 +212,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, Bad> {
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect();
-    let mut req = Request {
+    let req = Request {
         method,
         path,
         headers,
@@ -196,6 +220,14 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, Bad> {
     };
     if req.header("transfer-encoding").is_some() {
         return Err(Bad::Status(411, "Length Required"));
+    }
+    let lengths = req
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .count();
+    if lengths > 1 {
+        return Err(Bad::Status(400, "Bad Request"));
     }
     let len = match req.header("content-length") {
         None => 0,
@@ -206,16 +238,23 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, Bad> {
     if len > MAX_BODY {
         return Err(Bad::Status(413, "Payload Too Large"));
     }
-    let mut body = buf[end + 4..].to_vec();
+    let rest = buf[end + 4..].to_vec();
+    Ok((req, rest, len))
+}
+
+fn read_body(
+    stream: &mut TcpStream,
+    mut body: Vec<u8>,
+    len: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, Bad> {
+    let mut chunk = [0u8; 4096];
     body.truncate(len);
     while body.len() < len {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return Err(Bad::Closed),
-            Ok(n) => body.extend_from_slice(&chunk[..n.min(len - body.len())]),
-        }
+        let n = read_some(stream, &mut chunk, deadline)?;
+        body.extend_from_slice(&chunk[..n.min(len - body.len())]);
     }
-    req.body = body;
-    Ok(req)
+    Ok(body)
 }
 
 /// `host:port` or `[::1]:port`, down to the host.
@@ -240,11 +279,12 @@ fn host_ok(host: &str, port: u16) -> bool {
         && is_local_host(host_of(host))
 }
 
-fn origin_ok(origin: &str) -> bool {
+/// An `Origin` that is this server's own address (a loopback name and our port).
+fn origin_ok(origin: &str, port: u16) -> bool {
     let rest = origin
         .strip_prefix("http://")
         .or_else(|| origin.strip_prefix("https://"));
-    rest.is_some_and(|r| is_local_host(host_of(r.split('/').next().unwrap_or(""))))
+    rest.is_some_and(|r| host_ok(r.split('/').next().unwrap_or(""), port))
 }
 
 /// Compares in time that depends only on the length.
@@ -263,8 +303,22 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
         let _ = reply(&mut stream, 403, "Forbidden", "");
         return;
     }
-    let req = match read_request(&mut stream) {
+    let deadline = Instant::now() + REQUEST_DEADLINE;
+    let (mut req, rest, len) = match read_head(&mut stream, deadline) {
         Ok(r) => r,
+        Err(Bad::Status(code, why)) => {
+            let _ = reply(&mut stream, code, why, "");
+            return;
+        }
+        Err(Bad::Closed) => return,
+    };
+    // Who is asking is settled before the body is read.
+    if let Err((code, why)) = check(&req, shared) {
+        let _ = reply(&mut stream, code, why, "");
+        return;
+    }
+    req.body = match read_body(&mut stream, rest, len, deadline) {
+        Ok(b) => b,
         Err(Bad::Status(code, why)) => {
             let _ = reply(&mut stream, code, why, "");
             return;
@@ -276,36 +330,46 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
     let _ = stream.shutdown(Shutdown::Both);
 }
 
-fn answer(req: &Request, shared: &Shared) -> (u16, &'static str, String) {
-    let forbidden = (403, "Forbidden", String::new());
+type Refusal = (u16, &'static str);
+
+/// Everything that can be decided from the head: Host, Origin, token, path and method.
+fn check(req: &Request, shared: &Shared) -> Result<(), Refusal> {
     if shared.stop.load(Ordering::SeqCst) {
-        return (503, "Service Unavailable", String::new());
+        return Err((503, "Service Unavailable"));
     }
     if !req.header("host").is_some_and(|h| host_ok(h, shared.port)) {
-        return forbidden;
+        return Err((403, "Forbidden"));
     }
-    if req.header("origin").is_some_and(|o| !origin_ok(o)) {
-        return forbidden;
+    if req
+        .header("origin")
+        .is_some_and(|o| !origin_ok(o, shared.port))
+    {
+        return Err((403, "Forbidden"));
     }
     let given = req
         .header("authorization")
-        .and_then(|a| a.strip_prefix("Bearer "))
-        .unwrap_or("");
-    if !same_token(given.trim(), &shared.token) {
-        return (401, "Unauthorized", String::new());
+        .and_then(|a| a.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map_or("", |(_, t)| t.trim());
+    if !same_token(given, &shared.token) {
+        return Err((401, "Unauthorized"));
     }
     if req.path != "/mcp" {
-        return (404, "Not Found", String::new());
+        return Err((404, "Not Found"));
     }
     if req.method != "POST" {
-        return (405, "Method Not Allowed", String::new());
+        return Err((405, "Method Not Allowed"));
     }
     if req
         .header("mcp-protocol-version")
         .is_some_and(|v| !VERSIONS.contains(&v))
     {
-        return (400, "Bad Request", String::new());
+        return Err((400, "Bad Request"));
     }
+    Ok(())
+}
+
+fn answer(req: &Request, shared: &Shared) -> (u16, &'static str, String) {
     let Ok(msg) = serde_json::from_slice::<Value>(&req.body) else {
         return (
             200,
@@ -416,12 +480,18 @@ fn call_tool(params: &Value, shared: &Shared) -> RpcResult {
         Some(a) if a.is_object() => a.clone(),
         Some(_) => return Err((-32602, "`arguments` must be an object".to_owned())),
     };
-    let answer = (shared.dispatch)(name.to_owned(), args);
+    let give_up = Instant::now() + CALL_TIMEOUT;
+    let answer = (shared.dispatch)(name.to_owned(), args, give_up);
     let result = match answer.recv_timeout(CALL_TIMEOUT) {
         Ok(Ok(Outcome::Done(v))) => Ok(v),
         Ok(Ok(Outcome::Job(job))) => job.run(),
         Ok(Err(why)) => Err(why),
-        Err(_) => Err("RimHub's window didn't answer in time".to_owned()),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err("RimHub's window didn't answer in time".to_owned())
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("RimHub's window closed".to_owned())
+        }
     };
     let is_error = result.is_err();
     let given = {
@@ -437,30 +507,30 @@ fn call_tool(params: &Value, shared: &Shared) -> RpcResult {
 // ---------------------------------------------------------------------------------------------
 // The stdio bridge
 
-/// `--mcp-bridge <port> <token-file>`: if the arguments ask for it, relays and returns the exit
-/// code.
+/// The environment variable that carries the token to the bridge (never argv, which other
+/// programs can read).
+pub const TOKEN_ENV: &str = "RIMHUB_MCP_TOKEN";
+/// The bridge gives up after this many connection failures in a row.
+const MAX_FAILURES: u32 = 5;
+
+/// `--mcp-bridge <port>`, with the token in [`TOKEN_ENV`]: if the arguments ask for it,
+/// relays and returns the exit code.
 pub fn bridge_from_args() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     let at = args.iter().position(|a| a == "--mcp-bridge")?;
-    let (Some(port), Some(file)) = (args.get(at + 1), args.get(at + 2)) else {
-        eprintln!("usage: rimhub --mcp-bridge <port> <token-file>");
+    let Some(port) = args.get(at + 1).and_then(|p| p.parse::<u16>().ok()) else {
+        eprintln!("usage: rimhub --mcp-bridge <port>   (the token is in {TOKEN_ENV})");
         return Some(2);
     };
-    let Ok(port) = port.parse::<u16>() else {
-        eprintln!("The port must be a number");
+    let token = std::env::var(TOKEN_ENV).unwrap_or_default();
+    if token.trim().is_empty() {
+        eprintln!("{TOKEN_ENV} is not set");
         return Some(2);
-    };
-    let token = match std::fs::read_to_string(Path::new(file)) {
-        Ok(t) => t.trim().to_owned(),
-        Err(e) => {
-            eprintln!("Couldn't read the token file: {e}");
-            return Some(2);
-        }
-    };
+    }
     let stdin = io::stdin();
     let stdout = io::stdout();
     Some(
-        match run_bridge(port, &token, stdin.lock(), stdout.lock()) {
+        match run_bridge(port, token.trim(), stdin.lock(), stdout.lock()) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("{e}");
@@ -479,15 +549,16 @@ pub fn run_bridge(
     mut output: impl Write,
 ) -> io::Result<()> {
     let mut line = Vec::new();
+    let mut failures = 0;
     loop {
         line.clear();
         let n = (&mut input)
-            .take(MAX_BODY as u64 + 1)
+            .take(MAX_BODY as u64 + 3)
             .read_until(b'\n', &mut line)?;
         if n == 0 {
             return Ok(());
         }
-        if line.len() > MAX_BODY {
+        if line.trim_ascii_end().len() > MAX_BODY {
             // Drop the rest of the oversized line.
             while line.last() != Some(&b'\n') {
                 line.clear();
@@ -523,12 +594,19 @@ pub fn run_bridge(
                 }
             }
             Err(e) => {
+                failures += 1;
                 if let Some(id) = id {
                     let why = format!("RimHub isn't answering: {e}");
                     writeln!(output, "{}", rpc_error(id, -32000, &why))?;
                 }
+                output.flush()?;
+                if failures >= MAX_FAILURES {
+                    return Err(io::Error::other("RimHub's MCP server is gone"));
+                }
+                continue;
             }
         }
+        failures = 0;
         output.flush()?;
     }
 }

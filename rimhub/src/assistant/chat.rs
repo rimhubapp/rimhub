@@ -157,6 +157,7 @@ enum Msg {
     Mcp {
         name: String,
         args: Value,
+        deadline: std::time::Instant,
         reply: Sender<Result<Outcome, String>>,
     },
 }
@@ -365,10 +366,15 @@ fn waker_of(app: &App) -> impl Fn() + Send + 'static + use<> {
 /// [`poll`], which runs it and answers.
 pub fn mcp_dispatch(app: &App) -> super::mcp::Dispatch {
     let line = Mutex::new((app.chat.tx.clone(), waker_of(app)));
-    Arc::new(move |name, args| {
+    Arc::new(move |name, args, deadline| {
         let (reply, answer) = channel();
         let line = line.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = line.0.send(Msg::Mcp { name, args, reply });
+        let _ = line.0.send(Msg::Mcp {
+            name,
+            args,
+            deadline,
+            reply,
+        });
         (line.1)();
         answer
     })
@@ -652,7 +658,17 @@ pub fn poll(app: &mut App) -> bool {
                 }
             }
             Msg::Turn(epoch, turn) => turn_msg(app, epoch, turn),
-            Msg::Mcp { name, args, reply } => {
+            Msg::Mcp {
+                name,
+                args,
+                deadline,
+                reply,
+            } => {
+                // The caller has given up: running it now would do what nobody asked for.
+                if std::time::Instant::now() > deadline {
+                    let _ = reply.send(Err("Timed out".into()));
+                    continue;
+                }
                 let result = tools::call(app, &name, &args);
                 if let Ok(Outcome::Done(v)) = &result
                     && let Some(id) = v.get("proposal").and_then(Value::as_u64)

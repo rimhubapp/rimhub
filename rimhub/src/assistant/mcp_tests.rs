@@ -60,7 +60,7 @@ fn serve<R: Send>(app: &mut App, client: impl FnOnce(&Handle) -> R + Send) -> R 
 }
 
 fn idle() -> Handle {
-    let dispatch: mcp::Dispatch = std::sync::Arc::new(|_, _| std::sync::mpsc::channel().1);
+    let dispatch: mcp::Dispatch = std::sync::Arc::new(|_, _, _| std::sync::mpsc::channel().1);
     mcp::start(dispatch, Redactor::default()).unwrap()
 }
 
@@ -95,7 +95,7 @@ fn only_loopback_hosts_and_origins_are_accepted() {
     assert_eq!(with(&format!("localhost:{port}"), None), 200);
     assert_eq!(with(&format!("[::1]:{port}"), None), 200);
     let local = format!("127.0.0.1:{port}");
-    assert_eq!(with(&local, Some("http://localhost:5173")), 200);
+    assert_eq!(with(&local, Some(&format!("http://localhost:{port}"))), 200);
     // DNS rebinding: a name that resolves here, a foreign page, a wrong port, no Host at all.
     assert_eq!(with(&format!("evil.example:{port}"), None), 403);
     assert_eq!(with(&local, Some("https://evil.example")), 403);
@@ -238,4 +238,72 @@ fn the_bridge_relays_a_round_trip() {
     let bad: Value = serde_json::from_str(bad.trim()).unwrap();
     assert_eq!(bad["id"], 9);
     assert!(bad["error"].is_object());
+}
+
+#[test]
+fn a_call_that_timed_out_is_not_run_later() {
+    let (mut app, _) = app("mcp-late");
+    let dispatch = chat::mcp_dispatch(&app);
+    let gone = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let late = dispatch(
+        "propose_order".into(),
+        json!({ "moves": [{ "name": "Made-up 6", "before": "Made-up 1" }] }),
+        gone,
+    );
+    chat::poll(&mut app);
+    assert!(late.recv().unwrap().is_err());
+    assert!(app.assistant.proposals.is_empty());
+}
+
+#[test]
+fn the_head_is_checked_before_the_body_and_the_small_rules_hold() {
+    let h = idle();
+    let port = h.port();
+    let send = |head: String| {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(head.as_bytes()).unwrap();
+        let mut raw = String::new();
+        let _ = s.read_to_string(&mut raw);
+        raw
+    };
+    // A wrong token is answered at once, though the promised body never comes.
+    let early = send(format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer no\r\nContent-Length: 100\r\n\r\n"
+    ));
+    assert!(early.starts_with("HTTP/1.1 401"), "{early}");
+    // Two lengths are refused.
+    let twice = send(format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{{}}"
+    ));
+    assert!(twice.starts_with("HTTP/1.1 400"), "{twice}");
+    // The scheme is case-insensitive; an Origin on another port is not ours.
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
+    let lower = vec![
+        ("Host", format!("127.0.0.1:{port}")),
+        ("Authorization", format!("bearer {}", h.token())),
+    ];
+    assert_eq!(http(port, &lower, &body).0, 200);
+    let mut other = good(&h);
+    other.push(("Origin", "http://localhost:1".into()));
+    assert_eq!(http(port, &other, &body).0, 403);
+}
+
+#[test]
+fn the_bridge_gives_up_when_the_server_is_gone() {
+    let h = idle();
+    let port = h.port();
+    h.stop();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let line = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string() + "\n";
+    let mut out = Vec::new();
+    let r = mcp::run_bridge(port, "t", Cursor::new(line.repeat(10)), &mut out);
+    assert!(r.is_err());
+    assert_eq!(String::from_utf8(out).unwrap().lines().count(), 5);
+    // A line of exactly the cap is not "too large".
+    let pad = mcp::MAX_BODY - json!({ "id": 1, "p": "" }).to_string().len();
+    let exact = json!({ "id": 1, "p": "x".repeat(pad) }).to_string();
+    assert_eq!(exact.len(), mcp::MAX_BODY);
+    let mut out = Vec::new();
+    let _ = mcp::run_bridge(port, "t", Cursor::new(exact + "\r\n"), &mut out);
+    assert!(!String::from_utf8(out).unwrap().contains("too large"));
 }
