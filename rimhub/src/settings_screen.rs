@@ -63,7 +63,7 @@ impl Page {
             Page::LoadOrder => named("Load order"),
             Page::Workshop => named("Workshop"),
             Page::Assistant => named("Assistant"),
-            Page::Troubleshooting => named("When the game misbehaves"),
+            Page::Troubleshooting => named("Troubleshooting"),
             Page::About => named("About"),
         }
     }
@@ -433,6 +433,7 @@ pub fn changed(app: &App, page: Page) -> Vec<Action> {
             }
         }
         Page::Appearance => {
+            when(p.simple_workspace, Action::WorkspaceMode { simple: false });
             when(
                 p.theme != d.theme,
                 Action::ThemeSet {
@@ -457,7 +458,7 @@ pub fn changed(app: &App, page: Page) -> Vec<Action> {
             for column in ModColumn::ALL {
                 let usual = !column.starts_hidden();
                 when(
-                    p.shows_column(column) != usual,
+                    p.simple_workspace || p.shows_column(column) != usual,
                     Action::ModColumn { column, on: usual },
                 );
             }

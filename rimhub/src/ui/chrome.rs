@@ -580,6 +580,37 @@ pub fn top_bar(s: &App, k: &Kit) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
         .child(mark)
         .child(list_selector(s, k))
+        .children(
+            (rail && (s.screen != Screen::Mods || !s.screen_history.is_empty())).then(|| {
+                let previous = s.screen_history.last().copied().unwrap_or(Screen::Mods);
+                row()
+                    .key("screen-location")
+                    .gap(8.0)
+                    .center_y()
+                    .min_w(0.0)
+                    .shrink()
+                    .child(
+                        Button::new(tr("Back"))
+                            .icon(&lucide::ARROW_LEFT)
+                            .variant(ButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut App| act(s, Action::ScreenBack))
+                            .build(k)
+                            .key("screen-back")
+                            .help(tr(previous.title())),
+                    )
+                    .child(icon(screen_glyph(s.screen), 15.0).color(k.c.text_accent))
+                    .child(
+                        text(tr(s.screen.title()))
+                            .key("screen-heading")
+                            .font(k.ty.body_medium)
+                            .color(k.c.text_strong)
+                            .min_w(0.0)
+                            .shrink()
+                            .truncate(),
+                    )
+            }),
+        )
         .child(el().grow(1.0).min_w(0.0))
         .children((!rail).then(|| tabs(s, k)))
         .child(el().grow(1.0).min_w(0.0))
@@ -829,7 +860,7 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
         .children(
             (s.live.outside.is_none() && s.shell.last_start.is_none()).then(|| {
                 let source = if s.game.is_none() {
-                    tr("Demo mode · --installed loads yours").to_owned()
+                    tr("Demo mode · --installed loads installed mods").to_owned()
                 } else {
                     crate::language::put(&s.source)
                 };

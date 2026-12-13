@@ -84,7 +84,7 @@ pub fn sort_preview(s: &App, k: &Kit) -> El {
         .gap(8.0)
         .child(
             text(tr!(
-                "{} of {} mods would move. Nothing changes until you keep it.",
+                "{} of {} mods will move if applied.",
                 preview.moves.len(),
                 s.mods.list(Side::Active).len()
             ))
@@ -397,7 +397,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                     .on_press(|s: &mut App| act(s, Action::HuntStart))
                     .build(k)
                     .key("issues-hunt")
-                    .help(tr("Deactivates half of the mods; you play and say whether it still breaks. This repeats until one mod is left. Your list is kept and comes back at the end."))
+                    .help(tr("Test half the mods per run to isolate the issue. The original list is restored afterward."))
             }))
     });
     let game = s.mods.current_game();
@@ -492,7 +492,7 @@ pub fn issues(s: &App, k: &Kit) -> El {
                                     .key("issues-ignore"),
                             ),
                     )
-                    .children(expanded.then(|| issue_rows(&advisories, k.c.warning.fg, false)))
+                    .children(expanded.then(|| issue_rows(&advisories, k.c.info.fg, false)))
             }))
             .scroll_bar(k),
     )

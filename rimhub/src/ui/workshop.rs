@@ -15,7 +15,7 @@ use std::rc::Rc;
 use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    Menu, MenuItem, ScrollBar, Switch as Toggle, TextInput,
+    Menu, MenuItem, ScrollBar, TextInput,
 };
 
 use super::{act, empty, lucide, menus, surfaces};
@@ -201,11 +201,7 @@ fn header(s: &App, k: &Kit) -> El {
         let open = w.filters_open;
         Button::new(tr("Filters"))
             .icon(&lucide::FUNNEL)
-            .variant(if open {
-                ButtonVariant::Neutral
-            } else {
-                ButtonVariant::GhostMuted
-            })
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .pressed(open)
             .on_press(move |s: &mut App| act(s, Action::WorkshopFilters { open: !open }))
@@ -219,7 +215,7 @@ fn header(s: &App, k: &Kit) -> El {
         n => tr!("Downloads · {}", n),
     })
     .icon(&lucide::DOWNLOAD)
-    .variant(ButtonVariant::GhostMuted)
+    .variant(ButtonVariant::Neutral)
     .control_size(ControlSize::Small)
     .on_press(|s: &mut App| {
         act(
@@ -305,8 +301,8 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
 fn heading(t: &str, k: &Kit) -> El {
     row().h(26.0).pt(8.0).center_y().child(
         text(t.to_owned())
-            .font(k.ty.text_xsmall_medium)
-            .color(k.c.text_muted),
+            .font(k.ty.small_medium)
+            .color(k.c.text_strong),
     )
 }
 
@@ -414,15 +410,10 @@ fn facet(f: &Facet, dlc: bool, k: &Kit) -> El {
         ))
 }
 
-fn switch(key: &str, on: bool, label: &str, hint: Option<&str>, switch: Switch, k: &Kit) -> El {
-    let mut t = Toggle::new(on)
-        .label(label)
-        .control_size(ControlSize::Small)
-        .on_toggle(move |s: &mut App| act(s, Action::WorkshopSwitch { switch, on: None }));
-    if let Some(hint) = hint {
-        t = t.description(hint);
-    }
-    t.build(k).key(key.to_owned())
+fn switch(key: &str, on: bool, label: &str, switch: Switch, k: &Kit) -> El {
+    super::leading_switch(key, on, label, k, move |s| {
+        act(s, Action::WorkshopSwitch { switch, on: None })
+    })
 }
 
 fn side(s: &App, c: &Cut, k: &Kit) -> El {
@@ -434,6 +425,38 @@ fn side(s: &App, c: &Cut, k: &Kit) -> El {
         .px(12.0)
         .pb(14.0)
         .gap(2.0)
+        .child(heading(tr("Filters"), k))
+        .child(switch(
+            "workshop-hide-installed",
+            s.settings.prefs.workshop_hide_installed,
+            tr("Hide installed"),
+            Switch::HideInstalled,
+            k,
+        ))
+        .child(switch(
+            "workshop-hide-unowned",
+            w.asked.picked.hide_unowned,
+            tr("Only expansions I own"),
+            Switch::HideUnowned,
+            k,
+        ))
+        .child(switch(
+            "workshop-show-incompatible",
+            w.asked.picked.show_incompatible,
+            tr("Show banned or removed"),
+            Switch::ShowIncompatible,
+            k,
+        ))
+        .children(w.key_mode().then(|| {
+            switch(
+                "workshop-mature",
+                s.settings.prefs.show_mature,
+                tr("Show adult content"),
+                Switch::Mature,
+                k,
+            )
+        }))
+        .child(el().w_full().h(1.0).mt(8.0).fill(k.c.border_weak))
         .child(heading(tr("TYPE"), k))
         .children(bar.types.iter().map(|f| facet(f, false, k)));
     if !bar.versions.is_empty() {
@@ -446,26 +469,7 @@ fn side(s: &App, c: &Cut, k: &Kit) -> El {
             .child(heading(tr("NEEDS EXPANSION"), k))
             .children(bar.dlc.iter().map(|f| facet(f, true, k)));
     }
-    body = body
-        .child(el().h(8.0))
-        .child(switch(
-            "workshop-hide-unowned",
-            w.asked.picked.hide_unowned,
-            tr("Only expansions I own"),
-            None,
-            Switch::HideUnowned,
-            k,
-        ))
-        .child(el().h(6.0))
-        .child(switch(
-            "workshop-show-incompatible",
-            w.asked.picked.show_incompatible,
-            tr("Show banned or removed"),
-            None,
-            Switch::ShowIncompatible,
-            k,
-        ))
-        .child(source_section(s, k));
+    body = body.child(source_section(s, k));
     let mut side = col()
         .key("workshop-side")
         .h_full()
@@ -515,7 +519,7 @@ fn source_section(s: &App, k: &Kit) -> El {
                 } else {
                     tr("Download again")
                 })
-                .variant(ButtonVariant::GhostMuted)
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(w.downloading)
                 .on_press(|s: &mut App| act(s, Action::WorkshopDatabaseDownload))
@@ -528,26 +532,17 @@ fn source_section(s: &App, k: &Kit) -> El {
         }
     }
     if w.key_mode() {
-        return sec
-            .child(switch(
-                "workshop-mature",
-                s.settings.prefs.show_mature,
-                tr("Show adult content"),
-                None,
-                Switch::Mature,
-                k,
-            ))
-            .child(
-                Button::new(tr("Forget the key"))
-                    .variant(ButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Small)
-                    .on_press(|s: &mut App| act(s, Action::WorkshopKeyForget))
-                    .build(k)
-                    .key("workshop-key-forget")
-                    .help(tr(
-                        "Remove the key from the credential store; search the database",
-                    )),
-            );
+        return sec.child(
+            Button::new(tr("Forget the key"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut App| act(s, Action::WorkshopKeyForget))
+                .build(k)
+                .key("workshop-key-forget")
+                .help(tr(
+                    "Remove the key from the credential store; search the database",
+                )),
+        );
     }
     let input = TextInput::new(&w.key_input)
         .secure()
@@ -665,7 +660,7 @@ pub fn settings_key(s: &App, k: &Kit) -> El {
     .help(tr("Check the key with Steam, then keep it"));
     let forget = held.then(|| {
         Button::new(tr("Forget the key"))
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(checking)
             .on_press(|s: &mut App| act(s, Action::WorkshopKeyForget))
@@ -790,14 +785,6 @@ fn results_bar(s: &App, k: &Kit) -> El {
                 .color(k.c.text_accent)
         }))
         .child(el().grow(1.0))
-        .child(switch(
-            "workshop-hide-installed",
-            s.settings.prefs.workshop_hide_installed,
-            tr("Hide installed"),
-            None,
-            Switch::HideInstalled,
-            k,
-        ))
         .children(sort)
 }
 
@@ -878,7 +865,7 @@ fn chips(s: &App, k: &Kit) -> Option<El> {
     if bar.chips.len() > 1 {
         r = r.child(
             Button::new(tr("Clear filters"))
-                .variant(ButtonVariant::GhostMuted)
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::WorkshopClear { chip: None }))
                 .build(k)
@@ -928,7 +915,7 @@ fn empty_results(s: &App, no_visible_rows: bool, k: &Kit) -> Option<El> {
                     "workshop-no-database",
                     &lucide::DOWNLOAD,
                     tr("The Workshop database isn't downloaded"),
-                    Some(tr("Searching without a Steam key goes through a list of the Workshop's mods kept on this computer: RimSort's Steam Workshop Database, about 100 MB, downloaded once. Or keep a Steam Web API key at the left.")),
+                    Some(tr("Download the Workshop database (about 100 MB) or add a Steam Web API key in Settings.")),
                     k,
                 )
                 .child(
@@ -970,9 +957,7 @@ fn empty_results(s: &App, no_visible_rows: bool, k: &Kit) -> Option<El> {
                 "workshop-start",
                 &lucide::SEARCH,
                 tr("Search the Workshop"),
-                Some(tr(
-                    "Type above and press Return. Nothing is asked of Steam until you search.",
-                )),
+                Some(tr("Press Enter to search.")),
                 k,
             )
             .child(button(
@@ -1013,20 +998,35 @@ fn empty_results(s: &App, no_visible_rows: bool, k: &Kit) -> Option<El> {
             ));
         }
         if !w.rows.is_empty() {
-            return Some(empty::state(
-                "workshop-none-uninstalled",
-                &lucide::SEARCH,
-                tr("All matching mods are installed"),
-                None,
-                k,
-            ));
+            return Some(
+                empty::state(
+                    "workshop-none-uninstalled",
+                    &lucide::SEARCH,
+                    tr("All matching mods are installed"),
+                    None,
+                    k,
+                )
+                .child(button(
+                    tr("Show installed"),
+                    "workshop-show-installed",
+                    ButtonVariant::Neutral,
+                    Action::WorkshopSwitch {
+                        switch: Switch::HideInstalled,
+                        on: Some(false),
+                    },
+                )),
+            );
         }
         let filtered = !w.sidebar.chips.is_empty();
         let mut state = empty::state(
             "workshop-none",
             &lucide::SEARCH,
             tr("No mods match"),
-            Some(tr("Try fewer words, or clear some filters.")),
+            Some(tr(if w.origin() == crate::workshop::Origin::Database {
+                "Local database only. Try fewer words or use a Steam API key for live search."
+            } else {
+                "Try fewer words, or clear some filters."
+            })),
             k,
         );
         if filtered {
@@ -1152,7 +1152,7 @@ fn card(s: &App, r: &Row, each: f32, k: &Kit) -> El {
         Standing::New => Some(
             Button::new(tr("Add"))
                 .icon(&lucide::PLUS)
-                .variant(ButtonVariant::GhostMuted)
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| {
                     act(
@@ -1681,7 +1681,7 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                 } else {
                     tr("Show more")
                 })
-                .variant(ButtonVariant::GhostMuted)
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::WorkshopDescription { expanded: None }))
                 .build(k)

@@ -29,6 +29,12 @@ pub struct Prefs {
     pub reduce_motion: bool,
     /// Where the screens are listed: tabs along the top, or a slim rail down the left.
     pub nav: Nav,
+    #[serde(default)]
+    pub startup_page: Option<crate::layout::Screen>,
+    /// The starting workspace choice. It never controls row density.
+    pub simple_workspace: bool,
+    /// Preferences saved when Simple was first applied, restored when returning to Advanced.
+    pub advanced_workspace: Option<AdvancedWorkspace>,
     /// The game version whose "doesn't list it" advisories the player chose to hide. Scoped to
     /// a version, so the next game version's advisories show again.
     pub ignored_version: Option<String>,
@@ -360,6 +366,13 @@ pub enum Nav {
     Rail,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdvancedWorkspace {
+    pub hidden_columns: Vec<ModColumn>,
+    pub added_columns: Vec<ModColumn>,
+}
+
 impl Nav {
     pub const ALL: [Nav; 2] = [Nav::Tabs, Nav::Rail];
 
@@ -380,6 +393,9 @@ impl Default for Prefs {
             ui_scale: 1.0,
             reduce_motion: false,
             nav: Nav::Rail,
+            startup_page: None,
+            simple_workspace: false,
+            advanced_workspace: None,
             ignored_version: None,
             check_updates: false,
             databases_off: crate::community::Database::OFF_AT_START.to_vec(),
@@ -484,6 +500,15 @@ impl Settings {
             watching: None,
             ..Settings::default()
         }
+    }
+
+    pub fn set_startup_page(&mut self, page: Option<crate::layout::Screen>) -> String {
+        self.prefs.startup_page = page;
+        self.changed();
+        tr!(
+            "Startup page: {}",
+            page.map_or(tr("Last used"), |p| tr(p.title()))
+        )
     }
 
     pub fn set_nav(&mut self, nav: Nav) -> String {
@@ -673,6 +698,9 @@ mod tests {
             ui_scale: 1.3,
             reduce_motion: true,
             nav: Nav::Rail,
+            startup_page: Some(crate::layout::Screen::Hub),
+            simple_workspace: false,
+            advanced_workspace: None,
             ignored_version: Some("1.6".into()),
             check_updates: false,
             databases_off: vec![crate::community::Database::WorksOn],
@@ -726,6 +754,7 @@ mod tests {
         let old: Prefs = serde_json::from_str(r#"{"theme":"midnight"}"#).unwrap();
         assert_eq!(old.theme, ThemeName::Midnight);
         assert_eq!(old.text_scale, 1.0);
+        assert_eq!(old.startup_page, None);
         assert_eq!(old.nav, Nav::Rail, "settings that never chose get the rail");
         assert!(!old.check_updates, "update checks wait to be turned on");
         assert_eq!((old.logs_kept, old.update_hours), (10, 24));

@@ -66,7 +66,7 @@ pub fn details(s: &App, k: &Kit) -> El {
                 // Each tab keeps its whole word; a strip too narrow for them scrolls sideways.
                 .grow(1.0)
                 .shrink_by(0.0)
-                .h(26.0)
+                .h(30.0)
                 .px(5.0)
                 .gap(4.0)
                 .center()
@@ -96,18 +96,40 @@ pub fn details(s: &App, k: &Kit) -> El {
     col()
         .key("details")
         .w_full()
-        .padding(14.0)
+        .padding(16.0)
         .gap(12.0)
         .scroll(ScrollSpec::default())
         .children((crate::mod_updates::count(s) > 0).then(|| {
             let count = crate::mod_updates::count(s);
-            Button::new(crate::tr_n!(count, "{} mod updated", "{} mods updated"))
-                .control_size(ControlSize::Small)
-                .variant(ButtonVariant::Neutral)
-                .on_press(|s: &mut App| act(s, Action::ChangedOpen))
-                .build(k)
-                .key("details-changed")
-                .help(tr("Changed since the game last started"))
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .padding(8.0)
+                .radius(6.0)
+                .fill(k.c.info.bg)
+                .child(icon(&lucide::INFO, 16.0).color(k.c.info.fg))
+                .child(
+                    text(crate::tr_n!(
+                        count,
+                        "{} mod changed since the game was last started",
+                        "{} mods changed since the game was last started"
+                    ))
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_strong)
+                    .wrap(),
+                )
+                .child(
+                    Button::new(tr("Show"))
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(|s: &mut App| act(s, Action::ChangedOpen))
+                        .build(k)
+                        .key("details-changed")
+                        .help(tr("Changed since the game last started")),
+                )
         }))
         .children(hero(s, m, &info))
         .child(identity(s, m, &info, k))
@@ -186,19 +208,23 @@ fn identity(s: &App, m: &Mod, info: &Info, k: &Kit) -> El {
         }))
         .child(
             col()
-                .gap(2.0)
+                .gap(4.0)
                 .shrink()
                 .min_w(0.0)
                 .child(
                     text(m.name.clone())
                         .key("details-name")
-                        .font(k.ty.body_medium)
+                        .font(rune::TextStyle {
+                            size: k.text_size(18.0),
+                            line_height: k.text_size(24.0),
+                            ..k.ty.body_medium
+                        })
                         .color(k.c.text_strong)
                         .wrap(),
                 )
                 .child(
                     text(or_dash(&m.author))
-                        .font(k.ty.small)
+                        .font(k.ty.ui)
                         .color(k.c.text_muted)
                         .wrap(),
                 ),
@@ -515,7 +541,7 @@ fn buttons(s: &App, uid: u32, m: &Mod, d: &ModDeps, k: &Kit) -> El {
     };
     // A tight gap: Deactivate, the arrows and the menu fit the narrowest panel on one line. A
     // longer label (it counts dependents) pushes the arrows and menu to the next line together.
-    let mut actions = row().key("details-actions").w_full().gap(4.0).flex_wrap();
+    let mut actions = row().key("details-actions").w_full().gap(6.0).flex_wrap();
     // Play stays the window's one filled Submit button; Activate uses a subtle accent border.
     let toggle = if side == Some(Side::Active) {
         let label = if dep_count > 0 {
@@ -526,7 +552,7 @@ fn buttons(s: &App, uid: u32, m: &Mod, d: &ModDeps, k: &Kit) -> El {
         Button::new(label)
             .icon(&lucide::MINUS)
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Regular)
             .on_press({
                 let name = name.clone();
                 move |s: &mut App| act(s, Action::Toggle { name: name.clone() })
@@ -545,7 +571,7 @@ fn buttons(s: &App, uid: u32, m: &Mod, d: &ModDeps, k: &Kit) -> El {
             .role("button")
             .label(label.clone())
             .focusable(true)
-            .h(26.0)
+            .h(30.0)
             .px(10.0)
             .gap(6.0)
             .center_y()
@@ -579,7 +605,7 @@ fn buttons(s: &App, uid: u32, m: &Mod, d: &ModDeps, k: &Kit) -> El {
         actions = actions.child(
             Button::new(tr("Alone"))
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut App| {
                     act(
                         s,
@@ -595,7 +621,7 @@ fn buttons(s: &App, uid: u32, m: &Mod, d: &ModDeps, k: &Kit) -> El {
                 )),
         );
     }
-    let mut icons_row = row().gap(4.0);
+    let mut icons_row = row().gap(6.0);
     if side == Some(Side::Active) {
         for (glyph, by, label) in [
             (&icons::ARROW_UP, -1, tr("Load earlier")),
@@ -605,7 +631,7 @@ fn buttons(s: &App, uid: u32, m: &Mod, d: &ModDeps, k: &Kit) -> El {
             icons_row = icons_row.child(
                 IconButton::new(glyph)
                     .variant(IconButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Regular)
                     .label(label)
                     .on_press(move |s: &mut App| {
                         act(
@@ -623,7 +649,7 @@ fn buttons(s: &App, uid: u32, m: &Mod, d: &ModDeps, k: &Kit) -> El {
     }
     let more = IconButton::new(&lucide::ELLIPSIS)
         .variant(IconButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Regular)
         .label(tr("More actions for this mod"))
         .help(tr("More actions for this mod"))
         .expanded(s.menu == Some(menus::DETAILS_MORE))

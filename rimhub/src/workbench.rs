@@ -154,6 +154,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.layout_changed();
             tr("Layout put back as it was").into()
         }
+        Action::StartupPage { page } => s.settings.set_startup_page(*page),
         Action::Navigation { nav } => s.settings.set_nav(*nav),
         Action::PatchHints { on } => {
             // A sort on show was worked out with the old setting: drop it rather than keep a

@@ -87,7 +87,17 @@ pub fn startup() -> App {
             if let Some(filters) = saved.hub.take() {
                 app.hub.view.restore(filters);
             }
+            // Older log questions left the setup panel docked permanently.
+            if let Some(logs) = saved.screens.get_mut(&crate::layout::Screen::Logs)
+                && logs.contains(&crate::layout::Panel::Logs)
+            {
+                logs.remove(&crate::layout::Panel::Assistant);
+            }
             app.restore_workspace(saved);
+        }
+        if let Some(page) = app.settings.prefs.startup_page {
+            app.show(page);
+            app.screen_history.clear();
         }
     }
     attach_player_files(&mut app, headless);
@@ -278,6 +288,8 @@ pub fn describe(app: &App) -> Value {
             {"do": "ask_first", "what": "recycle", "on": true},
     ]);
     let mut actions = json!([
+        {"do":"screen_back"}, {"do":"lists_section","section":"saved"},
+        {"do":"lists_section","section":"transfer"}, {"do":"lists_section","section":"history"},
             {"do": "use_outside_order"},
             {"do": "keep_my_order"},
             {"do": "select", "name": active},
@@ -323,6 +335,7 @@ pub fn describe(app: &App) -> Value {
             {"do": "setup_import", "text": "RIMHUB-SETUP-1:…", "include_theme": true},
             {"do": "setup_undo"},
             {"do": "play"},
+            {"do": "startup_page", "page":"hub"},
             {"do": "navigation", "nav": "rail"},
             {"do": "mod_rows", "density": "comfortable"},
             {"do": "patch_hints", "on": true},
@@ -607,6 +620,7 @@ pub fn describe(app: &App) -> Value {
     ]);
     // Layout styles: the preset's panels and its matching options, in one action.
     if let Some(all) = actions.as_array_mut() {
+        all.extend([true, false].map(|simple| json!({"do":"workspace_mode","simple":simple})));
         all.extend(Preset::ALL.map(|p| json!({"do": "layout_style", "preset": p})));
     }
     if let (Some(all), serde_json::Value::Array(more)) = (actions.as_array_mut(), playing) {
@@ -644,6 +658,7 @@ pub fn describe(app: &App) -> Value {
         {"do": "timelapse_keep_reloaded", "on": true},
         {"do": "timelapse_include_manual", "on": true},
         {"do": "timelapse_new", "colony": "Greenhaven"}, {"do": "timelapse_open", "project": "Greenhaven, whole run"},
+        {"do": "timelapse_rename_start"}, {"do": "timelapse_rename_save"}, {"do": "timelapse_rename_cancel"},
         {"do": "timelapse_close"},
         {"do": "timelapse_project", "op": "rename", "project": "Greenhaven, whole run", "name": "My run"},
         {"do": "timelapse_render_preset", "preset": "quick_look"},

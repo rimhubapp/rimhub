@@ -95,7 +95,7 @@ pub fn body(s: &App, k: &Kit) -> El {
 
 fn read_button(s: &App, k: &Kit) -> El {
     Button::new(tr("Read again"))
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(s.saves.is_reading())
         .on_press(|s: &mut App| act(s, Action::SavesRead))
@@ -108,7 +108,7 @@ fn folder_button(s: &App, k: &Kit) -> El {
     let made_up = s.saves.read.as_ref().is_some_and(|r| r.dir.is_none());
     Button::new(tr("Open folder"))
         .icon(&lucide::FOLDER)
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(made_up)
         .on_press(|s: &mut App| act(s, Action::SavesOpenFolder))
@@ -122,13 +122,13 @@ fn folder_button(s: &App, k: &Kit) -> El {
 
 fn backups_button(s: &App, k: &Kit) -> El {
     Button::new(tr("Backups folder"))
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(s.game.is_none())
         .on_press(|s: &mut App| act(s, Action::SavesOpenBackups))
         .build(k)
         .key("saves-open-backups")
-        .help(tr("The copies RimHub made of your saves"))
+        .help(tr("Save backups"))
 }
 
 /// A row's picture. RimSaves keeps one beside a save; made-up saves are painted.
@@ -550,7 +550,7 @@ fn more_button(hidden: usize, open: bool, k: &Kit) -> El {
     };
     row().child(
         Button::new(label)
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| act(s, Action::SavesShowAll { on }))
             .build(k)
@@ -579,7 +579,7 @@ fn compared(s: &App, k: &Kit) -> El {
             "saves-none-selected",
             &lucide::SAVE,
             tr("Pick a save"),
-            Some(tr("Its mods are compared with the load order here.")),
+            Some(tr("Compare save mods with the current load order.")),
             k,
         ));
     };

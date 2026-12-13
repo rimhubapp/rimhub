@@ -195,6 +195,7 @@ struct Found {
 type ImportedKey = Option<(Arc<dyn Browse>, bool)>;
 
 enum Msg {
+    Discover(u64, Result<Vec<Row>, String>),
     Found {
         generation: u64,
         append: bool,
@@ -326,6 +327,12 @@ pub struct Workshop {
     pub asked: Asked,
     /// The sort the player chose, by id; the one in use is `asked.sort`.
     pub wanted_sort: String,
+    pub discoveries: Vec<Row>,
+    pub weekly: bool,
+    pub discovering: bool,
+    pub discovery_failed: bool,
+    discovery_generation: u64,
+    discovered_at: Option<u64>,
     pub rows: Vec<Row>,
     pub total: usize,
     pub more: bool,
@@ -403,6 +410,12 @@ impl Workshop {
             query: TextEdit::new(""),
             asked: Asked::default(),
             wanted_sort: String::new(),
+            discoveries: Vec::new(),
+            weekly: false,
+            discovering: false,
+            discovery_failed: false,
+            discovery_generation: 0,
+            discovered_at: None,
             rows: Vec::new(),
             total: 0,
             more: false,
@@ -641,7 +654,7 @@ pub fn wanted(s: &mut App) {
     match s.workshop.mode.clone() {
         Mode::Off(_) => {}
         Mode::MadeUp => {
-            if !s.workshop.searched {
+            if s.screen == Screen::Workshop && !s.workshop.searched {
                 let _ = search(s, 0, false);
             }
         }
@@ -649,7 +662,9 @@ pub fn wanted(s: &mut App) {
             if s.workshop.reading == Reading::Unread {
                 read_database(s, own, rimstack);
             }
-            sweep_if_due(s);
+            if s.screen == Screen::Workshop {
+                sweep_if_due(s);
+            }
             if s.settings.prefs.steam_key_kept
                 && s.workshop.keyed.is_none()
                 && !s.workshop.key.checking
@@ -662,8 +677,10 @@ pub fn wanted(s: &mut App) {
             {
                 read_rimstacks_key(s);
             }
+            browse_on_open(s);
         }
     }
+    discover(s);
 }
 
 /// Refreshes RimHub's own downloaded database when its sweep is due (RimStack's
@@ -1056,6 +1073,9 @@ pub fn fetch_pictures_for(s: &mut App, indices: impl IntoIterator<Item = usize>)
         }
     }
     let made_up = w.is_made_up();
+    if !made_up && s.waker.is_none() {
+        return;
+    }
     let dir = w.previews_dir();
     run_job(s, move |tx| {
         let details = source.details(&ids).unwrap_or_default();
@@ -1415,7 +1435,67 @@ fn forget_key(s: &mut App) -> Result<String, String> {
 }
 
 /// The source changed (a key kept or forgotten, the database read): the results go again.
+// Run once per browser session, whether the source was ready before or after opening.
+// Hub queries have their own lifecycle. They must never replace the user's
+// search, selected item, facets or pagination.
+pub fn discover(s: &mut App) {
+    let w = &s.workshop;
+    if s.screen != Screen::Hub
+        || w.discovering
+        || w.key.checking
+        || w.discovered_at
+            .is_some_and(|t| now().saturating_sub(t) < 1800)
+    {
+        return;
+    }
+    let Some(source) = w.source() else { return };
+    let weekly = source.sorts().contains(&Sort::Trending { days: 7 });
+    let w = &mut s.workshop;
+    w.weekly = weekly;
+    w.discovering = true;
+    w.discovery_failed = false;
+    w.discovery_generation += 1;
+    let generation = w.discovery_generation;
+    run_job(s, move |tx| {
+        let request = Request {
+            query: Query::parse(""),
+            filters: Picked::default().filters(None),
+            sort: if weekly {
+                Sort::Trending { days: 7 }
+            } else {
+                Sort::MostRecent
+            },
+            collections: false,
+            offset: 0,
+            count: 8,
+        };
+        let result = source
+            .search(&request)
+            .map(|p| shown::rows_of(&*source, &p.ids))
+            .map_err(|e| e.to_string());
+        let _ = tx.send(Msg::Discover(generation, result));
+    });
+}
+
+fn browse_on_open(s: &mut App) {
+    let w = &s.workshop;
+    if s.screen == Screen::Workshop
+        && !w.searched
+        && !w.key.checking
+        && w.query.text.trim().is_empty()
+        && w.source().is_some()
+    {
+        let _ = search(s, 0, false);
+    }
+}
+
 fn after_source_change(s: &mut App) {
+    s.workshop.discovery_generation += 1;
+    s.workshop.discovering = false;
+    s.workshop.discovered_at = None;
+    s.workshop.discoveries.clear();
+    s.workshop.discovery_failed = false;
+    discover(s);
     s.workshop.settle_sort();
     // Another source knows other pictures and votes: ask for them again.
     s.workshop.asked_pictures.clear();
@@ -1425,11 +1505,23 @@ fn after_source_change(s: &mut App) {
     s.workshop.stars.clear();
     if s.workshop.searched {
         let _ = search(s, 0, false);
+    } else {
+        browse_on_open(s);
     }
 }
 
 fn land(s: &mut App, msg: Msg) {
     match msg {
+        Msg::Discover(generation, result) => {
+            let w = &mut s.workshop;
+            if generation != w.discovery_generation {
+                return;
+            }
+            w.discovering = false;
+            w.discovery_failed = result.is_err();
+            w.discovered_at = result.is_ok().then(now);
+            w.discoveries = result.unwrap_or_default();
+        }
         Msg::Found {
             generation,
             append,

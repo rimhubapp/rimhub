@@ -40,6 +40,24 @@ pub fn count(s: &App) -> String {
 }
 
 pub fn body(s: &App, k: &Kit) -> El {
+    use crate::lists::Section;
+    let section = s.lists.section;
+    let tabs = rune_kit::SegmentedControl::new(
+        &[tr("Saved lists"), tr("Import / export"), tr("History")],
+        Some(section as usize),
+    )
+    .label(tr("Lists"))
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| {
+        act(
+            s,
+            Action::ListsSection {
+                section: [Section::Saved, Section::Transfer, Section::History][i],
+            },
+        )
+    })
+    .build(k)
+    .key("lists-sections");
     let typed = s.lists.name.text.trim().to_string();
     let name = TextInput::new(&s.lists.name)
         .placeholder(tr("Name, e.g. Medieval run"))
@@ -80,7 +98,7 @@ pub fn body(s: &App, k: &Kit) -> El {
             })
             .build(k)
             .key("lists-rename")
-            .help(tr("Give the picked list the name typed here"))
+            .help(tr("Rename selected list"))
     });
     let top = col()
         .key("lists-top")
@@ -96,14 +114,16 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .child(name)
                 .child(save_button),
         )
+        .children(rename);
+    let transfer = col().w_full().gap(12.0)
+        .child(heading(tr("Load order"),k))
         .child(
             row()
                 .gap(8.0)
-                .wrap()
-                .children(rename)
+                .w_full().flex_wrap()
                 .child(
                     Button::new(tr("Copy the load order as text"))
-                        .variant(ButtonVariant::GhostMuted)
+                        .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .on_press_tx(|s: &mut App, tx| {
                             act_copying(s, Action::ListExport { name: None }, tx)
@@ -113,7 +133,7 @@ pub fn body(s: &App, k: &Kit) -> El {
                 )
                 .child(
                     Button::new(tr("Export modpack…"))
-                        .variant(ButtonVariant::GhostMuted)
+                        .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .on_press(|s: &mut App| act(s, Action::ModpackExportAsk))
                         .build(k)
@@ -122,7 +142,7 @@ pub fn body(s: &App, k: &Kit) -> El {
                 )
                 .child(
                     Button::new(tr("Import modpack…"))
-                        .variant(ButtonVariant::GhostMuted)
+                        .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .on_press_tx(|s: &mut App, tx| super::modpack::pick(s, tx))
                         .build(k)
@@ -139,14 +159,18 @@ pub fn body(s: &App, k: &Kit) -> El {
                     .help(tr("Publishes the load order as a public page at Rentry.co")),
                 ),
         )
+        .children(sharing(s,k))
+        .child(import(s,k));
+    let saved_tools = col()
+        .w_full()
+        .gap(10.0)
         .child(fresh(k))
-        .children(sharing(s, k))
         .children(super::reference::reference_row(s, k));
     let rows = s
         .lists
         .kept
         .iter()
-        .fold(col().key("lists-items").w_full().gap(2.0), |c, l| {
+        .fold(col().key("lists-items").w_full().gap(6.0), |c, l| {
             c.child(item(s, l, k))
         });
     let empty = s.lists.kept.is_empty().then(|| {
@@ -156,29 +180,56 @@ pub fn body(s: &App, k: &Kit) -> El {
             .color(k.c.text_faint)
             .wrap()
     });
-    col().key("lists").w_full().min_h(0.0).child(top).child(
-        col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .padding(10.0)
-            .gap(12.0)
-            .scroll(ScrollSpec::default())
+    let contents = col().w_full().gap(14.0);
+    let contents = match section {
+        Section::Saved => contents
             .children(missing(s, k))
             .child(rows)
             .children(empty)
             .children(super::reference::comparison(s, k))
-            .children(earlier(s, k))
-            .children(journal(s, k))
             .child(el().w_full().h(1.0).fill(k.c.border_weak))
-            .child(import(s, k))
-            .scroll_bar(k),
-    )
+            .child(saved_tools),
+        Section::Transfer => contents.child(transfer),
+        Section::History => {
+            let earlier = earlier(s, k);
+            let journal = journal(s, k);
+            let empty = earlier.is_none() && journal.is_none();
+            contents
+                .children(earlier)
+                .children(journal)
+                .children(empty.then(|| {
+                    text(tr("No history yet"))
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                }))
+        }
+    };
+    col()
+        .key("lists")
+        .w_full()
+        .min_h(0.0)
+        .child(row().w_full().px(12.0).py(10.0).scroll_x().child(tabs))
+        .children((section == Section::Saved).then_some(top))
+        .child(
+            col()
+                .key(match section {
+                    Section::Saved => "lists-saved-scroll",
+                    Section::Transfer => "lists-transfer-scroll",
+                    Section::History => "lists-history-scroll",
+                })
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .padding(12.0)
+                .scroll(ScrollSpec::default())
+                .child(contents)
+                .scroll_bar(k),
+        )
 }
 
 fn quiet(key: &str, label: &str, action: Action, k: &Kit) -> El {
     Button::new(label)
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .on_press_tx(move |s: &mut App, tx| act_copying(s, action.clone(), tx))
         .build(k)
@@ -191,7 +242,8 @@ fn fresh(k: &Kit) -> El {
         .key("lists-new")
         .gap(8.0)
         .center_y()
-        .wrap()
+        .w_full()
+        .flex_wrap()
         .child(
             text(tr("Start over with"))
                 .font(k.ty.small)
@@ -314,7 +366,7 @@ fn item(s: &App, l: &Kept, k: &Kit) -> El {
             "Put this list in the load order (undo takes it back; Save writes it)",
         ));
     let copy = IconButton::new(&rune_kit::glyphs::COPY)
-        .variant(IconButtonVariant::GhostMuted)
+        .variant(IconButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .label(tr!("Copy {} as text", l.name))
         .on_press_tx({
@@ -329,7 +381,7 @@ fn item(s: &App, l: &Kept, k: &Kit) -> El {
     let delete = (l.from == Origin::RimHub).then(|| {
         let name = name.clone();
         IconButton::new(&icons::CLOSE)
-            .variant(IconButtonVariant::GhostMuted)
+            .variant(IconButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .label(tr!("Delete {}", l.name))
             .on_press(move |s: &mut App| act(s, Action::ListDelete { name: name.clone() }))
@@ -345,7 +397,9 @@ fn item(s: &App, l: &Kept, k: &Kit) -> El {
         .w_full()
         .pl(10.0)
         .pr(4.0)
-        .py(4.0)
+        .py(9.0)
+        .border(1.0, k.c.border_weak)
+        .fill(k.c.layer_01)
         .gap(8.0)
         .radius(6.0)
         .center_y()
@@ -440,7 +494,7 @@ fn import(s: &App, k: &Kit) -> El {
         .build(k)
         .key("lists-paste");
     let paste = Button::new(tr("Paste"))
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .on_press_tx(|_: &mut App, tx| {
             tx.read_clipboard(|s: &mut App, content, _| {
@@ -451,7 +505,7 @@ fn import(s: &App, k: &Kit) -> El {
         .key("lists-paste-clipboard")
         .help(tr("Put the clipboard's text in the box"));
     let import = Button::new(tr("Import as list"))
-        .variant(ButtonVariant::Neutral)
+        .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Small)
         .disabled(!has_text)
         .on_press(|s: &mut App| {
@@ -473,13 +527,22 @@ fn import(s: &App, k: &Kit) -> El {
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted),
         )
+        .child(
+            TextInput::new(&s.lists.import_name)
+                .placeholder(tr("Imported list"))
+                .label(tr("List name"))
+                .width(None)
+                .on_edit(|s: &mut App| &mut s.lists.import_name)
+                .build(k)
+                .key("lists-import-name"),
+        )
         .child(area)
         .child(row().gap(8.0).child(paste).child(import))
 }
 
 /// The name typed above, else "Imported list", numbered past any taken.
 fn import_name(s: &App) -> String {
-    let typed = s.lists.name.text.trim();
+    let typed = s.lists.import_name.text.trim();
     if !typed.is_empty() {
         return typed.to_string();
     }
@@ -499,8 +562,8 @@ const JOURNAL_SHOWN: usize = 20;
 
 fn heading(said: &str, k: &Kit) -> El {
     text(said.to_string())
-        .font(k.ty.small_medium)
-        .color(k.c.text_muted)
+        .font(k.ty.ui_medium)
+        .color(k.c.text_strong)
 }
 
 /// When a row's change was made, with the full date and time on hover.
@@ -521,7 +584,7 @@ fn history_row(key: String, label: String, k: &Kit) -> El {
         .w_full()
         .pl(10.0)
         .pr(4.0)
-        .py(2.0)
+        .py(5.0)
         .gap(8.0)
         .radius(6.0)
         .center_y()
@@ -539,7 +602,7 @@ fn earlier(s: &App, k: &Kit) -> Option<El> {
         let mods = crate::tr_n!(e.ids.len(), "{} mod", "{} mods");
         let id = e.id;
         let restore = Button::new(tr("Restore"))
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| act(s, Action::EarlierRestore { id }))
             .build(k)
@@ -570,10 +633,10 @@ fn earlier(s: &App, k: &Kit) -> Option<El> {
         col()
             .key("earlier")
             .role("list")
-            .label(tr("Earlier"))
+            .label(tr("Load order backups"))
             .w_full()
             .gap(2.0)
-            .child(heading(tr("Earlier"), k))
+            .child(heading(tr("Load order backups"), k))
             .children(rows),
     )
 }
@@ -602,7 +665,7 @@ fn journal(s: &App, k: &Kit) -> Option<El> {
         let id = e.id;
         let take_back = s.history.takes_back(e).then(|| {
             Button::new(tr("Take back"))
-                .variant(ButtonVariant::GhostMuted)
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| act(s, Action::HistoryTakeBack { id }))
                 .build(k)
@@ -636,10 +699,10 @@ fn journal(s: &App, k: &Kit) -> Option<El> {
         col()
             .key("journal")
             .role("list")
-            .label(tr("What RimHub changed"))
+            .label(tr("Change history"))
             .w_full()
             .gap(2.0)
-            .child(heading(tr("What RimHub changed"), k))
+            .child(heading(tr("Change history"), k))
             .children(rows),
     )
 }

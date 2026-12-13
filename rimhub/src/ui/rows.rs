@@ -299,7 +299,7 @@ fn carried_with(s: &App, uid: u32) -> Vec<u32> {
     }
 }
 
-/// "N mods don't list RimWorld 1.x": an inset RimStack notice card with a 2px amber stripe,
+/// "N mods don't list RimWorld 1.x": an inset RimStack notice card with a 2px information stripe,
 /// the count, Show and Ignore buttons.
 fn banner(s: &App, k: &Kit) -> Option<El> {
     let (_, advisories) = s.issues();
@@ -308,7 +308,7 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
     }
     let n = advisories.len();
     let game = s.mods.current_game();
-    let tone = k.c.warning.fg;
+    let tone = k.c.info.fg;
     Some(
         el().w_full()
             .px(10.0)
@@ -327,7 +327,7 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
                     .radius(4.0)
                     .fill(tone.alpha(0.08))
                     .border_sides([0.0, 0.0, 0.0, 2.0], tone)
-                    .child(icon(&lucide::ALERT, 14.0).color(tone))
+                    .child(icon(&lucide::INFO, 14.0).color(tone))
                     .child(
                         text(tr_n!(
                             n,

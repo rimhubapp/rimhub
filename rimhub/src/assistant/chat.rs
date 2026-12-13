@@ -1546,9 +1546,13 @@ fn ask_about(app: &mut App, about: About, name: &str) -> Result<String, String> 
         }
     };
     if !app.layout.contains(&Panel::Assistant) {
-        app.run(&Action::Open {
-            panel: Panel::Assistant,
-        })?;
+        if app.screen == crate::layout::Screen::Logs {
+            app.run(&Action::AssistantFloat { open: true })?;
+        } else {
+            app.run(&Action::Open {
+                panel: Panel::Assistant,
+            })?;
+        }
     }
     if app.chat.attached.len() < 5 && !app.chat.attached.contains(&line) {
         app.chat.attached.push(line);

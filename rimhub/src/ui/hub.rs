@@ -58,7 +58,7 @@ fn metrics(s: &App) -> Metrics {
     let share = if s.layout.panes().len() > 1 { 0.5 } else { 1.0 };
     let across = super::workshop::window_width(s) / prefs.ui_scale.max(0.5) * share;
     // The note is capped at BODY_MAX, so a wide window doesn't make it a very long line.
-    let room = (across - ACROSS).clamp(120.0, BODY_MAX);
+    let room = (across - sidebar_width(s) - ACROSS).clamp(120.0, BODY_MAX);
     Metrics {
         group: 30.0 * fixed,
         line: 22.0 * fixed,
@@ -218,11 +218,108 @@ fn row_height(s: &App, line: Line) -> f32 {
     h
 }
 
+fn sidebar_width(s: &App) -> f32 {
+    let width = super::workshop::window_width(s) / s.settings.prefs.ui_scale.max(0.5);
+    if width >= 1240.0 && s.layout.panes().len() == 1 {
+        340.0
+    } else {
+        0.0
+    }
+}
+
+fn discover_panel(s: &App, k: &Kit) -> El {
+    use crate::layout::Screen;
+    let w = &s.workshop;
+    let mut panel = col()
+        .key("hub-discover")
+        .w(340.0)
+        .h_full()
+        .px(14.0)
+        .py(14.0)
+        .gap(10.0)
+        .child(text(tr("Workshop")).font(k.ty.ui).color(k.c.text_strong))
+        .child(
+            Button::new(tr("Browse Workshop"))
+                .variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut App| {
+                    act(
+                        s,
+                        Action::Screen {
+                            screen: Screen::Workshop,
+                        },
+                    )
+                })
+                .build(k)
+                .key("hub-browse"),
+        )
+        .child(
+            text(tr(if w.weekly {
+                "Popular this week"
+            } else {
+                "Recently published"
+            }))
+            .font(k.ty.small_medium)
+            .color(k.c.text_base),
+        );
+    if w.discoveries.is_empty() {
+        let state = if w.discovering {
+            "Loading mods…"
+        } else if w.discovery_failed {
+            "Workshop unavailable. Reopen Hub to retry."
+        } else if w.source().is_none() {
+            "Set up a Workshop source to see mods here."
+        } else {
+            "No results"
+        };
+        panel = panel.child(
+            text(tr(state))
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .wrap(),
+        );
+    }
+    for (i, item) in w.discoveries.iter().take(8).enumerate() {
+        let id = item.id.clone();
+        let mut title: String = item.title.chars().take(28).collect();
+        if title.len() < item.title.len() {
+            title.push('…');
+        }
+        let mut label = format!("{}.  {}", i + 1, title);
+        if let Some(version) = item.versions.last() {
+            label.push_str(&format!("  ·  {version}"));
+        }
+        panel = panel.child(
+            Button::new(label)
+                .variant(ButtonVariant::Neutral)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::Screen {
+                            screen: Screen::Workshop,
+                        },
+                    );
+                    act(
+                        s,
+                        Action::WorkshopSelect {
+                            id: Some(id.clone()),
+                        },
+                    );
+                })
+                .build(k)
+                .key(format!("hub-discovery-{i}"))
+                .w_full()
+                .help(item.title.clone()),
+        );
+    }
+    panel
+}
+
 pub fn body(s: &App, k: &Kit) -> El {
     let feed = view::feed(s);
     let mut c = col()
         .key("hub")
         .w_full()
+        .max_w(1320.0)
         .h_full()
         .min_h(0.0)
         .child(header(s, &feed, k));
@@ -232,11 +329,19 @@ pub fn body(s: &App, k: &Kit) -> El {
     if let Some(chip) = notice(s, k) {
         c = c.child(chip);
     }
-    c.child(if feed.lines.is_empty() {
+    let activity = c.child(if feed.lines.is_empty() {
         none(s, &feed, k)
     } else {
         feed_list(s, k)
-    })
+    });
+    if sidebar_width(s) == 0.0 {
+        return activity;
+    }
+    row()
+        .w_full()
+        .h_full()
+        .child(activity.grow(1.0).min_w(0.0).shrink())
+        .child(discover_panel(s, k))
 }
 
 fn pill(key: String, label: String, on: bool, press: Action, k: &Kit) -> El {
@@ -323,7 +428,7 @@ fn muted_chip(s: &App, k: &Kit) -> Option<El> {
             .on_press(move |s: &mut App| act(s, Action::HubMutedList { open: !open }))
             .build(k)
             .key("hub-muted")
-            .help(tr("Mods whose news is hidden; unmute them here"))
+            .help(tr("Muted mods"))
     })
 }
 
@@ -491,7 +596,7 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
         summary.insert(0, tr!("Checked {}", ago));
     }
     if steam::fallback(s) {
-        summary.push(tr("Using Steam without your key").into());
+        summary.push(tr("Steam API key absent").into());
     }
     col()
         .key("hub-header")
@@ -506,7 +611,7 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
                 .gap(12.0)
                 .center_y()
                 .child(
-                    text(tr("What's new in your mods"))
+                    text(tr("Mod activity"))
                         .key("hub-title")
                         .font(k.ty.ui_medium)
                         .color(k.c.text_strong)
@@ -527,7 +632,7 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
                         .on_press(|s: &mut App| act(s, Action::HubReadAll))
                         .build(k)
                         .key("hub-mark-all")
-                        .help(tr("Mark what's shown here as read"))
+                        .help(tr("Mark visible items as read"))
                 })),
         )
         .child(
@@ -556,11 +661,8 @@ fn sources_button(s: &App, k: &Kit) -> El {
     let open = s.hub.view.sources_open;
     let button = Button::new(tr("Sources"))
         .icon(&lucide::FUNNEL)
-        .variant(if open {
-            ButtonVariant::Neutral
-        } else {
-            ButtonVariant::GhostMuted
-        })
+        .variant(ButtonVariant::Neutral)
+        .pressed(open)
         .control_size(ControlSize::Small)
         .on_press(move |s: &mut App| act(s, Action::HubSourcesMenu { open: !open }))
         .build(k)
@@ -579,31 +681,22 @@ pub fn sources_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let prefs = &s.settings.prefs;
     let line = |key: &str, label: String, hint: String, on: bool, press: fn(&mut App)| {
-        row()
-            .w_full()
-            .gap(12.0)
-            .center_y()
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(1.0)
-                    .child(text(label.clone()).font(k.ty.ui).color(k.c.text_strong))
-                    .child(text(hint).font(k.ty.small).color(k.c.text_muted).wrap()),
-            )
-            .child(
-                Switch::new(on)
-                    .label(label)
-                    .hide_label()
-                    .on_toggle(press)
-                    .build(k)
-                    .key(key.to_owned()),
-            )
+        super::settings::switch_row(
+            label.clone(),
+            &hint,
+            Switch::new(on)
+                .label(label)
+                .hide_label()
+                .on_toggle(press)
+                .build(k)
+                .key(key.to_owned()),
+            k,
+        )
     };
     let mut body = col().w_full().gap(10.0).child(line(
         "hub-sources-git",
         tr("Git releases").into(),
-        tr("Changelogs of new releases of mods you keep as Git checkouts.").into(),
+        tr("Release notes for Git mods.").into(),
         prefs.git_releases,
         |s| {
             let on = !s.settings.prefs.git_releases;
@@ -626,7 +719,7 @@ pub fn sources_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
     body = body.child(line(
         "hub-sources-news",
         tr("RimWorld news").into(),
-        tr("Ludeon's announcements for RimWorld, checked once a day at most.").into(),
+        tr("RimWorld news. Checked at most once daily.").into(),
         prefs.rimworld_news,
         |s| {
             let on = !s.settings.prefs.rimworld_news;
@@ -707,19 +800,27 @@ fn none(s: &App, feed: &Feed, k: &Kit) -> El {
             "hub-empty",
             &lucide::NEWSPAPER,
             "Nothing new yet",
-            Some(
-                "RimHub notices changes to your mods' About files by itself; turn on update checks to also read Workshop change notes.",
-            ),
+            Some("About files are tracked locally. Enable update checks for Workshop notes."),
             k,
-        ).child(row().gap(8.0)
-            .child(Button::new(tr("Settings"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut App| {
-                    act(s, Action::SettingsOpen);
-                    act(s, Action::SettingsPage { page: crate::settings_screen::Page::Workshop });
-                })
-                .build(k).key("hub-settings")));
+        )
+        .child(
+            row().gap(8.0).child(
+                Button::new(tr("Settings"))
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| {
+                        act(s, Action::SettingsOpen);
+                        act(
+                            s,
+                            Action::SettingsPage {
+                                page: crate::settings_screen::Page::Workshop,
+                            },
+                        );
+                    })
+                    .build(k)
+                    .key("hub-settings"),
+            ),
+        );
     }
     let says = if v.unread_only && feed.matching > 0 {
         match v.scope {
@@ -797,7 +898,7 @@ fn feed_list(s: &App, k: &Kit) -> El {
     col()
         .key("hub-list")
         .role("list")
-        .label(tr("What's new in your mods"))
+        .label(tr("Mod activity"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -948,11 +1049,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         actions = actions.child(
             Button::new(tr("Open link"))
                 .icon(&lucide::EXTERNAL)
-                .variant(if update || show {
-                    ButtonVariant::Ghost
-                } else {
-                    ButtonVariant::Submit
-                })
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| act(s, Action::HubOpen { id: id.clone() }))
                 .build(k)
@@ -963,11 +1060,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         let uid = *uid;
         actions = actions.child(
             Button::new(tr("Show in list"))
-                .variant(if update {
-                    ButtonVariant::Ghost
-                } else {
-                    ButtonVariant::Submit
-                })
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| {
                     act(
@@ -1069,7 +1162,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
                     } else {
                         tr("Show more")
                     })
-                    .variant(ButtonVariant::GhostMuted)
+                    .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
                     .on_press(move |s: &mut App| {
                         act(
@@ -1092,6 +1185,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         .label(format!("{who}: {}", item.title()))
         .w_full()
         .h(row_height(s, Line::Item(at)))
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
         .px(12.0)
         .py(PAD)
         .gap(10.0)

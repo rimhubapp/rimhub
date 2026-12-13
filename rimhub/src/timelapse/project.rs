@@ -362,6 +362,32 @@ impl Default for Project {
 pub const FPS: std::ops::RangeInclusive<u32> = 6..=60;
 pub const HOLD: std::ops::RangeInclusive<u32> = 0..=5;
 pub const NTH: std::ops::RangeInclusive<u32> = 1..=100;
+pub const NAME_CHARS: usize = 80;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameError {
+    Empty,
+    TooLong,
+    Unsafe,
+}
+
+/// Trims and validates a project title before keeping it or using it in export names.
+pub fn title(raw: &str) -> Result<String, NameError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(NameError::Empty);
+    }
+    if name.chars().count() > NAME_CHARS {
+        return Err(NameError::TooLong);
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(NameError::Unsafe);
+    }
+    Ok(name.to_owned())
+}
 
 impl Project {
     /// A render preset's settings (the range and the left-out pictures stay as they are).
@@ -709,6 +735,19 @@ pub fn due(dirty: Option<Instant>, now: Instant) -> bool {
 mod tests {
     use super::*;
     use crate::timelapse::frames::{self, Frame};
+
+    #[test]
+    fn project_titles_are_trimmed_bounded_and_single_line() {
+        assert_eq!(title("  My colony  ").unwrap(), "My colony");
+        assert_eq!(title("  "), Err(NameError::Empty));
+        assert_eq!(title(&"x".repeat(NAME_CHARS + 1)), Err(NameError::TooLong));
+        assert_eq!(title("line\nbreak"), Err(NameError::Unsafe));
+        assert_eq!(title("line\u{2028}break"), Err(NameError::Unsafe));
+        assert!(
+            title(&"界".repeat(NAME_CHARS)).is_ok(),
+            "counts Unicode characters"
+        );
+    }
 
     fn colony(days: u8, reloaded_from: Option<usize>) -> Colony {
         let mut c = frames::made_up().colonies.remove(0);

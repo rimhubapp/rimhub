@@ -146,9 +146,17 @@ pub enum Action {
     LayoutStyle {
         preset: Preset,
     },
+    /// Apply the Simple or Advanced starting workspace.
+    WorkspaceMode {
+        simple: bool,
+    },
     /// Shows a tab: Mods, Downloads or Lists, each with its own layout.
     Screen {
         screen: Screen,
+    },
+    ScreenBack,
+    ListsSection {
+        section: crate::lists::Section,
     },
     Open {
         panel: Panel,
@@ -220,6 +228,9 @@ pub enum Action {
     /// The game emptied its list of mods: use the file's.
     GameResetUseFile,
     /// Screens as tabs along the top or a rail down the left.
+    StartupPage {
+        page: Option<Screen>,
+    },
     Navigation {
         nav: crate::prefs::Nav,
     },
@@ -991,6 +1002,10 @@ pub enum Action {
     },
     /// Leaves the editor for the projects; the last edits are saved first.
     TimelapseClose,
+    /// Starts, saves, or cancels a project title draft in the editor.
+    TimelapseRenameStart,
+    TimelapseRenameSave,
+    TimelapseRenameCancel,
     /// `rename` (with `name`), `duplicate`, `delete` (the pictures stay) or `restore` the
     /// project deleted last.
     TimelapseProject {
@@ -1766,6 +1781,7 @@ pub struct App {
     /// The layout of the tab showing; the other tabs' wait in `stashed`.
     pub layout: DockLayout<Panel>,
     pub screen: Screen,
+    pub screen_history: Vec<Screen>,
     pub stashed: std::collections::BTreeMap<Screen, DockLayout<Panel>>,
     /// Where the layout is kept; `None` keeps it for this run only (headless runs, `--fresh`).
     pub layout_path: Option<PathBuf>,
@@ -1988,6 +2004,7 @@ impl App {
             filter_pills: Vec::new(),
             layout: Preset::Workbench.layout(),
             screen: Screen::Mods,
+            screen_history: Vec::new(),
             stashed: Default::default(),
             layout_path: None,
             skipped: HashSet::new(),
@@ -2621,15 +2638,59 @@ impl App {
             Action::LayoutStyle { preset } => {
                 self.show(Screen::Mods);
                 let prefs = &mut self.settings.prefs;
-                prefs.nav = preset.nav();
-                prefs.mod_rows = preset.rows();
-                let shown = preset.columns();
-                for column in crate::prefs::ModColumn::ALL {
-                    prefs.set_column(column, shown.contains(&column));
+                if !prefs.simple_workspace {
+                    prefs.nav = preset.nav();
+                    prefs.mod_rows = preset.rows();
+                    let shown = preset.columns();
+                    for column in crate::prefs::ModColumn::ALL {
+                        prefs.set_column(column, shown.contains(&column));
+                    }
                 }
                 self.settings.changed();
                 self.set_layout(preset.layout());
                 tr!("{} look", tr(preset.label()))
+            }
+            Action::WorkspaceMode { simple } => {
+                let prefs = &mut self.settings.prefs;
+                if prefs.simple_workspace == *simple {
+                    return Ok(tr(if *simple {
+                        "Simple workspace is already applied"
+                    } else {
+                        "Advanced workspace is already applied"
+                    })
+                    .into());
+                }
+                if *simple {
+                    prefs.advanced_workspace = Some(crate::prefs::AdvancedWorkspace {
+                        hidden_columns: prefs.hidden_columns.clone(),
+                        added_columns: prefs.added_columns.clone(),
+                    });
+                    for column in crate::prefs::ModColumn::ALL {
+                        prefs.set_column(column, column == crate::prefs::ModColumn::Dependencies);
+                    }
+                } else if let Some(saved) = prefs.advanced_workspace.take() {
+                    prefs.hidden_columns = saved.hidden_columns;
+                    prefs.added_columns = saved.added_columns;
+                }
+                prefs.simple_workspace = *simple;
+                self.settings.changed();
+                tr(if *simple {
+                    "Simple workspace applied"
+                } else {
+                    "Advanced workspace applied"
+                })
+                .into()
+            }
+            Action::ListsSection { section } => {
+                self.lists.section = *section;
+                String::new()
+            }
+            Action::ScreenBack => {
+                let target = self.screen_history.pop().unwrap_or(Screen::Mods);
+                let depth = self.screen_history.len();
+                let result = self.run(&Action::Screen { screen: target });
+                self.screen_history.truncate(depth);
+                return result;
             }
             Action::Screen { screen } => {
                 self.hub.view.sources_open = false;
@@ -2805,6 +2866,7 @@ impl App {
             Action::Customize
             | Action::CustomizeDone
             | Action::CustomizeCancel
+            | Action::StartupPage { .. }
             | Action::Navigation { .. }
             | Action::PatchHints { .. }
             | Action::ModRows { .. }
@@ -3023,7 +3085,7 @@ impl App {
                 if self.screen != Screen::Settings {
                     return Err(tr("Settings is not open").into());
                 }
-                self.show(Screen::Mods);
+                self.run(&Action::ScreenBack)?;
                 tr("Closed Settings").into()
             }
             Action::HuntStart
@@ -3088,6 +3150,9 @@ impl App {
             | Action::TimelapseNew { .. }
             | Action::TimelapseOpen { .. }
             | Action::TimelapseClose
+            | Action::TimelapseRenameStart
+            | Action::TimelapseRenameSave
+            | Action::TimelapseRenameCancel
             | Action::TimelapseProject { .. }
             | Action::TimelapseRenderPreset { .. }
             | Action::TimelapseEdit { .. }
@@ -3742,6 +3807,7 @@ impl App {
         for kept in w.screens.values_mut() {
             kept.remove(&Panel::Survey);
         }
+        self.screen_history.clear();
         self.screen = w.screen;
         self.layout = w
             .screens
@@ -3763,7 +3829,14 @@ impl App {
         self.customizing = None;
         let was = std::mem::replace(&mut self.layout, next);
         self.stashed.insert(self.screen, was);
+        if self.screen_history.len() == 32 {
+            self.screen_history.remove(0);
+        }
+        self.screen_history.push(self.screen);
         self.screen = screen;
+        if screen == Screen::Hub {
+            crate::workshop::wanted(self);
+        }
         self.layout_changed();
     }
 
@@ -4670,5 +4743,58 @@ mod tests {
             a.settings.path.is_none(),
             "nothing of the player's is touched"
         );
+    }
+
+    #[test]
+    fn back_retraces_screen_visits_and_settings_without_a_loop() {
+        let mut a = App::demo();
+        for screen in [Screen::Lists, Screen::Hub, Screen::Hub] {
+            a.apply(&Action::Screen { screen }).unwrap();
+        }
+        a.apply(&Action::SettingsOpen).unwrap();
+        a.apply(&Action::SettingsClose).unwrap();
+        assert_eq!(a.screen, Screen::Hub);
+        a.apply(&Action::ScreenBack).unwrap();
+        assert_eq!(a.screen, Screen::Lists);
+        a.apply(&Action::ScreenBack).unwrap();
+        assert_eq!(a.screen, Screen::Mods);
+        assert!(a.screen_history.is_empty());
+    }
+
+    #[test]
+    fn simple_workspace_hides_secondary_columns_and_advanced_restores_them() {
+        use crate::prefs::{ModColumn, Nav};
+        let mut a = App::demo();
+        a.settings.prefs.nav = Nav::Rail;
+        a.settings.prefs.set_column(ModColumn::Size, true);
+        a.settings.prefs.mod_rows = crate::prefs::ModRows::Large;
+        let layout = a.layout.clone();
+        a.apply(&Action::WorkspaceMode { simple: true }).unwrap();
+        assert_eq!(a.layout, layout, "workspace mode leaves panel layout alone");
+        assert_eq!(
+            a.settings.prefs.nav,
+            Nav::Rail,
+            "navigation stays independent"
+        );
+        assert_eq!(a.settings.prefs.mod_rows, crate::prefs::ModRows::Large);
+        assert!(a.settings.prefs.shows_column(ModColumn::Dependencies));
+        assert!(!a.settings.prefs.shows_column(ModColumn::Author));
+        assert!(!a.settings.prefs.shows_column(ModColumn::Version));
+        assert!(!a.settings.prefs.shows_column(ModColumn::Load));
+        assert!(!a.settings.prefs.shows_column(ModColumn::Size));
+        a.apply(&Action::LayoutStyle {
+            preset: Preset::RimSort,
+        })
+        .unwrap();
+        assert!(
+            a.settings.prefs.simple_workspace,
+            "layout styles don't change workspace mode"
+        );
+        assert!(!a.settings.prefs.shows_column(ModColumn::Size));
+        a.apply(&Action::WorkspaceMode { simple: false }).unwrap();
+        assert_eq!(a.settings.prefs.nav, Nav::Rail);
+        assert!(a.settings.prefs.shows_column(ModColumn::Size));
+        assert_eq!(a.settings.prefs.mod_rows, crate::prefs::ModRows::Large);
+        assert!(!a.settings.prefs.simple_workspace);
     }
 }

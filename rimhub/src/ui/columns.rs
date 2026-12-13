@@ -57,7 +57,7 @@ fn numeric(column: ModColumn) -> bool {
     )
 }
 
-fn short(column: ModColumn) -> &'static str {
+pub(super) fn short(column: ModColumn) -> &'static str {
     match column {
         ModColumn::Load => tr("Load"),
         ModColumn::Dependencies => tr("Deps"),

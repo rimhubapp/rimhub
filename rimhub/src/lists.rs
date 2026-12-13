@@ -57,8 +57,18 @@ enum Job {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Section {
+    #[default]
+    Saved,
+    Transfer,
+    History,
+}
+
 #[derive(Default)]
 pub struct Lists {
+    pub section: Section,
     /// RimHub's own folder; `None` keeps lists for this run only.
     pub own: Option<PathBuf>,
     /// RimStack's folder, read only.
@@ -68,6 +78,7 @@ pub struct Lists {
     /// The Lists panel's name field and import box (view state, like the mod filter).
     pub name: TextEdit,
     pub paste: TextEdit,
+    pub import_name: TextEdit,
     /// The list last picked in the panel, which Rename renames.
     pub chosen: Option<String>,
     /// Package IDs the last loaded list names that aren't installed.
@@ -656,6 +667,8 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             let n = ids.len();
             app.lists.keep(name, ids, waker.as_ref())?;
             app.lists.paste = TextEdit::new("");
+            app.lists.import_name = TextEdit::new("");
+            app.lists.section = Section::Saved;
             let mut said = crate::tr_count!(
                 n,
                 "Imported {}: {} mod",

@@ -11,7 +11,7 @@ use crate::{tr, tr_n};
 use rune::{El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    ScrollBar, Switch,
+    ScrollBar,
 };
 
 use super::{act, empty, lucide, surfaces};
@@ -51,7 +51,7 @@ pub fn body(s: &App, k: &Kit) -> El {
             false => empty::state(
                 "stats-empty",
                 &lucide::BAR_CHART,
-                tr("The saves aren't read yet"),
+                tr("Saves not read yet"),
                 None,
                 k,
             )
@@ -64,7 +64,7 @@ pub fn body(s: &App, k: &Kit) -> El {
             "stats-empty",
             &lucide::BAR_CHART,
             tr("No saves yet"),
-            Some(tr("RimWorld keeps its saves in the Saves folder beside its settings. Play and save a game, then read them again.")),
+            Some(tr("No saves found in RimWorld's Saves folder.")),
             k,
         )
         .child(read_button(s, k, "stats-empty-read"));
@@ -75,7 +75,7 @@ pub fn body(s: &App, k: &Kit) -> El {
             "stats-empty",
             &lucide::BAR_CHART,
             tr("None of the saves could be read"),
-            Some(tr("They may be from a very different game version, or damaged. Read them again after the game has saved once more.")),
+            Some(tr("Saves may be damaged or from a different game version.")),
             k,
         )
         .child(read_button(s, k, "stats-empty-read"));
@@ -91,12 +91,12 @@ pub fn body(s: &App, k: &Kit) -> El {
                 empty::state(
                     "stats-empty",
                     &lucide::BAR_CHART,
-                    tr("Everything is left out of Stats"),
-                    Some(tr("Show what's left out to count a world or a save again.")),
+                    tr("All worlds and saves are excluded"),
+                    Some(tr("Show excluded worlds and saves to include them again.")),
                     k,
                 )
                 .child(
-                    Button::new(tr("Show what's left out"))
+                    Button::new(tr("Show excluded"))
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .on_press(|s: &mut App| act(s, Action::StatsShowExcluded { show: true }))
@@ -160,7 +160,7 @@ fn stop_button(k: &Kit) -> El {
         .on_press(|s: &mut App| act(s, Action::StatsStop))
         .build(k)
         .key("stats-stop")
-        .help(tr("Stop after this save; what was read stays"))
+        .help(tr("Stop reading after the current save"))
 }
 
 fn read_button(s: &App, k: &Kit, key: &'static str) -> El {
@@ -218,26 +218,26 @@ fn header(s: &App, t: &Totals, k: &Kit) -> El {
         )
         .child(el().grow(1.0))
         .children(reading)
-        .child(
-            Switch::new(s.stats.show_excluded)
-                .label(tr("Show what's left out"))
-                .on_toggle(|s: &mut App| {
-                    let show = !s.stats.show_excluded;
-                    act(s, Action::StatsShowExcluded { show })
-                })
-                .build(k)
-                .key("stats-show-excluded"),
-        )
+        .child(super::leading_switch(
+            "stats-show-excluded",
+            s.stats.show_excluded,
+            tr("Show excluded"),
+            k,
+            |s| {
+                let show = !s.stats.show_excluded;
+                act(s, Action::StatsShowExcluded { show })
+            },
+        ))
         .child(
             IconButton::new(&lucide::REFRESH)
-                .variant(IconButtonVariant::GhostMuted)
+                .variant(IconButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .label(tr("Read again"))
                 .disabled(s.stats.is_reading())
                 .on_press(|s: &mut App| act(s, Action::StatsRead))
                 .build(k)
                 .key("stats-read")
-                .help(tr("Read the saves again, after playing")),
+                .help(tr("Read saves again")),
         )
 }
 
@@ -282,7 +282,7 @@ fn cards(s: &App, t: &Totals, k: &Kit) -> El {
             "stats-hours",
             hours_said(t.hours),
             tr("Time played").to_owned(),
-            tr("The newest save of each world, added up").to_owned(),
+            tr("Newest save per world").to_owned(),
             k,
         ))
         .child(card(
@@ -290,7 +290,7 @@ fn cards(s: &App, t: &Totals, k: &Kit) -> El {
             t.counted.to_string(),
             tr("Worlds").to_owned(),
             tr!(
-                "{} of {} saves belong to them",
+                "{} of {} readable saves across worlds",
                 counted_saves,
                 n - t.unreadable.len()
             ),
@@ -299,9 +299,9 @@ fn cards(s: &App, t: &Totals, k: &Kit) -> El {
         .child(card(
             "stats-unused-count",
             super::logs::thousands(t.unused.len()),
-            tr("Installed mods no save has used").to_owned(),
+            tr("Unused installed mods").to_owned(),
             match t.unreadable.len() {
-                0 => tr("Counted over every save you haven't left out").to_owned(),
+                0 => tr("All included saves were read").to_owned(),
                 bad => tr_n!(bad, "{} save couldn't be read", "{} saves couldn't be read"),
             },
             k,
@@ -349,7 +349,7 @@ fn worlds(s: &App, t: &Totals, k: &Kit) -> El {
         .min_w(380.0)
         .child(section(
             tr("Worlds").to_owned(),
-            Some(tr("A colony's saves count once: its newest.").to_owned()),
+            Some(tr("Each world counts once, using its newest save.").to_owned()),
             k,
         ))
         .child(list)
@@ -392,7 +392,7 @@ fn world_row(s: &App, at: usize, w: &World, k: &Kit) -> El {
     } else {
         &lucide::EYE_OFF
     })
-    .variant(IconButtonVariant::GhostMuted)
+    .variant(IconButtonVariant::Neutral)
     .control_size(ControlSize::Small)
     .label(if excluded {
         tr!("Count {} again", name)
@@ -642,7 +642,7 @@ fn detail(s: &App, t: &Totals, k: &Kit) -> Option<El> {
             } else {
                 tr!("Show all {} saves", w.saves.len())
             })
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| act(s, Action::StatsShowAllSaves { show: !expanded }))
             .build(k)
@@ -700,7 +700,7 @@ fn save_row(s: &App, at: usize, newest: bool, k: &Kit) -> El {
             } else {
                 &lucide::EYE_OFF
             })
-            .variant(IconButtonVariant::GhostMuted)
+            .variant(IconButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .label(if left_out {
                 tr!("Count {} again", e.name())
@@ -729,7 +729,7 @@ fn save_row(s: &App, at: usize, newest: bool, k: &Kit) -> El {
 fn top_mods(t: &Totals, k: &Kit) -> El {
     let mut card = panel("stats-top-mods", k).child(section(
         tr("Most used mods").to_owned(),
-        Some(tr("By how many worlds use them, not saves.").to_owned()),
+        Some(tr("Ranked by world count").to_owned()),
         k,
     ));
     if t.top.is_empty() {
@@ -763,7 +763,7 @@ fn top_mods(t: &Totals, k: &Kit) -> El {
                 )
                 .child(
                     IconButton::new(&lucide::SEARCH)
-                        .variant(IconButtonVariant::GhostMuted)
+                        .variant(IconButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .label(tr!("Show {} in the list", m.name))
                         .on_press(move |s: &mut App| {
@@ -781,12 +781,12 @@ fn top_mods(t: &Totals, k: &Kit) -> El {
 fn unused_mods(s: &App, t: &Totals, k: &Kit) -> El {
     let mut card = panel("stats-unused", k).child(section(
         tr("Installed, never used").to_owned(),
-        Some(tr("In no save you haven't left out: a place to start cleaning up.").to_owned()),
+        Some(tr("Absent from all included saves").to_owned()),
         k,
     ));
     if t.unused.is_empty() {
         return card.child(
-            text(tr("Every installed mod is in a save"))
+            text(tr("No unused installed mods"))
                 .font(k.ty.small)
                 .color(k.c.text_faint),
         );
@@ -822,7 +822,7 @@ fn unused_mods(s: &App, t: &Totals, k: &Kit) -> El {
                 .child(
                     Button::new(tr("Show in list"))
                         .icon(&lucide::SEARCH)
-                        .variant(ButtonVariant::GhostMuted)
+                        .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .on_press(move |s: &mut App| {
                             act(
@@ -846,7 +846,7 @@ fn unused_mods(s: &App, t: &Totals, k: &Kit) -> El {
             } else {
                 tr!("Show all {}", t.unused.len())
             })
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| act(s, Action::StatsAllMods { all: !all }))
             .build(k)

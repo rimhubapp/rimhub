@@ -387,12 +387,12 @@ pub fn settings(s: &App, k: &Kit) -> El {
     } else {
         (
             SegmentedControl::new(&ways, Some(usize::from(crate::play::launches_directly(s))))
-                .label(tr("Play starts the game"))
+                .label(tr("Launch method"))
                 .fit()
                 .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::LaunchDirectly { on: i == 1 }))
                 .build(k)
                 .key("settings-launch"),
-            tr("Directly runs the game's own program from its folder, for a copy not from Steam."),
+            tr("Direct launch bypasses Steam."),
         )
     };
     let arguments = TextInput::new(&s.play.arguments)
@@ -406,12 +406,10 @@ pub fn settings(s: &App, k: &Kit) -> El {
         })
         .build(k)
         .key("settings-launch-arguments")
-        .help(tr(
-            "Given to the game when Play starts it, as in Steam's own launch options: -logfile, -popupwindow, -savedatafolder=…",
-        ));
+        .help(tr("Examples: -logfile, -popupwindow, -savedatafolder=…"));
     settings::section(tr("Play"), &lucide::PLAY, k)
         .child(settings::setting_row(
-            tr("Play starts the game").into(),
+            tr("Launch method").into(),
             why,
             how,
             k,
@@ -427,7 +425,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
                 )
                 .child(arguments)
                 .child(words_unbroken(
-                    tr("Given to the game when Play starts it, as in Steam's own launch options: -logfile, -popupwindow, -savedatafolder=…"),
+                    tr("Examples: -logfile, -popupwindow, -savedatafolder=…"),
                     k,
                 )),
         )

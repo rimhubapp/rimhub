@@ -131,7 +131,14 @@ impl Colony {
 
     /// What to call it: the settlement, else the seed.
     pub fn title(&self) -> String {
-        self.name.clone().unwrap_or_else(|| self.seed.clone())
+        match self.name.as_deref() {
+            Some(name)
+                if !name.trim().is_empty() && !name.trim().eq_ignore_ascii_case("PlayerHome") =>
+            {
+                name.to_owned()
+            }
+            _ => format!("{} / {}", self.seed, self.map),
+        }
     }
 }
 

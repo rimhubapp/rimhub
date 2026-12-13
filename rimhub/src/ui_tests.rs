@@ -2622,3 +2622,55 @@ fn shortcuts_stay_out_of_the_tour_and_a_gone_anchor_is_not_lit() {
     rt.frame(10.0 / 60.0);
     assert_ne!(rt.state.tour.target().map(|(k, _)| k), Some("rail"));
 }
+
+#[test]
+fn workshop_filters_align_and_screen_back_returns_to_the_browser() {
+    let mut rt = runtime(App::demo());
+    rt.click("tab-workshop");
+    rt.frame(0.1);
+    rt.settle_all();
+    rt.frame(0.2);
+    let a = rect(&rt, "workshop-hide-installed");
+    let b = rect(&rt, "workshop-hide-unowned");
+    assert!((a[0] - b[0]).abs() < 1.0 && a[1] + a[3] <= b[1]);
+    let before = rt.state.settings.prefs.workshop_hide_installed;
+    rt.click("workshop-hide-installed-label");
+    rt.frame(0.3);
+    assert_ne!(rt.state.settings.prefs.workshop_hide_installed, before);
+    rt.click("workshop-downloads");
+    rt.frame(0.4);
+    assert_eq!(rt.state.screen, layout::Screen::Downloads);
+    rt.click("screen-back");
+    rt.frame(0.5);
+    assert_eq!(rt.state.screen, layout::Screen::Workshop);
+}
+
+#[test]
+fn lists_keep_import_and_history_separate_from_saved_lists() {
+    let mut a = App::demo();
+    a.show(layout::Screen::Lists);
+    a.lists.name = rune::TextEdit::new("Existing");
+    a.apply(&Action::ListsSection {
+        section: crate::lists::Section::Transfer,
+    })
+    .unwrap();
+    let rt = runtime(a);
+    assert!(rect(&rt, "lists-import-name")[2] > 0.0);
+    assert!(rt.state.lists.import_name.text.is_empty());
+    assert_eq!(rt.state.lists.name.text, "Existing");
+}
+
+#[test]
+fn hub_opens_the_selected_workshop_item_in_one_click() {
+    let mut rt = hub_runtime();
+    let id = rt.state.workshop.discoveries[0].id.clone();
+    let [x, _, width, _] = rect(&rt, "hub-discover");
+    assert!(
+        x >= 900.0 && x + width <= 1441.0 && width >= 320.0,
+        "{x} {width}"
+    );
+    rt.click("hub-discovery-0");
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.screen, layout::Screen::Workshop);
+    assert_eq!(rt.state.workshop.selected, Some(id));
+}

@@ -72,7 +72,7 @@ fn real(s: &App) -> bool {
 
 fn read_button(s: &App, k: &Kit) -> El {
     IconButton::new(&lucide::REFRESH)
-        .variant(IconButtonVariant::GhostMuted)
+        .variant(IconButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .label(tr("Read again"))
         .disabled(s.mod_settings.is_scanning())
@@ -85,7 +85,7 @@ fn read_button(s: &App, k: &Kit) -> El {
 fn folder_button(s: &App, key: &'static str, k: &Kit) -> El {
     Button::new(tr("Open config folder"))
         .icon(&lucide::FOLDER)
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(!real(s))
         .on_press(|s: &mut App| act(s, Action::ModSettingsOpenFolder))
@@ -97,7 +97,7 @@ fn folder_button(s: &App, key: &'static str, k: &Kit) -> El {
 /// For a file whose mod isn't installed: moves it out of Config, after a question.
 fn aside_button(s: &App, key: String, file: String, k: &Kit) -> El {
     Button::new(tr("Set aside…"))
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(!real(s))
         .on_press(move |s: &mut App| act(s, Action::ModSettingsSetAsideAsk { file: file.clone() }))
@@ -112,7 +112,7 @@ fn aside_button(s: &App, key: String, file: String, k: &Kit) -> El {
 
 fn copy_button(s: &App, key: String, file: String, k: &Kit) -> El {
     IconButton::new(&lucide::COPY)
-        .variant(IconButtonVariant::GhostMuted)
+        .variant(IconButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .label(tr("Copy path"))
         .disabled(!real(s))
@@ -154,7 +154,7 @@ pub fn body(s: &App, k: &Kit) -> El {
     // A modpack: the load order, where its mods come from, and these settings files.
     let export = Button::new(tr("Export"))
         .icon(&lucide::DOWNLOAD)
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .on_press(|s: &mut App| act(s, Action::ModpackExportAsk))
         .build(k)
@@ -164,7 +164,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         ));
     let import = Button::new(tr("Import"))
         .icon(&lucide::UPLOAD)
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .on_press_tx(|s: &mut App, tx: &mut rune::Tx| super::modpack::pick(s, tx))
         .build(k)
@@ -550,7 +550,7 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
                 true => tr("Config"),
                 false => tr("XML"),
             })
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| act(s, Action::ModSettingsRawToggle))
             .build(k)
@@ -607,7 +607,7 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
             )
             .child(
                 Button::new(tr("Discard"))
-                    .variant(ButtonVariant::GhostMuted)
+                    .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
                     .disabled(saving)
                     .on_press(|s: &mut App| act(s, Action::ModSettingsDiscard))
@@ -686,13 +686,13 @@ fn default_line(s: &App, p: &str, differing: usize, k: &Kit) -> El {
             .min_w(0.0)
             .truncate(),
         )
-        .child(
-            Switch::new(on)
-                .label(tr("Show only changed"))
-                .on_toggle(move |s: &mut App| act(s, Action::ModSettingsOnlyChanged { on: !on }))
-                .build(k)
-                .key(format!("{p}-only-changed")),
-        )
+        .child(super::leading_switch(
+            &format!("{p}-only-changed"),
+            on,
+            tr("Show only changed"),
+            k,
+            move |s| act(s, Action::ModSettingsOnlyChanged { on: !on }),
+        ))
 }
 
 fn editor_body(s: &App, file: &str, p: &str, can: bool, k: &Kit) -> El {
@@ -1039,20 +1039,29 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
     .pr(12.0)
     .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
     // Stacked, the name and the buttons are a row of their own on top of the line.
+    let leading = !stack && !r.heading && can && r.editable && matches!(r.kind, Kind::Bool);
     let (frame, line) = if stack {
         (
             frame,
             row().w_full().gap(8.0).center_y().child(dot).child(names),
         )
     } else {
-        (el(), frame.child(dot).child(names))
+        (
+            el(),
+            frame
+                .child(dot)
+                .children(
+                    leading.then(|| control(s, file, p, flat, can, wrong.is_some(), k, stack)),
+                )
+                .child(names),
+        )
     };
     // A list's entries come and go; the file is only changed by Save, and Discard undoes it.
     let remove = (can && r.removable).then(|| {
         let path = r.path.clone();
         Button::new(tr("Remove"))
             .icon(&lucide::X)
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| {
                 act(s, Action::ModSettingsRemoveItem { path: path.clone() })
@@ -1072,7 +1081,7 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
         let add = (can && r.kind == Kind::List).then(|| {
             let path = r.path.clone();
             IconButton::new(&lucide::PLUS)
-                .variant(IconButtonVariant::GhostMuted)
+                .variant(IconButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .label(tr!("Add an item to {}", label))
                 .on_press(move |s: &mut App| {
@@ -1099,7 +1108,7 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
     let reset = differs.filter(|_| editable).map(|_| {
         let path = r.path.clone();
         Button::new(tr("Reset"))
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| {
                 act(s, Action::ModSettingsResetField { path: path.clone() })
@@ -1108,6 +1117,9 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
             .key(format!("{p}-reset-{}", r.path))
             .help(tr("Set this back to the mod's default; Save keeps it"))
     });
+    if leading {
+        return line.children(pill).children(reset).children(remove);
+    }
     let control = control(s, file, p, flat, can, wrong.is_some(), k, stack);
     if stack {
         // The default, with its Changed pill and Reset beside it, so the name keeps its room.

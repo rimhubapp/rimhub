@@ -4,7 +4,7 @@
 
 use rune::{Drag, El, KeyEvent, Phase, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, Switch,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, TextInput,
 };
 
 use super::cards::card;
@@ -23,13 +23,7 @@ use crate::{tr, tr_n};
 
 /// An on/off setting: the app's switch, with its words beside it.
 fn switch(key: &'static str, label: String, on: bool, to: Action, k: &Kit) -> El {
-    row().child(
-        Switch::new(on)
-            .label(label)
-            .on_toggle(move |s: &mut App| act(s, to.clone()))
-            .build(k)
-            .key(key),
-    )
+    super::leading_switch(key, on, &label, k, move |s| act(s, to.clone()))
 }
 
 /// The side column's width; under it the settings go below the preview.
@@ -287,24 +281,83 @@ pub fn body(s: &App, k: &Kit) -> El {
 }
 
 fn header(ed: &Editor, k: &Kit) -> El {
+    let title = if let Some(draft) = &ed.rename {
+        let input = TextInput::new(draft)
+            .placeholder(tr("Timelapse name"))
+            .label(tr("Timelapse name"))
+            .width(None)
+            .on_edit(|s: &mut App| {
+                s.timelapse
+                    .editor
+                    .as_mut()
+                    .and_then(|ed| ed.rename.as_mut())
+                    .expect("rename draft is open")
+            })
+            .on_submit(|s: &mut App, _: &mut Tx| act(s, Action::TimelapseRenameSave))
+            .build(k)
+            .key("timelapse-rename-input")
+            .grow(1.0)
+            .min_w(120.0);
+        row()
+            .key("timelapse-rename-row")
+            .gap(8.0)
+            .center_y()
+            .child(input)
+            .child(
+                Button::new(tr("Save"))
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::TimelapseRenameSave))
+                    .build(k)
+                    .key("timelapse-rename-save"),
+            )
+            .child(
+                Button::new(tr("Cancel"))
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::TimelapseRenameCancel))
+                    .build(k)
+                    .key("timelapse-rename-cancel"),
+            )
+    } else {
+        row()
+            .key("timelapse-title-row")
+            .gap(10.0)
+            .center_y()
+            .child(
+                text(ed.project.name.clone())
+                    .key("timelapse-project-name")
+                    .font(k.ty.body_medium)
+                    .color(k.c.text_strong)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                Button::new(tr("Rename"))
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App| act(s, Action::TimelapseRenameStart))
+                    .build(k)
+                    .key("timelapse-rename"),
+            )
+    }
+    .grow(1.0)
+    .min_w(0.0);
     row()
         .w_full()
         .gap(10.0)
         .center_y()
         .child(
-            small(tr("All projects").into(), k)
-                .variant(ButtonVariant::GhostMuted)
+            Button::new(tr("All timelapses"))
+                .icon(&lucide::ARROW_LEFT)
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::TimelapseClose))
                 .build(k)
                 .key("timelapse-back"),
         )
-        .child(
-            text(ed.project.name.clone())
-                .key("timelapse-project-name")
-                .font(k.ty.body_medium)
-                .color(k.c.text_strong)
-                .truncate(),
-        )
+        .child(title)
 }
 
 fn preview(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
@@ -1034,7 +1087,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, _: &mut Tx) -> bool {
     let Some(ed) = s.timelapse.editor.as_ref() else {
         return false;
     };
-    if ev.mods.ctrl || ev.mods.alt || ev.mods.cmd {
+    if ed.rename.is_some() || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd {
         return false;
     }
     let last = ed.sel.play.len().saturating_sub(1);

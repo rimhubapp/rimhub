@@ -17,13 +17,13 @@ use crate::timelapse::setup::{self, Basis, Format, HEIGHTS, INTERVALS, Preset, S
 use crate::timelapse::{self, Read};
 use crate::{tr, tr_n};
 
-/// The column's widest: a readable measure, centred.
-const COLUMN: f32 = 720.0;
+/// The column's widest: a readable measure aligned with the other tools.
+const COLUMN: f32 = 900.0;
 
 pub(super) fn note(key: &str, says: String, k: &Kit) -> El {
     text(says)
         .key(key.to_owned())
-        .font(k.ty.small)
+        .font(k.ty.ui)
         .color(k.c.text_muted)
         .wrap()
 }
@@ -33,48 +33,51 @@ pub fn body(s: &App, k: &Kit) -> El {
         return super::timelapse_editor::body(s, k);
     }
     let pr = detect::pr(s);
-    let column = col()
+    // Keep projects and their source colonies together. Wrap setup underneath on laptops.
+    let has_projects = !s.timelapse.projects.is_empty() || s.timelapse.removed.is_some();
+    let has_colonies = pr.found().is_some()
+        || s.timelapse
+            .found
+            .as_ref()
+            .is_some_and(|f| !f.colonies.is_empty());
+    let column = row()
         .key("timelapse-column")
         .w_full()
-        .max_w(COLUMN)
-        .gap(12.0)
+        .gap(16.0)
+        .flex_wrap()
+        .items_start()
+        .children((has_projects || has_colonies).then(|| {
+            col()
+                .key("timelapse-library")
+                .w(480.0)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .max_w(COLUMN)
+                .gap(12.0)
+                .children(has_projects.then(|| projects_card(s, k)))
+                .children(has_colonies.then(|| colonies_card(s, k)))
+        }))
         .child(
             col()
-                .gap(2.0)
-                .child(
-                    text(tr("Timelapse"))
-                        .key("timelapse-heading")
-                        .font(k.ty.body_medium)
-                        .color(k.c.text_strong),
-                )
-                .child(note(
-                    "timelapse-blurb",
-                    tr("Pictures of your colony as you play, and a video when you're done.").into(),
-                    k,
-                )),
-        )
-        .child(pr_card(&pr, s, k))
-        .children(pr.found().map(|found| setup_card(&pr, found, s, k)))
-        .children(
-            (pr.found().is_some()
-                || s.timelapse
-                    .found
-                    .as_ref()
-                    .is_some_and(|f| !f.colonies.is_empty()))
-            .then(|| colonies_card(s, k)),
-        )
-        .children(
-            (!s.timelapse.projects.is_empty() || s.timelapse.removed.is_some())
-                .then(|| projects_card(s, k)),
-        )
-        .child(mention(k));
+                .key("timelapse-capture")
+                .w(620.0)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .max_w(COLUMN)
+                .gap(12.0)
+                .child(pr_card(&pr, s, k))
+                .children(pr.found().map(|found| setup_card(&pr, found, s, k)))
+                .child(mention(k)),
+        );
     col()
         .key("timelapse")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .items_center()
-        .px(24.0)
+        .items_start()
+        .px(16.0)
         .py(16.0)
         .scroll(ScrollSpec::default())
         .child(column)
@@ -204,7 +207,7 @@ fn mention(k: &Kit) -> El {
     row().child(
         Button::new(tr("Build a timelapse in-game with Timelapse 2026"))
             .icon(&lucide::EXTERNAL)
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| act(s, Action::OpenLink { url: url.clone() }))
             .build(k)
@@ -237,7 +240,7 @@ fn field(
         |glyph: &'static rune::Icon, name: String, to: Option<String>, tail: &'static str| {
             let disabled = to.is_none();
             IconButton::new(glyph)
-                .variant(IconButtonVariant::GhostMuted)
+                .variant(IconButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .label(name)
                 .disabled(disabled)
@@ -264,7 +267,7 @@ fn field(
         .center_y()
         .child(
             text(label.clone())
-                .font(k.ty.small)
+                .font(k.ty.ui)
                 .color(k.c.text_muted)
                 .w(150.0),
         )
@@ -351,7 +354,7 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
     let fields = col()
         .key("timelapse-fields")
         .w_full()
-        .gap(4.0)
+        .gap(8.0)
         .child(field(
             "interval",
             tr("Picture every").into(),
@@ -395,10 +398,9 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
             k,
         ));
 
-    let default_folder = s.timelapse.chosen.is_none();
     let choose = Button::new(tr("Choose folder…"))
         .icon(&lucide::FOLDER)
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .on_press_tx(|_: &mut App, tx: &mut Tx| {
             let options = FileDialogOptions {
@@ -421,8 +423,10 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
         .help(tr("Pick another folder for new pictures"));
     let folder = row()
         .key("timelapse-frames-folder")
+        .pt(12.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
         .role("group")
-        .label(tr("Pictures go to"))
+        .label(tr("Output folder"))
         .w_full()
         .gap(8.0)
         .center_y()
@@ -431,9 +435,9 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .child(
-                    text(tr("Pictures go to"))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted),
+                    text(tr("Output folder"))
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_strong),
                 )
                 .child(
                     // The path opens the folder, as a link would.
@@ -451,14 +455,7 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
                         )
                         .on_press(|s: &mut App| act(s, Action::TimelapseOpenFramesFolder))
                         .help(tr("Open this folder")),
-                )
-                .children(default_folder.then(|| {
-                    note(
-                        "timelapse-frames-default",
-                        tr("RimHub's own folder: it always knows where they are").into(),
-                        k,
-                    )
-                })),
+                ),
         )
         .child(choose);
 
@@ -468,11 +465,19 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
     let mut costs = col()
         .key("timelapse-estimate")
         .w_full()
-        .gap(2.0)
+        .padding(12.0)
+        .gap(5.0)
+        .radius(6.0)
+        .fill(k.c.layer_01)
+        .child(
+            text(tr("Estimated storage"))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong),
+        )
         .child(note(
             "timelapse-estimate-year",
             tr!(
-                "{} pictures per in-game year, about {} each: {} a year, 10 years is about {}",
+                "{} frames/year  ·  {} per frame  ·  {} per year  ·  {} over 10 years",
                 estimate.frames_per_year,
                 size(estimate.per_frame),
                 size(estimate.per_year),
@@ -483,7 +488,7 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
     if from_frames {
         costs = costs.child(note(
             "timelapse-estimate-basis",
-            tr("Based on your last pictures").into(),
+            tr("Based on recent screenshots").into(),
             k,
         ));
     }
@@ -495,10 +500,7 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
         let now = setup::estimate(&current.as_setup(), Basis::Aspect(1.0));
         costs = costs.child(note(
             "timelapse-estimate-now",
-            tr!(
-                "Its settings now would make about {} per in-game year",
-                size(now.per_year)
-            ),
+            tr!("Current settings: {} per in-game year", size(now.per_year)),
             k,
         ));
     }
@@ -543,7 +545,7 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
     let edit_all = matches!(read, Some(Read::Found { .. })).then(|| {
         let file = found.settings_file();
         Button::new(tr("Edit every setting"))
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| act(s, Action::ModSettingsShow { file: file.clone() }))
             .build(k)
@@ -567,7 +569,7 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
         .child(folder)
         .child(note(
             "timelapse-folder-note",
-            tr("A new folder only affects pictures taken from now on. Earlier ones stay where they are, and are still listed.").into(),
+            tr("Existing screenshots stay in their original folder.").into(),
             k,
         ))
         .child(costs)
@@ -581,7 +583,7 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
         }))
         .child(note(
             "timelapse-in-game",
-            tr("In the game: Options → Mod settings → Progress Renderer → Enabled, JPG quality Manual.").into(),
+            tr("Progress Renderer must be enabled in RimWorld. Set JPG quality to Manual.").into(),
             k,
         ))
         .child(
@@ -651,26 +653,12 @@ fn colony_row(c: &Colony, keep: bool, k: &Kit) -> El {
         .w_full()
         .gap(2.0)
         .py(4.0)
-        .child(
-            text(name)
-                .font(k.ty.small_medium)
-                .color(k.c.text_base)
-                .wrap(),
-        )
+        .child(text(name).font(k.ty.ui_medium).color(k.c.text_base).wrap())
         .child(notes)
 }
 
 pub(super) fn toggle(key: &'static str, label: String, on: bool, to: Action, k: &Kit) -> El {
-    Button::new(label)
-        .variant(match on {
-            true => ButtonVariant::Neutral,
-            false => ButtonVariant::GhostMuted,
-        })
-        .control_size(ControlSize::Small)
-        .on_press(move |s: &mut App| act(s, to.clone()))
-        .build(k)
-        .key(key)
-        .a11y_selected(on)
+    super::leading_switch(key, on, &label, k, move |s| act(s, to.clone()))
 }
 
 fn colonies_card(s: &App, k: &Kit) -> El {
@@ -694,7 +682,7 @@ fn colonies_card(s: &App, k: &Kit) -> El {
                 ))
                 .child(note(
                     "timelapse-no-pictures-game",
-                    tr("In the game: Options → Mod settings → Progress Renderer → Enabled, JPG quality Manual.")
+                    tr("Progress Renderer must be enabled in RimWorld. Set JPG quality to Manual.")
                         .into(),
                     k,
                 ));
@@ -709,7 +697,7 @@ fn colonies_card(s: &App, k: &Kit) -> El {
                         .center_y()
                         .child(colony_row(colony, keep, k).grow(1.0))
                         .child(
-                            Button::new(tr("New project"))
+                            Button::new(tr("New timelapse"))
                                 .control_size(ControlSize::Small)
                                 .disabled(colony.shown(keep).next().is_none())
                                 .on_press(move |s: &mut App| {
@@ -801,7 +789,7 @@ fn projects_card(s: &App, k: &Kit) -> El {
                         .min_w(160.0)
                         .child(
                             text(p.name.clone())
-                                .font(k.ty.small_medium)
+                                .font(k.ty.ui_medium)
                                 .color(k.c.text_base)
                                 .wrap(),
                         )
@@ -820,16 +808,22 @@ fn projects_card(s: &App, k: &Kit) -> El {
                     ButtonVariant::Neutral,
                 ))
                 .child(button(
+                    "rename",
+                    tr("Rename").into(),
+                    op("edit-name"),
+                    ButtonVariant::Neutral,
+                ))
+                .child(button(
                     "duplicate",
                     tr("Copy").into(),
                     op("duplicate"),
-                    ButtonVariant::GhostMuted,
+                    ButtonVariant::Neutral,
                 ))
                 .child(button(
                     "delete",
                     tr("Delete").into(),
                     op("delete"),
-                    ButtonVariant::GhostMuted,
+                    ButtonVariant::Neutral,
                 )),
         );
     }
@@ -862,5 +856,5 @@ fn projects_card(s: &App, k: &Kit) -> El {
                 ),
         );
     }
-    card("timelapse-projects-card", tr("Projects"), None, body, k)
+    card("timelapse-projects-card", tr("Timelapses"), None, body, k)
 }

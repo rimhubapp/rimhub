@@ -294,9 +294,7 @@ fn group(s: &App, k: &Kit, which: Group, rows: &[&Shown]) -> Option<El> {
         Group::Steam => (
             "steam",
             tr("Update in Steam"),
-            tr(
-                "Steam must be running. It downloads the newer version of each now; otherwise you can press Update again once it is.",
-            ),
+            tr("Start Steam and retry Update."),
         ),
         Group::SteamCmd => (
             "steamcmd",
@@ -529,6 +527,87 @@ fn from_git(s: &App, k: &Kit, uids: &HashMap<ModId, (u32, bool)>) -> Option<El> 
     ))
 }
 
+/// This is the local launch comparison, independent of Hub history or network checks.
+fn changed_card(s: &App, k: &Kit, installed: &HashMap<ModId, (u32, bool)>) -> Option<El> {
+    use crate::mod_updates::{self, PAGE_SIZE};
+    if mod_updates::count(s) == 0 {
+        return None;
+    }
+    let rows = mod_updates::visible_rows(s, installed);
+    let count = rows.len();
+    let last = count.saturating_sub(1) / PAGE_SIZE;
+    let page = s.mod_updates.page.min(last);
+    let mut body: Vec<_> = rows
+        .iter()
+        .skip(page * PAGE_SIZE)
+        .take(PAGE_SIZE)
+        .map(|r| {
+            let source = if r.changed.git { "Git" } else { tr("Workshop") };
+            let side = if r.active {
+                tr("Active")
+            } else {
+                tr("Inactive")
+            };
+            let mut detail = format!("{side} · {source}");
+            if let Some(time) = r.changed.now {
+                detail.push_str(&format!(" · {}", day_of(time)));
+            }
+            named_line(
+                k,
+                format!("downloads-changed-{}", r.uid),
+                &r.changed.name,
+                Some(detail),
+                Some(r.uid),
+                None,
+            )
+        })
+        .collect();
+    let mut footer = row().w_full().gap(8.0).center_y().flex_wrap();
+    if last > 0 {
+        for (label, target, key) in [
+            (tr("Previous"), page.checked_sub(1), "prev"),
+            (tr("Next"), (page < last).then_some(page + 1), "next"),
+        ] {
+            if let Some(page) = target {
+                footer = footer.child(
+                    quiet(label)
+                        .on_press(move |s: &mut App| act(s, Action::ChangedPage { page }))
+                        .build(k)
+                        .key(format!("downloads-changed-{key}")),
+                );
+            }
+        }
+        footer = footer.child(
+            text(format!("{} / {}", page + 1, last + 1))
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        );
+    }
+    body.push(
+        footer.child(el().grow(1.0)).child(
+            quiet(tr("Mod activity"))
+                .on_press(|s: &mut App| {
+                    super::hub::show(
+                        s,
+                        crate::hub::view::Scope::Installed,
+                        crate::hub::view::Since::LastLaunch,
+                    )
+                })
+                .build(k)
+                .key("downloads-changed-hub"),
+        ),
+    );
+    Some(card(
+        k,
+        "downloads-changed",
+        tr("Changed since the game last started"),
+        count,
+        None,
+        None,
+        body,
+    ))
+}
+
 /// The Downloads screen's Updates section: the check and what it found, then what changed
 /// since the game last started.
 pub fn section(s: &App, k: &Kit) -> El {
@@ -550,7 +629,7 @@ pub fn section(s: &App, k: &Kit) -> El {
             .build(k)
             .key("downloads-updates-check")
             .help(tr(
-                "Asks Steam about your Workshop mods and SteamCMD copies (only their ids are sent) and Git about each checkout in the Mods folder. Nothing is updated until you press Update.",
+                "Checks Steam using Workshop IDs and queries Git remotes. Updates require confirmation.",
             ))
     };
 
@@ -620,9 +699,7 @@ pub fn section(s: &App, k: &Kit) -> El {
             .build(k)
             .key("downloads-unknown-track")
             .label(tr("Download again with SteamCMD"))
-            .help(tr(
-                "Their version is known from then on, so the next check finds their updates.",
-            ));
+            .help(tr("Future checks use the recorded version."));
         parts.push(card(
             k,
             "downloads-unknown",
@@ -637,7 +714,7 @@ pub fn section(s: &App, k: &Kit) -> El {
         let mut body = vec![note(
             k,
             "downloads-unlisted-note".into(),
-            tr("Their authors made them unlisted: their Workshop pages open from a link, but Steam does not tell RimHub whether they have updates.").into(),
+            tr("Steam does not report updates for unlisted mods.").into(),
         )];
         body.extend(listed_lines(
             k,
@@ -658,13 +735,9 @@ pub fn section(s: &App, k: &Kit) -> El {
     parts.extend(from_git(s, k, &uids));
 
     let said = match (&report.problem, report.checked, rows.is_empty()) {
-        (Some(why), _, _) => Some((
-            tr!("Steam couldn't be asked about updates: {}", why),
-            k.c.warning.fg,
-        )),
+        (Some(why), _, _) => Some((tr!("Steam update check failed: {}", why), k.c.warning.fg)),
         (None, None, _) if !checking && !s.settings.prefs.mod_checks => Some((
-            tr("Nothing is asked until you check. Checks by themselves can be turned on in Settings.")
-                .to_owned(),
+            tr("Automatic update checks are off.").to_owned(),
             k.c.text_faint,
         )),
         (None, Some(_), true) if !checking && parts.is_empty() => Some((
@@ -673,7 +746,7 @@ pub fn section(s: &App, k: &Kit) -> El {
         )),
         _ => None,
     };
-    let changed = super::downloads::changed_card(s, k);
+    let changed = changed_card(s, k, &uids);
     // With nothing to list, the check is the one thing to do, in the middle.
     let bare = parts.is_empty() && changed.is_none() && waits.is_none();
     let head = row()
@@ -732,6 +805,7 @@ pub fn section(s: &App, k: &Kit) -> El {
         // Clear of the scroll bar.
         .pr(14.0)
         .gap(14.0)
+        .children(changed)
         .children(waits)
         .children(said.map(|(said, tone)| {
             text(said)
@@ -747,7 +821,6 @@ pub fn section(s: &App, k: &Kit) -> El {
                 .w_full()
                 .gap(18.0)
                 .children(parts)
-        }))
-        .children(changed);
+        }));
     page.child(super::downloads::scrolling(content, k))
 }

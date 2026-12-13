@@ -59,6 +59,8 @@ pub struct Edit {
 
 pub struct Editor {
     pub project: Project,
+    /// Draft title while the rename row is open; committed only by Save.
+    pub rename: Option<rune::TextEdit>,
     pub sel: Selection,
     pub play: Playback,
     /// A picture picked in the filmstrip (by file name), whether or not the video has it.
@@ -89,6 +91,7 @@ impl Editor {
         }
         Editor {
             project,
+            rename: None,
             sel: Selection::default(),
             play: Playback::default(),
             focus: None,
@@ -266,7 +269,7 @@ fn editor(s: &mut App) -> Result<&mut Editor, String> {
     s.timelapse
         .editor
         .as_mut()
-        .ok_or_else(|| tr("Open a project first").to_owned())
+        .ok_or_else(|| tr("Open a timelapse first").to_owned())
 }
 
 /// Marks the open project changed: its file is written a second after the last edit.
@@ -293,7 +296,7 @@ pub fn autosave(s: &mut App, now: Instant) -> bool {
         .map(project::Writer::take_errors)
         .unwrap_or_default();
     if let Some(why) = failed.into_iter().next_back() {
-        s.notice = tr!("Couldn't save the project: {}", why);
+        s.notice = tr!("Couldn't save the timelapse: {}", why);
         changed = true;
     }
     let Some(ed) = s.timelapse.editor.as_mut() else {
@@ -534,12 +537,12 @@ fn frame_name(s: &App, file: &str) -> Result<(), String> {
         .timelapse
         .editor
         .as_ref()
-        .ok_or_else(|| tr("Open a project first").to_owned())?;
+        .ok_or_else(|| tr("Open a timelapse first").to_owned())?;
     let colony =
-        colony(s, &ed.project.colony).ok_or_else(|| tr("Open a project first").to_owned())?;
+        colony(s, &ed.project.colony).ok_or_else(|| tr("Open a timelapse first").to_owned())?;
     match ed.sel.browse.iter().any(|&i| colony.frames[i].file == file) {
         true => Ok(()),
-        false => Err(tr("That picture isn't in this project's range").into()),
+        false => Err(tr("That picture isn't in this timelapse's range").into()),
     }
 }
 
@@ -549,7 +552,7 @@ fn apply_edit(s: &mut App, e: &Edit) -> Result<String, String> {
         let ed = t
             .editor
             .as_ref()
-            .ok_or_else(|| tr("Open a project first").to_owned())?;
+            .ok_or_else(|| tr("Open a timelapse first").to_owned())?;
         let (first, last) = range_dates(s_found(t, &ed.project.colony), &ed.sel);
         (
             first,
@@ -731,7 +734,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::TimelapseNew { colony } => {
             if s.timelapse.projects.len() >= project::MAX_PROJECTS {
-                return Err(tr("There are 200 projects. Delete one to make a new one.").into());
+                return Err(tr("There are 200 timelapses. Delete one to make a new one.").into());
             }
             let id = find_colony(s, colony)
                 .ok_or_else(|| tr("No colony by that name. Look for pictures first.").to_owned())?;
@@ -753,8 +756,8 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             Ok(said)
         }
         Action::TimelapseOpen { project } => {
-            let i =
-                find_project(s, project).ok_or_else(|| tr("No project by that name").to_owned())?;
+            let i = find_project(s, project)
+                .ok_or_else(|| tr("No timelapse by that name").to_owned())?;
             open_project(s, i)
         }
         Action::TimelapseClose => {
@@ -769,7 +772,28 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 submit(s, project::Job::Write(Box::new(copy)));
             }
             s.timelapse.editor = None;
-            Ok(tr("Back to the projects").into())
+            Ok(tr("Back to the timelapses").into())
+        }
+        Action::TimelapseRenameStart => {
+            let ed = editor(s)?;
+            ed.rename = Some(rune::TextEdit::new(ed.project.name.as_str()));
+            Ok(tr("Rename timelapse").into())
+        }
+        Action::TimelapseRenameCancel => {
+            editor(s)?.rename = None;
+            Ok(tr("Rename cancelled").into())
+        }
+        Action::TimelapseRenameSave => {
+            let (id, draft) = {
+                let ed = editor(s)?;
+                let draft = ed
+                    .rename
+                    .as_ref()
+                    .map(|name| name.text.clone())
+                    .ok_or_else(|| tr("Rename the timelapse first").to_owned())?;
+                (ed.project.id.clone(), draft)
+            };
+            project_op(s, "rename", &id, Some(&draft))
         }
         Action::TimelapseProject { op, project, name } => {
             project_op(s, op, project, name.as_deref())
@@ -908,27 +932,39 @@ fn project_op(s: &mut App, op: &str, key: &str, name: Option<&str>) -> Result<St
             .timelapse
             .removed
             .take()
-            .ok_or_else(|| tr("There is no deleted project to bring back").to_owned())?;
+            .ok_or_else(|| tr("There is no deleted timelapse to bring back").to_owned())?;
         submit(s, project::Job::Restore(p.id.clone()));
         let said = tr!("Brought back {}", p.name);
         s.timelapse.projects.insert(0, p);
         return Ok(said);
     }
-    let i = find_project(s, key).ok_or_else(|| tr("No project by that name").to_owned())?;
+    let i = find_project(s, key).ok_or_else(|| tr("No timelapse by that name").to_owned())?;
     let id = s.timelapse.projects[i].id.clone();
     match op {
+        "edit-name" => {
+            open_project(s, i)?;
+            s.run(&Action::TimelapseRenameStart)
+        }
         "rename" => {
-            let name = name
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .ok_or_else(|| tr("Give the project a name").to_owned())?;
-            if name.chars().count() > 80 {
-                return Err(tr("A project's name can be 80 letters at most").into());
-            }
-            s.timelapse.projects[i].name = name.to_owned();
+            let name = project::title(name.unwrap_or_default()).map_err(|why| match why {
+                project::NameError::Empty => tr("Give the timelapse a name").to_owned(),
+                project::NameError::TooLong => {
+                    tr("A timelapse's name can be 80 characters at most").to_owned()
+                }
+                project::NameError::Unsafe => {
+                    tr("A timelapse name can't contain line breaks or control characters")
+                        .to_owned()
+                }
+            })?;
+            s.timelapse.projects[i].name = name.clone();
             if let Some(ed) = s.timelapse.editor.as_mut().filter(|e| e.project.id == id) {
-                ed.project.name = name.to_owned();
-                touch(s);
+                ed.project.name = name.clone();
+                ed.project.changed = project::now_ms();
+                ed.rename = None;
+                ed.dirty = None;
+                let copy = ed.project.clone();
+                s.timelapse.projects[i] = copy.clone();
+                submit(s, project::Job::Write(Box::new(copy)));
             } else {
                 s.timelapse.projects[i].changed = project::now_ms();
                 let copy = s.timelapse.projects[i].clone();
@@ -938,7 +974,7 @@ fn project_op(s: &mut App, op: &str, key: &str, name: Option<&str>) -> Result<St
         }
         "duplicate" => {
             if s.timelapse.projects.len() >= project::MAX_PROJECTS {
-                return Err(tr("There are 200 projects. Delete one to make a new one.").into());
+                return Err(tr("There are 200 timelapses. Delete one to make a new one.").into());
             }
             let mut copy = s.timelapse.projects[i].clone();
             copy.id = project::new_id(&id);
@@ -1334,6 +1370,42 @@ mod tests {
         // The pictures themselves were never touched.
         let c = colony_clone(&s, &colony_id(&s)).unwrap();
         assert!(c.folder.join(&c.frames[0].file).exists());
+        let _ = std::fs::remove_dir_all(own);
+    }
+
+    #[test]
+    fn the_editor_rename_saves_a_safe_title_and_cancel_discards_the_draft() {
+        let (mut s, own) = app("rename-editor");
+        open(&mut s);
+        let original = s.timelapse.editor.as_ref().unwrap().project.name.clone();
+        let project = s.timelapse.editor.as_ref().unwrap().project.id.clone();
+        s.apply(&Action::TimelapseClose).unwrap();
+        s.apply(&Action::TimelapseProject {
+            op: "edit-name".into(),
+            project,
+            name: None,
+        })
+        .unwrap();
+        assert!(s.timelapse.editor.as_ref().unwrap().rename.is_some());
+        s.timelapse.editor.as_mut().unwrap().rename = Some(rune::TextEdit::new("Discard me"));
+        s.apply(&Action::TimelapseRenameCancel).unwrap();
+        assert_eq!(s.timelapse.editor.as_ref().unwrap().project.name, original);
+        assert!(s.timelapse.editor.as_ref().unwrap().rename.is_none());
+
+        s.apply(&Action::TimelapseRenameStart).unwrap();
+        s.timelapse.editor.as_mut().unwrap().rename = Some(rune::TextEdit::new("  Valley\nRun  "));
+        assert!(s.apply(&Action::TimelapseRenameSave).is_err());
+        assert_eq!(s.timelapse.editor.as_ref().unwrap().project.name, original);
+
+        s.timelapse.editor.as_mut().unwrap().rename = Some(rune::TextEdit::new("  Valley Run  "));
+        s.apply(&Action::TimelapseRenameSave).unwrap();
+        assert_eq!(
+            s.timelapse.editor.as_ref().unwrap().project.name,
+            "Valley Run"
+        );
+        assert!(s.timelapse.editor.as_ref().unwrap().rename.is_none());
+        assert_eq!(s.timelapse.projects[0].name, "Valley Run");
+        assert_eq!(project::load_all(&own)[0].name, "Valley Run");
         let _ = std::fs::remove_dir_all(own);
     }
 

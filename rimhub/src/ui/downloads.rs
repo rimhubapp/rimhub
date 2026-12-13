@@ -25,7 +25,7 @@ use crate::model::Side;
 const ROW: f32 = 60.0;
 const REPLACEMENT_ROW: f32 = 48.0;
 /// As wide as a section gets: past this a row's name and its button drift apart.
-const WIDE: f32 = 1080.0;
+const WIDE: f32 = 1320.0;
 
 /// The title bar's count: what's left to do, or how many rows there are.
 pub fn count(s: &App) -> Option<String> {
@@ -51,7 +51,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .items_center()
+        .items_start()
         .fill(surfaces().win)
         .child(
             row()
@@ -512,9 +512,9 @@ pub fn release_settings(s: &App, k: &Kit) -> El {
     let prefs = &s.settings.prefs;
     let mut section = super::settings::section(tr("Hub news"), &super::lucide::TAG, k)
         .key("settings-releases")
-        .child(super::settings::setting_row(
+        .child(super::settings::switch_row(
             tr("Git releases").into(),
-            tr("Shows the changelogs of new releases of mods you keep as Git checkouts in the Hub."),
+            tr("Show Git release notes in Hub."),
             Switch::new(prefs.git_releases)
                 .label(tr("Git releases"))
                 .hide_label()
@@ -532,7 +532,7 @@ pub fn release_settings(s: &App, k: &Kit) -> El {
         ));
     // Without the first switch nothing is asked, so the second has nothing to add to.
     if prefs.git_releases {
-        section = section.child(super::settings::setting_row(
+        section = section.child(super::settings::switch_row(
             tr("Also ask about Workshop mods that link to Git").into(),
             tr("Looks up the repository a mod's About page links to, when it names one."),
             Switch::new(prefs.git_releases_workshop)
@@ -548,7 +548,7 @@ pub fn release_settings(s: &App, k: &Kit) -> El {
         ));
     }
     section
-        .child(super::settings::setting_row(
+        .child(super::settings::switch_row(
             tr("RimWorld news").into(),
             tr("Shows Ludeon's announcements for RimWorld in the Hub, checked once a day at most."),
             Switch::new(prefs.rimworld_news)
@@ -602,7 +602,7 @@ pub fn update_settings(s: &App, k: &Kit) -> El {
     };
     super::settings::section(tr("Mod updates"), &super::lucide::CLOCK, k)
         .key("settings-mod-updates")
-        .child(super::settings::setting_row(
+        .child(super::settings::switch_row(
             tr("Check for mod updates by themselves").into(),
             tr("Asks Steam about your Workshop mods and SteamCMD copies and Git about each checkout in the Mods folder. RimHub uses the network for this only while it's on, or when you press Check now."),
             Switch::new(prefs.mod_checks)
@@ -653,52 +653,10 @@ pub fn update_settings(s: &App, k: &Kit) -> El {
             k,
         ))
         .child(super::settings::hint(
-            tr("Updating is always your choice: each update waits in Downloads until you press it.")
+            tr("Apply updates manually in Downloads.")
                 .into(),
             k,
         ))
-}
-
-pub(super) fn changed_card(s: &App, k: &Kit) -> Option<El> {
-    let count = crate::mod_updates::count(s);
-    (count > 0).then(|| {
-        col()
-            .key("downloads-changed")
-            .w_full()
-            .gap(4.0)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(8.0)
-                    .child(
-                        text(tr("Changed since the game last started"))
-                            .font(k.ty.ui_medium)
-                            .color(k.c.text_strong)
-                            .grow(1.0)
-                            .wrap(),
-                    )
-                    .child(
-                        Button::new(tr("See in Hub"))
-                            .variant(ButtonVariant::Neutral)
-                            .control_size(ControlSize::Small)
-                            .on_press(|s: &mut App| {
-                                super::hub::show(
-                                    s,
-                                    crate::hub::view::Scope::Installed,
-                                    crate::hub::view::Since::LastLaunch,
-                                )
-                            })
-                            .build(k)
-                            .key("downloads-changed-hub"),
-                    ),
-            )
-            .child(
-                text(tr!("Changed mods: {}", count))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            )
-    })
 }
 
 fn paste_box(s: &App, k: &Kit) -> El {

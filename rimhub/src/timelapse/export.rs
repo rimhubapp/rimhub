@@ -1344,7 +1344,7 @@ fn start(s: &mut App) -> Result<String, String> {
         .timelapse
         .editor
         .as_ref()
-        .ok_or_else(|| tr("Open a project first").to_owned())?;
+        .ok_or_else(|| tr("Open a timelapse first").to_owned())?;
     let colony = s
         .timelapse
         .found

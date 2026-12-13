@@ -172,7 +172,17 @@ pub fn poll(app: &mut App) -> bool {
                 {
                     app.hub.steam.installed = scan.installed;
                     app.hub.touch();
-                    s.rows = scan.rows;
+                    // Match the notification to the loadable mods the list can open.
+                    let ids: HashSet<_> = Side::ALL
+                        .into_iter()
+                        .flat_map(|side| app.mods.list(side))
+                        .filter_map(|&uid| app.mods.get(uid)?.installed)
+                        .collect();
+                    s.rows = scan
+                        .rows
+                        .into_iter()
+                        .filter(|r| ids.contains(&r.mod_id))
+                        .collect();
                     s.based_on_launch = scan.based_on_launch;
                     s.last_start = scan.last_start;
                 }
@@ -203,19 +213,13 @@ pub fn count(app: &App) -> usize {
 }
 
 pub fn rows(app: &App) -> Vec<Row<'_>> {
-    let installed: std::collections::HashMap<_, _> = Side::ALL
-        .into_iter()
-        .flat_map(|side| {
-            app.mods.list(side).iter().filter_map(move |&uid| {
-                let id = if app.game.is_none() {
-                    rimstack_core::mods::library::ModId::new(uid, 0)
-                } else {
-                    app.mods.get(uid)?.installed?
-                };
-                Some((id, (uid, side == Side::Active)))
-            })
-        })
-        .collect();
+    visible_rows(app, &remote::installed(app))
+}
+
+pub fn visible_rows<'a>(
+    app: &'a App,
+    installed: &HashMap<rimstack_core::mods::library::ModId, (u32, bool)>,
+) -> Vec<Row<'a>> {
     let mut rows: Vec<_> = app
         .mod_updates
         .rows
@@ -247,6 +251,8 @@ pub fn rows(app: &App) -> Vec<Row<'_>> {
 pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::ChangedOpen => {
+            app.mod_updates.only = Only::All;
+            app.mod_updates.page = 0;
             app.show(Screen::Downloads);
             app.downloads.section = crate::downloads::Section::Updates;
             app.run(&Action::Open {
@@ -456,6 +462,36 @@ mod tests {
         );
         app.apply(&Action::ChangedShow { uid }).unwrap();
         assert_eq!(app.selected, Some(uid));
+    }
+
+    #[test]
+    fn notification_shows_both_sides_and_opens_the_selected_mod() {
+        let mut app = App::demo();
+        scene(&mut app);
+        let uid = app.mods.list(Side::Inactive)[0];
+        app.show(Screen::Mods);
+        app.mod_updates.only = Only::Active;
+        app.mod_updates.page = 3;
+        let mut rt = rune::Runtime::new(
+            app,
+            crate::ui::view,
+            (1920.0, 1080.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.016);
+        rt.click("details-changed");
+        rt.frame(0.032);
+        rt.settle_all();
+        rt.frame(0.048);
+        assert_eq!(rt.state.screen, Screen::Downloads);
+        assert_eq!(rows(&rt.state).len(), count(&rt.state));
+        assert_eq!(rt.state.mod_updates.page, 0);
+        rt.click(&format!("downloads-changed-{uid}-show"));
+        rt.frame(0.064);
+        assert_eq!(rt.state.screen, Screen::Mods);
+        assert_eq!(rt.state.selected, Some(uid));
     }
 
     #[test]

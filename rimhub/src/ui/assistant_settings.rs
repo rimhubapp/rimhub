@@ -200,7 +200,7 @@ pub fn setup(s: &App, k: &Kit) -> Rows {
 /// The bubble, and passive review: its mode, the daily cap and "Review now".
 pub fn review(s: &App, k: &Kit) -> Rows {
     let cfg = &s.settings.prefs.assistant;
-    let bubble = setting_row(
+    let bubble = super::settings::switch_row(
         tr("Show the assistant bubble").into(),
         tr(
             "A round button at the window's corner opens the assistant on every screen. Off: use Ctrl+J or Ctrl+K.",

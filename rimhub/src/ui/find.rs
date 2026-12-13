@@ -252,10 +252,10 @@ fn progress(s: &App, k: &Kit) -> Option<El> {
 }
 
 fn heading(t: &str, k: &Kit) -> El {
-    row().h(28.0).px(12.0).pt(6.0).center_y().child(
+    row().h(32.0).px(12.0).pt(6.0).center_y().child(
         text(t.to_owned())
-            .font(k.ty.text_xsmall_medium)
-            .color(k.c.text_muted),
+            .font(k.ty.small_medium)
+            .color(k.c.text_strong),
     )
 }
 
@@ -955,7 +955,7 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
     }
     let step = |key: &str, says: &str, name: &str, by: isize| {
         Button::new(says.to_owned())
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(!ready || f.preview_matches().is_empty())
             .on_press(move |s: &mut App| act(s, Action::FindPreviewStep { by }))

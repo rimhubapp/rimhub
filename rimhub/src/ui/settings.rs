@@ -93,8 +93,8 @@ pub fn body(s: &App, k: &Kit) -> El {
         .map(String::from)
         .collect();
     let page = s.options.page;
-    // A readable column, centred, rather than controls stretched across the window.
-    let mut column = col().key("settings-column").w_full().max_w(740.0).gap(16.0);
+    // Align groups with the category rail and cap line lengths on wide displays.
+    let mut column = col().key("settings-column").w_full().max_w(860.0).gap(16.0);
     let heading = match query.is_empty() {
         true => tr(page.label()).to_owned(),
         false => tr!("Settings matching “{}”", s.options.find.text.trim()),
@@ -106,7 +106,7 @@ pub fn body(s: &App, k: &Kit) -> El {
     let reset = (marked > 0).then(|| {
         Button::new(format!("{}  {marked}", tr("Reset this page")))
             .icon(&lucide::REVERT)
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| act(s, Action::SettingsReset { page }))
             .build(k)
@@ -182,8 +182,8 @@ pub fn body(s: &App, k: &Kit) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .items_center()
-        .px(24.0)
+        .items_start()
+        .px(16.0)
         .py(16.0)
         .scroll(rune::ScrollSpec::default())
         .child(column)
@@ -259,6 +259,10 @@ fn sidebar(s: &App, k: &Kit) -> El {
     side
 }
 
+pub(super) fn workspace_hint() -> &'static str {
+    tr("Simple shows names and dependencies. Advanced restores saved columns.")
+}
+
 /// Every setting, in the order shown.
 fn groups(s: &App, k: &Kit) -> Vec<Group> {
     let prefs = &s.settings.prefs;
@@ -267,21 +271,15 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         |r, t| r.child(theme_card(&t, t.name == s.settings.theme().name, k)),
     );
     let own_hint = match (&s.settings.own, &s.settings.own_path) {
-        (Some(_), _) => tr("Your theme.json is read again whenever you save it.").to_owned(),
-        (None, Some(path)) => tr!(
-            "Add your own: a theme.json at {} (see the README).",
-            path.display()
-        ),
-        (None, None) => tr!(
-            "Add your own: a theme.json in the {} folder (see the README).",
-            crate::brand::FOLDER
-        ),
+        (Some(_), _) => tr("theme.json reloads on save.").to_owned(),
+        (None, Some(path)) => tr!("Custom theme file: {}", path.display()),
+        (None, None) => tr!("Place theme.json in the {} folder.", crate::brand::FOLDER),
     };
     let percent = |v: &f32| format!("{}%", (v * 100.0).round());
     let scale_pct = percent(&prefs.text_scale);
     let text_reset = ((prefs.text_scale - 1.0).abs() > 0.01).then(|| {
         Button::new(tr("Reset"))
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| act(s, Action::TextSize { scale: 1.0 }))
             .build(k)
@@ -387,7 +385,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
     })
     .build(k)
     .key("settings-version-mismatch");
-    let motion = setting_row(
+    let motion = switch_row(
         tr("Reduce motion").into(),
         tr("Panels and controls change without sliding or growing"),
         Switch::new(prefs.reduce_motion)
@@ -402,9 +400,9 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         k,
     );
     let contrast_on = s.settings.theme().name == crate::theme::ThemeName::Contrast;
-    let contrast = setting_row(
+    let contrast = switch_row(
         tr("High contrast").into(),
-        tr("Stronger text and borders; off goes back to your theme"),
+        tr("Increase text and border contrast."),
         Switch::new(contrast_on)
             .label(tr("High contrast"))
             .hide_label()
@@ -415,7 +413,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
     );
     let edit_theme = setting_row(
         "theme.json".into(),
-        tr("Your own colours; a change saved there shows at once"),
+        tr("Reloads on save."),
         small_button(
             "settings-edit-theme",
             match s.settings.own {
@@ -438,9 +436,12 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
             .center_y()
             .children(crate::prefs::ModColumn::ALL.map(|column| {
                 let label = tr(column.label());
-                Switch::new(prefs.shows_column(column))
-                    .label(label)
-                    .on_toggle(move |s: &mut App| {
+                super::leading_switch(
+                    &format!("settings-column-{}", column.key()),
+                    prefs.shows_column(column),
+                    label,
+                    k,
+                    move |s| {
                         act(
                             s,
                             Action::ModColumn {
@@ -448,9 +449,8 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
                                 on: !s.settings.prefs.shows_column(column),
                             },
                         );
-                    })
-                    .build(k)
-                    .key(format!("settings-column-{}", column.key()))
+                    },
+                )
             }));
     let left_out = SegmentedControl::new(
         &[tr("Dimmed").to_owned(), tr("Hidden").to_owned()],
@@ -479,7 +479,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         small_button("settings-tour", "Take the tour", true, Action::TourStart, k),
         k,
     );
-    let patch_hints = setting_row(
+    let patch_hints = switch_row(
         tr("Patch hints").into(),
         tr("Use the mods' patch files to suggest load order"),
         Switch::new(prefs.patch_hints)
@@ -497,7 +497,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
             .key("settings-patch-hints"),
         k,
     );
-    let recycle = setting_row(
+    let recycle = switch_row(
         tr("Ask before moving mods to the Recycle Bin").into(),
         tr("Shows the selected mods and asks first; “Don't show this again” turns it off"),
         Switch::new(prefs.asks(crate::prefs::Asked::Recycle))
@@ -517,7 +517,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         .row(&[], super::language_picker(s, "settings", k));
     let play = whole(
         Page::General,
-        &["Play", "Play starts the game", "Launch arguments"],
+        &["Play", "Launch method", "Launch arguments"],
         super::play::settings(s, k),
     );
     let mut asks = group(Page::General, "Confirmations", &lucide::LIST)
@@ -545,6 +545,15 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         )
         .row(&["High contrast"], contrast)
         .row(&["Edit theme.json"], edit_theme);
+    let workspace_mode = SegmentedControl::new(
+        &[tr("Simple"), tr("Advanced")],
+        Some(usize::from(!s.settings.prefs.simple_workspace)),
+    )
+    .label(tr("Starting workspace"))
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::WorkspaceMode { simple: i == 0 }))
+    .build(k)
+    .key("settings-workspace-mode");
     let scale = group(Page::Appearance, "Scale", &lucide::TYPE)
         .row(&["Font"], font_picker(s, k))
         .row(&["Text size"], text_size)
@@ -554,11 +563,30 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         );
     let layout = group(Page::Appearance, "Layout", &lucide::PANEL_LEFT)
         .row(
-            &["Layout style", "Layout", "RimPy-style", "RimSort-style", "Focus", "Mirrored"],
-            stacked(tr("Layout style"), layout_picker(s, "settings-layouts", k), k).child(hint(
-                tr("Each style moves the panels and sets the screens, row height and columns to match; Customize still tunes it.").into(),
+            &["Starting workspace", "Simple", "Advanced"],
+            stacked(tr("Starting workspace"), workspace_mode, k)
+                .child(hint(workspace_hint().into(), k)),
+        )
+        .row(
+            &[
+                "Layout style",
+                "Layout",
+                "RimPy-style",
+                "RimSort-style",
+                "Focus",
+                "Mirrored",
+            ],
+            stacked(
+                tr("Layout style"),
+                layout_picker(s, "settings-layouts", k),
                 k,
-            )),
+            )
+            .children((!prefs.simple_workspace).then(|| {
+                hint(
+                    tr("Applies panel positions, navigation, row height and columns.").into(),
+                    k,
+                )
+            })),
         )
         .row(
             &["Screens", "Navigation", "Top tabs", "Left rail"],
@@ -567,6 +595,30 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
                     .into(),
                 k,
             )),
+        )
+        .row(
+            &["Startup page", "Last used", "Default page"],
+            stacked(
+                tr("Startup page"),
+                std::iter::once(None).chain(Screen::ALL.map(Some)).fold(
+                    row().w_full().gap(6.0).flex_wrap(),
+                    |r, page| {
+                        r.child(
+                            Button::new(page.map_or(tr("Last used"), |p| tr(p.title())))
+                                .variant(if prefs.startup_page == page {
+                                    ButtonVariant::Submit
+                                } else {
+                                    ButtonVariant::Neutral
+                                })
+                                .control_size(ControlSize::Small)
+                                .on_press(move |s: &mut App| act(s, Action::StartupPage { page }))
+                                .build(k)
+                                .key(format!("startup-{page:?}")),
+                        )
+                    },
+                ),
+                k,
+            ),
         )
         .row(
             &["Mod rows"],
@@ -677,7 +729,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
     all
 }
 
-/// "When the game misbehaves", and RimHub's own files.
+/// "Troubleshooting", and RimHub's own files.
 fn misbehaves(s: &App, k: &Kit) -> Vec<Group> {
     let page = Page::Troubleshooting;
     let options = &s.options;
@@ -953,7 +1005,8 @@ pub(super) fn layout_picker(s: &App, key: &str, k: &Kit) -> El {
     Preset::ALL.into_iter().fold(
         row().key(key.to_owned()).w_full().gap(8.0).flex_wrap(),
         |r, preset| {
-            let chosen = now == Some(&preset.layout()) && preset.matches_options(&s.settings.prefs);
+            let chosen = now == Some(&preset.layout())
+                && (s.settings.prefs.simple_workspace || preset.matches_options(&s.settings.prefs));
             r.child(layout_card(preset, chosen, k))
         },
     )
@@ -1125,17 +1178,24 @@ pub(super) fn theme_card(t: &Theme, chosen: bool, k: &Kit) -> El {
 }
 
 pub(super) fn section(title: &str, glyph: &'static rune::Icon, k: &Kit) -> El {
-    col().w_full().gap(8.0).child(
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(icon(glyph, 14.0).color(k.c.icon_muted))
-            .child(
-                text(title.to_owned())
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_strong),
-            ),
-    )
+    col()
+        .w_full()
+        .padding(14.0)
+        .gap(12.0)
+        .radius(8.0)
+        .fill(super::surfaces().panel)
+        .border(1.0, k.c.border_weak)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(icon(glyph, 14.0).color(k.c.icon_muted))
+                .child(
+                    text(title.to_owned())
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_strong),
+                ),
+        )
 }
 
 fn section_label(title: &str, k: &Kit) -> El {
@@ -1147,6 +1207,22 @@ fn section_label(title: &str, k: &Kit) -> El {
 
 pub(super) fn hint(says: String, k: &Kit) -> El {
     text(says).font(k.ty.small).color(k.c.text_faint).wrap()
+}
+
+pub(super) fn switch_row(label: String, desc: &str, control: El, k: &Kit) -> El {
+    row().w_full().gap(10.0).center_y().child(control).child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(3.0)
+            .child(text(label).font(k.ty.ui).color(k.c.text_base).wrap())
+            .children((!desc.is_empty()).then(|| {
+                text(desc.to_owned())
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap()
+            })),
+    )
 }
 
 pub(super) fn setting_row(label: String, desc: &str, control: El, k: &Kit) -> El {
@@ -1243,9 +1319,9 @@ fn asks_first(s: &App, k: &Kit) -> Vec<El> {
         .iter()
         .map(|&(key, label)| {
             let on = !crate::confirm::skipped(s, key);
-            setting_row(
+            switch_row(
                 tr(label).into(),
-                tr("Show the confirmation first, with what it will do"),
+                tr("Require confirmation."),
                 Switch::new(on)
                     .label(tr(label))
                     .hide_label()

@@ -871,7 +871,7 @@ fn transcript(s: &App, k: &Kit) -> El {
         .scroll(ScrollSpec { stick_bottom: true });
     if c.entries.is_empty() {
         list = list.child(small(
-            tr("Ask about a crash, a log line, or why a mod misbehaves. Right-click a mod or open a log error and choose to ask about it."),
+            tr("Right-click a mod or select a log error to ask about it."),
             k,
         ));
     }
@@ -1098,7 +1098,7 @@ fn proposal(p: &Proposal, k: &Kit) -> El {
                 tr("Dismiss (D)").into(),
                 ButtonVariant::GhostMuted,
                 Action::AssistantDismiss { id },
-                tr("Drop this proposal; nothing changes."),
+                tr("Discard proposal"),
             ));
     } else if pending {
         actions = actions
@@ -1114,7 +1114,7 @@ fn proposal(p: &Proposal, k: &Kit) -> El {
                 tr("Dismiss (D)").into(),
                 ButtonVariant::GhostMuted,
                 Action::AssistantDismiss { id },
-                tr("Drop this proposal; nothing changes."),
+                tr("Discard proposal"),
             ));
     }
     if p.patch.is_none() {

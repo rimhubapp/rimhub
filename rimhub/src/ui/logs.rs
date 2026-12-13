@@ -17,7 +17,7 @@ use rune::{
 };
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar,
-    SegmentedControl, Switch, TextInput,
+    SegmentedControl, TextInput,
 };
 
 use super::{act, lucide, menus};
@@ -41,7 +41,7 @@ const PROBLEM: f32 = 340.0;
 /// from beside it to under it.
 const GROUPS: f32 = 300.0;
 const GROUPS_NARROW: f32 = 250.0;
-const VIEWER_LEAST: f32 = 340.0;
+const VIEWER_LEAST: f32 = 480.0;
 
 /// Whether the window is too narrow for the log beside both the list and the problem pane.
 fn narrow(s: &App) -> bool {
@@ -51,7 +51,8 @@ fn narrow(s: &App) -> bool {
     } else {
         super::launches::WIDTH
     };
-    super::workshop::window_width(s) / scale - side - GROUPS - PROBLEM < VIEWER_LEAST
+    s.layout.panes().len() > 1
+        || super::workshop::window_width(s) / scale - side - GROUPS - PROBLEM < VIEWER_LEAST
 }
 /// How much of a line a wrapped row shows; the detail strip shows the rest.
 const WRAPPED_CHARS: usize = 2_000;
@@ -233,7 +234,7 @@ fn buttons(s: &App, k: &Kit) -> El {
             None => tr("Made-up mods have no game log: start with --installed"),
         });
     let sample = Button::new(tr("Sample log"))
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(s.logs.is_reading())
         .on_press(|s: &mut App| act(s, Action::LogsGenerate { lines: 200_000 }))
@@ -389,7 +390,7 @@ fn file_controls(s: &App, loaded: &Loaded, k: &Kit) -> El {
     let no_file = loaded.file.is_none() || s.logs.record_shown().is_some();
     let button = |glyph: &'static rune::Icon, key: &'static str, said: &str, off: bool| {
         IconButton::new(glyph)
-            .variant(IconButtonVariant::GhostMuted)
+            .variant(IconButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .label(said)
             .disabled(off)
@@ -434,7 +435,7 @@ fn hunt(s: &App, k: &Kit) -> Option<El> {
     s.hunt.is_none().then(|| {
         Button::new(tr("Find the broken mod"))
             .icon(&lucide::SEARCH)
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| act(s, Action::HuntStart))
             .build(k)
@@ -442,7 +443,7 @@ fn hunt(s: &App, k: &Kit) -> Option<El> {
             .help(format!(
                 "{}. {}",
                 tr("Find the broken mod"),
-                tr("Deactivates half of the mods; you play and say whether it still breaks. This repeats until one mod is left. Your list is kept and comes back at the end.")
+                tr("Test half the mods per run to isolate the issue. The original list is restored afterward.")
             ))
     })
 }
@@ -713,7 +714,7 @@ fn narrowed(s: &App, k: &Kit) -> Option<El> {
         .filter(|name| s.find(name).is_some())
         .map(|name| {
             Button::new(tr("Go to mod"))
-                .variant(ButtonVariant::GhostMuted)
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press_tx(move |s: &mut App, tx: &mut Tx| {
                     super::go(s, Action::LogsGoToMod { name: name.clone() }, tx)
@@ -722,7 +723,7 @@ fn narrowed(s: &App, k: &Kit) -> Option<El> {
                 .key("logs-only-go")
         });
     let clear = IconButton::new(&super::icons::CLOSE)
-        .variant(IconButtonVariant::GhostMuted)
+        .variant(IconButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .label(tr("Show every error"))
         .on_press(|s: &mut App| act(s, Action::LogsEveryMod))
@@ -1011,12 +1012,15 @@ fn filter_bar(s: &App, loaded: &Loaded, k: &Kit, narrow: bool) -> El {
         .child(el().grow(1.0))
         .child({
             let wrap = s.logs.wrap_lines;
-            Switch::new(wrap)
-                .label(tr("Wrap long lines"))
-                .on_toggle(move |s: &mut App| act(s, Action::LogsWrapLines { on: !wrap }))
-                .build(k)
-                .key("logs-wrap-lines")
-                .help(tr("Wrap long lines in the log"))
+            super::leading_switch(
+                "logs-wrap-lines-track",
+                wrap,
+                tr("Wrap lines"),
+                k,
+                move |s| act(s, Action::LogsWrapLines { on: !wrap }),
+            )
+            .key("logs-wrap-lines")
+            .help(tr("Wrap long lines in the log"))
         })
 }
 
@@ -1371,7 +1375,7 @@ fn problem(s: &App, loaded: &Loaded, k: &Kit, under: bool) -> El {
         .child(
             Button::new(tr("Copy report"))
                 .icon(&super::lucide::COPY)
-                .variant(ButtonVariant::GhostMuted)
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press_tx(|s: &mut App, tx: &mut Tx| {
                     super::lists::act_copying(s, Action::LogsCopyTrace, tx)
@@ -1384,7 +1388,7 @@ fn problem(s: &App, loaded: &Loaded, k: &Kit, under: bool) -> El {
         )
         .children(s.logs.group.map(|at| {
             Button::new(tr("Ask the assistant"))
-                .variant(ButtonVariant::GhostMuted)
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut App| {
                     act(
@@ -1419,7 +1423,7 @@ fn problem(s: &App, loaded: &Loaded, k: &Kit, under: bool) -> El {
                 let id = g.ids.get(at).filter(|id| !id.is_empty()).cloned();
                 let pick = name.clone();
                 let go = Button::new(tr("Go to mod"))
-                    .variant(ButtonVariant::GhostMuted)
+                    .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
                     .disabled(s.find(name).is_none())
                     .on_press_tx(move |s: &mut App, tx: &mut Tx| {
@@ -1485,14 +1489,14 @@ fn problem(s: &App, loaded: &Loaded, k: &Kit, under: bool) -> El {
                     .child(section(tr("Stack trace"), "logs-problem-trace-title", k))
                     .child(el().grow(1.0))
                     .child(
-                        Switch::new(wrap)
-                            .label(tr("Wrap long lines"))
-                            .on_toggle(move |s: &mut App| {
-                                act(s, Action::LogsWrapTrace { on: !wrap })
-                            })
-                            .build(k)
-                            .key("logs-wrap-trace")
-                            .help(tr("Wrap long lines in the stack trace")),
+                        super::leading_switch(
+                            "logs-wrap-trace",
+                            wrap,
+                            tr("Wrap lines"),
+                            k,
+                            move |s| act(s, Action::LogsWrapTrace { on: !wrap }),
+                        )
+                        .help(tr("Wrap long lines in the stack trace")),
                     ),
             )
             .child(

@@ -31,7 +31,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
             .community
             .summary(db)
             .unwrap_or_else(|| tr("Not downloaded").into());
-        setting_row(
+        super::settings::switch_row(
             tr(db.title()).into(),
             &format!("{what}\n{held}"),
             Switch::new(on)
@@ -46,7 +46,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
             k,
         )
     });
-    let ask = setting_row(
+    let ask = super::settings::switch_row(
         tr("Ask after games").into(),
         tr(
             "After a game you started from RimHub ends, ask whether its mods worked. Nothing is sent without your say-so.",
@@ -103,9 +103,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
     });
     let n = s.yours.rules.len();
     let yours = match n {
-        0 => {
-            tr("Your own load rules outrank both. Add one from a mod's Load order tab.").to_owned()
-        }
+        0 => tr("Custom rules take priority. Edit them under Load order.").to_owned(),
         n => crate::tr_n!(
             n,
             "You have {} load rule of your own: they outrank both. See them in a mod's Load order tab.",
@@ -117,16 +115,20 @@ pub fn settings(s: &App, k: &Kit) -> El {
         let importing = s.yours.is_importing();
         setting_row(
             tr("RimSort's own rules").into(),
-            tr("Rules you made in RimSort. Importing adds the ones you don't have here; yours stay."),
-            Button::new(if importing { tr("Importing…") } else { tr("Import") })
-                .icon(&lucide::DOWNLOAD)
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .disabled(importing)
-                .on_press(|s: &mut App| act(s, Action::UserRulesImport))
-                .build(k)
-                .key("settings-yours-import")
-                .label(tr("Import RimSort's own rules")),
+            tr("Import missing RimSort rules. Existing rules are preserved."),
+            Button::new(if importing {
+                tr("Importing…")
+            } else {
+                tr("Import")
+            })
+            .icon(&lucide::DOWNLOAD)
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .disabled(importing)
+            .on_press(|s: &mut App| act(s, Action::UserRulesImport))
+            .build(k)
+            .key("settings-yours-import")
+            .label(tr("Import RimSort's own rules")),
             k,
         )
     });

@@ -138,7 +138,14 @@ fn bubble(s: &App, k: &Kit, window: (f32, f32)) -> El {
         .key("assistant-bubble")
         .role("button")
         .label(label.clone())
-        .help(tr!("{}  ({}+J)", label, super::palette::primary()))
+        .help(if s.screen == crate::layout::Screen::Logs {
+            tr!(
+                "Ask the assistant to review log errors ({}+J)",
+                super::palette::primary()
+            )
+        } else {
+            tr!("{}  ({}+J)", label, super::palette::primary())
+        })
         .focusable(true)
         .size(BUBBLE, BUBBLE)
         .radius(BUBBLE / 2.0)

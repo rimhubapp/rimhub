@@ -11,6 +11,6 @@ pub const PRIVACY_NOTE_URL: &str = "https://rimhub.dev/privacy#delete";
 /// The reports server a new install points at. Nothing is fetched from or sent to it until the
 /// player turns the reports database on, and they can point it elsewhere or clear it.
 pub const REPORTS_URL: &str = "https://api.rimhub.dev";
-pub const TAGLINE: &str = "Your RimWorld mods, in one place";
+pub const TAGLINE: &str = "RimWorld mod manager";
 /// RimHub is a GPL-3.0 fork: the engine underneath is RimStack's.
 pub const CREDIT: &str = "Built on RimStack's engine (GPL-3.0)";

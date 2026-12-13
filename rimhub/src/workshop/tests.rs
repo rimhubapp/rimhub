@@ -528,11 +528,11 @@ fn the_database_is_read_from_rimstacks_folder_when_rimhub_has_none() {
     .unwrap();
     assert_eq!(s.workshop.origin(), Origin::Database);
     assert!(s.workshop.database.as_ref().unwrap().from_rimstack);
-    assert!(!s.workshop.searched, "nothing is searched until asked");
-    // Card pictures need Steam; the search itself is local. Leave Steam out of the test.
-    s.workshop
-        .asked_pictures
-        .extend(["1000001".into(), "1000002".into()]);
+    assert!(s.workshop.searched);
+    assert_eq!(ids(&s).len(), 2);
+    let generation = s.workshop.generation;
+    wanted(&mut s);
+    assert_eq!(s.workshop.generation, generation);
     s.apply(&Action::WorkshopSearch {
         text: Some("glass".into()),
     })
@@ -731,4 +731,19 @@ fn a_key_found_in_the_credential_store_says_where_it_came_from() {
     })
     .unwrap();
     assert_eq!(key_status(&s), KeyStatus::Stored);
+}
+
+#[test]
+fn hub_discovery_keeps_workshop_search_and_discards_stale_replies() {
+    let mut s = app();
+    let before = ids(&s);
+    s.apply(&Action::Screen {
+        screen: Screen::Hub,
+    })
+    .unwrap();
+    assert!(!s.workshop.discoveries.is_empty());
+    let current = s.workshop.discoveries.clone();
+    land(&mut s, Msg::Discover(0, Ok(vec![])));
+    assert_eq!(s.workshop.discoveries, current);
+    assert_eq!(ids(&s), before);
 }

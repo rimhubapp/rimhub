@@ -29,6 +29,7 @@ fn groups() -> Vec<(String, Vec<Line>)> {
         (
             tr("Everywhere").to_owned(),
             vec![
+                line(&[&["Alt", "←"]], tr("Back")),
                 line(&[&["Mod", "K"]], tr("Search mods, commands and settings")),
                 line(
                     &[&["Mod", "1"], &["Mod", "2"], &["…"]],

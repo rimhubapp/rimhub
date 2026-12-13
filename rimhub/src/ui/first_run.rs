@@ -223,11 +223,7 @@ fn step(s: &App, f: &FirstRun, k: &Kit) -> Vec<El> {
                     tr("Save writes ModsConfig.xml and copies the file as it was first"),
                     k,
                 ),
-                line(
-                    Mark::Note,
-                    tr("This setup shows once; the folders and choices stay as you leave them"),
-                    k,
-                ),
+                line(Mark::Note, tr("Change these options later in Settings."), k),
             ],
             k,
         )],
@@ -344,7 +340,7 @@ fn found(s: &App, f: &FirstRun, k: &Kit) -> Vec<El> {
         true => line(Mark::Found, tr("SteamCMD installed"), k),
         false => line(
             Mark::Note,
-            tr("SteamCMD isn't installed: Downloads subscribes through Steam instead"),
+            tr("SteamCMD unavailable. Downloads use Steam."),
             k,
         ),
     };
@@ -453,7 +449,7 @@ fn community(s: &App, k: &Kit) -> Vec<El> {
                 Database::Replacements => {
                     tr("newer mods that replace abandoned ones, in Issues").to_string()
                 }
-                Database::Names => tr("names for Workshop mods you don't have").to_string(),
+                Database::Names => tr("names of missing Workshop mods").to_string(),
                 Database::Reports => String::new(),
             };
             let on = !off.contains(&db);
@@ -505,32 +501,26 @@ fn community(s: &App, k: &Kit) -> Vec<El> {
                 .key("first-ask-after-games"),
         )
         .child(
-            text(tr(
-                "after a game you start here, ask whether its mods worked",
-            ))
-            .font(k.ty.ui)
-            .color(k.c.text_muted)
-            .grow(1.0)
-            .min_w(0.0)
-            .truncate(),
+            text(tr("ask about mod compatibility after play"))
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
         );
     vec![
         // The step's own heading is already "Community data".
         block("", ticks, k),
         block(tr("Telling other players"), vec![ask], k),
         block(
-            tr("Where it comes from"),
+            tr("Sources"),
             vec![
                 line(
                     Mark::Note,
                     tr("RimSort's community rules and NoVersionWarning's list, from GitHub"),
                     k,
                 ),
-                line(
-                    Mark::Note,
-                    tr("Kept in RimHub's own folder; Settings downloads it again when you ask"),
-                    k,
-                ),
+                line(Mark::Note, tr("Stored locally. Refresh in Settings."), k),
             ],
             k,
         ),
@@ -576,14 +566,10 @@ fn sorting(s: &App, k: &Kit) -> Vec<El> {
             vec![
                 line(
                     Mark::Note,
-                    tr("Each mod's own rules, and the mods it needs: always"),
+                    tr("Always apply mod rules and dependencies."),
                     k,
                 ),
-                line(
-                    Mark::Note,
-                    tr("Your own rules, set in a mod's Load order tab: always, before the rest"),
-                    k,
-                ),
+                line(Mark::Note, tr("Custom load order rules take priority."), k),
                 community,
                 row().w_full().px(12.0).py(6.0).child(
                     Checkbox::new(s.settings.prefs.patch_hints)
@@ -612,6 +598,60 @@ fn sorting(s: &App, k: &Kit) -> Vec<El> {
             k,
         ),
     ]
+}
+
+/// Use the actual column selection and labels, even before the first scan finishes.
+fn workspace_preview(s: &App, k: &Kit) -> El {
+    use crate::prefs::ModColumn::*;
+    let mut sample = row()
+        .key("first-workspace-preview")
+        .w_full()
+        .padding(12.0)
+        .gap(12.0)
+        .center_y()
+        .scroll_x()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(138.0)
+                .gap(4.0)
+                .child(text(tr("Name")).font(k.ty.small).color(k.c.text_muted))
+                .child(
+                    row()
+                        .center_y()
+                        .gap(6.0)
+                        .child(icon(&icons::HUB, 14.0).color(super::brand()))
+                        .child(
+                            text("Colony Tools")
+                                .font(k.ty.ui_medium)
+                                .color(k.c.text_strong),
+                        )
+                        .child(text("1.5").font(k.ty.small_medium).color(k.c.warning.fg)),
+                ),
+        );
+    for column in s.settings.prefs.shown_columns() {
+        let value = match column {
+            Author => "Luna",
+            Version => "2.1.0",
+            Load => "42 ms",
+            Dependencies => "3",
+            Size => "6 MB",
+            Tags => "UI",
+            Updated | Downloaded | Activated => "2026-03-12",
+        };
+        sample = sample.child(
+            col()
+                .gap(4.0)
+                .shrink_by(0.0)
+                .child(
+                    text(super::columns::short(column))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                )
+                .child(text(value).font(k.ty.ui).color(k.c.text_base)),
+        );
+    }
+    sample
 }
 
 fn appearance(s: &App, k: &Kit) -> Vec<El> {
@@ -670,6 +710,15 @@ fn appearance(s: &App, k: &Kit) -> Vec<El> {
     .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::Navigation { nav: Nav::ALL[i] }))
     .build(k)
     .key("first-nav");
+    let workspace = SegmentedControl::new(
+        &[tr("Simple"), tr("Advanced")],
+        Some(usize::from(!prefs.simple_workspace)),
+    )
+    .label(tr("Starting workspace"))
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::WorkspaceMode { simple: i == 0 }))
+    .build(k)
+    .key("first-workspace-mode");
     let pick = |what: &str, control: El| {
         row()
             .w_full()
@@ -689,6 +738,22 @@ fn appearance(s: &App, k: &Kit) -> Vec<El> {
             .child(control)
     };
     vec![
+        block(
+            tr("Starting workspace"),
+            vec![
+                row().w_full().padding(12.0).child(workspace),
+                workspace_preview(s, k),
+                col().w_full().px(12.0).py(8.0).child(
+                    text(super::settings::workspace_hint())
+                        .key("first-workspace-hint")
+                        .w_full()
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                ),
+            ],
+            k,
+        ),
         block(
             tr("Theme"),
             vec![row().w_full().padding(12.0).child(themes)],

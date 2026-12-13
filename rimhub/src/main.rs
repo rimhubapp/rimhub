@@ -623,6 +623,12 @@ pub const SCENES: &[Scene] = &[
                 },
             ],
         );
+        act_all(
+            s,
+            &[Action::ListsSection {
+                section: lists::Section::History,
+            }],
+        );
     }),
     // The Inactive list flat by its newest updates, with the new mods' marks.
     ("inactive-sorted", |s| {
@@ -1058,6 +1064,25 @@ pub const SCENES: &[Scene] = &[
     }),
     // The editor over a made-up colony: pictures on disk, a project open part-way through, the
     // colony's name written on it.
+    ("timelapse-rename", |s| {
+        timelapse::made_up_pr(s, true);
+        act_all(s, &[Action::TimelapseScan]);
+        timelapse::editor::made_up_project(s, 12);
+        act_all(s, &[Action::TimelapseRenameStart]);
+    }),
+    ("lists-transfer", |s| {
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Lists,
+                },
+                Action::ListsSection {
+                    section: lists::Section::Transfer,
+                },
+            ],
+        )
+    }),
     ("timelapse-editor", |s| {
         timelapse::made_up_pr(s, true);
         act_all(s, &[Action::TimelapseScan]);
@@ -2754,13 +2779,16 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
             s.images.run_in_background();
             s.gallery.images.run_in_background();
             // A layout kept on the Saves screen opens there: read them now, off this thread.
+            if s.screen == layout::Screen::Stats {
+                stats::wanted(s);
+            }
             if s.screen == layout::Screen::Saves {
                 saves::wanted(s);
             }
             if s.screen == layout::Screen::Textures {
                 textures::wanted(s);
             }
-            if s.screen == layout::Screen::Workshop {
+            if matches!(s.screen, layout::Screen::Workshop | layout::Screen::Hub) {
                 workshop::wanted(s);
             }
         }),

@@ -156,7 +156,7 @@ pub fn body(s: &App, k: &Kit) -> El {
 
 fn read_button(s: &App, k: &Kit) -> El {
     Button::new(tr("Read again"))
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(s.textures.is_running())
         .on_press(|s: &mut App| act(s, Action::TexturesRead))
@@ -1268,7 +1268,7 @@ fn pair_actions(s: &App, pair: &Pair, k: &Kit) -> El {
     let n = pair.textures.len();
     let busy = s.textures.is_running();
     let all_earlier = Button::new(tr!("Use all {} of the earlier mod's", n))
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .disabled(busy || kept == n)
         .on_press(|s: &mut App| {
@@ -1289,7 +1289,7 @@ fn pair_actions(s: &App, pair: &Pair, k: &Kit) -> El {
         ));
     let put_back = (kept > 0).then(|| {
         Button::new(tr!("Put back {} of the later mod's", kept))
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(busy)
             .on_press(|s: &mut App| {
@@ -1483,7 +1483,7 @@ fn dds_summary(s: &App, k: &Kit) -> El {
         )
         .children((made > 0).then(|| {
             Button::new(tr("Remove all converted…"))
-                .variant(ButtonVariant::GhostMuted)
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(busy)
                 .on_press(|s: &mut App| {
@@ -1852,7 +1852,7 @@ fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
             } else {
                 tr("Skip this mod")
             })
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(busy)
             .on_press(move |s: &mut App| {
@@ -2021,7 +2021,7 @@ fn found(s: &App, k: &Kit) -> El {
                 .children((n > 0).then_some(deed))
                 .child(
                     Button::new(tr("Close"))
-                        .variant(ButtonVariant::GhostMuted)
+                        .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .on_press(|s: &mut App| act(s, Action::TexturesCloseFound))
                         .build(k)

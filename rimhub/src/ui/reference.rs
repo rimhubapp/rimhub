@@ -18,7 +18,7 @@ use crate::reference::{LISTED, LOAD_ORDER, Line};
 pub fn compare_button(name: &str, key: &str, k: &Kit) -> El {
     let name = name.to_string();
     IconButton::new(&COMPARE)
-        .variant(IconButtonVariant::GhostMuted)
+        .variant(IconButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .label(tr!("Compare {} with the load order", name))
         .help(tr("Compare with the load order, or another list"))
@@ -45,7 +45,7 @@ pub fn reference_row(s: &App, k: &Kit) -> Option<El> {
     let said = chosen.clone().unwrap_or_else(|| tr("None").into());
     let button = Button::new(said)
         .icon(&HISTORY)
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .on_press(|s: &mut App| menus::toggle(s, menus::LIST_REFERENCE))
         .build(k)
@@ -195,7 +195,7 @@ fn more(hidden: usize, open: bool, k: &Kit) -> El {
     };
     row().child(
         Button::new(label)
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App| act(s, Action::ListCompareShowAll { on }))
             .build(k)
@@ -218,7 +218,7 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
         }
     };
     let against = Button::new(tr(&c.right))
-        .variant(ButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .icon(&lucide::LIST)
         .on_press(|s: &mut App| menus::toggle(s, menus::LIST_COMPARE))
@@ -226,7 +226,7 @@ pub fn comparison(s: &App, k: &Kit) -> Option<El> {
         .key("lists-compare-with")
         .help(tr("Compare with the load order or another list"));
     let close = IconButton::new(&icons::CLOSE)
-        .variant(IconButtonVariant::GhostMuted)
+        .variant(IconButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .label(tr("Close the comparison"))
         .on_press(|s: &mut App| act(s, Action::ListCompareClose))

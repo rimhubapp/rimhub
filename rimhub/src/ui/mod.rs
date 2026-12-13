@@ -73,6 +73,39 @@ pub fn surfaces() -> crate::theme::Surfaces {
     crate::theme::surfaces()
 }
 
+/// Keep switch tracks aligned even when a translated label wraps.
+pub(super) fn leading_switch(
+    key: &str,
+    on: bool,
+    label: &str,
+    k: &Kit,
+    toggle: impl Fn(&mut App) + Clone + 'static,
+) -> El {
+    row()
+        .gap(8.0)
+        .center_y()
+        .min_h(28.0)
+        .child(
+            rune_kit::Switch::new(on)
+                .label(label)
+                .hide_label()
+                .control_size(ControlSize::Small)
+                .on_toggle(toggle.clone())
+                .build(k)
+                .key(key.to_owned()),
+        )
+        .child(
+            rune::text(label.to_owned())
+                .key(format!("{key}-label"))
+                .on_press(toggle)
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
+        )
+}
+
 pub fn brand() -> Color {
     crate::theme::current().brand
 }
@@ -396,6 +429,17 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
+        if s.screen == Screen::Timelapse
+            && s.timelapse
+                .editor
+                .as_ref()
+                .is_some_and(|ed| ed.rename.is_some())
+            && !s.palette.open
+            && s.menu.is_none()
+        {
+            act(s, Action::TimelapseRenameCancel);
+            return true;
+        }
         // Esc stops an answer being written, wherever the focus is.
         if s.chat.is_running() {
             act(s, Action::AssistantStop);
@@ -443,6 +487,17 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    if ev.mods.alt
+        && ev.key == Key::Left
+        && !tx.text_focused()
+        && !s.screen_history.is_empty()
+        && !s.palette.open
+        && s.menu.is_none()
+        && !bubble::covered(s)
+    {
+        act(s, Action::ScreenBack);
+        return true;
     }
     // Ctrl+Tab and Ctrl+PageDown go to the next tab; with Shift, or PageUp, the one before.
     let step = match ev.key {

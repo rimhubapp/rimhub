@@ -122,7 +122,7 @@ pub(super) fn ffmpeg_row(s: &App, k: &Kit) -> El {
                 buttons = buttons.child(
                     Button::new(tr("Remove FFmpeg"))
                         .icon(&lucide::TRASH)
-                        .variant(ButtonVariant::GhostMuted)
+                        .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .on_press(|s: &mut App| act(s, Action::TimelapseFfmpegRemove))
                         .build(k)
@@ -168,7 +168,7 @@ pub(super) fn ffmpeg_row(s: &App, k: &Kit) -> El {
     buttons = buttons.child(
         Button::new(tr("Find again"))
             .icon(&lucide::REFRESH)
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App| act(s, Action::TimelapseFfmpegFind))
             .build(k)
@@ -237,7 +237,7 @@ pub(super) fn export_card(s: &App, ed: &Editor, k: &Kit) -> El {
     let mut where_ = row().w_full().gap(8.0).flex_wrap().child(
         Button::new(tr("Choose folder…"))
             .icon(&lucide::FOLDER)
-            .variant(ButtonVariant::GhostMuted)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press_tx(|_: &mut App, tx: &mut Tx| {
                 let options = FileDialogOptions {
@@ -261,7 +261,7 @@ pub(super) fn export_card(s: &App, ed: &Editor, k: &Kit) -> El {
     if chosen {
         where_ = where_.child(
             Button::new(tr("Use RimHub's folder"))
-                .variant(ButtonVariant::GhostMuted)
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut App| act(s, Action::TimelapseOut { path: None }))
                 .build(k)
@@ -358,7 +358,7 @@ pub(super) fn export_card(s: &App, ed: &Editor, k: &Kit) -> El {
                         .child(
                             Button::new(tr("Show in folder"))
                                 .icon(&lucide::FOLDER)
-                                .variant(ButtonVariant::GhostMuted)
+                                .variant(ButtonVariant::Neutral)
                                 .control_size(ControlSize::Small)
                                 .on_press(|s: &mut App| act(s, Action::TimelapseMadeShow))
                                 .build(k)

@@ -93,6 +93,7 @@ pub fn class(action: &Action) -> Class {
         | A::Undo
         | A::Redo
         | A::Preset { .. }
+        | A::WorkspaceMode { .. }
         | A::LayoutStyle { .. }
         | A::Open { .. }
         | A::Close { .. }
@@ -119,6 +120,7 @@ pub fn class(action: &Action) -> Class {
         | A::LaunchArguments { .. }
         | A::GameResetUseLast
         | A::GameResetUseFile
+        | A::StartupPage { .. }
         | A::Navigation { .. }
         | A::PatchHints { .. }
         | A::ModRows { .. }
@@ -532,6 +534,11 @@ pub fn class(action: &Action) -> Class {
         | A::AssistantFloat { .. }
         | A::AssistantFloatSize { .. }
         | A::AssistantBubbleCorner { .. }
+        | A::TimelapseRenameStart
+        | A::TimelapseRenameSave
+        | A::TimelapseRenameCancel
+        | A::ScreenBack
+        | A::ListsSection { .. }
         | A::AssistantBubble { .. } => Class::Never,
     }
 }

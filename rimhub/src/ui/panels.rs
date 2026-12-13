@@ -265,10 +265,10 @@ fn active_header(s: &App, key: String, k: &Kit) -> El {
             let n = advisories.len();
             (
                 n,
-                tr_n!(n, "{} warning", "{} warnings"),
-                k.c.warning.fg,
-                k.c.warning.bg,
-                &lucide::ALERT,
+                tr_n!(n, "{} advisory", "{} advisories"),
+                k.c.info.fg,
+                k.c.info.bg,
+                &lucide::INFO,
             )
         };
         row()
@@ -575,7 +575,7 @@ fn swipe(s: &App, k: &Kit) -> El {
         return empty::state(
             "swipe-done",
             &lucide::CHECK,
-            tr("You've seen every shown inactive mod"),
+            tr("No more matching inactive mods"),
             None,
             k,
         )
