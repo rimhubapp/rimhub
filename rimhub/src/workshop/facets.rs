@@ -16,7 +16,7 @@ const OWNED: &str = "owned";
 const INCOMPATIBLE: &str = "incompatible";
 
 /// What the player ticked at the side.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Picked {
     pub include_tags: Vec<String>,
     pub exclude_tags: Vec<String>,

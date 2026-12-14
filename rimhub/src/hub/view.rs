@@ -80,6 +80,8 @@ pub struct View {
     pub muted_open: bool,
     /// The Sources popover in the header is open.
     pub sources_open: bool,
+    /// On a stacked (narrow) Hub, the Workshop suggestions are showing instead of the feed.
+    pub suggestions: bool,
     /// A fetch is running (the rail says so while nothing is unread).
     pub fetching: bool,
 }

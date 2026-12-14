@@ -5,6 +5,10 @@
 //! The assistant's words are drawn as its words: a title the model gave a proposal is quoted
 //! and attributed, never set as RimHub's own heading. Nothing is sent until the backend is
 //! allowed on its consent card.
+//!
+//! Drawn in Atlas wherever it is shown (the docked panel, the floating chat, and over Mods too):
+//! the chats of this session sit in a drawer, answers read as Markdown with copyable code
+//! blocks, and the question box stays pinned under the transcript.
 
 use crate::language::tr;
 use crate::tr;
@@ -14,10 +18,10 @@ use rune_kit::{
     ScrollBarStyle, TextArea, TextInput,
 };
 
-use super::{act, lucide, surfaces};
+use super::{act, atlas, lucide};
 use crate::app::{Action, App};
 use crate::assistant::chat::{self, Entry, FREE_DAILY, PAID_DAILY, ToolState};
-use crate::assistant::openai::{Backend, Failure, Secret};
+use crate::assistant::openai::{self, Backend, Failure, Secret};
 use crate::assistant::proposals::{PatchCard, Proposal, Status};
 
 /// Entries laid out: the last ones. Older ones stay in memory (bounded) but are not drawn, so a
@@ -26,6 +30,34 @@ const SHOWN: usize = 60;
 
 /// How wide the chat reads: past this the lines get too long.
 const WIDE: f32 = 860.0;
+
+/// The history drawer's width when it sits beside the chat.
+const DRAWER_WIDTH: f32 = 220.0;
+
+/// The model picker lists OpenRouter's paid models: off until the player asks, for this run
+/// only, so a paid model is never one click away by accident. A view toggle like
+/// `chat.picking_model`; it lives here so the setup work stays out of `chat.rs`.
+// Wiring note for chat.rs's owner: this may move to a `show_paid: bool` on the chat state.
+static SHOW_PAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The history drawer is open. A view toggle, like `SHOW_PAID`: not kept between runs.
+static DRAWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn show_paid() -> bool {
+    SHOW_PAID.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn set_show_paid(on: bool) {
+    SHOW_PAID.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn drawer_open() -> bool {
+    DRAWER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn set_drawer(on: bool) {
+    DRAWER.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 enum View {
     Setup,
@@ -40,11 +72,13 @@ fn view(s: &App) -> View {
     let Some(b) = cfg.backend else {
         return View::Setup;
     };
+    // The address comes first: a server with none can't be allowed (consent is given to an
+    // address), so asking for consent first made Allow do nothing.
+    if b == Backend::Custom && cfg.custom_url.trim().is_empty() {
+        return View::Address;
+    }
     if !cfg.allowed(b) {
         return View::Consent(b);
-    }
-    if b == Backend::Custom && cfg.custom_url.is_empty() {
-        return View::Address;
     }
     // A key kept in the store is read in the background: the chat shows meanwhile.
     if b.needs_key() && !s.chat.has_key(b) && !cfg.keys_kept.contains(&b) {
@@ -57,7 +91,7 @@ fn usage_chip(s: &App, b: Backend) -> String {
     let cfg = &s.settings.prefs.assistant;
     let model = cfg.models.get(b.id()).map(String::as_str).unwrap_or("");
     match b {
-        Backend::OpenRouter if model.ends_with(":free") => {
+        Backend::OpenRouter if openai::is_free_model(model) => {
             let cap = match s.chat.usage.as_ref().is_some_and(|u| !u.free_tier) {
                 true => PAID_DAILY,
                 false => FREE_DAILY,
@@ -73,7 +107,10 @@ fn usage_chip(s: &App, b: Backend) -> String {
     }
 }
 
-pub fn body(s: &App, k: &Kit) -> El {
+pub fn body(s: &App, _kit: &Kit) -> El {
+    // The same look wherever the assistant is drawn, Mods' classic kit included.
+    let ak = crate::theme::atlas_kit();
+    let k = &ak;
     let inner = match view(s) {
         View::Setup => setup(s, k),
         View::Consent(b) => consent(s, b, k),
@@ -87,7 +124,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .items_center()
-        .fill(surfaces().win)
+        .fill(atlas::t().canvas)
         .child(inner)
 }
 
@@ -110,26 +147,33 @@ fn small(said: impl Into<String>, k: &Kit) -> El {
         .wrap()
 }
 
+/// A view's title: the heading size, in the strong ink.
+fn title(said: impl Into<String>, k: &Kit) -> El {
+    text(said.into())
+        .font(atlas::heading_style())
+        .color(k.c.text_strong)
+        .wrap()
+}
+
 fn button(key: &str, label: &str, variant: ButtonVariant, action: Action, k: &Kit) -> El {
     Button::new(label.to_owned())
         .variant(variant)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .on_press(move |s: &mut App| act(s, action.clone()))
         .build(k)
         .key(key.to_owned())
 }
 
-/// A framed card: a title, what it says, and its one button.
+/// A choice on the setup view: its title, what it says, and its buttons, over a hairline.
 fn card(key: &str, title: &str, says: &str, action: El, k: &Kit) -> El {
     col()
         .key(key.to_owned())
         .role("group")
         .label(title.to_owned())
         .w_full()
-        .padding(12.0)
+        .py(14.0)
         .gap(8.0)
-        .radius(8.0)
-        .border(1.0, k.c.border_weak)
+        .border_sides([0.0, 0.0, 1.0, 0.0], atlas::t().line)
         .child(
             text(title.to_owned())
                 .font(k.ty.ui_medium)
@@ -144,21 +188,18 @@ fn setup(s: &App, k: &Kit) -> El {
     let mut cards = page()
         .key("assistant-setup")
         .scroll(ScrollSpec::default())
-        .child(
-            text(tr("Set up the assistant"))
-                .font(k.ty.body_medium)
-                .color(k.c.text_strong),
-        )
+        .child(title(tr("Set up the assistant"), k))
         .child(small(
             tr("It reads your load order, logs and mod files, explains what went wrong and proposes fixes. It never changes anything itself: you approve each proposal, and you save."),
             k,
         ));
+    let cfg = &s.settings.prefs.assistant;
     let choices = [
         (
             Backend::OpenRouter,
             tr("Use a free model (OpenRouter key)"),
             tr(
-                "A free OpenRouter account gives a key. Questions go to OpenRouter and the model's provider.",
+                "A free OpenRouter account gives a key. RimHub uses OpenRouter's free models unless you choose a paid one. Questions go to OpenRouter and the model's provider.",
             ),
             tr("Use OpenRouter"),
         ),
@@ -169,18 +210,27 @@ fn setup(s: &App, k: &Kit) -> El {
             tr("Use Ollama"),
         ),
         (
-            Backend::LmStudio,
-            tr("Use a model on this PC (LM Studio)"),
-            tr("Nothing leaves this PC. Start LM Studio's local server first."),
-            tr("Use LM Studio"),
-        ),
-        (
             Backend::Custom,
             tr("Use another server"),
-            tr("Any server that speaks the OpenAI chat protocol, at an address you give."),
+            tr(
+                "Unsloth, llama.cpp, vLLM or any server that speaks the OpenAI chat protocol, at an address you give.",
+            ),
             tr("Use my own server"),
         ),
     ];
+    // A backend no longer offered stays here while it is chosen or allowed, so it can still be
+    // used or taken back.
+    let legacy = Backend::LEGACY
+        .into_iter()
+        .filter(|&b| cfg.backend == Some(b) || cfg.allowed(b))
+        .map(|b| {
+            (
+                b,
+                tr(b.label()),
+                tr("No longer offered for new setups: use another server at its address instead."),
+                tr("Keep using it"),
+            )
+        });
     let clis = [
         (
             Backend::ClaudeCode,
@@ -208,7 +258,7 @@ fn setup(s: &App, k: &Kit) -> El {
         ),
     ];
     let found = clis.into_iter().filter(|(b, ..)| s.chat.found.offers(*b));
-    for (b, title, says, label) in choices.into_iter().chain(found) {
+    for (b, title, says, label) in choices.into_iter().chain(legacy).chain(found) {
         let mut buttons = row().w_full().flex_wrap().gap(8.0).center_y().child(button(
             &format!("assistant-use-{}", b.id()),
             label,
@@ -322,11 +372,7 @@ fn consent(s: &App, b: Backend, k: &Kit) -> El {
     let mut c = page()
         .key("assistant-consent")
         .scroll(ScrollSpec::default())
-        .child(
-            text(tr!("Allow {}?", tr(b.label())))
-                .font(k.ty.body_medium)
-                .color(k.c.text_strong),
-        )
+        .child(title(tr!("Allow {}?", tr(b.label())), k))
         .child(small(goes, k))
         .child(small(
             tr("Each question sends the game version, your load order as package IDs, the current problems, whatever you attach, and what the assistant asks to read. Your name, folders, Steam id and save names are replaced first."),
@@ -400,6 +446,13 @@ fn consent(s: &App, b: Backend, k: &Kit) -> El {
     c
 }
 
+/// Usual addresses of servers people run on this PC, shown as examples on the address card.
+const EXAMPLES: [(&str, &str); 3] = [
+    ("Unsloth / llama-server", "http://127.0.0.1:8001/v1"),
+    ("llama.cpp", "http://localhost:8080/v1"),
+    ("vLLM", "http://localhost:8000/v1"),
+];
+
 fn address(s: &App, k: &Kit) -> El {
     let input = TextInput::new(&s.chat.url_input)
         .placeholder("http://localhost:8080/v1")
@@ -414,13 +467,21 @@ fn address(s: &App, k: &Kit) -> El {
         .key("assistant-url");
     page()
         .key("assistant-address")
-        .child(
-            text(tr("Your own server"))
-                .font(k.ty.body_medium)
-                .color(k.c.text_strong),
-        )
+        .child(title(tr("Your own server"), k))
         .child(small(
-            tr("Give the address up to /v1, as the server's documentation shows it."),
+            tr("Give the address up to /v1, as the server's documentation shows it. Start the server first."),
+            k,
+        ))
+        .child(small(
+            EXAMPLES
+                .iter()
+                .map(|(name, url)| format!("{name}: {url}"))
+                .collect::<Vec<_>>()
+                .join(" · "),
+            k,
+        ))
+        .child(small(
+            tr("Unsloth and other servers: copy the address the server shows when it starts. An address on another computer must use https."),
             k,
         ))
         .child(input)
@@ -431,7 +492,7 @@ fn address(s: &App, k: &Kit) -> El {
                 .child(
                     Button::new(tr("Save the address"))
                         .variant(ButtonVariant::Submit)
-                        .control_size(ControlSize::Small)
+                        .control_size(ControlSize::Large)
                         .on_press(|s: &mut App| {
                             let url = s.chat.url_input.text.clone();
                             act(s, Action::AssistantUrl { url })
@@ -449,6 +510,14 @@ fn address(s: &App, k: &Kit) -> El {
         )
 }
 
+/// OpenRouter's key, step by step: where to get it, and what it costs.
+const OPENROUTER_STEPS: [&str; 4] = [
+    "1. Make a free account at openrouter.ai.",
+    "2. Open Keys (openrouter.ai/settings/keys) and choose Create API Key. A credit limit isn't needed for free models.",
+    "3. Copy the key and paste it below. RimHub keeps it in your system's credential store, never in its own files.",
+    "4. RimHub then uses openrouter/free, which picks a free model for each question. Paid models stay hidden until you turn them on in the model list.",
+];
+
 fn key_card(s: &App, b: Backend, k: &Kit) -> El {
     let save = |s: &mut App| {
         let key = Secret::new(s.chat.key_input.text.clone());
@@ -465,15 +534,13 @@ fn key_card(s: &App, b: Backend, k: &Kit) -> El {
         .key("assistant-key");
     page()
         .key("assistant-key-card")
-        .child(
-            text(tr!("Add your {} key", tr(b.label())))
-                .font(k.ty.body_medium)
-                .color(k.c.text_strong),
+        .child(title(tr!("Add your {} key", tr(b.label())), k))
+        .children(
+            OPENROUTER_STEPS
+                .iter()
+                .enumerate()
+                .map(|(i, step)| small(tr(step), k).key(format!("assistant-key-step-{}", i + 1))),
         )
-        .child(small(
-            tr("Make a free account at openrouter.ai and create a key under Keys. RimHub keeps it in your system's credential store, never in its own files."),
-            k,
-        ))
         .child(input)
         .child(
             row()
@@ -483,7 +550,7 @@ fn key_card(s: &App, b: Backend, k: &Kit) -> El {
                     Button::new(tr("Keep the key"))
                         .icon(&lucide::KEY)
                         .variant(ButtonVariant::Submit)
-                        .control_size(ControlSize::Small)
+                        .control_size(ControlSize::Large)
                         .on_press(move |s: &mut App| save(s))
                         .build(k)
                         .key("assistant-key-save"),
@@ -531,7 +598,7 @@ fn bar(s: &App, b: Backend, k: &Kit) -> El {
         Button::new(shown)
             .icon(&lucide::CHEVRON_DOWN)
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(|s: &mut App| s.chat.picking_model = !s.chat.picking_model)
             .build(k)
             .key("assistant-model")
@@ -562,6 +629,23 @@ fn bar(s: &App, b: Backend, k: &Kit) -> El {
         .children(picker)
         .children(usage)
         .child(el().grow(1.0))
+        // The chats of this session, when there are any: a drawer, opened and closed here.
+        .children((!s.chat.history.is_empty()).then(|| {
+            let open = drawer_open();
+            Button::new(tr!("History · {}", s.chat.history.len()))
+                .icon(if open {
+                    &lucide::CHEVRON_UP
+                } else {
+                    &lucide::CHEVRON_DOWN
+                })
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Large)
+                .on_press(|_: &mut App| set_drawer(!drawer_open()))
+                .build(k)
+                .key("assistant-history")
+                .a11y_selected(open)
+                .help(tr("Chats kept for this session"))
+        }))
         .child(
             IconButton::new(&lucide::PLUS)
                 .variant(IconButtonVariant::Ghost)
@@ -574,7 +658,7 @@ fn bar(s: &App, b: Backend, k: &Kit) -> El {
         .child(
             Button::new(tr("What's sent"))
                 .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press(|s: &mut App| {
                     let show = s.chat.preview.is_none();
                     act(s, Action::AssistantPreview { show })
@@ -620,7 +704,9 @@ fn picker(s: &App, b: Backend, k: &Kit) -> El {
     if s.chat.loading_models {
         list = list.child(small(tr("Looking for models…"), k));
     }
-    for (i, m) in s.chat.models.iter().take(80).enumerate() {
+    let shown = openai::shown_models(b, &s.chat.models, show_paid(), &current);
+    let hidden = s.chat.models.len() - shown.len();
+    for (i, m) in shown.into_iter().take(80).enumerate() {
         let id = m.id.clone();
         let tag = match (&m.price, m.free) {
             (_, true) => tr("free").to_owned(),
@@ -659,29 +745,78 @@ fn picker(s: &App, b: Backend, k: &Kit) -> El {
             k,
         ));
     }
-    list
+    if b != Backend::OpenRouter {
+        return list;
+    }
+    // Paid models are opt in: hidden until asked for, and said plainly when shown.
+    let paid = if show_paid() {
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(
+                text(tr(
+                    "Paid models charge your OpenRouter credit for every question and every step it takes.",
+                ))
+                .key("assistant-paid-warning")
+                .font(k.ty.small)
+                .color(k.c.warning.fg)
+                .wrap(),
+            )
+            .child(
+                Button::new(tr("Hide paid models"))
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Large)
+                    .on_press(|_: &mut App| set_show_paid(false))
+                    .build(k)
+                    .key("assistant-paid-toggle"),
+            )
+    } else {
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .flex_wrap()
+            .child(small(
+                tr!(
+                    "Only free models are listed. {} paid models are hidden.",
+                    hidden
+                ),
+                k,
+            ))
+            .child(
+                Button::new(tr("Show paid models"))
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Large)
+                    .on_press(|_: &mut App| set_show_paid(true))
+                    .build(k)
+                    .key("assistant-paid-toggle"),
+            )
+    };
+    list.child(paid)
 }
 
+/// "What's sent" for the next question: the text as it would leave this PC, and a way to close it.
 fn preview(text_: &str, k: &Kit) -> El {
     col()
         .key("assistant-preview")
         .role("region")
         .label(tr("What's sent"))
         .w_full()
-        .max_h(260.0)
         .padding(10.0)
         .gap(6.0)
         .radius(8.0)
-        .border(1.0, k.c.border_base)
+        .border(1.0, atlas::t().line)
         .child(
             row()
                 .w_full()
+                .gap(8.0)
                 .center_y()
                 .child(
                     text(tr("What's sent"))
-                        .font(k.ty.small_medium)
+                        .font(k.ty.ui_medium)
                         .color(k.c.text_strong)
-                        .grow(1.0),
+                        .grow(1.0)
+                        .min_w(0.0),
                 )
                 .child(
                     IconButton::new(&lucide::X)
@@ -692,11 +827,13 @@ fn preview(text_: &str, k: &Kit) -> El {
                         .key("assistant-preview-close"),
                 ),
         )
+        // The text's own height, up to a limit: a growing child laid out at zero height inside
+        // the consent card's scrolling page, so "What's sent" showed empty there.
         .child(
             col()
+                .key("assistant-preview-text")
                 .w_full()
-                .grow(1.0)
-                .min_h(0.0)
+                .max_h(220.0)
                 .scroll(ScrollSpec::default())
                 .child(
                     text(text_.to_owned())
@@ -717,26 +854,125 @@ fn chat_view(s: &App, b: Backend, k: &Kit) -> El {
     if let Some(p) = &c.preview {
         page = page.child(preview(p, k));
     }
-    page = page.child(transcript(s, k));
+    let body = match c.reading.and_then(|i| c.history.get(i)) {
+        Some(chat) => reading(chat, k),
+        None => conversation(s, b, k),
+    };
+    if c.history.is_empty() || !drawer_open() {
+        return page.child(body);
+    }
+    // The drawer sits beside the chat when the page is wide enough, above it when not.
+    if atlas::narrow(s) {
+        page.child(drawer(s, k, false)).child(body)
+    } else {
+        page.child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(16.0)
+                .child(drawer(s, k, true))
+                .child(body.grow(1.0).min_w(0.0).h_full()),
+        )
+    }
+}
+
+/// The chats kept this session, each opened from here. Closing the drawer changes nothing.
+fn drawer(s: &App, k: &Kit, wide: bool) -> El {
+    let c = &s.chat;
+    let list = col()
+        .key("assistant-drawer")
+        .role("region")
+        .label(tr("Chats this session"))
+        .gap(4.0)
+        .scroll(ScrollSpec::default());
+    let mut list = match wide {
+        true => list.w(DRAWER_WIDTH).h_full().min_h(0.0),
+        false => list.w_full().max_h(260.0),
+    };
+    list = list.child(atlas::label(tr!("{} this session", c.history.len())));
+    for (i, chat) in c.history.iter().enumerate() {
+        let first: String = chat.lines().next().unwrap_or("").chars().take(60).collect();
+        list = list.child(
+            atlas::item(
+                &format!("chat-history-{i}"),
+                first.clone(),
+                c.reading == Some(i),
+            )
+            .on_press(move |s: &mut App| act(s, Action::AssistantHistory { index: Some(i) }))
+            .child(atlas::item_text(first, "")),
+        );
+    }
+    list.child(atlas::divider())
+        .child(atlas::meta(tr(
+            "Up to 8 chats are kept in memory for this session. Closing RimHub clears them.",
+        )))
+        .child(button(
+            "chat-forget",
+            tr("Clear history"),
+            ButtonVariant::Neutral,
+            Action::AssistantForgetHistory,
+            k,
+        ))
+}
+
+/// One earlier chat, read in full. Its own Back button returns to the current chat.
+fn reading(chat: &str, k: &Kit) -> El {
+    col()
+        .key("chat-reading")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(markdown("chat-reading", chat, k)),
+        )
+        .child(button(
+            "chat-back",
+            tr("Back to current chat"),
+            ButtonVariant::Neutral,
+            Action::AssistantHistory { index: None },
+            k,
+        ))
+}
+
+/// The conversation: the transcript, what is waiting or wrong, and the question box pinned
+/// under them.
+fn conversation(s: &App, b: Backend, k: &Kit) -> El {
+    let c = &s.chat;
+    let mut main = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0)
+        .child(transcript(s, k));
+    if c.is_running() && c.waiting.is_none() {
+        main = main.child(busy(s, k));
+    }
     if let Some(w) = c.waiting {
-        page = page.child(small(tr!("Waiting {} seconds, as the server asked…", w), k));
+        main = main.child(small(tr!("Waiting {} seconds, as the server asked…", w), k));
     }
     if let Some(f) = &c.error {
-        page = page.child(failure(s, f, k));
+        main = main.child(failure(s, f, k));
     }
     if cfg_key_loading(s, b) {
-        page = page.child(small(tr("Reading your key from the credential store…"), k));
+        main = main.child(small(tr("Reading your key from the credential store…"), k));
     }
     if c.session_only.contains(&b) {
-        page = page.child(small(
+        main = main.child(small(
             tr("No credential store is available: the key is kept for this session only."),
             k,
         ));
     }
     if !c.attached.is_empty() {
-        page = page.child(attached(s, k));
+        main = main.child(attached(s, k));
     }
-    page.child(input(s, k)).child(
+    main.child(input(s, k)).child(
         text(tr(
             "Answers can be wrong. The assistant only proposes changes; nothing reaches the game until you approve and Save.",
         ))
@@ -744,6 +980,22 @@ fn chat_view(s: &App, b: Backend, k: &Kit) -> El {
         .color(k.c.text_faint)
         .wrap(),
     )
+}
+
+/// The status while an answer is on its way: a spinner and the words for it.
+fn busy(s: &App, k: &Kit) -> El {
+    let says = match s.chat.entries.last() {
+        Some(Entry::Said { .. }) => tr("Writing a reply…"),
+        _ => tr("Waiting for a response…"),
+    };
+    row()
+        .key("assistant-busy")
+        .role("status")
+        .label(says)
+        .gap(8.0)
+        .center_y()
+        .child(rune_kit::Spinner::new().size(14.0).build(k))
+        .child(text(says).font(k.ty.small_medium).color(k.c.text_accent))
 }
 
 fn cfg_key_loading(s: &App, b: Backend) -> bool {
@@ -761,8 +1013,8 @@ fn failure(s: &App, f: &Failure, k: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .flex_wrap()
-        .padding(8.0)
-        .radius(8.0)
+        .padding(10.0)
+        .radius(10.0)
         .border(1.0, k.c.warning.border)
         .child(icon(&lucide::ALERT, 14.0).color(k.c.warning.icon))
         .child(
@@ -777,13 +1029,14 @@ fn failure(s: &App, f: &Failure, k: &Kit) -> El {
             Button::new(tr("Retry"))
                 .icon(&lucide::REFRESH)
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press(|s: &mut App| act(s, Action::AssistantRetry))
                 .build(k)
                 .key("assistant-retry"),
         )
 }
 
+/// What the next question is about, each as a chip whose × takes it away.
 fn attached(s: &App, k: &Kit) -> El {
     s.chat.attached.iter().enumerate().fold(
         row()
@@ -792,7 +1045,37 @@ fn attached(s: &App, k: &Kit) -> El {
             .gap(6.0)
             .flex_wrap()
             .center_y(),
-        |r, (i, a)| r.child(chip(&format!("assistant-attached-{i}"), a, None, k)),
+        |r, (i, a)| {
+            r.child(
+                row()
+                    .key(format!("assistant-attached-chip-{i}"))
+                    .gap(4.0)
+                    .pl(10.0)
+                    .pr(4.0)
+                    .center_y()
+                    .radius(999.0)
+                    .fill(atlas::t().ctl)
+                    .border(1.0, atlas::t().line)
+                    .child(
+                        text(a.chars().take(32).collect::<String>())
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base)
+                            .truncate(),
+                    )
+                    .child(
+                        IconButton::new(&lucide::X)
+                            .variant(IconButtonVariant::Ghost)
+                            .control_size(ControlSize::Large)
+                            .label(tr("Remove attachment"))
+                            .on_press(move |s: &mut App| {
+                                act(s, Action::AssistantDetach { index: i })
+                            })
+                            .build(k)
+                            .key(format!("assistant-attached-{i}"))
+                            .help(tr!("Remove attachment · {}", a)),
+                    ),
+            )
+        },
     )
 }
 
@@ -816,7 +1099,7 @@ fn input(s: &App, k: &Kit) -> El {
         Button::new(tr("Stop"))
             .icon(&lucide::X)
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(|s: &mut App| act(s, Action::AssistantStop))
             .build(k)
             .key("assistant-stop")
@@ -824,12 +1107,13 @@ fn input(s: &App, k: &Kit) -> El {
     } else {
         Button::new(tr("Ask"))
             .variant(ButtonVariant::Submit)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| send(s))
             .build(k)
             .key("assistant-send")
             .help(tr("Send the question (Enter)"))
     };
+    // The question box and Ask stay together under the transcript.
     row()
         .key("assistant-compose")
         .w_full()
@@ -870,9 +1154,48 @@ fn transcript(s: &App, k: &Kit) -> El {
         .gap(8.0)
         .scroll(ScrollSpec { stick_bottom: true });
     if c.entries.is_empty() {
-        list = list.child(small(
-            tr("Right-click a mod or select a log error to ask about it."),
-            k,
+        // The guides start a question; they are shown only while the box is empty.
+        let guides = (c.input.text.is_empty() && c.attached.is_empty()).then(|| {
+            [
+                (
+                    "assistant-guide-patch",
+                    tr("Make a patch"),
+                    tr(
+                        "Use the XML patching guide. Walk me through a small compatibility patch, starting with the target Def and how to verify it.",
+                    ),
+                ),
+                (
+                    "assistant-guide-order",
+                    tr("Check load order"),
+                    tr(
+                        "Use the load order guide to explain any dependency or ordering issues. Ask before proposing changes.",
+                    ),
+                ),
+            ]
+            .into_iter()
+            .fold(
+                row().w_full().gap(8.0).flex_wrap(),
+                |r, (key, label, prompt)| {
+                    r.child(
+                        Button::new(label)
+                            .variant(ButtonVariant::Neutral)
+                            .control_size(ControlSize::Large)
+                            .on_press(move |s: &mut App| {
+                                s.chat.input = rune::TextEdit::new(prompt);
+                                s.chat.preview = None;
+                            })
+                            .build(k)
+                            .key(key),
+                    )
+                },
+            )
+        });
+        list = list.child(atlas::empty(
+            "assistant-empty",
+            &rune_kit::glyphs::SPARKLE,
+            tr("Ask about your mods"),
+            tr("Right-click a mod or select a log error to attach it. Built-in guides cover load order, errors and XML patches."),
+            guides,
         ));
     }
     let hidden = c.entries.len().saturating_sub(SHOWN);
@@ -891,8 +1214,77 @@ fn transcript(s: &App, k: &Kit) -> El {
     }
     for (i, e) in c.entries.iter().enumerate().skip(hidden) {
         list = list.child(entry(s, i, e, k));
+        if let Entry::Note(_) = e
+            && !c.is_running()
+        {
+            list = list.child(
+                row().child(
+                    button(
+                        &format!("assistant-remove-{i}"),
+                        tr("Remove"),
+                        ButtonVariant::Neutral,
+                        Action::AssistantRemove { index: i },
+                        k,
+                    )
+                    .help(tr(
+                        "Remove this message and reset model context. Other messages stay visible.",
+                    )),
+                ),
+            );
+        }
     }
     list.scroll_bar_styled(ScrollBarStyle::from_kit(k))
+}
+
+/// The quiet actions on a message's heading line: copy an answer, and remove a message (which
+/// resets the model's context, and says so). Only while no answer is on its way.
+fn message_actions(s: &App, i: usize, e: &Entry, k: &Kit) -> Option<El> {
+    if s.chat.is_running() {
+        return None;
+    }
+    let mut actions = row().gap(2.0).center_y();
+    match e {
+        Entry::Said { shown, .. } => {
+            let copied = shown.clone();
+            actions = actions.child(
+                IconButton::new(&lucide::COPY)
+                    .variant(IconButtonVariant::Ghost)
+                    .control_size(ControlSize::Large)
+                    .label(tr("Copy the answer"))
+                    .on_press(move |s: &mut App| s.clipboard = Some(copied.clone()))
+                    .build(k)
+                    .key(format!("assistant-copy-{i}"))
+                    .help(tr("Copy the answer")),
+            );
+        }
+        Entry::You { .. } => {}
+        _ => return None,
+    }
+    Some(
+        actions.child(
+            button(
+                &format!("assistant-remove-{i}"),
+                tr("Remove"),
+                ButtonVariant::GhostMuted,
+                Action::AssistantRemove { index: i },
+                k,
+            )
+            .help(tr(
+                "Remove this message and reset model context. Other messages stay visible.",
+            )),
+        ),
+    )
+}
+
+/// A message's name, with its quiet actions at the end of the same line.
+fn heading_line(name: El, actions: Option<El>) -> El {
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(name)
+        .child(el().grow(1.0))
+        .children(actions)
 }
 
 fn who(name: &str, accent: bool, k: &Kit) -> El {
@@ -905,6 +1297,148 @@ fn who(name: &str, accent: bool, k: &Kit) -> El {
         })
 }
 
+fn blocks(source: &str) -> Vec<(String, bool, bool)> {
+    let mut out = Vec::new();
+    let mut code = false;
+    let mut lines = source.split_inclusive('\n');
+    while let Some(raw) = lines.next() {
+        if out.len() == 80 {
+            out.push((format!("{raw}{}", lines.collect::<String>()), code, false));
+            break;
+        }
+        let line = raw.trim_end_matches(['\r', '\n']);
+        let clean = line.trim_start();
+        if clean.starts_with("```") {
+            code = !code;
+            continue;
+        }
+        if code {
+            out.push((line.to_owned(), true, false));
+            continue;
+        }
+        if clean.is_empty() {
+            continue;
+        }
+        let title = clean.trim_start_matches('#');
+        let heading = (title.len() != clean.len() && title.starts_with(' '))
+            || (clean.starts_with("**") && clean.ends_with("**"));
+        let body = if heading { title.trim_start() } else { clean };
+        let mut rendered = body
+            .strip_prefix("- ")
+            .or_else(|| body.strip_prefix("* "))
+            .map_or_else(|| body.to_owned(), |x| format!("• {x}"));
+        for delim in ["**", "`"] {
+            if rendered.matches(delim).count().is_multiple_of(2) {
+                rendered = rendered.replace(delim, "");
+            }
+        }
+        out.push((rendered, false, heading));
+    }
+    out
+}
+
+/// An answer as Markdown: prose at reading size, headings and bullets set apart, and each code
+/// block whole, with its own copy button. `key` names the answer, so its keys stay unique.
+fn markdown(key: &str, source: &str, k: &Kit) -> El {
+    let mut out = col().w_full().min_w(0.0).gap(8.0);
+    let mut code: Vec<String> = Vec::new();
+    let mut made = 0usize;
+    for (body, is_code, heading) in blocks(source) {
+        if is_code {
+            code.push(body);
+            continue;
+        }
+        if !code.is_empty() {
+            out = out.child(code_block(
+                &format!("{key}-code-{made}"),
+                &code.join("\n"),
+                k,
+            ));
+            code.clear();
+            made += 1;
+        }
+        out = out.child(prose(body, heading, k));
+    }
+    if !code.is_empty() {
+        out = out.child(code_block(
+            &format!("{key}-code-{made}"),
+            &code.join("\n"),
+            k,
+        ));
+    }
+    out
+}
+
+fn prose(body: String, heading: bool, k: &Kit) -> El {
+    text(body)
+        .font(if heading { k.ty.ui_medium } else { k.ty.body })
+        .color(if heading {
+            k.c.text_strong
+        } else {
+            k.c.text_base
+        })
+        .wrap()
+        .selectable(true)
+}
+
+/// A code block: its lines as written (indentation kept, scrolling sideways rather than
+/// wrapping), and a button that copies all of it.
+fn code_block(key: &str, code: &str, k: &Kit) -> El {
+    let copied = code.to_owned();
+    let lines = code.lines().fold(col().gap(0.0), |c, line| {
+        c.child(
+            text(if line.is_empty() {
+                " ".to_owned()
+            } else {
+                line.to_owned()
+            })
+            .font(k.ty.mono)
+            .color(k.c.text_base),
+        )
+    });
+    col()
+        .key(key.to_owned())
+        .role("group")
+        .label(tr("Code"))
+        .w_full()
+        .radius(8.0)
+        .fill(atlas::t().raised)
+        .border(1.0, atlas::t().line)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .px(12.0)
+                .pt(6.0)
+                .center_y()
+                .child(atlas::label(tr("Code")))
+                .child(el().grow(1.0))
+                .child(
+                    IconButton::new(&lucide::COPY)
+                        .variant(IconButtonVariant::Ghost)
+                        .control_size(ControlSize::Large)
+                        .label(tr("Copy the code"))
+                        .on_press(move |s: &mut App| s.clipboard = Some(copied.clone()))
+                        .build(k)
+                        .key(format!("{key}-copy"))
+                        .help(tr("Copy this code block")),
+                ),
+        )
+        .child(col().w_full().px(12.0).pb(10.0).scroll_x().child(lines))
+}
+
+#[test]
+fn answer_blocks_preserve_xml_and_format_lists() {
+    assert_eq!(
+        blocks("## Fix\n- **Check** `Defs`\n```xml\n  <x>**</x>\n```"),
+        vec![
+            ("Fix".into(), false, true),
+            ("• Check Defs".into(), false, false),
+            ("  <x>**</x>".into(), true, false)
+        ]
+    );
+}
+
 fn entry(s: &App, i: usize, e: &Entry, k: &Kit) -> El {
     match e {
         Entry::You {
@@ -915,12 +1449,15 @@ fn entry(s: &App, i: usize, e: &Entry, k: &Kit) -> El {
             .w_full()
             .padding(10.0)
             .gap(4.0)
-            .radius(8.0)
-            .fill(k.c.layer_02)
-            .child(who(tr("You"), false, k))
+            .radius(12.0)
+            .fill(atlas::t().raised)
+            .child(heading_line(
+                who(tr("You"), false, k),
+                message_actions(s, i, e, k),
+            ))
             .child(
                 text(said.clone())
-                    .font(k.ty.small)
+                    .font(k.ty.body)
                     .color(k.c.text_strong)
                     .wrap()
                     .selectable(true),
@@ -933,14 +1470,11 @@ fn entry(s: &App, i: usize, e: &Entry, k: &Kit) -> El {
             .w_full()
             .px(10.0)
             .gap(4.0)
-            .child(who(tr("Assistant"), true, k))
-            .child(
-                text(shown.clone())
-                    .font(k.ty.small)
-                    .color(k.c.text_base)
-                    .wrap()
-                    .selectable(true),
-            ),
+            .child(heading_line(
+                who(tr("Assistant"), true, k),
+                message_actions(s, i, e, k),
+            ))
+            .child(markdown(&format!("assistant-said-{i}"), shown, k)),
         Entry::Tool {
             name, args, state, ..
         } => tool_row(i, name, args, state, k),
@@ -1006,11 +1540,13 @@ fn tool_row(i: usize, name: &str, args: &str, state: &ToolState, k: &Kit) -> El 
         )
 }
 
-/// A proposal as a card. A/D/V act on it while it has focus. A title the model gave is quoted
-/// and attributed to it; the heading is RimHub's own.
+/// A proposal as a review card: what it is called, what it would change, where it goes, and
+/// the decision. A/D/V act on it while it has focus. A title the model gave is quoted and
+/// attributed to it; the heading is RimHub's own.
 fn proposal(p: &Proposal, k: &Kit) -> El {
     let id = p.id;
     let pending = p.status == Status::Pending;
+    let t = atlas::t();
     let mut card = col()
         .key(format!("assistant-proposal-{id}"))
         .role("group")
@@ -1019,15 +1555,17 @@ fn proposal(p: &Proposal, k: &Kit) -> El {
         .w_full()
         .padding(12.0)
         .gap(8.0)
-        .radius(8.0)
+        .radius(12.0)
+        .fill(t.raised)
         .border(
             1.0,
             if pending {
-                k.c.text_accent.alpha(0.5)
+                t.accent.alpha(0.55)
             } else {
-                k.c.border_weak
+                t.line
             },
         )
+        .focus_ring(2.0, 2.0, t.focus)
         .on_key(move |s: &mut App, ev: &KeyEvent, _: &mut Tx| proposal_key(s, id, ev))
         .child(
             row()
@@ -1039,12 +1577,21 @@ fn proposal(p: &Proposal, k: &Kit) -> El {
                         .font(k.ty.ui_medium)
                         .color(k.c.text_strong)
                         .grow(1.0)
+                        .min_w(0.0)
                         .truncate(),
                 )
                 .children(match p.status {
                     Status::Pending => None,
-                    Status::Approved => Some(chip("assistant-status", tr("Approved"), None, k)),
-                    Status::Dismissed => Some(chip("assistant-status", tr("Dismissed"), None, k)),
+                    Status::Approved => Some(atlas::pill(
+                        "assistant-status",
+                        atlas::Tone::Ready,
+                        tr("Approved"),
+                    )),
+                    Status::Dismissed => Some(atlas::pill(
+                        "assistant-status",
+                        atlas::Tone::Neutral,
+                        tr("Dismissed"),
+                    )),
                 }),
         );
     if let Some(said) = &p.said_title {
@@ -1062,7 +1609,7 @@ fn proposal(p: &Proposal, k: &Kit) -> El {
         card = card.child(
             text(line.clone())
                 .key(format!("assistant-proposal-{id}-line-{n}"))
-                .font(k.ty.small)
+                .font(k.ty.body)
                 .color(k.c.text_base)
                 .wrap(),
         );
@@ -1070,19 +1617,20 @@ fn proposal(p: &Proposal, k: &Kit) -> El {
     let button = |key: &str, label: String, variant, action: Action, help: &str| {
         Button::new(label)
             .variant(variant)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| act(s, action.clone()))
             .build(k)
             .key(format!("assistant-{key}-{id}"))
             .help(help.to_owned())
     };
+    // The composer's Ask is the view's one amber button, so the decisions here are quiet.
     let mut actions = row().w_full().gap(8.0).flex_wrap().center_y();
     if pending && p.patch.is_some() {
         actions = actions
             .child(button(
                 "approve",
                 tr("Approve and turn on (A)").into(),
-                ButtonVariant::Submit,
+                ButtonVariant::Neutral,
                 Action::AssistantApprove { id },
                 tr("Write this patch into RimHub Patches and turn that mod on. Save writes the load order; History takes the patch back."),
             ))
@@ -1105,7 +1653,7 @@ fn proposal(p: &Proposal, k: &Kit) -> El {
             .child(button(
                 "approve",
                 tr("Approve (A)").into(),
-                ButtonVariant::Submit,
+                ButtonVariant::Neutral,
                 Action::AssistantApprove { id },
                 tr("Do these changes in your load order. Undo takes them back; nothing reaches the game until you Save."),
             ))
@@ -1190,7 +1738,7 @@ fn patch_body(card: El, id: u64, patch: &PatchCard, k: &Kit) -> El {
             .w_full()
             .max_h(PREVIEW_HEIGHT)
             .padding(8.0)
-            .radius(6.0)
+            .radius(8.0)
             .border(1.0, k.c.border_weak)
             .scroll(ScrollSpec::default())
             .child(

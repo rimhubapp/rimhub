@@ -1,36 +1,42 @@
-//! The Logs screen's launches column (the game's last log, the one before it, and the launches
-//! RimHub recorded, each with its different errors or "Not read"), and what was recorded of a
+//! The Logs screen's launch history: the game's last log, the one before it, and the launches
+//! RimHub recorded, each with its different errors or "Unknown"; and what was recorded of a
 //! launch whose log wasn't kept.
 
 use crate::language::tr;
 use crate::{tr, tr_n};
 
-use rune::{Color, El, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
+use rune::{El, KeyEvent, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::{Kit, ScrollBar};
 
 use super::act;
+use super::atlas::{self, Kind, Tone};
+use super::lucide;
 use crate::app::{Action, App};
 use crate::launches::{History, Pick, Recorded, moment};
 
-pub const WIDTH: f32 = 236.0;
-const ENTRY: f32 = 54.0;
+/// The launch column beside the report, where the window has room for both.
+pub const WIDTH: f32 = 264.0;
 
-/// What a launch's pill says: its different errors, "Clean", or "Not read".
+/// What a launch's pill says: its different errors, "Clean", or "Unknown" when they aren't known.
 pub fn outcome(errors: Option<usize>) -> String {
     match errors {
-        None => tr("Not read").into(),
+        None => tr("Unknown").into(),
         Some(0) => tr("Clean").into(),
         Some(n) => tr_n!(n, "{} error", "{} errors"),
     }
 }
 
-/// The pill's fill and ink: red with errors, green when clean, quiet when not read.
-fn tones(errors: Option<usize>, k: &Kit) -> (Color, Color) {
+/// Ready when clean, error when it has errors, neutral when unknown. The word says which.
+fn tone(errors: Option<usize>) -> Tone {
     match errors {
-        Some(0) => (k.c.success.bg, k.c.success.fg),
-        Some(_) => (k.c.danger.bg, k.c.danger.fg),
-        None => (k.c.layer_02, k.c.text_muted),
+        Some(0) => Tone::Ready,
+        Some(_) => Tone::Error,
+        None => Tone::Neutral,
     }
+}
+
+fn outcome_pill(key: &str, errors: Option<usize>) -> El {
+    atlas::pill(key, tone(errors), outcome(errors))
 }
 
 /// The name a launch is listed by.
@@ -55,21 +61,6 @@ fn key(pick: Pick) -> String {
     }
 }
 
-fn pill(errors: Option<usize>, k: &Kit) -> El {
-    let (fill, ink) = tones(errors, k);
-    row()
-        .h(20.0)
-        .px(7.0)
-        .center()
-        .radius(10.0)
-        .fill(fill)
-        .child(
-            text(outcome(errors))
-                .font(k.ty.text_xsmall_medium)
-                .color(ink),
-        )
-}
-
 fn entry(s: &App, pick: Pick, k: &Kit) -> El {
     let history = &s.logs.history;
     let errors = history.errors(pick);
@@ -85,34 +76,20 @@ fn entry(s: &App, pick: Pick, k: &Kit) -> El {
             }
         }),
     };
+    let id = key(pick);
     let picked = s.logs.picked == Some(pick);
-    let dot = match errors {
-        Some(0) => k.c.success.fg,
-        Some(_) => k.c.danger.fg,
-        None => k.c.icon_faint,
-    };
-    let mut r = row()
-        .key(key(pick))
+    atlas::item(&id, tr!("{}: {}", name, outcome(errors)), picked)
         .role("option")
-        .label(tr!("{}: {}", name, outcome(errors)))
-        .a11y_selected(picked)
-        .w_full()
-        .h(ENTRY)
-        .pl(14.0)
-        .pr(10.0)
-        .gap(9.0)
-        .center_y()
-        .hover(k.c.hover)
-        .child(el().w(8.0).h(8.0).radius(4.0).fill(dot))
+        .on_press(move |s: &mut App| act(s, Action::LogsPick { log: pick }))
         .child(
             col()
-                .gap(2.0)
                 .grow(1.0)
                 .min_w(0.0)
+                .gap(2.0)
                 .child(
                     text(name)
-                        .font(k.ty.small_medium)
-                        .color(k.c.text_base)
+                        .font(k.ty.text_small_medium)
+                        .color(atlas::t().ink)
                         .truncate(),
                 )
                 // The pill under the name, so neither is cut in a narrow column.
@@ -123,24 +100,18 @@ fn entry(s: &App, pick: Pick, k: &Kit) -> El {
                         .center_y()
                         .child(
                             text(under.unwrap_or_default())
-                                .font(k.ty.text_xsmall)
-                                .color(k.c.text_faint)
+                                .font(k.ty.text_small)
+                                .color(atlas::t().sub)
                                 .shrink()
                                 .truncate(),
                         )
                         .child(el().grow(1.0))
-                        .child(pill(errors, k)),
+                        .child(outcome_pill(&format!("{id}-outcome"), errors)),
                 ),
         )
-        .on_press(move |s: &mut App| act(s, Action::LogsPick { log: pick }));
-    if picked {
-        r = r.fill(k.c.bg_accent.alpha(0.28));
-    }
-    r
 }
 
-/// The launches column; `None` when there's nothing to list (a log opened by its path).
-/// Arrows, Home and End read the launch above or below, as RimStack's column does.
+/// Arrows, Home and End read the launch above or below, as the game's own column does.
 fn keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let picks = s.logs.history.picks();
     let shown = s.logs.reading_pick.or(s.logs.picked);
@@ -156,7 +127,10 @@ fn keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn column(s: &App, k: &Kit) -> Option<El> {
+/// The launch history. Beside the report when the window has room (`full` is false); with
+/// `full`, it takes the page, and its toggle brings the report back. `None` when there's nothing
+/// to list (a log opened by its path).
+pub fn column(s: &App, k: &Kit, full: bool) -> Option<El> {
     let history = &s.logs.history;
     if history.len() == 0 {
         return None;
@@ -165,11 +139,6 @@ pub fn column(s: &App, k: &Kit) -> Option<El> {
     let (games, recorded): (Vec<Pick>, Vec<Pick>) = picks
         .into_iter()
         .partition(|p| !matches!(p, Pick::Recorded(_)));
-    let heading = |words: String, k: &Kit| {
-        text(words)
-            .font(k.ty.text_xsmall_medium)
-            .color(k.c.text_muted)
-    };
     let recorded_list = (!recorded.is_empty()).then(|| {
         let list = recorded
             .iter()
@@ -182,10 +151,10 @@ pub fn column(s: &App, k: &Kit) -> Option<El> {
                 row()
                     .key("logs-recorded-title")
                     .w_full()
-                    .pl(14.0)
-                    .pt(14.0)
+                    .px(16.0)
+                    .pt(16.0)
                     .pb(4.0)
-                    .child(heading(tr("Recorded").into(), k))
+                    .child(atlas::label(tr("Recorded")))
                     .help(tr!(
                         "The game keeps the logs of its last two launches. {} records how each launch it starts went.",
                         crate::brand::NAME
@@ -202,31 +171,41 @@ pub fn column(s: &App, k: &Kit) -> Option<El> {
                     .scroll_bar(k),
             )
     });
+    let frame = col()
+        .key("logs-launches")
+        .role("listbox")
+        .label(tr("Launches"))
+        .focusable(true)
+        .on_key(keys)
+        .h_full()
+        .min_h(0.0)
+        .border_sides(
+            if full {
+                [0.0, 0.0, 1.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0, 0.0]
+            },
+            atlas::t().line,
+        )
+        .child(
+            row()
+                .w_full()
+                .h(atlas::control_height() + 8.0)
+                .px(16.0)
+                .center_y()
+                .child(atlas::label(tr("Launches"))),
+        );
+    let frame = if full { frame.w_full() } else { frame.w(WIDTH) };
     Some(
-        col()
-            .key("logs-launches")
-            .role("listbox")
-            .label(tr("Launches"))
-            .focusable(true)
-            .on_key(keys)
-            .w(WIDTH)
-            .h_full()
-            .min_h(0.0)
-            .border(1.0, k.c.border_weak)
-            .child(
-                row().w_full().h(40.0).px(14.0).center_y().child(
-                    text(tr("Launches"))
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong),
-                ),
-            )
+        frame
             .children(games.into_iter().map(|p| entry(s, p, k)))
             .children(recorded_list),
     )
 }
 
 /// What RimHub recorded of a launch whose log wasn't kept: when, how it went, its load order.
-pub fn record(s: &App, launch: &Recorded, k: &Kit) -> El {
+/// Missing counts read as unknown.
+pub fn record(s: &App, launch: &Recorded, _: &Kit) -> El {
     let differs: Vec<String> = [
         (launch.removed > 0).then(|| {
             tr_n!(
@@ -251,28 +230,35 @@ pub fn record(s: &App, launch: &Recorded, k: &Kit) -> El {
             differs.join(", ")
         }
     );
+    let reading = s.logs.is_reading();
     let back = s.logs.history.last.map(|_| {
-        Button::new(tr("Back to the log"))
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .disabled(s.logs.is_reading())
-            .on_press(|s: &mut App| act(s, Action::LogsPick { log: Pick::Last }))
-            .build(k)
-            .key("logs-record-back")
+        let button = atlas::button(
+            "logs-record-back",
+            tr("Back to the log"),
+            Kind::Secondary,
+            Some(&lucide::ARROW_LEFT),
+        );
+        atlas::when(button, !reading, |s: &mut App| {
+            act(s, Action::LogsPick { log: Pick::Last })
+        })
     });
     let use_list = match s.logs.picked {
-        Some(Pick::Recorded(at)) => Some(
-            Button::new(tr("Use its list"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .disabled(differs.is_empty())
-                .on_press(move |s: &mut App| act(s, Action::LogsUseList { launch: Some(at) }))
-                .build(k)
-                .key("logs-record-use")
-                .help(tr(
-                    "Uses this launch's load order as the list on the Mods screen. Save writes it.",
-                )),
-        ),
+        Some(Pick::Recorded(at)) => {
+            let button = atlas::button(
+                "logs-record-use",
+                tr("Use its list"),
+                Kind::Secondary,
+                Some(&lucide::LIST),
+            );
+            let button = if differs.is_empty() {
+                button.disabled(true).opacity(0.45)
+            } else {
+                button.on_press(move |s: &mut App| act(s, Action::LogsUseList { launch: Some(at) }))
+            };
+            Some(button.help(tr(
+                "Uses this launch's load order as the list on the Mods screen. Save writes it.",
+            )))
+        }
         _ => None,
     };
     col()
@@ -281,43 +267,32 @@ pub fn record(s: &App, launch: &Recorded, k: &Kit) -> El {
         .label(tr("Recorded launch"))
         .grow(1.0)
         .min_w(0.0)
+        .min_h(0.0)
         .h_full()
-        .px(24.0)
-        .py(20.0)
-        .gap(8.0)
+        .scroll(ScrollSpec::default())
+        .px(atlas::gutter(s))
+        .py(24.0)
+        .gap(12.0)
         .child(
             row()
-                .gap(10.0)
+                .w_full()
+                .gap(12.0)
                 .center_y()
-                .child(
-                    text(moment(launch.time))
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong),
-                )
-                .child(pill(launch.errors, k)),
+                .flex_wrap()
+                .child(atlas::heading(
+                    "logs-record-time",
+                    moment(launch.time),
+                ))
+                .child(outcome_pill("logs-record-outcome", launch.errors)),
         )
+        .child(atlas::meta(tr!(
+            "The game keeps the logs of its last two launches only. For this one, {} kept the load order.",
+            crate::brand::NAME
+        )))
         .child(
-            text(tr!(
-                "The game keeps the logs of its last two launches only. For this one, {} kept the load order.",
-                crate::brand::NAME
-            ))
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .wrap(),
+            atlas::label(tr("Its load order")).key("logs-record-order-title"),
         )
-        .child(
-            text(tr("Its load order"))
-                .font(k.ty.text_xsmall_medium)
-                .color(k.c.text_muted)
-                .key("logs-record-order-title"),
-        )
-        .child(
-            text(order)
-                .key("logs-record-order")
-                .font(k.ty.small)
-                .color(k.c.text_base)
-                .wrap(),
-        )
+        .child(atlas::body(order).key("logs-record-order"))
         .child(
             row()
                 .pt(8.0)

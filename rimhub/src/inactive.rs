@@ -404,6 +404,12 @@ pub fn sync(app: &mut App) {
             .collect();
         sets.push((filter::CONFLICT.into(), sharing));
     }
+    if asked.iter().any(|w| w == filter::REPLACED) {
+        let replaced = all_uids(app)
+            .filter(|&uid| crate::community::replacement(app, uid).is_some())
+            .collect();
+        sets.push((filter::REPLACED.into(), replaced));
+    }
     if asked.iter().any(|w| w == filter::UPDATED) {
         let waiting = all_uids(app)
             .filter(|&u| crate::mod_updates::remote::waiting_for(app, u))

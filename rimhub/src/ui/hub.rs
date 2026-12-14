@@ -1,9 +1,13 @@
-//! The Hub screen: what changed in the player's mods, newest first, grouped by day.
+//! The Hub screen (Atlas view 1): the latest readable colony on a banner, then what changed in
+//! the player's mods, newest first, beside the Workshop suggestions.
 //!
 //! The logic (filters, grouping, the rail's count) is `crate::hub::view`; this draws it and
-//! builds actions. Rows are `virtual_rows` of known heights: a row is a few fixed lines, plus
-//! the full note when it is opened, whose height is worked out from its length rather than
-//! measured, so a row that hasn't been shown is never laid out.
+//! builds actions. Rows are `virtual_rows` of computed heights: a row is a few fixed lines, plus
+//! the note (closed to two lines, or open in full), whose height is worked out from its length
+//! rather than measured, so a row that hasn't been shown is never laid out.
+//!
+//! Wide, the feed and the suggestions sit side by side at 7 to 5. Below `SPLIT_FROM` the page
+//! stacks instead: the suggestions open behind a Mod activity / Workshop toggle.
 
 use std::borrow::Cow;
 
@@ -13,12 +17,15 @@ use rune_kit::{
     ScrollBar, Switch,
 };
 
+use super::atlas;
 use super::chrome::{Mark, Tone};
-use super::{act, empty, lucide, surfaces};
+use super::{act, lucide, surfaces};
 use crate::app::{Action, App};
 use crate::hub::view::{self, Feed, Group, Line, Notice, Scope, Since};
 use crate::hub::{Act, Item, Source, State, steam};
 use crate::language::tr;
+use crate::layout::Screen;
+use crate::model::Side;
 use crate::tr;
 
 const PAD: f32 = 8.0;
@@ -26,16 +33,25 @@ const PAD: f32 = 8.0;
 const CLOSED_LINES: usize = 2;
 /// Width of a row's picture or glyph.
 const THUMB: (f32, f32) = (36.0, 24.0);
+/// A suggestion's cover, as the Workshop's cache holds it (16 by 9 near enough).
+const COVER: (f32, f32) = (104.0, 60.0);
 /// What a row spends across besides its note: padding, the dot, the picture, the gaps and the
 /// scroll bar.
 const ACROSS: f32 = 12.0 * 2.0 + 8.0 + THUMB.0 + 10.0 * 2.0 + 12.0;
 /// How wide a typical character of the note's font is, as a share of its size. High on
 /// purpose: a row taller than its text leaves a gap, one shorter would clip.
 const ADVANCE: f32 = 0.55;
-/// The note's font size at text scale 1.
-const NOTE_FONT: f32 = 13.0;
+/// The note's font size at text scale 1 (`k.ty.text_small`).
+const NOTE_FONT: f32 = 14.0;
 /// The widest a row's note gets, in points: past this a line is tiring to read.
 const BODY_MAX: f32 = 720.0;
+/// The feed's share of the width when the suggestions sit beside it; the rest is theirs.
+const FEED_SHARE: f32 = 7.0 / 12.0;
+/// Narrower than this, the feed and the suggestions stack behind a toggle.
+const SPLIT_FROM: f32 = 980.0;
+/// The banner's height: wide, and stacked.
+const BANNER_WIDE: f32 = 232.0;
+const BANNER_STACKED: f32 = 136.0;
 
 /// The sizes a row's lines take at the text size and window width on show. Rows are
 /// `virtual_rows`, so their heights are worked out, not measured.
@@ -49,21 +65,44 @@ struct Metrics {
     per_line: usize,
 }
 
+/// The width the Hub has across, in points: the window less the rail, less the page's sides,
+/// and the share it has when another panel sits beside it.
+fn width(s: &App) -> f32 {
+    let share = if s.layout.panes().len() > 1 { 0.5 } else { 1.0 };
+    atlas::content_width(s) * share
+}
+
+/// Whether the feed and the suggestions sit side by side: they do unless the suggestions are
+/// hidden or the window is too narrow for both.
+fn beside(s: &App) -> bool {
+    !s.settings.prefs.hide_hub_workshop && width(s) >= SPLIT_FROM
+}
+
+/// The room the page's contents have, between its sides.
+fn across(s: &App) -> f32 {
+    (width(s) - 2.0 * atlas::gutter(s)).max(0.0)
+}
+
+/// The feed's width: its share beside the suggestions, else all of the page.
+fn feed_width(s: &App) -> f32 {
+    match beside(s) {
+        true => across(s) * FEED_SHARE,
+        false => across(s),
+    }
+}
+
 fn metrics(s: &App) -> Metrics {
     let prefs = &s.settings.prefs;
     let scale = prefs.text_scale.max(0.5);
     // A taller font grows the fixed lines; a smaller one leaves them as they are.
     let fixed = scale.max(1.0);
-    // Beside another panel the Hub has an unknown share of the window: take half.
-    let share = if s.layout.panes().len() > 1 { 0.5 } else { 1.0 };
-    let across = super::workshop::window_width(s) / prefs.ui_scale.max(0.5) * share;
     // The note is capped at BODY_MAX, so a wide window doesn't make it a very long line.
-    let room = (across - sidebar_width(s) - ACROSS).clamp(120.0, BODY_MAX);
+    let room = (feed_width(s) - ACROSS).clamp(120.0, BODY_MAX);
     Metrics {
-        group: 30.0 * fixed,
+        group: 32.0 * fixed,
         line: 22.0 * fixed,
         title: 20.0 * fixed,
-        body_line: (17.0 * scale).ceil(),
+        body_line: (20.0 * scale).ceil(),
         more: 22.0 * fixed,
         per_line: ((room / (NOTE_FONT * scale * ADVANCE)) as usize).max(12),
     }
@@ -210,7 +249,7 @@ fn row_height(s: &App, line: Line) -> f32 {
         } else {
             open_lines(&body, &m).min(CLOSED_LINES)
         };
-        h += 2.0 + lines as f32 * m.body_line;
+        h += lines as f32 * m.body_line;
         if full != body || long(&body, &m) {
             h += m.more;
         }
@@ -218,155 +257,327 @@ fn row_height(s: &App, line: Line) -> f32 {
     h
 }
 
-fn sidebar_width(s: &App) -> f32 {
-    let width = super::workshop::window_width(s) / s.settings.prefs.ui_scale.max(0.5);
-    if width >= 1240.0 && s.layout.panes().len() == 1 {
-        340.0
-    } else {
-        0.0
-    }
-}
-
-fn discover_panel(s: &App, k: &Kit) -> El {
-    use crate::layout::Screen;
-    let w = &s.workshop;
-    let mut panel = col()
-        .key("hub-discover")
-        .w(340.0)
-        .h_full()
-        .px(14.0)
-        .py(14.0)
-        .gap(10.0)
-        .child(text(tr("Workshop")).font(k.ty.ui).color(k.c.text_strong))
-        .child(
-            Button::new(tr("Browse Workshop"))
-                .variant(ButtonVariant::Neutral)
-                .on_press(|s: &mut App| {
-                    act(
-                        s,
-                        Action::Screen {
-                            screen: Screen::Workshop,
-                        },
-                    )
-                })
-                .build(k)
-                .key("hub-browse"),
-        )
-        .child(
-            text(tr(if w.weekly {
-                "Popular this week"
-            } else {
-                "Recently published"
-            }))
-            .font(k.ty.small_medium)
-            .color(k.c.text_base),
-        );
-    if w.discoveries.is_empty() {
-        let state = if w.discovering {
-            "Loading mods…"
-        } else if w.discovery_failed {
-            "Workshop unavailable. Reopen Hub to retry."
-        } else if w.source().is_none() {
-            "Set up a Workshop source to see mods here."
-        } else {
-            "No results"
-        };
-        panel = panel.child(
-            text(tr(state))
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .wrap(),
-        );
-    }
-    for (i, item) in w.discoveries.iter().take(8).enumerate() {
-        let id = item.id.clone();
-        let mut title: String = item.title.chars().take(28).collect();
-        if title.len() < item.title.len() {
-            title.push('…');
-        }
-        let mut label = format!("{}.  {}", i + 1, title);
-        if let Some(version) = item.versions.last() {
-            label.push_str(&format!("  ·  {version}"));
-        }
-        panel = panel.child(
-            Button::new(label)
-                .variant(ButtonVariant::Neutral)
-                .on_press(move |s: &mut App| {
-                    act(
-                        s,
-                        Action::Screen {
-                            screen: Screen::Workshop,
-                        },
-                    );
-                    act(
-                        s,
-                        Action::WorkshopSelect {
-                            id: Some(id.clone()),
-                        },
-                    );
-                })
-                .build(k)
-                .key(format!("hub-discovery-{i}"))
-                .w_full()
-                .help(item.title.clone()),
-        );
-    }
-    panel
+/// The latest save that reads: the one the Saves screen lists first.
+fn latest_readable(s: &App) -> Option<&crate::saves::Save> {
+    s.saves
+        .read
+        .as_ref()
+        .and_then(|r| r.saves.iter().find(|save| save.header.is_ok()))
 }
 
 pub fn body(s: &App, k: &Kit) -> El {
     let feed = view::feed(s);
-    let mut c = col()
+    let hidden = s.settings.prefs.hide_hub_workshop;
+    if hidden {
+        return col()
+            .key("hub")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .min_w(0.0)
+            .px(atlas::gutter(s))
+            .pt(16.0)
+            .pb(16.0)
+            .gap(16.0)
+            .child(banner(s, false))
+            .child(feed_column(s, &feed, k, Layout::Alone));
+    }
+    if beside(s) {
+        let first = s.settings.prefs.hub_workshop_first;
+        let suggestions = col()
+            .w_frac(1.0 - FEED_SHARE)
+            .h_full()
+            .min_h(0.0)
+            .min_w(0.0)
+            .px(24.0)
+            .child(discover_panel(s, k));
+        let feed_el = feed_column(s, &feed, k, Layout::Beside);
+        let (left, right) = if first {
+            (suggestions, feed_el)
+        } else {
+            (feed_el, suggestions)
+        };
+        let columns = row()
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .min_w(0.0)
+            .grow(1.0)
+            .child(left)
+            .child(right);
+        return col()
+            .key("hub")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .min_w(0.0)
+            .px(atlas::gutter(s))
+            .pt(16.0)
+            .pb(16.0)
+            .gap(16.0)
+            .child(banner(s, false))
+            .child(columns);
+    }
+    // Stacked: the banner and the toggle sit above whichever one is showing, which takes the
+    // rest of the height and scrolls on its own. The suggestions open behind the toggle.
+    let open = s.hub.view.suggestions;
+    let views = atlas::tabs(
+        "hub-views",
+        tr("Hub views"),
+        vec![
+            atlas::tab("hub-tab-changes", tr("Mod activity"), !open)
+                .on_press(|s: &mut App| act(s, Action::HubSuggestions { open: false })),
+            atlas::tab("hub-tab-suggestions", tr("Workshop suggestions"), open)
+                .on_press(|s: &mut App| act(s, Action::HubSuggestions { open: true })),
+        ],
+    );
+    let (tabs_above, below) = match open {
+        true => (Some(views), discover_panel(s, k)),
+        false => (None, feed_column(s, &feed, k, Layout::Stacked(Some(views)))),
+    };
+    col()
         .key("hub")
         .w_full()
-        .max_w(1320.0)
         .h_full()
         .min_h(0.0)
-        .child(header(s, &feed, k));
-    if let Some(list) = muted_list(s, k) {
-        c = c.child(list);
+        .min_w(0.0)
+        .px(atlas::gutter(s))
+        .pt(12.0)
+        .pb(12.0)
+        .gap(12.0)
+        .child(banner(s, true))
+        .children(tabs_above)
+        .child(below)
+}
+
+/// Where the feed sits: beside the suggestions, alone on a wide window, or stacked above a
+/// page that scrolls.
+enum Layout {
+    Beside,
+    Alone,
+    /// Carries the view tabs, which stand in for the feed's heading.
+    Stacked(Option<El>),
+}
+
+/// The lead: the latest readable colony on a horizon (the player's map frame when one is kept,
+/// else RimHub's own landscape), its profile and mod count, and the one amber action.
+fn banner(s: &App, stacked: bool) -> El {
+    let t = atlas::t();
+    let save = latest_readable(s);
+    // A short stacked window gets one line: the colony and its action, leaving the feed room.
+    let short = stacked && atlas::window().1 < 800.0;
+    let height = match (short, stacked) {
+        (true, _) => atlas::control_height() + 40.0,
+        (false, true) => BANNER_STACKED,
+        (false, false) => BANNER_WIDE,
+    };
+    let profile: String = s
+        .lists
+        .chosen
+        .clone()
+        .unwrap_or_else(|| tr("Current").into());
+    let mods = s.mods.list(Side::Active).len();
+    let seed = save.and_then(|save| save.seed()).map_or(0, hash_of);
+    let photo = save
+        .and_then(|save| save.preview.as_deref())
+        .and_then(|p| s.images.get(p, crate::images::HERO));
+    let pin = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    let mut art = Vec::new();
+    match photo {
+        Some(pixels) => {
+            art.push(
+                pin(el().key("hub-banner-art").fill(t.well))
+                    .pixels_fit(&pixels, rune::SurfaceFit::Fill)
+                    .a11y_hidden(),
+            );
+            // The side the text sits on is darkened, so the words read over the picture.
+            art.push(
+                el().key("hub-banner-shade")
+                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w(across(s) * 0.62)
+                    .fill(atlas::art_shade().alpha(0.82)),
+            );
+        }
+        None => art.push(pin(atlas::landscape("hub-banner-art", seed, true))),
     }
-    if let Some(chip) = notice(s, k) {
-        c = c.child(chip);
+    let name = match save {
+        Some(save) => save.colony_name().unwrap_or(&save.name).to_owned(),
+        None => tr("No readable save yet").into(),
+    };
+    let title = match stacked {
+        true => atlas::heading("hub-banner-title", name),
+        false => atlas::display("hub-banner-title", name),
     }
-    let activity = c.child(if feed.lines.is_empty() {
-        none(s, &feed, k)
+    .color(atlas::art_ink());
+    let mut actions = row()
+        .key("hub-banner-actions")
+        .flex_wrap()
+        .gap(8.0)
+        .center_y();
+    match save {
+        Some(save) if crate::play::has_resume(s) => {
+            let (resume, review) = (save.file.clone(), save.file.clone());
+            actions = actions
+                .child(
+                    atlas::button(
+                        "hub-resume",
+                        tr("Resume"),
+                        atlas::Kind::Primary,
+                        Some(&lucide::PLAY),
+                    )
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::ResumeSave {
+                                file: resume.clone(),
+                            },
+                        )
+                    }),
+                )
+                .child(
+                    atlas::button(
+                        "hub-latest-save",
+                        tr("Review save"),
+                        atlas::Kind::Secondary,
+                        None,
+                    )
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::SavesSelect {
+                                name: review.clone(),
+                            },
+                        )
+                    }),
+                );
+        }
+        Some(save) => {
+            // Resuming isn't offered here, so the amber action opens the save on its screen.
+            let file = save.file.clone();
+            actions = actions.child(
+                atlas::button(
+                    "hub-latest-save",
+                    tr("Open save"),
+                    atlas::Kind::Primary,
+                    None,
+                )
+                .on_press(move |s: &mut App| act(s, Action::SavesSelect { name: file.clone() })),
+            );
+        }
+        None => {
+            actions = actions.child(
+                atlas::button(
+                    "hub-play",
+                    tr("Play"),
+                    atlas::Kind::Primary,
+                    Some(&lucide::PLAY),
+                )
+                .on_press(|s: &mut App| act(s, Action::Play)),
+            );
+        }
+    }
+    let mut words = col()
+        .key("hub-banner-text")
+        .min_w(0.0)
+        .gap(8.0)
+        .px(atlas::gutter(s))
+        .child(
+            atlas::label(match save {
+                Some(_) => tr("Latest readable colony"),
+                None => tr("Saves"),
+            })
+            .color(atlas::art_sub()),
+        )
+        .child(title)
+        .child(
+            atlas::meta(format!(
+                "{profile} · {}",
+                crate::tr_n!(mods, "{} active mod", "{} active mods")
+            ))
+            .key("hub-banner-meta")
+            .color(atlas::art_sub()),
+        );
+    if save.is_none() {
+        words = words.child(
+            atlas::meta(tr("Saves appear here after the game writes one.")).color(atlas::art_sub()),
+        );
+    }
+    if short {
+        words = row()
+            .key("hub-banner-text")
+            .min_w(0.0)
+            .gap(16.0)
+            .px(atlas::gutter(s))
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(
+                        atlas::heading(
+                            "hub-banner-title",
+                            match save {
+                                Some(save) => save.colony_name().unwrap_or(&save.name).to_owned(),
+                                None => tr("No readable save yet").into(),
+                            },
+                        )
+                        .color(atlas::art_ink()),
+                    )
+                    .child(
+                        atlas::meta(format!(
+                            "{profile} · {}",
+                            crate::tr_n!(mods, "{} active mod", "{} active mods")
+                        ))
+                        .key("hub-banner-meta")
+                        .color(atlas::art_sub())
+                        .truncate(),
+                    ),
+            )
+            .child(actions);
     } else {
-        feed_list(s, k)
-    });
-    if sidebar_width(s) == 0.0 {
-        return activity;
+        words = words.child(actions.pt(8.0));
     }
-    row()
+    col()
+        .key("hub-banner")
+        .role("region")
+        .label(tr("Latest readable colony"))
         .w_full()
-        .h_full()
-        .child(activity.grow(1.0).min_w(0.0).shrink())
-        .child(discover_panel(s, k))
+        .h(height)
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(t.raised)
+        .justify_center()
+        .children(art)
+        .child(words.w_frac(if stacked { 1.0 } else { 0.62 }))
 }
 
 fn pill(key: String, label: String, on: bool, press: Action, k: &Kit) -> El {
-    let sf = surfaces();
-    let tab = row()
+    let t = atlas::t();
+    row()
         .key(key)
         .role("tab")
         .label(label.clone())
         .a11y_selected(on)
         .focusable(true)
-        .h(22.0)
-        .px(8.0)
-        .radius(4.0)
+        .cursor(rune::Cursor::Pointer)
+        .h(k.text_size(30.0))
+        .px(10.0)
+        .radius(6.0)
         .center_y()
-        .child(text(label).font(k.ty.small_medium).color(if on {
-            k.c.text_strong
+        .fill(if on {
+            t.accent_soft
         } else {
-            k.c.text_muted
+            t.accent_soft.alpha(0.0)
+        })
+        .hover_fill(if on { t.accent_soft } else { t.hover })
+        .press_fill(t.pressed)
+        .focus_ring(2.0, -2.0, t.focus)
+        .child(text(label).font(k.ty.text_xsmall_medium).color(if on {
+            t.accent_ink
+        } else {
+            t.sub
         }))
-        .on_press(move |s: &mut App| act(s, press.clone()));
-    if on {
-        tab.fill(sf.ctl_hi)
-    } else {
-        tab.hover(k.c.hover)
-    }
+        .on_press(move |s: &mut App| act(s, press.clone()))
 }
 
 fn segmented(key: &str, label: &str, pills: Vec<El>) -> El {
@@ -374,11 +585,14 @@ fn segmented(key: &str, label: &str, pills: Vec<El>) -> El {
         .key(key.to_owned())
         .role("tablist")
         .label(label.to_owned())
+        .focus_group()
+        .directional_focus()
         .padding(2.0)
         .gap(2.0)
-        .radius(6.0)
-        .fill(surfaces().seg)
+        .radius(8.0)
+        .fill(atlas::t().well)
         .center_y()
+        .flex_wrap()
         .children(pills)
 }
 
@@ -405,7 +619,7 @@ fn refresh(s: &App, k: &Kit) -> El {
     })
     .icon(&lucide::REFRESH)
     .variant(ButtonVariant::Neutral)
-    .control_size(ControlSize::Small)
+    .control_size(ControlSize::Large)
     .disabled(s.hub.fetching())
     .on_press(|s: &mut App| act(s, Action::HubRefresh { name: None }))
     .build(k)
@@ -424,7 +638,7 @@ fn muted_chip(s: &App, k: &Kit) -> Option<El> {
             } else {
                 ButtonVariant::GhostMuted
             })
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| act(s, Action::HubMutedList { open: !open }))
             .build(k)
             .key("hub-muted")
@@ -453,7 +667,7 @@ fn muted_list(s: &App, k: &Kit) -> Option<El> {
             .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
             .child(
                 text(tr("Muted mods"))
-                    .font(k.ty.small)
+                    .font(k.ty.text_small)
                     .color(k.c.text_muted),
             )
             .children(mods.into_iter().map(|(key, name)| {
@@ -462,11 +676,15 @@ fn muted_list(s: &App, k: &Kit) -> Option<El> {
                     .key(format!("hub-muted-{key}"))
                     .gap(6.0)
                     .center_y()
-                    .child(text(name.clone()).font(k.ty.small).color(k.c.text_base))
+                    .child(
+                        text(name.clone())
+                            .font(k.ty.text_small)
+                            .color(k.c.text_base),
+                    )
                     .child(
                         Button::new(tr("Unmute"))
                             .variant(ButtonVariant::Neutral)
-                            .control_size(ControlSize::Small)
+                            .control_size(ControlSize::Large)
                             .on_press(move |s: &mut App| {
                                 act(
                                     s,
@@ -484,7 +702,7 @@ fn muted_list(s: &App, k: &Kit) -> Option<El> {
     )
 }
 
-fn header(s: &App, feed: &Feed, k: &Kit) -> El {
+fn header(s: &App, feed: &Feed, lead: Option<El>, k: &Kit) -> El {
     let v = &s.hub.view;
     let scope_pills = {
         let mut p = vec![
@@ -587,10 +805,11 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
         )
         .child(
             text(tr("Unread only"))
-                .font(k.ty.small)
+                .font(k.ty.text_small)
                 .color(k.c.text_muted),
         );
-    let mut summary = vec![tr!("{} unread", feed.unread)];
+    let counts = shown_counts(s, feed);
+    let mut summary = summary_parts(&counts, feed.unread);
     if let Some(at) = v.checked {
         let ago = crate::launches::relative_week(at, crate::launches::now());
         summary.insert(0, tr!("Checked {}", ago));
@@ -601,24 +820,16 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
     col()
         .key("hub-header")
         .w_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(8.0)
+        .gap(10.0)
+        .pb(10.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
         .child(
             row()
                 .w_full()
                 .gap(12.0)
                 .center_y()
-                .child(
-                    text(tr("Mod activity"))
-                        .key("hub-title")
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
-                )
+                .flex_wrap()
+                .child(lead.unwrap_or_else(|| atlas::heading("hub-title", tr("Mod activity"))))
                 .child(el().grow(1.0))
                 .children(muted_chip(s, k))
                 .child(sources_button(s, k))
@@ -627,12 +838,16 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
                     Button::new(tr("Mark all read"))
                         .icon(&lucide::CHECK)
                         .variant(ButtonVariant::Neutral)
-                        .control_size(ControlSize::Small)
+                        .control_size(ControlSize::Large)
                         .disabled(feed.unread == 0)
                         .on_press(|s: &mut App| act(s, Action::HubReadAll))
                         .build(k)
                         .key("hub-mark-all")
-                        .help(tr("Mark visible items as read"))
+                        .help(if feed.unread == 0 {
+                            tr("Mark visible items as read").to_owned()
+                        } else {
+                            tr!("Mark {} visible items as read", feed.unread)
+                        })
                 })),
         )
         .child(
@@ -650,10 +865,47 @@ fn header(s: &App, feed: &Feed, k: &Kit) -> El {
         .child(
             text(summary.join(" · "))
                 .key("hub-summary")
-                .font(k.ty.small)
+                .font(k.ty.text_small)
                 .color(k.c.text_muted)
-                .truncate(),
+                .wrap(),
         )
+}
+
+/// Exact counts over the items the feed shows, filters applied.
+fn shown_counts(s: &App, feed: &Feed) -> crate::hub::Counts {
+    crate::hub::tally(
+        s,
+        feed.lines.iter().filter_map(|line| match line {
+            Line::Item(at) => s.hub.items.get(*at),
+            Line::Group(_) => None,
+        }),
+    )
+}
+
+/// The summary line's parts, exact: how many changes from how many mods, how many are unread,
+/// and how many updates are waiting to be installed.
+fn summary_parts(counts: &crate::hub::Counts, unread: usize) -> Vec<String> {
+    let mut parts = Vec::new();
+    if counts.items > 0 {
+        let changes = crate::tr_n!(counts.items, "{} change", "{} changes");
+        parts.push(if counts.mods == 0 {
+            changes
+        } else {
+            format!(
+                "{changes} {}",
+                crate::tr_n!(counts.mods, "from {} mod", "from {} mods")
+            )
+        });
+    }
+    parts.push(tr!("{} unread", unread));
+    if counts.pending > 0 {
+        parts.push(crate::tr_n!(
+            counts.pending,
+            "{} update waiting",
+            "{} updates waiting"
+        ));
+    }
+    parts
 }
 
 /// The "Sources" button: opens the switches for what the Hub reads (the same ones as Settings).
@@ -663,7 +915,7 @@ fn sources_button(s: &App, k: &Kit) -> El {
         .icon(&lucide::FUNNEL)
         .variant(ButtonVariant::Neutral)
         .pressed(open)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .on_press(move |s: &mut App| act(s, Action::HubSourcesMenu { open: !open }))
         .build(k)
         .key("hub-sources")
@@ -674,7 +926,7 @@ fn sources_button(s: &App, k: &Kit) -> El {
 }
 
 /// The popover under the Sources button: Git releases, Workshop links and RimWorld news, each a
-/// switch that does what its Settings row does.
+/// switch that does what its Settings row does, and where the Workshop suggestions go.
 pub fn sources_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if !s.hub.view.sources_open {
         return;
@@ -726,6 +978,38 @@ pub fn sources_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
             act(s, Action::HubNews { on })
         },
     ));
+    body = body.child(line(
+        "hub-show-discovery",
+        tr("Workshop suggestions").into(),
+        tr("Show on wide screens").into(),
+        !prefs.hide_hub_workshop,
+        |s| {
+            act(
+                s,
+                Action::HubWorkshop {
+                    visible: s.settings.prefs.hide_hub_workshop,
+                    first: s.settings.prefs.hub_workshop_first,
+                },
+            )
+        },
+    ));
+    if !prefs.hide_hub_workshop {
+        body = body.child(line(
+            "hub-discovery-first",
+            tr("Workshop on the left").into(),
+            tr("Place suggestions before the feed").into(),
+            prefs.hub_workshop_first,
+            |s| {
+                act(
+                    s,
+                    Action::HubWorkshop {
+                        visible: true,
+                        first: !s.settings.prefs.hub_workshop_first,
+                    },
+                )
+            },
+        ));
+    }
     Popover::new("hub-sources-popover")
         .title(tr("Sources"))
         .open(true)
@@ -773,7 +1057,7 @@ fn notice(s: &App, k: &Kit) -> Option<El> {
             .child(icon(&lucide::ALERT, 14.0).color(tone.fg))
             .child(
                 text(said)
-                    .font(k.ty.small)
+                    .font(k.ty.text_small)
                     .color(tone.fg)
                     .wrap()
                     .shrink()
@@ -783,7 +1067,7 @@ fn notice(s: &App, k: &Kit) -> Option<El> {
             .child(
                 Button::new(tr("Try again"))
                     .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .disabled(s.hub.fetching())
                     .on_press(|s: &mut App| act(s, Action::HubRefresh { name: None }))
                     .build(k)
@@ -792,33 +1076,29 @@ fn notice(s: &App, k: &Kit) -> Option<El> {
     )
 }
 
+/// Workshop settings, where the source and the suggestions are set up.
+fn open_workshop_settings(s: &mut App) {
+    act(s, Action::SettingsOpen);
+    act(
+        s,
+        Action::SettingsPage {
+            page: crate::settings_screen::Page::Workshop,
+        },
+    );
+}
+
 /// No rows: nothing yet, or the filters hide it all.
-fn none(s: &App, feed: &Feed, k: &Kit) -> El {
+fn none(s: &App, feed: &Feed) -> El {
     let v = &s.hub.view;
     if s.hub.items.is_empty() {
-        return empty::state(
+        return atlas::empty(
             "hub-empty",
             &lucide::NEWSPAPER,
-            "Nothing new yet",
-            Some("About files are tracked locally. Enable update checks for Workshop notes."),
-            k,
-        )
-        .child(
-            row().gap(8.0).child(
-                Button::new(tr("Settings"))
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
-                    .on_press(|s: &mut App| {
-                        act(s, Action::SettingsOpen);
-                        act(
-                            s,
-                            Action::SettingsPage {
-                                page: crate::settings_screen::Page::Workshop,
-                            },
-                        );
-                    })
-                    .build(k)
-                    .key("hub-settings"),
+            tr("No changes yet"),
+            tr("About files are tracked locally. Enable update checks for Workshop notes."),
+            Some(
+                atlas::button("hub-settings", tr("Settings"), atlas::Kind::Secondary, None)
+                    .on_press(|s: &mut App| open_workshop_settings(s)),
             ),
         );
     }
@@ -830,25 +1110,56 @@ fn none(s: &App, feed: &Feed, k: &Kit) -> El {
     } else {
         "Nothing matches these filters"
     };
-    empty::state("hub-none", &lucide::NEWSPAPER, says, None, k).child(
-        Button::new(tr("Show all"))
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .on_press(|s: &mut App| {
-                for a in [
-                    Action::HubUnreadOnly { on: false },
-                    Action::HubSources { only: Vec::new() },
-                    Action::HubSince { since: Since::All },
-                    Action::HubScope {
-                        scope: Scope::Installed,
-                    },
-                ] {
-                    act(s, a);
-                }
-            })
-            .build(k)
-            .key("hub-show-all"),
+    atlas::empty(
+        "hub-none",
+        &lucide::NEWSPAPER,
+        says,
+        "",
+        Some(
+            atlas::button("hub-show-all", tr("Show all"), atlas::Kind::Secondary, None).on_press(
+                |s: &mut App| {
+                    for a in [
+                        Action::HubUnreadOnly { on: false },
+                        Action::HubSources { only: Vec::new() },
+                        Action::HubSince { since: Since::All },
+                        Action::HubScope {
+                            scope: Scope::Installed,
+                        },
+                    ] {
+                        act(s, a);
+                    }
+                },
+            ),
+        ),
     )
+}
+
+/// The feed's column: its header, a notice, the muted list, then the rows (or what the filters
+/// leave). Beside the suggestions it takes 7 of 12; stacked, its list keeps a height of its own.
+fn feed_column(s: &App, feed: &Feed, k: &Kit, layout: Layout) -> El {
+    let column = match layout {
+        Layout::Beside => col().w_frac(FEED_SHARE).h_full().min_h(0.0).min_w(0.0),
+        Layout::Alone | Layout::Stacked(_) => col().w_full().grow(1.0).min_h(0.0).min_w(0.0),
+    };
+    let lead = match layout {
+        Layout::Stacked(views) => views,
+        _ => None,
+    };
+    let mut c = column
+        .key("hub-feed")
+        .gap(12.0)
+        .child(header(s, feed, lead, k));
+    if let Some(list) = muted_list(s, k) {
+        c = c.child(list);
+    }
+    if let Some(chip) = notice(s, k) {
+        c = c.child(chip);
+    }
+    c.child(if feed.lines.is_empty() {
+        none(s, feed)
+    } else {
+        feed_list(s, k)
+    })
 }
 
 fn feed_list(s: &App, k: &Kit) -> El {
@@ -887,7 +1198,7 @@ fn feed_list(s: &App, k: &Kit) -> El {
                 })
             },
             move |s: &App, i| match view::feed(s).lines.get(i) {
-                Some(&Line::Group(g)) => group(g, &metrics(s), &kit),
+                Some(&Line::Group(g)) => group(g, &metrics(s)),
                 Some(&Line::Item(at)) => match s.hub.items.get(at) {
                     Some(item) => item_row(s, at, item, &kit),
                     None => el().h(22.0),
@@ -907,17 +1218,228 @@ fn feed_list(s: &App, k: &Kit) -> El {
         .scroll_bar(k)
 }
 
-fn group(g: Group, m: &Metrics, k: &Kit) -> El {
+fn group(g: Group, m: &Metrics) -> El {
     row()
         .w_full()
         .h(m.group)
         .px(12.0)
         .items_end()
-        .pb(4.0)
+        .pb(6.0)
+        .child(atlas::label(view::group_title(g)))
+}
+
+/// The Workshop suggestions: a whole row each, with its cover, that opens the item in the
+/// Workshop; the module's placement; and what the suggestions are fed from.
+fn discover_panel(s: &App, k: &Kit) -> El {
+    let w = &s.workshop;
+    let first = s.settings.prefs.hub_workshop_first;
+    let head = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .child(atlas::heading(
+            "hub-discover-title",
+            tr("Workshop suggestions"),
+        ))
+        .child(el().grow(1.0))
         .child(
-            text(crate::language::upper(&view::group_title(g)))
-                .font(k.ty.small_medium)
-                .color(k.c.text_faint),
+            atlas::button(
+                "hub-discover-move",
+                if first {
+                    tr("Move right")
+                } else {
+                    tr("Move left")
+                },
+                atlas::Kind::Quiet,
+                None,
+            )
+            .on_press(move |s: &mut App| {
+                act(
+                    s,
+                    Action::HubWorkshop {
+                        visible: true,
+                        first: !first,
+                    },
+                )
+            }),
+        )
+        .child(
+            atlas::button(
+                "hub-discover-hide",
+                tr("Hide"),
+                atlas::Kind::Quiet,
+                Some(&lucide::EYE_OFF),
+            )
+            .on_press(move |s: &mut App| {
+                act(
+                    s,
+                    Action::HubWorkshop {
+                        visible: false,
+                        first,
+                    },
+                )
+            }),
+        );
+    // Its own scroll, as tall as the column it sits in: the bounds are the viewport's.
+    let mut panel = col()
+        .key("hub-discover")
+        .role("region")
+        .label(tr("Workshop suggestions"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .gap(12.0)
+        .scroll(ScrollSpec::default());
+    panel = panel.child(head).child(
+        atlas::meta(tr(if w.weekly {
+            "Popular this week"
+        } else {
+            "Recently published"
+        }))
+        .key("hub-discover-caption"),
+    );
+    panel = panel.child(
+        atlas::button(
+            "hub-browse",
+            tr("Browse Workshop"),
+            atlas::Kind::Secondary,
+            None,
+        )
+        .on_press(|s: &mut App| {
+            act(
+                s,
+                Action::Screen {
+                    screen: Screen::Workshop,
+                },
+            )
+        }),
+    );
+    if w.discoveries.is_empty() {
+        panel = panel.child(if w.discovering {
+            atlas::loading("hub-discover-loading", tr("Loading mods…"))
+        } else if w.discovery_failed {
+            atlas::failure(
+                "hub-discover-failure",
+                tr("Workshop unavailable. Reopen Hub to retry."),
+                "",
+                None,
+            )
+        } else if w.source().is_none() {
+            atlas::empty(
+                "hub-discover-empty",
+                &lucide::PACKAGE,
+                tr("Set up a Workshop source to see mods here."),
+                "",
+                Some(
+                    atlas::button(
+                        "hub-discover-settings",
+                        tr("Settings"),
+                        atlas::Kind::Secondary,
+                        None,
+                    )
+                    .on_press(|s: &mut App| open_workshop_settings(s)),
+                ),
+            )
+        } else {
+            atlas::empty(
+                "hub-discover-empty",
+                &lucide::SEARCH,
+                tr("No results"),
+                "",
+                None,
+            )
+        });
+    }
+    for (i, item) in w.discoveries.iter().take(8).enumerate() {
+        let id = item.id.clone();
+        let about = [
+            item.author.clone().unwrap_or_default(),
+            item.versions.join(", "),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+        panel = panel.child(
+            atlas::item(
+                &format!("hub-discovery-{i}"),
+                tr!("Open {} in Workshop", item.title),
+                false,
+            )
+            .child(super::cards::marked(
+                discovery_picture(s, &item.id, i, k),
+                &format!("hub-discovery-{i}-here"),
+                super::cards::here(s, &item.id),
+                22.0,
+                4.0,
+            ))
+            .child(atlas::item_text(item.title.clone(), about))
+            .on_press(move |s: &mut App| {
+                act(
+                    s,
+                    Action::Screen {
+                        screen: Screen::Workshop,
+                    },
+                );
+                act(
+                    s,
+                    Action::WorkshopSelect {
+                        id: Some(id.clone()),
+                    },
+                );
+            }),
+        );
+    }
+    panel
+}
+
+/// A discovery's cover when the Workshop already holds it (decoded off this thread through the
+/// bounded image cache), else a placeholder of the same size: a faint picture glyph while one
+/// may still come, a crossed-out one when there is none or the Workshop can't be reached. The
+/// panel never waits on the network to lay out.
+fn discovery_picture(s: &App, id: &str, at: usize, k: &Kit) -> El {
+    use crate::workshop::Picture;
+    let frame = el()
+        .key(format!("hub-discovery-{at}-picture"))
+        .size(COVER.0, COVER.1)
+        .radius(4.0)
+        .center();
+    let pixels = match s.workshop.picture(id) {
+        Some(Picture::Painted(px)) => Some(px.clone()),
+        Some(Picture::File(path)) => s.images.get(path, crate::images::THUMB),
+        None => None,
+    };
+    if let Some(pixels) = pixels {
+        return frame
+            .clip_rounded(4.0)
+            .border(1.0, k.c.border_weak)
+            .fill(surfaces().ctl)
+            .pixels_fit(&pixels, rune::SurfaceFit::Fill)
+            .role("img")
+            .label(tr("Workshop preview"));
+    }
+    let none = s.workshop.picture_missing(id) || s.workshop.discovery_failed;
+    frame
+        .fill(surfaces().ctl)
+        .border(1.0, k.c.border_weak)
+        .role("img")
+        .label(tr(if none {
+            "No preview"
+        } else {
+            "Loading the preview"
+        }))
+        .child(
+            icon(
+                if none {
+                    &lucide::IMAGE_OFF
+                } else {
+                    &lucide::IMAGE
+                },
+                14.0,
+            )
+            .color(k.c.icon_faint),
         )
 }
 
@@ -1008,7 +1530,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         crate::launches::now(),
     ))
     .key(format!("hub-row-{key}-when"))
-    .font(k.ty.small)
+    .font(k.ty.text_small)
     .color(k.c.text_muted)
     .help(crate::launches::moment(item.time));
     let id = item.id.clone();
@@ -1029,7 +1551,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
             } else {
                 tr("Update")
             })
-            .variant(ButtonVariant::Submit)
+            .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(sent)
             .on_press(move |s: &mut App| act(s, Action::HubUpdate { id: id.clone() }))
@@ -1039,7 +1561,7 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
     } else if item.source == Source::Steam && state == State::Installed {
         actions = actions.child(
             text(tr("Installed"))
-                .font(k.ty.small)
+                .font(k.ty.text_small)
                 .color(k.c.text_muted)
                 .key(format!("hub-row-{key}-installed")),
         );
@@ -1142,11 +1664,10 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         };
         let body = base
             .key(format!("hub-row-{key}-body"))
-            .font(k.ty.small)
+            .font(k.ty.text_small)
             .color(k.c.text_muted)
             .w_full()
             .max_w(BODY_MAX)
-            .pt(2.0)
             .wrap();
         lines = lines.child(if open {
             body
@@ -1179,7 +1700,43 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
             );
         }
     }
-    row()
+    let toggles = !note.is_empty() && (full != note || long(&note, &m));
+    let target = mod_named.as_ref().map(|(uid, _)| *uid).filter(|_| show);
+    let row_id = item.id.clone();
+    let pressable = target.is_some() || link || toggles;
+    let mut shell = row();
+    if pressable {
+        shell = shell
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .press_fill(atlas::t().pressed)
+            .focus_ring(2.0, -2.0, atlas::t().focus)
+            .on_press(move |s: &mut App| match target {
+                Some(uid) => {
+                    act(
+                        s,
+                        Action::Screen {
+                            screen: crate::layout::Screen::Mods,
+                        },
+                    );
+                    act(
+                        s,
+                        Action::Select {
+                            name: format!("#{uid}"),
+                        },
+                    );
+                }
+                None if link => act(s, Action::HubOpen { id: row_id.clone() }),
+                None => act(
+                    s,
+                    Action::HubMore {
+                        id: row_id.clone(),
+                        open: !open,
+                    },
+                ),
+            });
+    }
+    shell
         .key(format!("hub-row-{key}"))
         .role("listitem")
         .label(format!("{who}: {}", item.title()))
@@ -1194,4 +1751,44 @@ fn item_row(s: &App, at: usize, item: &Item, k: &Kit) -> El {
         .child(el().h(m.line).center_y().child(dot))
         .child(el().h(THUMB.1.max(m.line)).center_y().child(glyph))
         .child(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summary_parts;
+    use crate::hub::Counts;
+
+    fn counts(items: usize, mods: usize, pending: usize) -> Counts {
+        Counts {
+            items,
+            unread: 0,
+            pending,
+            mods,
+        }
+    }
+
+    #[test]
+    fn the_summary_says_exact_counts_and_never_rounds() {
+        assert_eq!(summary_parts(&counts(0, 0, 0), 0), vec!["0 unread"]);
+        assert_eq!(
+            summary_parts(&counts(1, 1, 1), 1),
+            vec!["1 change from 1 mod", "1 unread", "1 update waiting"]
+        );
+        assert_eq!(
+            summary_parts(&counts(3, 0, 0), 2),
+            vec!["3 changes", "2 unread"]
+        );
+        assert_eq!(
+            summary_parts(&counts(5, 1, 0), 0),
+            vec!["5 changes from 1 mod", "0 unread"]
+        );
+        assert_eq!(
+            summary_parts(&counts(1234, 107, 12), 999),
+            vec![
+                "1234 changes from 107 mods",
+                "999 unread",
+                "12 updates waiting"
+            ]
+        );
+    }
 }

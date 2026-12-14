@@ -32,10 +32,60 @@ pub const FILTER_FROM: usize = 12;
 /// Missing and added mods listed before "N more".
 pub const LISTED: usize = 8;
 
+/// A faction name may be reused or renamed. Only group when the world and starting
+/// tile both identify the run. Keep the fields separate so delimiters in seeds are safe.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+struct ColonyKey {
+    seed: String,
+    random: String,
+    tile: String,
+}
+
+fn identity(facts: &crate::stats::read::Facts) -> Option<ColonyKey> {
+    let part = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && v.len() <= 256)
+            .map(str::to_owned)
+    };
+    let tile = part(&facts.start_tile)?;
+    let mut parts = tile.split(',');
+    parts.next()?.parse::<u32>().ok()?;
+    if let Some(layer) = parts.next() {
+        layer.parse::<u32>().ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(ColonyKey {
+        seed: part(&facts.seed)?,
+        random: part(&facts.random_value)?,
+        tile,
+    })
+}
+
+/// Read only a bounded prefix of the decompressed XML on the existing saves worker.
+/// An unsupported or very large header leaves the file independently selectable.
+fn colony(path: &Path) -> Option<(ColonyKey, Option<String>)> {
+    use crate::stats::read::{Limits, parse};
+    use std::io::{BufReader, Read as _};
+    let file = core::opened(path).ok()?.take(512 * 1024);
+    let facts = parse(BufReader::new(file), Limits { maps: 0 }).ok()?.facts;
+    let key = identity(&facts)?;
+    Some((
+        key,
+        facts
+            .colony
+            .filter(|n| !n.trim().is_empty() && n.len() <= 256),
+    ))
+}
+
 /// One save as read: the mods it was played with and, with the RimSaves mod, its facts and
 /// picture.
 #[derive(Clone, Debug)]
 pub struct Save {
+    colony: Option<ColonyKey>,
     /// The file's name without `.rws`, as the game shows it (RimSaves' folder prefix included).
     pub file: String,
     /// RimSaves' folder (`Default` without it) and the name within it.
@@ -49,6 +99,31 @@ pub struct Save {
     pub header: Result<Header, String>,
     pub facts: Vec<(&'static str, String)>,
     pub preview: Option<PathBuf>,
+}
+
+impl Save {
+    pub fn colony_name(&self) -> Option<&str> {
+        self.facts
+            .iter()
+            .find(|(k, _)| *k == "Colony")
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn seed(&self) -> Option<&str> {
+        self.colony.as_ref().map(|c| c.seed.as_str())
+    }
+
+    /// The colony this save belongs to: the same world and starting tile in one folder. A save
+    /// that names no such identity is a colony of its own.
+    pub fn group(&self) -> String {
+        match &self.colony {
+            Some(key) => format!(
+                "{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                self.folder, key.seed, key.random, key.tile
+            ),
+            None => format!("\u{1e}{}", self.file),
+        }
+    }
 }
 
 /// What one read found.
@@ -74,10 +149,25 @@ impl Read {
             .into_iter()
             .map(|save| {
                 let (folder, name) = rimsaves::split(&save.name);
+                let mut facts = rimsaves::facts(&rimsaves::meta(settings, &save.name));
+                let colony = save
+                    .header
+                    .as_ref()
+                    .ok()
+                    .and_then(|_| colony(&save.path))
+                    .map(|(key, name)| {
+                        if let Some(name) = name
+                            && !facts.iter().any(|(k, _)| *k == "Colony")
+                        {
+                            facts.push(("Colony", name));
+                        }
+                        key
+                    });
                 Save {
+                    colony,
                     folder: folder.to_string(),
                     name: name.to_string(),
-                    facts: rimsaves::facts(&rimsaves::meta(settings, &save.name)),
+                    facts,
                     preview: rimsaves::preview(settings, &save.name),
                     header: save.header.map_err(|e| e.to_string()),
                     path: Some(save.path),
@@ -230,16 +320,78 @@ pub fn missing_said(missing: usize, not_installed: usize) -> String {
 /// aren't installed).
 type Revisions = (u64, u64, usize);
 
+/// A read-only view of the indexed recordings. A matching seed is a hint, not a map ID.
+#[derive(Default)]
+pub struct Gallery {
+    pub colony: Option<String>,
+    pub frame: usize,
+}
+
+pub fn recordings<'a>(
+    app: &'a App,
+    save: &Save,
+) -> impl Iterator<Item = &'a crate::timelapse::frames::Colony> {
+    let seed = save.seed().map(str::to_owned);
+    app.timelapse
+        .found
+        .iter()
+        .flat_map(|found| &found.colonies)
+        .filter(move |c| seed.as_deref().is_none_or(|seed| c.seed == seed))
+}
+
+fn gallery(
+    app: &mut App,
+    open: bool,
+    colony: Option<&str>,
+    frame: Option<usize>,
+) -> Result<String, String> {
+    if !open {
+        app.saves.gallery = None;
+        return Ok(String::new());
+    }
+    let save = app.saves.chosen().ok_or_else(|| tr("Pick a save first"))?;
+    let selection = if let Some(id) = colony {
+        let map = recordings(app, save)
+            .find(|c| c.id == id)
+            .ok_or_else(|| tr("Recording not found for this save"))?;
+        let count = map.shown(app.timelapse.keep_reloaded).count();
+        let at = frame.unwrap_or_else(|| count.saturating_sub(1));
+        if at >= count {
+            return Err(tr("Frame unavailable").into());
+        }
+        Gallery {
+            colony: Some(id.to_owned()),
+            frame: at,
+        }
+    } else {
+        if frame.is_some() {
+            return Err(tr("Choose a recording first").into());
+        }
+        if app.timelapse.found.is_none() {
+            crate::timelapse::gallery_scan(app);
+        }
+        Gallery::default()
+    };
+    app.saves.gallery = Some(selection);
+    app.show(Screen::Saves);
+    Ok(String::new())
+}
+
 /// The screen's state.
 #[derive(Default)]
 pub struct Saves {
+    pub gallery: Option<Gallery>,
     pub read: Option<Read>,
     /// Bumped when what's read or shown changes, so the list re-keys only then.
     pub revision: u64,
     /// Indices into `read.saves` that the folder and the filter let through.
     pub shown: Vec<usize>,
+    /// One-based position and visible count, keyed by the original save index.
+    positions: Vec<(usize, usize)>,
     /// Index into `read.saves`.
     pub selected: Option<usize>,
+    /// The colony (see [`Save::group`]) open on the screen; `None` shows every colony.
+    pub colony: Option<String>,
     pub filter: TextEdit,
     /// RimSaves' folder on show; empty shows every one.
     pub folder: String,
@@ -327,17 +479,49 @@ impl Saves {
             .ok_or_else(|| tr!("No save is named {}", format!("{name:?}")))
     }
 
+    pub fn position(&self, at: usize) -> (usize, usize) {
+        self.positions.get(at).copied().unwrap_or((0, 0))
+    }
+
     fn refilter(&mut self) {
+        self.gallery = None;
         let wanted = self.filter.text.trim().to_lowercase();
-        self.shown = self.read.as_ref().map_or(Vec::new(), |r| {
-            r.saves
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| self.folder.is_empty() || s.folder == self.folder)
-                .filter(|(_, s)| wanted.is_empty() || s.name.to_lowercase().contains(&wanted))
-                .map(|(at, _)| at)
-                .collect()
-        });
+        self.shown.clear();
+        self.positions.clear();
+        if let Some(read) = &self.read {
+            self.positions.resize(read.saves.len(), (0, 0));
+            // The first file seen in each group is its newest. Keep that group order
+            // without reordering the backing files used by restore, backup and comparison.
+            let mut indices = HashMap::new();
+            let mut groups: Vec<Vec<usize>> = Vec::new();
+            for (at, save) in read.saves.iter().enumerate() {
+                if !self.folder.is_empty() && save.folder != self.folder {
+                    continue;
+                }
+                if !wanted.is_empty()
+                    && !save.name.to_lowercase().contains(&wanted)
+                    && !save
+                        .colony_name()
+                        .is_some_and(|n| n.to_lowercase().contains(&wanted))
+                {
+                    continue;
+                }
+                let group = match &save.colony {
+                    Some(key) => *indices.entry((&save.folder, key)).or_insert(groups.len()),
+                    None => groups.len(),
+                };
+                if group == groups.len() {
+                    groups.push(Vec::new());
+                }
+                groups[group].push(at);
+            }
+            for group in groups {
+                for (i, &at) in group.iter().enumerate() {
+                    self.positions[at] = (i + 1, group.len());
+                    self.shown.push(at);
+                }
+            }
+        }
         self.revision += 1;
     }
 
@@ -489,6 +673,11 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         wanted(app);
     }
     Ok(match action {
+        Action::SavesGallery {
+            open,
+            colony,
+            frame,
+        } => return gallery(app, *open, colony.as_deref(), *frame),
         Action::SavesRead => {
             app.show(Screen::Saves);
             return read(app);
@@ -502,8 +691,12 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 app.saves.folder.clear();
                 app.saves.refilter();
             }
+            app.saves.gallery = None;
             app.saves.selected = Some(at);
             app.saves.show_all = false;
+            // Its colony opens, so its saves are on the list beside the comparison.
+            app.saves.colony = app.saves.get(at).map(Save::group);
+            app.saves.revision += 1;
             let save = &app.saves.read.as_ref().map(|r| &r.saves[at]);
             let name = save.map_or(String::new(), |s| s.name.clone());
             tr!("{}: {}", name, said(app, at).shown())
@@ -543,6 +736,11 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 "" => tr("Saves in every folder").into(),
                 f => tr!("Saves in {}", f),
             }
+        }
+        Action::SavesOverview => {
+            app.saves.colony = None;
+            app.saves.revision += 1;
+            tr("All colonies").into()
         }
         Action::SavesShowAll { on } => {
             app.saves.show_all = *on;
@@ -755,6 +953,7 @@ fn made_up(app: &App) -> Read {
         pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
     };
     let save = |name: &str, at: u64, bytes: u64, header, facts| Save {
+        colony: None,
         file: name.to_string(),
         folder: rimsaves::DEFAULT_FOLDER.to_string(),
         name: name.to_string(),
@@ -845,6 +1044,7 @@ pub fn describe(app: &App) -> serde_json::Value {
             let c = compared.get(at).and_then(Option::as_ref);
             let said = Said::of(c);
             Some(json!({
+                "colony":s.colony_name(), "group_position":app.saves.position(at),
                 "file": s.file, "name": s.name, "folder": s.folder, "modified": s.modified,
                 "megabytes": (s.bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0,
                 "game_version": c.map(|c| c.game_version.clone()),
@@ -860,6 +1060,10 @@ pub fn describe(app: &App) -> serde_json::Value {
     json!({
         "read": true,
         "made_up": read.dir.is_none(),
+        "gallery":app.saves.gallery.as_ref().map(|gallery|json!({
+            "selected":gallery.colony,"frame":gallery.frame,
+            "maps":app.saves.chosen().map(|save|recordings(app,save).map(|c|json!({"id":c.id,"map":c.map,"frames":c.shown(app.timelapse.keep_reloaded).count()})).collect::<Vec<_>>())
+        })),
         "count": read.saves.len(),
         "shown": app.saves.shown.len(),
         "filter": app.saves.filter.text,
@@ -890,6 +1094,90 @@ mod tests {
             }
         }
         App::with(Mods::new(active, inactive), "test")
+    }
+
+    #[test]
+    fn recording_browser_is_read_only_and_validates_map_and_frame() {
+        let mut a = app();
+        a.apply(&Action::SavesRead).unwrap();
+        a.timelapse.found = Some(crate::timelapse::frames::made_up());
+        let action = |colony: Option<String>, frame| Action::SavesGallery {
+            open: true,
+            colony,
+            frame,
+        };
+        a.apply(&action(None, None)).unwrap();
+        assert!(a.saves.gallery.as_ref().unwrap().colony.is_none());
+        assert_eq!(recordings(&a, a.saves.chosen().unwrap()).count(), 2);
+        let selected = a.saves.selected.unwrap();
+        a.saves.read.as_mut().unwrap().saves[selected].colony = Some(ColonyKey {
+            seed: "Greenseed".into(),
+            random: "4".into(),
+            tile: "0,1234".into(),
+        });
+        let found = a.timelapse.found.as_ref().unwrap();
+        let id = found.colonies[0].id.clone();
+        let other = found.colonies[1].id.clone();
+        let count = found.colonies[0].shown(false).count();
+        assert!(a.apply(&action(Some(other), None)).is_err());
+        assert!(a.apply(&action(None, Some(1))).is_err());
+        a.apply(&action(Some(id.clone()), None)).unwrap();
+        assert_eq!(a.saves.gallery.as_ref().unwrap().frame, count - 1);
+        assert!(a.apply(&action(Some(id.clone()), Some(count))).is_err());
+        a.apply(&action(Some(id), Some(0))).unwrap();
+        assert_eq!(a.saves.gallery.as_ref().unwrap().frame, 0);
+        assert!(a.timelapse.projects.is_empty() && a.timelapse.editor.is_none());
+        a.apply(&Action::SavesSelect {
+            name: "Iron Valley".into(),
+        })
+        .unwrap();
+        assert!(a.saves.gallery.is_none());
+    }
+
+    #[test]
+    fn groups_only_matching_world_tile_and_folder_and_preserves_file_indices() {
+        let mut read = made_up(&app());
+        let key = ColonyKey {
+            seed: "test".into(),
+            random: "42".into(),
+            tile: "17".into(),
+        };
+        for at in [0, 2, 3, 4] {
+            read.saves[at].colony = Some(key.clone());
+        }
+        read.saves[3].folder = "Another".into();
+        read.saves[4].colony.as_mut().unwrap().tile = "18".into();
+        let mut saves = Saves::default();
+        saves.landed(read);
+        assert_eq!(saves.shown, [0, 2, 1, 3, 4, 5]);
+        assert_eq!(saves.position(2), (2, 2));
+        assert_eq!(saves.get(2).unwrap().name, "Ashfall Outpost");
+        saves.filter = TextEdit::new("Ashfall");
+        saves.refilter();
+        assert_eq!(saves.shown, [2]);
+        assert_eq!(saves.position(2), (1, 1));
+    }
+
+    #[test]
+    fn colony_metadata_requires_a_complete_identity() {
+        use crate::stats::read::{Facts, Limits, parse};
+        let xml = crate::stats::read::tests::canned("synthetic", 100, 1., 2);
+        let facts = parse(xml.as_bytes(), Limits { maps: 0 }).unwrap().facts;
+        assert_eq!(identity(&facts).unwrap().seed, "synthetic");
+        assert!(
+            identity(&Facts {
+                start_tile: None,
+                ..facts.clone()
+            })
+            .is_none()
+        );
+        assert!(
+            identity(&Facts {
+                random_value: None,
+                ..facts
+            })
+            .is_none()
+        );
     }
 
     fn said_of(a: &App, name: &str) -> Said {

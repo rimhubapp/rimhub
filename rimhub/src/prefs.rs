@@ -17,10 +17,15 @@ use crate::tr;
 
 pub const UI_SCALES: [f32; 5] = [0.85, 1.0, 1.15, 1.3, 1.5];
 
+/// The default look's version: raised when a new default should reach copies on the old one.
+const LOOK: u32 = 1;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub theme: ThemeName,
+    /// Which default look these preferences have seen (`LOOK`).
+    pub look: u32,
     /// The language RimHub is shown in (`language::LANGUAGES`' tag). `None` until a first
     /// start picks the system's; one RimHub doesn't have shows as English.
     pub language: Option<String>,
@@ -29,6 +34,8 @@ pub struct Prefs {
     pub reduce_motion: bool,
     /// Where the screens are listed: tabs along the top, or a slim rail down the left.
     pub nav: Nav,
+    /// The rail folded to icons by choice; a narrow window folds it whatever this says.
+    pub rail_compact: bool,
     #[serde(default)]
     pub startup_page: Option<crate::layout::Screen>,
     /// The starting workspace choice. It never controls row density.
@@ -68,6 +75,9 @@ pub struct Prefs {
     /// Steam's adult content is left out of the Workshop browser unless this is on.
     pub show_mature: bool,
     pub workshop_hide_installed: bool,
+    pub workshop_searches: Vec<crate::workshop::Bookmark>,
+    pub hide_hub_workshop: bool,
+    pub hub_workshop_first: bool,
     /// The Inactive list's order as RimStack keeps it (`columns::kept`): "" by category,
     /// "name", "updated down".
     pub inactive_order: String,
@@ -388,11 +398,13 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             theme: ThemeName::default(),
+            look: LOOK,
             language: None,
             text_scale: 1.0,
             ui_scale: 1.0,
             reduce_motion: false,
             nav: Nav::Rail,
+            rail_compact: false,
             startup_page: None,
             simple_workspace: false,
             advanced_workspace: None,
@@ -410,6 +422,9 @@ impl Default for Prefs {
             rimstack_key_checked: false,
             show_mature: false,
             workshop_hide_installed: false,
+            workshop_searches: Vec::new(),
+            hide_hub_workshop: false,
+            hub_workshop_first: false,
             inactive_order: String::new(),
             patch_hints: true,
             mod_rows: ModRows::Compact,
@@ -472,8 +487,17 @@ pub fn parse(json: &str) -> (Prefs, bool) {
         return (Prefs::default(), false);
     };
     let before = value.is_object() && value.get("setup_done").is_none();
-    match serde_json::from_value(value) {
-        Ok(prefs) => (prefs, before),
+    let old_look = value.is_object() && value.get("look").is_none();
+    match serde_json::from_value::<Prefs>(value) {
+        Ok(mut prefs) => {
+            // Midnight was the default before the redesign: a copy still on it moves to the new
+            // default once. Choosing Midnight again is kept, since the file then records `LOOK`.
+            if old_look && prefs.theme == ThemeName::Midnight {
+                prefs.theme = ThemeName::default();
+            }
+            prefs.look = LOOK;
+            (prefs, before)
+        }
         Err(_) => (Prefs::default(), false),
     }
 }
@@ -571,6 +595,16 @@ impl Settings {
         self.prefs.ui_scale = scale;
         self.changed();
         Ok(tr!("Interface size {}%", (scale * 100.0).round()))
+    }
+
+    pub fn set_rail_compact(&mut self, on: bool) -> String {
+        self.prefs.rail_compact = on;
+        self.changed();
+        if on {
+            tr("Sidebar folded to icons").into()
+        } else {
+            tr("Sidebar shows its labels").into()
+        }
     }
 
     pub fn set_reduce_motion(&mut self, on: bool) -> String {
@@ -690,14 +724,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_copy_on_the_old_default_theme_moves_once_and_a_later_choice_stays() {
+        let (moved, _) = parse(r#"{"theme":"midnight","setup_done":true}"#);
+        assert_eq!(moved.theme, ThemeName::RimhubDark);
+        let kept = serde_json::to_string(&Prefs {
+            theme: ThemeName::Midnight,
+            ..moved
+        })
+        .unwrap();
+        assert_eq!(parse(&kept).0.theme, ThemeName::Midnight);
+        // Any other choice was deliberate and is left alone.
+        let (own, _) = parse(r#"{"theme":"oled","setup_done":true}"#);
+        assert_eq!(own.theme, ThemeName::Oled);
+    }
+
+    #[test]
     fn prefs_round_trip_and_old_files_fill_in_defaults() {
         let prefs = Prefs {
             theme: ThemeName::Contrast,
+            look: LOOK,
             language: Some("de".into()),
             text_scale: 0.75,
             ui_scale: 1.3,
             reduce_motion: true,
             nav: Nav::Rail,
+            rail_compact: true,
             startup_page: Some(crate::layout::Screen::Hub),
             simple_workspace: false,
             advanced_workspace: None,
@@ -719,6 +770,9 @@ mod tests {
             inactive_order: String::new(),
             show_mature: true,
             workshop_hide_installed: true,
+            workshop_searches: Vec::new(),
+            hide_hub_workshop: true,
+            hub_workshop_first: true,
             patch_hints: false,
             mod_rows: ModRows::Large,
             hidden_columns: vec![ModColumn::Version],
@@ -781,7 +835,7 @@ mod tests {
             before,
             "no setup_done: written before the first run existed"
         );
-        assert_eq!(prefs.theme, ThemeName::Midnight);
+        assert_eq!(prefs.theme, ThemeName::default(), "off the old default");
         assert!(!prefs.setup_done);
         let (_, before) = parse(r#"{"theme":"midnight","setup_done":false}"#);
         assert!(!before, "a setup begun and not finished shows again");

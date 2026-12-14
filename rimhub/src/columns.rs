@@ -168,6 +168,10 @@ pub fn compact_active_header(app: &App) -> bool {
     app.columns.room[Side::Active.index()] < 440.0
         // Its issues chip and hunt chip are wide: undo and redo go before the title is cut.
         || (app.columns.room[Side::Active.index()] < 500.0 && has_header_chips(app))
+        // With Inactive closed the filter box sits here too.
+        || (app.columns.room[Side::Active.index()] < 580.0
+            && has_header_chips(app)
+            && !app.layout.contains(&crate::layout::Panel::Inactive))
 }
 
 fn has_header_chips(app: &App) -> bool {

@@ -7,6 +7,7 @@ use rune_kit::{
     ScrollBar,
 };
 
+use super::atlas;
 use super::cards::card;
 use super::{act, lucide};
 use crate::app::{Action, App};
@@ -71,17 +72,33 @@ pub fn body(s: &App, k: &Kit) -> El {
                 .children(pr.found().map(|found| setup_card(&pr, found, s, k)))
                 .child(mention(k)),
         );
+    // The title stays put; the cards scroll under it, with the gutter the title has.
+    let pad = atlas::gutter(s);
     col()
-        .key("timelapse")
+        .key("timelapse-page")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .items_start()
-        .px(16.0)
-        .py(16.0)
-        .scroll(ScrollSpec::default())
-        .child(column)
-        .scroll_bar(k)
+        .child(atlas::header(
+            s,
+            "timelapse",
+            tr("Timelapse"),
+            Some(tr("Videos made from the pictures Progress Renderer takes").into()),
+            Vec::new(),
+        ))
+        .child(
+            col()
+                .key("timelapse")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .items_start()
+                .px(pad)
+                .pb(16.0)
+                .scroll(ScrollSpec::default())
+                .child(column)
+                .scroll_bar(k),
+        )
 }
 
 fn pr_card(pr: &Pr, s: &App, k: &Kit) -> El {
@@ -131,7 +148,7 @@ fn get(says: String, extra: Option<El>, k: &Kit) -> El {
                 Button::new(tr("Get Progress Renderer"))
                     .icon(&lucide::DOWNLOAD)
                     .variant(ButtonVariant::Submit)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .on_press(|s: &mut App| act(s, Action::TimelapseGet))
                     .build(k)
                     .key("timelapse-get-pr")
@@ -164,7 +181,7 @@ fn off(found: &Found, k: &Kit) -> El {
             row().child(
                 Button::new(tr("Show it"))
                     .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .on_press(move |s: &mut App| {
                         act(
                             s,
@@ -208,7 +225,7 @@ fn mention(k: &Kit) -> El {
         Button::new(tr("Build a timelapse in-game with Timelapse 2026"))
             .icon(&lucide::EXTERNAL)
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| act(s, Action::OpenLink { url: url.clone() }))
             .build(k)
             .key("timelapse-mention-2026")
@@ -241,7 +258,7 @@ fn field(
             let disabled = to.is_none();
             IconButton::new(glyph)
                 .variant(IconButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .label(name)
                 .disabled(disabled)
                 .on_press(move |s: &mut App| {
@@ -401,7 +418,7 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
     let choose = Button::new(tr("Choose folder…"))
         .icon(&lucide::FOLDER)
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .on_press_tx(|_: &mut App, tx: &mut Tx| {
             let options = FileDialogOptions {
                 title: tr("Choose the folder for pictures").into(),
@@ -523,7 +540,7 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
     let running = s.live.running;
     let apply = Button::new(tr("Apply"))
         .variant(ButtonVariant::Submit)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .disabled(!file_ok || running)
         .on_press(|s: &mut App| act(s, Action::TimelapseApply))
         .build(k)
@@ -536,7 +553,7 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
     let take_back = timelapse::takeable(s).map(|id| {
         Button::new(tr("Take back"))
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| act(s, Action::HistoryTakeBack { id }))
             .build(k)
             .key("timelapse-take-back")
@@ -546,7 +563,7 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
         let file = found.settings_file();
         Button::new(tr("Edit every setting"))
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| act(s, Action::ModSettingsShow { file: file.clone() }))
             .build(k)
             .key("timelapse-edit-all")
@@ -594,7 +611,15 @@ fn setup_card(pr: &Pr, found: &Found, s: &App, k: &Kit) -> El {
                 .child(apply)
                 .children(take_back),
         );
-    card("timelapse-setup-card", tr("Set up"), edit_all, body, k)
+    // What the pictures are taken with. The video's own settings (size, speed, text) are in the
+    // editor, under Output.
+    card(
+        "timelapse-setup-card",
+        tr("Capture settings"),
+        edit_all,
+        body,
+        k,
+    )
 }
 
 /// "5500–5506", or "5500" for one year.
@@ -698,7 +723,7 @@ fn colonies_card(s: &App, k: &Kit) -> El {
                         .child(colony_row(colony, keep, k).grow(1.0))
                         .child(
                             Button::new(tr("New timelapse"))
-                                .control_size(ControlSize::Small)
+                                .control_size(ControlSize::Large)
                                 .disabled(colony.shown(keep).next().is_none())
                                 .on_press(move |s: &mut App| {
                                     act(s, Action::TimelapseNew { colony: id.clone() })
@@ -763,7 +788,7 @@ fn projects_card(s: &App, k: &Kit) -> El {
         let button = |key: &'static str, label: String, to: Action, variant: ButtonVariant| {
             Button::new(label)
                 .variant(variant)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press(move |s: &mut App| act(s, to.clone()))
                 .build(k)
                 .key(format!("timelapse-project-{}-{key}", p.id))
@@ -840,7 +865,7 @@ fn projects_card(s: &App, k: &Kit) -> El {
                 ))
                 .child(
                     Button::new(tr("Undo"))
-                        .control_size(ControlSize::Small)
+                        .control_size(ControlSize::Large)
                         .on_press(|s: &mut App| {
                             act(
                                 s,

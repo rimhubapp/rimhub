@@ -1,18 +1,23 @@
-//! The Mod settings screen: the list of settings files grouped by state with the editor beside
-//! it, and the Details view's Settings tab, which shows the same editor for the selected mod's
-//! file. Rows are typed controls; a change is unsaved until Save, which goes through `write`.
+//! The Mod config screen, in Atlas: a searchable index of the settings files on the left (grouped
+//! by whether their mod is on), and the open file's editor beside it: structured rows or the raw
+//! XML. A change is unsaved until Save, which goes through `write`; while it's unsaved the editor
+//! keeps a dirty bar with what Save would write and where the file's backup goes.
+//!
+//! The Details view's Settings tab shows the same editor for the selected mod's file, in its own
+//! geometry (`tab`), so the Mods screen keeps its look.
 
 use std::borrow::Cow;
 
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    ScrollBar, Switch, TextInput,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, Switch,
+    TextInput,
 };
 
 use crate::app::{Action, App};
 use crate::language::tr;
 use crate::mod_settings::scan::{MOST_BYTES, Problem};
+use crate::mod_settings::write;
 use crate::mod_settings::xml::Kind;
 use crate::mod_settings::{
     Filter, Flat, Item, Listed, Shown, Source, Status, editable, listed, of_selected, on_show,
@@ -20,24 +25,27 @@ use crate::mod_settings::{
 };
 use crate::{tr, tr_n};
 
-use super::{act, empty, lucide};
+use super::atlas::{self, Tone};
+use super::{act, lucide};
 
-/// A file's row in the panel.
-const ROW: f32 = 40.0;
-/// A line of the editor.
+/// A line of the index, and a line of the editor's rows (the XML's lines are smaller).
+const ROW: f32 = 56.0;
 const SETTING: f32 = 48.0;
 /// What the mod's own explanation (two lines) adds to a line.
 const EXPLAINED: f32 = 30.0;
 /// The editor column's widest, and a value field's width.
 const COLUMN: f32 = 760.0;
 const FIELD: f32 = 180.0;
-/// The list beside the editor.
+/// The index beside the editor, and its height when the window is too narrow for it beside.
 const LIST: f32 = 320.0;
+const LIST_STACKED: f32 = 280.0;
 /// A line of XML, and the height of the box it scrolls in.
 const LINE: f32 = 18.0;
 const XML: f32 = 360.0;
 /// A longer line is cut: nobody reads past this in a panel.
 const LINE_CHARS: usize = 400;
+/// The changes a save would write, listed by name before "and N more".
+const MOST_CHANGES: usize = 6;
 
 fn size(bytes: u64) -> String {
     crate::textures::bytes_said(bytes)
@@ -54,7 +62,7 @@ fn note(key: &str, says: String, k: &Kit) -> El {
     text(says)
         .key(key)
         .font(k.ty.small)
-        .color(k.c.text_muted)
+        .color(atlas::t().sub)
         .wrap()
 }
 
@@ -73,7 +81,7 @@ fn real(s: &App) -> bool {
 fn read_button(s: &App, k: &Kit) -> El {
     IconButton::new(&lucide::REFRESH)
         .variant(IconButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .label(tr("Read again"))
         .disabled(s.mod_settings.is_scanning())
         .on_press(|s: &mut App| act(s, Action::ModSettingsScan))
@@ -86,7 +94,7 @@ fn folder_button(s: &App, key: &'static str, k: &Kit) -> El {
     Button::new(tr("Open config folder"))
         .icon(&lucide::FOLDER)
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .disabled(!real(s))
         .on_press(|s: &mut App| act(s, Action::ModSettingsOpenFolder))
         .build(k)
@@ -98,7 +106,7 @@ fn folder_button(s: &App, key: &'static str, k: &Kit) -> El {
 fn aside_button(s: &App, key: String, file: String, k: &Kit) -> El {
     Button::new(tr("Set aside…"))
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .disabled(!real(s))
         .on_press(move |s: &mut App| act(s, Action::ModSettingsSetAsideAsk { file: file.clone() }))
         .build(k)
@@ -113,7 +121,7 @@ fn aside_button(s: &App, key: String, file: String, k: &Kit) -> El {
 fn copy_button(s: &App, key: String, file: String, k: &Kit) -> El {
     IconButton::new(&lucide::COPY)
         .variant(IconButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .label(tr("Copy path"))
         .disabled(!real(s))
         .on_press(move |s: &mut App| act(s, Action::ModSettingsCopyPath { file: file.clone() }))
@@ -123,23 +131,40 @@ fn copy_button(s: &App, key: String, file: String, k: &Kit) -> El {
 }
 
 pub fn body(s: &App, k: &Kit) -> El {
-    let blank = |says: &str, hint: Option<&str>| {
-        empty::state("mod-settings-empty", &lucide::WRENCH, says, hint, k)
-    };
+    let page = atlas::page("mod-settings");
     match &s.mod_settings.read {
-        None => return blank("Reading mod settings…", None),
-        Some(Err(failed)) => return blank(&failed.said(), None).child(read_button(s, k)),
+        None => {
+            return page.child(
+                atlas::loading("mod-settings-empty", tr("Reading mod settings…")).grow(1.0),
+            );
+        }
+        Some(Err(failed)) => {
+            return page.child(
+                atlas::failure(
+                    "mod-settings-empty",
+                    failed.said(),
+                    tr("Nothing was changed. Read the folder again once the game has finished writing."),
+                    Some(read_button(s, k)),
+                )
+                .grow(1.0),
+            );
+        }
         Some(Ok(files)) if files.is_empty() => {
-            return blank(
-                "No mod has saved settings yet",
-                Some("The game makes a mod's file the first time you change its options in game."),
-            )
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(read_button(s, k))
-                    .child(folder_button(s, "mod-settings-folder", k)),
+            return page.child(
+                atlas::empty(
+                    "mod-settings-empty",
+                    &lucide::WRENCH,
+                    tr("No mod has saved settings yet"),
+                    tr("The game makes a mod's file the first time you change its options in game."),
+                    Some(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .child(read_button(s, k))
+                            .child(folder_button(s, "mod-settings-folder", k)),
+                    ),
+                )
+                .grow(1.0),
             );
         }
         Some(Ok(_)) => {}
@@ -155,7 +180,7 @@ pub fn body(s: &App, k: &Kit) -> El {
     let export = Button::new(tr("Export"))
         .icon(&lucide::DOWNLOAD)
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .on_press(|s: &mut App| act(s, Action::ModpackExportAsk))
         .build(k)
         .key("mod-settings-export")
@@ -165,74 +190,94 @@ pub fn body(s: &App, k: &Kit) -> El {
     let import = Button::new(tr("Import"))
         .icon(&lucide::UPLOAD)
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .on_press_tx(|s: &mut App, tx: &mut rune::Tx| super::modpack::pick(s, tx))
         .build(k)
         .key("mod-settings-import")
         .help(tr("Open a modpack: its list and its settings files"));
-    let header = row()
-        .key("mod-settings-header")
+    let header = atlas::header(
+        s,
+        "mod-settings",
+        tr("Mod config"),
+        None,
+        vec![
+            export,
+            import,
+            folder_button(s, "mod-settings-folder", k),
+            read_button(s, k),
+        ],
+    );
+    let toolbar = row()
+        .key("mod-settings-bar")
         .w_full()
-        .h(40.0)
-        .pl(12.0)
-        .pr(6.0)
-        .gap(6.0)
+        .px(atlas::gutter(s))
+        .pb(10.0)
+        .gap(12.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+        .flex_wrap()
         .child(
-            text(summary)
+            atlas::meta(summary)
                 .key("mod-settings-summary")
-                .font(k.ty.small_medium)
-                .color(k.c.text_base)
-                .grow(1.0)
                 .min_w(0.0)
-                .truncate(),
-        )
-        .child(export)
-        .child(import)
-        .child(folder_button(s, "mod-settings-folder", k))
-        .child(read_button(s, k));
+                .shrink(),
+        );
     let banner = s.live.running.then(|| {
         row()
             .key("mod-settings-running")
             .w_full()
-            .px(12.0)
-            .py(6.0)
-            .fill(k.c.warning.bg)
-            .child(
-                text(tr(
-                    "RimWorld is running: settings are read-only until it closes",
-                ))
-                .font(k.ty.small)
-                .color(k.c.warning.fg)
-                .wrap(),
-            )
+            .px(atlas::gutter(s))
+            .py(8.0)
+            .fill(atlas::t().warn.alpha(0.12))
+            .child(atlas::status(
+                "mod-settings-running-said",
+                Tone::Warning,
+                tr("RimWorld is running: settings are read-only until it closes"),
+            ))
     });
-    let side = col()
-        .key("mod-settings-side")
-        .w(LIST)
-        .shrink()
-        .min_w(0.0)
-        .h_full()
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)
-        .child(search(s, k))
-        .child(filters(s, k))
-        .child(list(s, k));
-    col()
-        .key("mod-settings")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .child(header)
+    let narrow = atlas::narrow(s);
+    let split = match narrow {
+        true => col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(side(s, k, true))
+            .child(pane(s, k, true)),
+        false => row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(side(s, k, false))
+            .child(pane(s, k, false)),
+    };
+    page.child(header)
+        .child(toolbar)
         .children(banner)
-        .child(
-            row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(side)
-                .child(pane(s, k)),
-        )
+        .child(split)
+}
+
+/// The index: search, the filters, then the files grouped by state.
+fn side(s: &App, k: &Kit, narrow: bool) -> El {
+    let frame = col()
+        .key("mod-settings-side")
+        .role("region")
+        .label(tr("Mod config files"))
+        .min_w(0.0)
+        .min_h(0.0);
+    let frame = match narrow {
+        true => frame
+            .w_full()
+            .h(LIST_STACKED)
+            .border_sides([0.0, 0.0, 1.0, 0.0], atlas::t().line),
+        false => frame
+            .w(LIST)
+            .shrink()
+            .h_full()
+            .border_sides([0.0, 1.0, 0.0, 0.0], atlas::t().line),
+    };
+    frame
+        .child(search(s, k))
+        .child(filters(s))
+        .child(list(s, k))
 }
 
 fn search(s: &App, k: &Kit) -> El {
@@ -241,6 +286,7 @@ fn search(s: &App, k: &Kit) -> El {
         .label(tr("Search mod config"))
         .leading_icon(&lucide::SEARCH)
         .width(None)
+        .height(atlas::control_height())
         .on_edit(|s: &mut App| &mut s.mod_settings.search)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.mod_settings.search.text.clone();
@@ -257,7 +303,7 @@ fn search(s: &App, k: &Kit) -> El {
             )
         });
     }
-    row().w_full().px(12.0).py(8.0).child(
+    row().w_full().px(12.0).pt(12.0).pb(8.0).child(
         input
             .build(k)
             .key("mod-settings-search")
@@ -265,7 +311,7 @@ fn search(s: &App, k: &Kit) -> El {
     )
 }
 
-fn filters(s: &App, k: &Kit) -> El {
+fn filters(s: &App) -> El {
     let counts = {
         let all = &listed(s).all;
         Filter::ALL.map(|f| all.iter().filter(|l| f.takes(l.status)).count())
@@ -280,34 +326,19 @@ fn filters(s: &App, k: &Kit) -> El {
             .pb(8.0)
             .gap(6.0)
             .flex_wrap()
-            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak),
-        |pills, (f, n)| pills.child(pill(s, f, n, k)),
+            .border_sides([0.0, 0.0, 1.0, 0.0], atlas::t().line),
+        |pills, (f, n)| pills.child(filter_chip(s, f, n)),
     )
 }
 
-fn pill(s: &App, f: Filter, n: usize, k: &Kit) -> El {
+fn filter_chip(s: &App, f: Filter, n: usize) -> El {
     let on = s.mod_settings.filter == f;
-    let says = format!("{} {}", tr(f.label()), n);
-    let pill = row()
-        .key(format!("mod-settings-filter-{}", f.key()))
-        .role("tab")
-        .label(says.clone())
-        .a11y_selected(on)
-        .focusable(true)
-        .h(24.0)
-        .px(10.0)
-        .center()
-        .radius(12.0)
-        .child(
-            text(says)
-                .font(if on { k.ty.small_medium } else { k.ty.small })
-                .color(if on { k.c.text_strong } else { k.c.text_muted }),
-        )
-        .on_press(move |s: &mut App| act(s, Action::ModSettingsFilter { show: f }));
-    match on {
-        true => pill.fill(k.c.layer_02).border(1.0, k.c.border_base),
-        false => pill.border(1.0, k.c.border_weak).hover(k.c.hover),
-    }
+    atlas::chip(
+        &format!("mod-settings-filter-{}", f.key()),
+        format!("{} {}", tr(f.label()), n),
+        on,
+    )
+    .on_press(move |s: &mut App| act(s, Action::ModSettingsFilter { show: f }))
 }
 
 fn group_name(status: Status) -> String {
@@ -332,7 +363,7 @@ fn list(s: &App, k: &Kit) -> El {
             .grow(1.0)
             .center()
             .padding(16.0)
-            .child(text(says).font(k.ty.ui).color(k.c.text_muted).wrap());
+            .child(text(says).font(k.ty.ui).color(atlas::t().sub).wrap());
     }
     let kit = k.clone();
     let item = |s: &App, i: usize| listed(s).items.get(i).copied();
@@ -344,6 +375,7 @@ fn list(s: &App, k: &Kit) -> El {
             s.mod_settings.revision,
             s.mods.revision(),
             s.mod_settings.open.clone(),
+            s.mod_settings.edit.as_ref().map(|e| e.file.clone()),
             s.settings.prefs.language.as_deref(),
         ))
         .virtual_rows(
@@ -367,11 +399,11 @@ fn list(s: &App, k: &Kit) -> El {
                 Some(Item::Heading(status, n)) => heading_row(status, n, &kit),
                 Some(Item::File(at)) => {
                     let l = listed(s).all[at].clone();
-                    file_row(s, &l, &kit)
+                    file_row(s, &l)
                 }
                 Some(Item::Reset(at)) => {
                     let r = listed(s).reset[at].clone();
-                    reset_row(&r, &kit)
+                    reset_row(&r)
                 }
                 None => el().h(ROW),
             },
@@ -395,99 +427,75 @@ fn heading_row(status: Status, n: usize, k: &Kit) -> El {
         .h(ROW)
         .px(12.0)
         .pb(6.0)
-        .gap(6.0)
-        .items_end()
-        .child(
-            text(group_name(status))
-                .font(k.ty.small_medium)
-                .color(k.c.text_strong),
-        )
-        .child(text(n.to_string()).font(k.ty.small).color(k.c.text_faint))
-}
-
-/// A line of two parts: the mod, then what to know about its file.
-fn two_lines(name: String, known: bool, second: El, badge: Option<El>, k: &Kit) -> El {
-    row()
-        .w_full()
-        .h_full()
-        .px(12.0)
         .gap(8.0)
-        .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    text(name)
-                        .font(k.ty.small_medium)
-                        .color(if known { k.c.text_base } else { k.c.text_muted })
-                        .w_full()
-                        .truncate(),
-                )
-                .child(second),
-        )
-        .children(badge)
+        .items_end()
+        .child(atlas::label(group_name(status)))
+        .child(text(n.to_string()).font(k.ty.small).color(atlas::t().faint))
 }
 
-fn file_row(s: &App, l: &Listed, k: &Kit) -> El {
+fn file_row(s: &App, l: &Listed) -> El {
     let file = &s.mod_settings.files()[l.at];
     let name = file.name.clone();
     let open = s.mod_settings.open.as_deref() == Some(name.as_str());
-    let second = text(format!(
+    let unsaved = s.mod_settings.edit.as_ref().is_some_and(|e| e.file == name);
+    let label = match l.status {
+        Status::Active => tr!("{}: {}", l.name, l.class),
+        Status::Off => tr!("{}: {}, off", l.name, l.class),
+        Status::NotInstalled => tr!("{}: {}, not installed", l.name, l.class),
+    };
+    let about = format!(
         "{} · {} · {}",
         l.class,
         size(file.bytes),
         when(file.modified)
-    ))
-    .font(k.ty.small)
-    .color(k.c.text_faint)
-    .w_full()
-    .truncate();
-    let r = row()
-        .key(format!("mod-settings-file-{name}"))
-        .role("listitem")
-        .label(match l.status {
-            Status::Active => tr!("{}: {}", l.name, l.class),
-            Status::Off => tr!("{}: {}, off", l.name, l.class),
-            Status::NotInstalled => tr!("{}: {}, not installed", l.name, l.class),
-        })
-        .a11y_selected(open)
-        .w_full()
-        .h(ROW)
-        .child(two_lines(l.name.clone(), l.uid.is_some(), second, None, k))
-        .focusable(true)
-        .on_press(move |s: &mut App| act(s, Action::ModSettingsOpen { file: name.clone() }));
-    match open {
-        true => r.fill(k.c.layer_02),
-        false => r.hover(k.c.hover),
-    }
+    );
+    atlas::item(&format!("mod-settings-file-{name}"), label, open)
+        .py(4.0)
+        .child(atlas::item_text(l.name.clone(), about))
+        .children(unsaved.then(|| {
+            atlas::pill(
+                &format!("mod-settings-unsaved-{name}"),
+                Tone::Warning,
+                tr("Unsaved"),
+            )
+        }))
+        .on_press(move |s: &mut App| act(s, Action::ModSettingsOpen { file: name.clone() }))
 }
 
 /// An active mod's file that was there at the last scan and isn't now.
-fn reset_row(r: &crate::mod_settings::Reset, k: &Kit) -> El {
+fn reset_row(r: &crate::mod_settings::Reset) -> El {
     let says = tr("Settings file gone: may have been reset");
-    let second = text(says)
-        .font(k.ty.small)
-        .color(k.c.warning.fg)
-        .w_full()
-        .truncate();
-    let badge = Badge::new(tr("Reset?"))
-        .variant(BadgeVariant::Warning)
-        .build(k);
+    // A note, not a control: there is no file to open.
     row()
         .key(format!("mod-settings-reset-{}", r.file))
         .role("listitem")
         .label(tr!("{}: {}. {}", r.name, r.class, says))
         .w_full()
-        .h(ROW)
-        .child(two_lines(r.name.clone(), true, second, Some(badge), k))
+        .min_w(0.0)
+        .px(12.0)
+        .py(4.0)
+        .gap(12.0)
+        .center_y()
+        .child(atlas::item_text(r.name.clone(), says))
+        .child(atlas::pill(
+            &format!("mod-settings-reset-badge-{}", r.file),
+            Tone::Warning,
+            tr("Reset?"),
+        ))
         .help(says)
 }
 
-/// The right side: the open file's editor.
-fn pane(s: &App, k: &Kit) -> El {
-    let wrap = col().key("mod-settings-pane").grow(1.0).min_w(0.0).h_full();
+/// The right side: the open file's editor, or what to do to see one.
+fn pane(s: &App, k: &Kit, narrow: bool) -> El {
+    let wrap = col()
+        .key("mod-settings-pane")
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0);
+    let wrap = match narrow {
+        true => wrap,
+        false => wrap.h_full(),
+    };
     let named = s
         .mod_settings
         .open
@@ -495,18 +503,105 @@ fn pane(s: &App, k: &Kit) -> El {
         .filter(|open| s.mod_settings.files().iter().any(|f| &f.name == *open));
     match named {
         Some(file) => wrap.child(editor(s, file, "mod-settings-editor", None, k)),
-        None => wrap.child(empty::state(
-            "mod-settings-pick",
-            &lucide::WRENCH,
-            "Pick a settings file",
-            Some("Its settings show here, one to a line. A mod that's on can be changed."),
-            k,
-        )),
+        None => wrap.child(
+            atlas::empty(
+                "mod-settings-pick",
+                &lucide::WRENCH,
+                tr("Pick a settings file"),
+                tr("Select a file to view its settings. Only active mods can be edited."),
+                None,
+            )
+            .grow(1.0),
+        ),
     }
 }
 
+/// One change a save would write: the setting, what the file holds now, and what it held when
+/// it was read.
+struct Change {
+    label: String,
+    was: String,
+    now: String,
+}
+
+fn changes_of(s: &App, file: &str) -> Vec<Change> {
+    let Some(edit) = s.mod_settings.edit.as_ref().filter(|e| e.file == file) else {
+        return Vec::new();
+    };
+    shown(s, file)
+        .map(|sh| {
+            sh.rows
+                .iter()
+                .filter(|f| f.changed && !f.row.heading)
+                .map(|f| Change {
+                    label: f.row.label.clone(),
+                    was: edit
+                        .base
+                        .find(&f.row.path)
+                        .map_or_else(|| tr("(none)").to_string(), |n| n.value.clone()),
+                    now: f.row.value.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What Save would write, before it's written: each change, and where the file's backup goes.
+fn review(s: &App, file: &str, p: &str, k: &Kit) -> El {
+    let t = atlas::t();
+    let changes = changes_of(s, file);
+    let total = changes.len();
+    let mut list = col()
+        .key(format!("{p}-diff"))
+        .role("list")
+        .label(tr("Changes to save"))
+        .w_full()
+        .gap(4.0);
+    for change in changes.iter().take(MOST_CHANGES) {
+        list = list.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(change.label.clone())
+                        .font(k.ty.small_medium)
+                        .color(t.ink)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    text(format!("{} → {}", change.was, change.now))
+                        .font(k.ty.mono)
+                        .color(t.sub)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        );
+    }
+    let kept = tr!(
+        "Before writing, the file's current bytes are kept in RimHub's backups (kept {} days, up to {} MB). History can put them back.",
+        write::KEEP_SECS / 86_400,
+        write::KEEP_BYTES / (1024 * 1024)
+    );
+    let backups = s
+        .mod_settings
+        .own
+        .as_ref()
+        .map(|own| tr!("Backups go to {}", write::backups_in(own).display()));
+    list.children(
+        (total > MOST_CHANGES).then(|| atlas::meta(tr!("and {} more", total - MOST_CHANGES))),
+    )
+    .child(atlas::meta(kept).key(format!("{p}-backup")))
+    .children(backups.map(|said| atlas::meta(said).key(format!("{p}-backup-path")).min_w(0.0)))
+}
+
 /// One file's settings with their controls: a header with Save and Discard, then a line to
-/// each setting. `p` names the keys, `height` is a fixed height when it isn't in a panel.
+/// each setting. `p` names the keys, `height` is a fixed height when it isn't in a panel (the
+/// Details view), and `None` is the screen's own, which also lists what a save would write.
 fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
     let Some(at) = s.mod_settings.files().iter().position(|f| f.name == file) else {
         return note(
@@ -532,7 +627,7 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
             text(l.name.clone())
                 .key(format!("{p}-title"))
                 .font(k.ty.ui_medium)
-                .color(k.c.text_strong)
+                .color(atlas::t().ink)
                 .shrink()
                 .min_w(0.0)
                 .truncate(),
@@ -540,7 +635,7 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
         .child(
             text(l.class.clone())
                 .font(k.ty.small)
-                .color(k.c.text_faint)
+                .color(atlas::t().faint)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -551,7 +646,7 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
                 false => tr("XML"),
             })
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(|s: &mut App| act(s, Action::ModSettingsRawToggle))
             .build(k)
             .key(format!("{p}-raw"))
@@ -571,7 +666,7 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
                 when(f.modified)
             ))
             .font(k.ty.small)
-            .color(k.c.text_faint)
+            .color(atlas::t().faint)
             .shrink()
             .min_w(0.0)
             .truncate(),
@@ -595,20 +690,19 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
             .center_y()
             .px(10.0)
             .py(6.0)
-            .radius(6.0)
-            .fill(k.c.layer_02)
-            .child(
-                text(tr_n!(changes, "{} unsaved change", "{} unsaved changes"))
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate(),
-            )
+            .radius(8.0)
+            .fill(atlas::t().raised)
+            .border_sides([0.0, 0.0, 0.0, 2.0], atlas::t().warn)
+            .child(atlas::status(
+                &format!("{p}-dirty-said"),
+                Tone::Warning,
+                tr_n!(changes, "{} unsaved change", "{} unsaved changes"),
+            ))
+            .child(el().grow(1.0))
             .child(
                 Button::new(tr("Discard"))
                     .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .disabled(saving)
                     .on_press(|s: &mut App| act(s, Action::ModSettingsDiscard))
                     .build(k)
@@ -617,7 +711,7 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
             .child(
                 Button::new(tr("Save"))
                     .variant(ButtonVariant::Submit)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .disabled(saving || can.is_err())
                     .on_press(|s: &mut App| act(s, Action::ModSettingsSave))
                     .build(k)
@@ -650,6 +744,7 @@ fn editor(s: &App, file: &str, p: &str, height: Option<f32>, k: &Kit) -> El {
             )
         }))
         .children(dirty)
+        .children((height.is_none() && changes > 0).then(|| review(s, file, p, k)))
         .children(from_default)
         .children(reason);
     let out = col()
@@ -681,7 +776,7 @@ fn default_line(s: &App, p: &str, differing: usize, k: &Kit) -> El {
             ))
             .key(format!("{p}-from-default-count"))
             .font(k.ty.small)
-            .color(k.c.text_muted)
+            .color(atlas::t().sub)
             .grow(1.0)
             .min_w(0.0)
             .truncate(),
@@ -763,7 +858,7 @@ fn raw_lines(s: &App, file: &str, p: &str, k: &Kit) -> El {
                 row().w_full().h(LINE).px(8.0).center_y().child(
                     text(line)
                         .font(kit.ty.mono)
-                        .color(kit.c.text_base)
+                        .color(atlas::t().ink)
                         .shrink()
                         .truncate(),
                 )
@@ -778,9 +873,9 @@ fn raw_lines(s: &App, file: &str, p: &str, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .py(6.0)
-        .radius(6.0)
-        .fill(k.c.bg_deep)
-        .border(1.0, k.c.border_weak)
+        .radius(8.0)
+        .fill(atlas::t().nav)
+        .border(1.0, atlas::t().line)
         .scroll(ScrollSpec::default())
         .child(rows)
         .scroll_bar(k)
@@ -915,7 +1010,7 @@ fn changed_pill(key: String, k: &Kit) -> El {
         .center()
         .radius(10.0)
         .border(1.0, k.c.border_base)
-        .child(text(tr("Changed")).font(k.ty.small).color(k.c.text_muted))
+        .child(text(tr("Changed")).font(k.ty.small).color(atlas::t().sub))
 }
 
 fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -> El {
@@ -955,14 +1050,14 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
             text(why.clone())
                 .key(format!("{p}-error-{}", r.path))
                 .font(k.ty.small)
-                .color(k.c.danger.fg)
+                .color(atlas::t().error)
                 .truncate(),
         ),
         None if matches!(r.raw.as_str(), "li" | "key") => None,
         None => Some(
             text(r.raw.clone())
                 .font(k.ty.small)
-                .color(k.c.text_faint)
+                .color(atlas::t().faint)
                 .truncate(),
         ),
     };
@@ -971,7 +1066,7 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
         text(tip.clone().unwrap_or_default())
             .key(format!("{p}-explain-{}", r.path))
             .font(k.ty.small)
-            .color(k.c.text_muted)
+            .color(atlas::t().sub)
             .w_full()
             .wrap()
             .max_lines(2)
@@ -980,7 +1075,7 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
         text(tr!("Default: {}", d.said))
             .key(format!("{p}-default-{}", r.path))
             .font(k.ty.small)
-            .color(k.c.text_faint)
+            .color(atlas::t().faint)
             .truncate()
     });
     let beside = can && r.removable && r.heading;
@@ -994,11 +1089,7 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
     .child({
         let name = text(label.clone())
             .font(k.ty.small_medium)
-            .color(if r.heading {
-                k.c.text_strong
-            } else {
-                k.c.text_base
-            })
+            .color(atlas::t().ink)
             .w_full()
             .truncate();
         match &tip {
@@ -1037,7 +1128,7 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
     .h(line_h)
     .pl(12.0 + 16.0 * r.depth as f32)
     .pr(12.0)
-    .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
+    .border_sides([0.0, 0.0, 1.0, 0.0], atlas::t().line);
     // Stacked, the name and the buttons are a row of their own on top of the line.
     let leading = !stack && !r.heading && can && r.editable && matches!(r.kind, Kind::Bool);
     let (frame, line) = if stack {
@@ -1062,7 +1153,7 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
         Button::new(tr("Remove"))
             .icon(&lucide::X)
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| {
                 act(s, Action::ModSettingsRemoveItem { path: path.clone() })
             })
@@ -1082,7 +1173,7 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
             let path = r.path.clone();
             IconButton::new(&lucide::PLUS)
                 .variant(IconButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .label(tr!("Add an item to {}", label))
                 .on_press(move |s: &mut App| {
                     act(s, Action::ModSettingsAddItem { path: path.clone() })
@@ -1091,7 +1182,7 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
                 .key(format!("{p}-add-{}", r.path))
                 .help(tr("Add an item, a copy of the last one to change"))
         });
-        let count = text(says).font(k.ty.small).color(k.c.text_faint);
+        let count = text(says).font(k.ty.small).color(atlas::t().faint);
         // A list's entry keeps Remove beside its name, not at the far edge of the line.
         if remove.is_some() {
             return line
@@ -1109,7 +1200,7 @@ fn setting_row(s: &App, file: &str, p: &str, flat: &Flat, look: Look, k: &Kit) -
         let path = r.path.clone();
         Button::new(tr("Reset"))
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| {
                 act(s, Action::ModSettingsResetField { path: path.clone() })
             })
@@ -1221,15 +1312,15 @@ fn control(
                 .h(28.0)
                 .px(8.0)
                 .center_y()
-                .radius(5.0)
-                .border(1.0, k.c.border_weak)
+                .radius(6.0)
+                .border(1.0, atlas::t().line)
                 .child(
                     text(shown)
                         .font(k.ty.ui)
                         .color(if editable {
-                            k.c.text_base
+                            atlas::t().ink
                         } else {
-                            k.c.text_muted
+                            atlas::t().sub
                         })
                         .w_full()
                         .truncate(),
@@ -1253,7 +1344,8 @@ fn control(
     }
 }
 
-/// The Details view's Settings tab, for the selected mod.
+/// The pane's editor, for the Details view's Settings tab: the selected mod's file, in its own
+/// geometry.
 pub fn tab(s: &App, k: &Kit) -> El {
     let tab = col().key("details-settings").w_full().gap(10.0);
     match &s.mod_settings.read {

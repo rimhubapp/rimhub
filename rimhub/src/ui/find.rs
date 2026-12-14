@@ -1,32 +1,36 @@
-//! The Find in files screen, laid out as Logs is: the search on top, what to search on the left
-//! (where, the file types, the folders left out, then the mods with matches to narrow to one),
-//! the matches on the right (grouped by mod and file, with the lines around each), and the file
-//! around the selected match underneath.
+//! The Find in files screen, in Atlas: the search and its scope across the top, then where to
+//! look, the file types and the folders left out beside the matches (on a narrow window those
+//! are a view of their own, with a button back to the results), the matches grouped by mod and
+//! file with the lines around each, and the file around the selected match underneath.
 //!
 //! The results can run to tens of thousands of rows, so they're `virtual_rows` of fixed-height
 //! rows in blocks of 32, keyed by the rows' revision, as the log is: landing a batch re-keys a few
 //! hundred blocks, never every row.
 
-use crate::language::{tr, upper};
-use crate::{tr, tr_count, tr_n};
 use std::borrow::Cow;
 
-use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, Span, Tx, col, el, icon, rich, row, text};
-use rune_kit::{
-    Badge, Button, ButtonVariant, Checkbox, ControlSize, Kit, RadioItem, ScrollBar, TextInput,
-};
+use crate::language::tr;
+use crate::{tr, tr_count, tr_n};
 
-use super::{act, empty, icons, lucide};
+use rune::{El, GrowthSpec, Icon, KeyEvent, ScrollSpec, Span, Tx, col, el, icon, rich, row, text};
+use rune_kit::{Badge, Checkbox, Kit, RadioItem, ScrollBar, TextInput};
+
+use super::act;
+use super::atlas::{self, Kind, Tone};
+use super::lucide;
 use crate::app::{Action, App};
 use crate::find::{Place, RowRef, Shown, Switch};
 use crate::logs::{LISTED_CHARS, cut};
 
-const MOD: f32 = 30.0;
-const FILE: f32 = 26.0;
-const LINE: f32 = 20.0;
+/// A mod's heading, a file's row and a line of the results. Lines are dense on purpose: a code
+/// line at 24 points is what a search result is.
+const MOD: f32 = 44.0;
+const FILE: f32 = 36.0;
+const LINE: f32 = 24.0;
 /// Rows in one virtual row of the results.
 const BLOCK: usize = 32;
-const SIDE: f32 = 260.0;
+/// The side's width when the window has room for it beside the results.
+const SIDE: f32 = 280.0;
 /// The mods with matches listed at the side; the rest are counted.
 const MODS_LISTED: usize = 200;
 
@@ -103,39 +107,38 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn body(s: &App, k: &Kit) -> El {
-    let main = row()
-        .key("find-main")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(side(s, k))
-        .child(
-            col()
-                .key("find-right")
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .min_h(0.0)
-                .children(filter_bar(s, k))
-                .child(results(s, k))
-                .children(preview(s, k)),
-        );
-    col()
-        .key("find")
-        .w_full()
-        .min_h(0.0)
-        .child(header(s, k))
-        .children(progress(s, k))
+    let narrow = atlas::narrow(s);
+    let mut main = row().key("find-main").w_full().grow(1.0).min_h(0.0);
+    if !narrow || s.find.side_open {
+        main = main.child(side(s, k, narrow));
+    }
+    if !narrow || !s.find.side_open {
+        main = main.child(right(s, k));
+    }
+    atlas::page("find")
+        .child(atlas::header(
+            s,
+            "find",
+            tr("Find in files"),
+            Some(tr("Text in your mods' files, grouped by mod and file").into()),
+            Vec::new(),
+        ))
+        .child(query_bar(s, k))
+        .children(progress(s))
         .child(main)
 }
 
-fn header(s: &App, k: &Kit) -> El {
+/// The query, its Search or Stop, the scope button on a narrow window, Recent, and what the
+/// search says: a problem with the pattern, the progress, or the summary.
+fn query_bar(s: &App, k: &Kit) -> El {
     let f = &s.find;
+    let narrow = atlas::narrow(s);
     let mut query = TextInput::new(&f.query)
         .placeholder(tr("Text to find in mods' files (Ctrl+Shift+F)"))
         .label(tr("Text to find in mods' files"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(None)
+        .height(atlas::control_height())
         .invalid(f.problem.is_some())
         .on_edit(|s: &mut App| &mut s.find.query)
         .on_change(|s: &mut App, _: &mut Tx| {
@@ -154,84 +157,109 @@ fn header(s: &App, k: &Kit) -> El {
             )
         });
     }
-    let go = match f.is_running() {
-        true => Button::new(tr("Stop"))
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+    let running = f.is_running();
+    let go = match running {
+        true => atlas::button("find-stop", tr("Stop"), Kind::Secondary, Some(&lucide::X))
             .on_press(|s: &mut App| act(s, Action::FindCancel))
-            .build(k)
-            .key("find-stop")
             .help(tr("Stop searching; what was found stays")),
-        false => Button::new(tr("Search"))
-            .icon(&lucide::SEARCH)
-            .variant(ButtonVariant::Submit)
-            .control_size(ControlSize::Small)
-            .disabled(f.query.text.trim().is_empty() || f.problem.is_some())
-            .on_press(|s: &mut App| act(s, Action::FindStart { text: None }))
-            .build(k)
-            .key("find-search")
+        false => atlas::when(
+            atlas::button(
+                "find-search",
+                tr("Search"),
+                Kind::Primary,
+                Some(&lucide::SEARCH),
+            )
             .help(tr(
                 "Search the files of the mods chosen at the left (Return)",
             )),
+            !f.query.text.trim().is_empty() && f.problem.is_none(),
+            |s: &mut App| act(s, Action::FindStart { text: None }),
+        ),
     };
-    let (said, colour) = match (&f.problem, f.status()) {
-        (Some(why), _) => (why.clone(), k.c.danger.fg),
-        (None, Some(status)) => (status, k.c.text_muted),
-        (None, None) => (String::new(), k.c.text_faint),
+    let scope = narrow.then(|| {
+        let open = f.side_open;
+        atlas::button(
+            "find-scope",
+            if open { tr("Results") } else { tr("Scope") },
+            Kind::Secondary,
+            Some(&lucide::PANEL_LEFT),
+        )
+        .on_press(move |s: &mut App| act(s, Action::FindSide { on: !open }))
+        .help(tr("Show the search scope or the results"))
+    });
+    let recent = (!f.recent.all().is_empty()).then(|| {
+        let button = atlas::button(
+            "find-recent",
+            tr("Recent"),
+            Kind::Secondary,
+            Some(&lucide::CLOCK),
+        )
+        .on_press(|s: &mut App| super::menus::toggle(s, super::menus::RECENT))
+        .help(tr(
+            "The searches made before, to run again with their options",
+        ));
+        super::menus::trigger(s, super::menus::RECENT, button, k)
+    });
+    let (said, tone) = match (&f.problem, f.status()) {
+        (Some(why), _) => (why.clone(), Tone::Error),
+        (None, Some(status)) if running => (status, Tone::Accent),
+        (None, Some(status)) if f.results.matches_shown() > 0 => (status, Tone::Ready),
+        (None, Some(status)) => (status, Tone::Neutral),
+        (None, None) => (String::new(), Tone::Neutral),
     };
-    row()
-        .key("find-header")
+    let capped = f.results.capped().then(|| {
+        Badge::new(tr("Results capped"))
+            .build(k)
+            .key("find-capped")
+            .help(tr(
+                "There are more matches than are kept: narrow the search to see them",
+            ))
+    });
+    col()
+        .key("find-bar")
         .w_full()
-        .h(48.0)
-        .px(12.0)
-        .gap(10.0)
-        .center_y()
-        .border(1.0, k.c.border_weak)
+        .px(atlas::gutter(s))
+        .pb(12.0)
+        .gap(8.0)
         .child(
             row()
-                .w(560.0)
-                .shrink()
-                .min_w(160.0)
-                .child(query.build(k).key("find-query").w_full()),
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(
+                    query
+                        .build(k)
+                        .key("find-query")
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(220.0),
+                )
+                .child(go)
+                .children(scope)
+                .children(recent),
         )
-        .child(go)
-        .children((!f.recent.all().is_empty()).then(|| {
-            let button = Button::new(tr("Recent"))
-                .icon(&lucide::CLOCK)
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut App| super::menus::toggle(s, super::menus::RECENT))
-                .build(k)
-                .key("find-recent")
-                .help(tr(
-                    "The searches made before, to run again with their options",
-                ));
-            super::menus::trigger(s, super::menus::RECENT, button, k)
-        }))
         .child(
-            text(said)
-                .key("find-status")
-                .font(k.ty.small)
-                .color(colour)
-                .shrink()
-                .truncate(),
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .flex_wrap()
+                .children(
+                    (!said.is_empty())
+                        .then(|| atlas::status("find-status", tone, said).min_w(0.0).shrink()),
+                )
+                .children(capped),
         )
-        .children(s.find.results.capped().then(|| {
-            Badge::new(tr("Results capped"))
-                .build(k)
-                .key("find-capped")
-                .help(tr(
-                    "There are more matches than are kept: narrow the search to see them",
-                ))
-        }))
 }
 
-/// A hairline under the header that fills as mods are searched.
-fn progress(s: &App, k: &Kit) -> Option<El> {
+/// A hairline under the search that fills as mods are searched.
+fn progress(s: &App) -> Option<El> {
     let f = &s.find;
     if !f.is_running() {
         return None;
     }
+    let t = atlas::t();
     let total = f.progress.total.max(1) as f32;
     let done = f.progress.done as f32;
     Some(
@@ -244,41 +272,47 @@ fn progress(s: &App, k: &Kit) -> Option<El> {
                 f.progress.total
             ))
             .w_full()
-            .h(2.0)
-            .fill(k.c.layer_02)
-            .child(el().grow(done.max(0.001)).h_full().fill(k.c.bg_accent))
+            .h(4.0)
+            .fill(t.ctl)
+            .child(el().grow(done.max(0.001)).h_full().fill(t.accent))
             .child(el().grow((total - done).max(0.001)).h_full()),
     )
 }
 
-fn heading(t: &str, k: &Kit) -> El {
-    row().h(32.0).px(12.0).pt(6.0).center_y().child(
-        text(t.to_owned())
-            .font(k.ty.small_medium)
-            .color(k.c.text_strong),
-    )
+/// A group of the side: its label, then what it holds.
+fn group(title: impl Into<String>, body: El) -> El {
+    col()
+        .w_full()
+        .gap(8.0)
+        .pt(16.0)
+        .child(row().px(12.0).child(atlas::label(title)))
+        .child(body)
 }
 
-fn side(s: &App, k: &Kit) -> El {
+/// Where to look, the match options, the file types and the folders left out; with the mods that
+/// have matches below. On a narrow window it takes the whole width until the results come back.
+fn side(s: &App, k: &Kit, narrow: bool) -> El {
     let f = &s.find;
+    let t = atlas::t();
     let selected_name = s
         .selected
         .and_then(|u| s.mods.get(u))
         .map(|m| m.name.clone());
-    let places = Place::ALL
-        .into_iter()
-        .fold(col().px(12.0).gap(2.0), |c, place| {
-            let label = match (place, &selected_name) {
-                (Place::Selected, Some(name)) => tr!("Only {}", name),
-                _ => tr(place.label()).to_string(),
-            };
-            let mut item = RadioItem::new(label, f.options.place == place)
-                .on_select(move |s: &mut App| act(s, Action::FindWhere { place }));
-            if place == Place::Selected && selected_name.is_none() {
-                item = item.disabled(true);
-            }
-            c.child(item.build(k).key(format!("find-where-{}", place.key())))
-        });
+    let places =
+        Place::ALL
+            .into_iter()
+            .fold(col().w_full().gap(2.0).pl(12.0).pr(12.0), |c, place| {
+                let label = match (place, &selected_name) {
+                    (Place::Selected, Some(name)) => tr!("Only {}", name),
+                    _ => tr(place.label()).to_string(),
+                };
+                let mut item = RadioItem::new(label, f.options.place == place)
+                    .on_select(move |s: &mut App| act(s, Action::FindWhere { place }));
+                if place == Place::Selected && selected_name.is_none() {
+                    item = item.disabled(true);
+                }
+                c.child(item.build(k).key(format!("find-where-{}", place.key())))
+            });
     let check = |switch: Switch| {
         Checkbox::new(f.options.is_on(switch))
             .label(tr(switch.label()))
@@ -289,18 +323,19 @@ fn side(s: &App, k: &Kit) -> El {
     // The checkbox puts its label 4 points further from its box than a radio does, so the
     // boxes sit 4 points left of the radios' circles to bring both labels to one indent; each
     // one fills a 22-point line, the radios' stride (20 and a 2-point gap).
-    let line = |w: Switch| row().h(22.0).center_y().child(check(w));
+    let line = |w: Switch| row().min_h(k.text_size(24.0)).center_y().child(check(w));
     let switches = Switch::MATCH
         .into_iter()
-        .fold(col().pl(8.0).pr(12.0), |c, w| c.child(line(w)));
+        .fold(col().w_full().pl(8.0).pr(12.0), |c, w| c.child(line(w)));
     let leave = Switch::LEAVE_OUT.into_iter().fold(
-        row().pl(8.0).pr(12.0).gaps(0.0, 14.0).flex_wrap(),
+        row().w_full().pl(8.0).pr(12.0).gaps(0.0, 14.0).flex_wrap(),
         |r, w| r.child(line(w)),
     );
     let types = TextInput::new(&f.types)
         .placeholder(tr("xml, cs  or  ."))
         .label(tr("File types to read"))
         .width(None)
+        .height(atlas::control_height())
         .on_edit(|s: &mut App| &mut s.find.types)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.find.types.text.clone();
@@ -309,7 +344,7 @@ fn side(s: &App, k: &Kit) -> El {
         .build(k)
         .key("find-types");
     let offers = f.type_offers().into_iter().take(6).fold(
-        row().key("find-type-offers").gap(4.0).flex_wrap(),
+        row().key("find-type-offers").gap(6.0).flex_wrap(),
         |r, offer| {
             let label = if offer.ext == "." {
                 tr("Every text file").into()
@@ -318,41 +353,43 @@ fn side(s: &App, k: &Kit) -> El {
             };
             let key = format!("find-type-{}", offer.ext);
             r.child(
-                Button::new(label)
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
-                    .on_press(move |s: &mut App| {
-                        let text =
-                            rimstack_core::mods::find::complete(&s.find.types.text, &offer.ext);
-                        act(s, Action::FindTypes { text });
-                    })
-                    .build(k)
-                    .key(key),
+                atlas::chip(&key, label, false).on_press(move |s: &mut App| {
+                    let text = rimstack_core::mods::find::complete(&s.find.types.text, &offer.ext);
+                    act(s, Action::FindTypes { text });
+                }),
             )
         },
     );
-    col()
+    let frame = col()
         .key("find-side")
-        .w(SIDE)
+        .role("region")
+        .label(tr("Where to look"))
         .h_full()
         .min_h(0.0)
-        .border(1.0, k.c.border_weak)
-        .scroll(ScrollSpec::default())
-        .child(heading(&upper("Look in"), k))
-        .child(places)
-        .child(heading(&upper("Match"), k))
-        .child(switches)
-        .child(heading(&upper("File types"), k))
-        .child(
-            col().px(12.0).gap(4.0).child(types).child(offers).child(
-                text(tr("Extensions like xml, cs; . reads every text file"))
-                    .font(k.ty.text_xsmall)
-                    .color(k.c.text_faint)
-                    .wrap(),
-            ),
-        )
-        .child(heading(&upper("Leave out folders"), k))
-        .child(leave)
+        .scroll(ScrollSpec::default());
+    let frame = match narrow {
+        true => frame.w_full(),
+        false => frame
+            .w(SIDE)
+            .shrink_by(0.0)
+            .border_sides([0.0, 1.0, 0.0, 0.0], t.line),
+    };
+    frame
+        .child(group(tr("Look in"), places))
+        .child(group(tr("Match"), switches))
+        .child(group(
+            tr("File types"),
+            col()
+                .w_full()
+                .px(12.0)
+                .gap(6.0)
+                .child(types)
+                .child(offers)
+                .child(atlas::meta(tr(
+                    "Extensions like xml, cs; . reads every text file",
+                ))),
+        ))
+        .child(group(tr("Leave out folders"), leave))
         .children(found_mods(s, k))
         .child(el().h(12.0))
 }
@@ -360,6 +397,7 @@ fn side(s: &App, k: &Kit) -> El {
 /// The mods with matches: pick one to see only its matches.
 fn found_mods(s: &App, k: &Kit) -> Option<El> {
     let f = &s.find;
+    let t = atlas::t();
     f.searched.as_ref()?;
     let found = f.results.found_mods();
     if found.is_empty() {
@@ -367,17 +405,9 @@ fn found_mods(s: &App, k: &Kit) -> Option<El> {
     }
     let all: usize = found.iter().map(|m| m.matches).sum();
     let item = |key: String, name: String, n: usize, chosen: bool, pick: Option<String>| {
-        let mut r = row()
-            .key(key)
-            .role("option")
-            .label(tr_count!(n, "{}: {} match", "{}: {} matches", name, n))
-            .a11y_selected(chosen)
-            .w_full()
-            .h(26.0)
-            .px(12.0)
-            .gap(8.0)
-            .center_y()
-            .hover(k.c.hover)
+        let says = tr_count!(n, "{}: {} match", "{}: {} matches", name.clone(), n);
+        atlas::item(&key, says, chosen)
+            .min_h(atlas::control_height())
             .child(
                 text(name)
                     .font(if chosen {
@@ -385,21 +415,17 @@ fn found_mods(s: &App, k: &Kit) -> Option<El> {
                     } else {
                         k.ty.small
                     })
-                    .color(k.c.text_base)
-                    .shrink()
+                    .color(t.ink)
+                    .grow(1.0)
+                    .min_w(0.0)
                     .truncate(),
             )
-            .child(el().grow(1.0))
             .child(
                 text(super::logs::thousands(n))
                     .font(k.ty.text_xsmall)
-                    .color(k.c.text_faint),
+                    .color(t.faint),
             )
-            .on_press(move |s: &mut App| act(s, Action::FindPick { name: pick.clone() }));
-        if chosen {
-            r = r.fill(k.c.bg_accent.alpha(0.28));
-        }
-        r
+            .on_press(move |s: &mut App| act(s, Action::FindPick { name: pick.clone() }))
     };
     let picked = f.results.picked();
     let mut list = col()
@@ -427,20 +453,37 @@ fn found_mods(s: &App, k: &Kit) -> Option<El> {
     Some(
         col()
             .w_full()
-            .child(heading(&tr!("MODS WITH MATCHES · {}", found.len()), k))
+            .gap(8.0)
+            .pt(16.0)
+            .child(
+                row()
+                    .px(12.0)
+                    .child(atlas::label(tr!("Mods with matches · {}", found.len()))),
+            )
             .child(list)
-            .children((more > 0).then(|| {
-                row().px(12.0).h(24.0).center_y().child(
-                    text(tr!("and {} more: filter to narrow them", more))
-                        .font(k.ty.text_xsmall)
-                        .color(k.c.text_faint),
-                )
-            })),
+            .children(
+                (more > 0)
+                    .then(|| atlas::meta(tr!("and {} more: filter to narrow them", more)).px(12.0)),
+            ),
     )
+}
+
+/// The right: the results' filter, the matches, and the file around the selected one.
+fn right(s: &App, k: &Kit) -> El {
+    col()
+        .key("find-right")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .children(filter_bar(s, k))
+        .child(results(s, k))
+        .children(preview(s, k))
 }
 
 fn filter_bar(s: &App, k: &Kit) -> Option<El> {
     let f = &s.find;
+    let t = atlas::t();
     if f.searched.is_none() || (f.results.mods_found() == 0 && f.filter.text.is_empty()) {
         return None;
     }
@@ -449,6 +492,7 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
         .label(tr("Filter these results"))
         .leading_icon(&lucide::FUNNEL)
         .width(Some(280.0))
+        .height(atlas::control_height())
         .on_edit(|s: &mut App| &mut s.find.filter)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.find.filter.text.clone();
@@ -468,16 +512,16 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
     let n = f.results.matches_shown();
     let mods = f.results.uids().len();
     let show = (mods > 0 && !f.is_running()).then(|| {
-        Button::new(match mods {
-            1 => tr("Show this mod in the list").to_string(),
-            n => tr!("Show these {} mods in the list", n),
-        })
-        .icon(&lucide::LIST)
-        .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        atlas::button(
+            "find-show-mods",
+            match mods {
+                1 => tr("Show this mod in the list").to_string(),
+                n => tr!("Show these {} mods in the list", n),
+            },
+            Kind::Secondary,
+            Some(&lucide::LIST),
+        )
         .on_press(|s: &mut App| act(s, Action::FindShowMods))
-        .build(k)
-        .key("find-show-mods")
         .help(tr(
             "Goes to Mods and keeps only the mods with matches (in:search)",
         ))
@@ -486,23 +530,29 @@ fn filter_bar(s: &App, k: &Kit) -> Option<El> {
         row()
             .key("find-filter-bar")
             .w_full()
-            .h(44.0)
-            .px(10.0)
+            .px(12.0)
+            .py(8.0)
             .gap(12.0)
             .center_y()
+            .flex_wrap()
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
             .child(input.build(k).key("find-filter").shrink().min_w(120.0))
             .child(
-                text(tr_count!(
+                atlas::meta(tr_count!(
                     n,
                     "{} match shown",
                     "{} matches shown",
                     super::logs::thousands(n)
                 ))
-                .key("find-shown")
-                .font(k.ty.small)
-                .color(k.c.text_faint),
+                .key("find-shown"),
             )
             .child(el().grow(1.0))
+            .child(
+                atlas::meta(tr(
+                    "↑ ↓ step · ← → fold · Enter opens · Ctrl+C copies the line",
+                ))
+                .key("find-keys"),
+            )
             .children(show),
     )
 }
@@ -519,28 +569,53 @@ fn block_key(s: &App, b: usize) -> String {
 fn results(s: &App, k: &Kit) -> El {
     let f = &s.find;
     if f.searched.is_none() {
-        return empty::state(
+        return atlas::empty(
             "find-empty",
             &lucide::TYPE,
             tr("Find text in your mods' files"),
-            Some(tr(
+            tr(
                 "Finds a word or a pattern in the files of the mods, grouped by mod and file. Choose where to look at the left; Ctrl+Shift+F comes here from anywhere.",
-            )),
-            k,
+            ),
+            None,
         );
     }
     if f.rows.is_empty() {
-        let (says, hint) = match (f.is_running(), f.filter.text.is_empty()) {
-            (true, _) => (tr("Searching…"), None),
-            (false, true) => (
+        if f.is_running() {
+            return atlas::loading("find-none", tr("Searching…"));
+        }
+        if f.filter.text.is_empty() {
+            return atlas::empty(
+                "find-none",
+                &lucide::SEARCH,
                 tr("No matches"),
-                Some(tr(
+                tr(
                     "Nothing in these files matches. Try other words, more file types, or look in more places.",
-                )),
+                ),
+                None,
+            );
+        }
+        return atlas::empty(
+            "find-none",
+            &lucide::SEARCH,
+            tr("No result holds the filter's text"),
+            String::new(),
+            Some(
+                atlas::button(
+                    "find-clear-filter",
+                    tr("Clear filter"),
+                    Kind::Secondary,
+                    None,
+                )
+                .on_press(|s: &mut App| {
+                    act(
+                        s,
+                        Action::FindFilter {
+                            text: String::new(),
+                        },
+                    )
+                }),
             ),
-            (false, false) => (tr("No result holds the filter's text"), None),
-        };
-        return empty::state("find-none", &lucide::SEARCH, says, hint, k);
+        );
     }
     let kit = k.clone();
     let list = col()
@@ -568,7 +643,6 @@ fn results(s: &App, k: &Kit) -> El {
         .grow(1.0)
         // On a short window the preview gives way first: the matches are what's searched for.
         .min_h(180.0)
-        .fill(k.c.bg_deep)
         .scroll(ScrollSpec::default())
         .child(list)
         .scroll_bar(k)
@@ -578,20 +652,21 @@ fn block(s: &App, b: usize, k: &Kit) -> El {
     block_rows(s, b).fold(col().w_full(), |c, r| c.child(result_row(s, r, k)))
 }
 
-fn chevron(collapsed: bool, k: &Kit) -> El {
+fn chevron(collapsed: bool) -> El {
     icon(
         if collapsed {
-            &icons::CHEVRON
+            &lucide::CHEVRON_RIGHT
         } else {
-            &icons::CHEVRON_DOWN
+            &lucide::CHEVRON_DOWN
         },
         14.0,
     )
-    .color(k.c.icon_faint)
+    .color(atlas::t().faint)
 }
 
 /// A line's text with its matches marked, cut before it reaches the shaper.
-fn marked(line: &str, marks: &[std::ops::Range<usize>], k: &Kit) -> El {
+fn marked(line: &str, marks: &[std::ops::Range<usize>]) -> El {
+    let t = atlas::t();
     let shown = cut(line, LISTED_CHARS);
     let len = shown.len();
     let spans = marks
@@ -603,14 +678,15 @@ fn marked(line: &str, marks: &[std::ops::Range<usize>], k: &Kit) -> El {
                 .unwrap_or(len);
             Span::new(m.start, end)
                 .bold()
-                .color(k.c.text_strong)
-                .bg(k.c.bg_accent.alpha(0.45), 1.0)
+                .color(t.ink)
+                .bg(t.accent.alpha(0.28), 1.0)
         })
         .collect();
     rich(shown.replace('\t', " "), spans)
 }
 
 fn result_row(s: &App, r: usize, k: &Kit) -> El {
+    let t = atlas::t();
     let Some(&at) = s.find.rows.get(r) else {
         return el().h(LINE);
     };
@@ -622,7 +698,7 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
         .key(format!("find-row-{r}"))
         .w_full()
         .center_y()
-        .hover(k.c.hover);
+        .hover(t.hover);
     let built = match shown {
         Shown::Mod {
             name,
@@ -638,16 +714,16 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
                 tr_n!(files, "{} file", "{} files")
             ))
             .h(MOD)
-            .px(10.0)
+            .px(12.0)
             .gap(8.0)
-            .fill(k.c.layer_01)
-            .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-            .child(chevron(collapsed, k))
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+            .child(chevron(collapsed))
             .child(
                 text(name)
                     .font(k.ty.ui_medium)
-                    .color(k.c.text_strong)
+                    .color(t.ink)
                     .shrink()
+                    .min_w(0.0)
                     .truncate(),
             )
             .child(el().grow(1.0))
@@ -658,7 +734,7 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
                     tr_n!(files, "{} file", "{} files")
                 ))
                 .font(k.ty.small)
-                .color(k.c.text_faint),
+                .color(t.sub),
             )
             .on_press(move |s: &mut App| act(s, Action::FindFold { row: r })),
         Shown::File {
@@ -670,33 +746,34 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
             .label(path.clone())
             .a11y_selected(selected)
             .h(FILE)
-            .pl(26.0)
-            .pr(10.0)
-            .gap(6.0)
+            .pl(28.0)
+            .pr(12.0)
+            .gap(8.0)
             .child(
                 row()
                     .key(format!("find-fold-{r}"))
                     .role("button")
                     .label(if collapsed { tr("Unfold") } else { tr("Fold") })
-                    .size(18.0, 18.0)
+                    .size(22.0, 22.0)
                     .center()
                     .radius(4.0)
-                    .hover(k.c.hover)
-                    .child(chevron(collapsed, k))
+                    .hover(t.hover)
+                    .child(chevron(collapsed))
                     .on_press(move |s: &mut App| act(s, Action::FindFold { row: r })),
             )
             .child(
                 text(path)
                     .font(k.ty.mono)
-                    .color(k.c.text_base)
+                    .color(t.ink)
                     .shrink()
+                    .min_w(0.0)
                     .truncate_middle(),
             )
             .child(el().grow(1.0))
             .child(
                 text(format!("{matches}"))
                     .font(k.ty.text_xsmall)
-                    .color(k.c.text_faint),
+                    .color(t.faint),
             )
             .on_press(move |s: &mut App| act(s, Action::FindSelect { row: r })),
         Shown::Line {
@@ -712,16 +789,13 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
                 number.to_string()
             };
             let content = if gap {
-                text("⋯").font(k.ty.mono).color(k.c.text_faint)
+                text("⋯").font(k.ty.mono).color(t.faint)
             } else {
-                marked(&line, &marks, k)
+                marked(&line, &marks)
                     .font(k.ty.mono)
-                    .color(if matched {
-                        k.c.text_base
-                    } else {
-                        k.c.text_faint
-                    })
+                    .color(if matched { t.ink } else { t.faint })
                     .shrink()
+                    .min_w(0.0)
                     .truncate()
             };
             let mut r_el = base
@@ -732,14 +806,14 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
                 })
                 .a11y_selected(selected)
                 .h(LINE)
-                .pl(50.0)
-                .pr(10.0)
+                .pl(56.0)
+                .pr(12.0)
                 .gap(10.0)
                 .child(
                     row()
                         .w(44.0)
                         .justify_end()
-                        .child(text(number_text).font(k.ty.mono).color(k.c.text_faint)),
+                        .child(text(number_text).font(k.ty.mono).color(t.faint)),
                 )
                 .child(content);
             if !gap {
@@ -749,97 +823,108 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
         }
     };
     if selected {
-        built.fill(k.c.bg_accent.alpha(0.28))
+        built.fill(t.accent_soft)
     } else {
         built
     }
 }
 
+/// One of the preview's ways out: a button that runs `action`, copying what it hands over.
+fn tool(
+    key: &str,
+    says: String,
+    glyph: &'static Icon,
+    kind: Kind,
+    help: String,
+    action: Action,
+) -> El {
+    atlas::button(key, says, kind, Some(glyph))
+        .help(help)
+        .on_press_tx(move |s: &mut App, tx: &mut Tx| match &action {
+            Action::FindShowInMods => super::go(s, action.clone(), tx),
+            _ => super::lists::act_copying(s, action.clone(), tx),
+        })
+}
+
 /// The selected match's file around it, with the ways out: to its mod, to the file, to its folder.
 fn preview(s: &App, k: &Kit) -> Option<El> {
     let f = &s.find;
+    let t = atlas::t();
     let at = f.located()?;
-    let small = |label: &str, glyph, action: Action, key: &str, help: &str, quiet: bool| {
-        Button::new(label.to_owned())
-            .icon(glyph)
-            .variant(if quiet {
-                ButtonVariant::GhostMuted
-            } else {
-                ButtonVariant::Neutral
-            })
-            .control_size(ControlSize::Small)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| match &action {
-                Action::FindShowInMods => super::go(s, action.clone(), tx),
-                _ => super::lists::act_copying(s, action.clone(), tx),
-            })
-            .build(k)
-            .key(key.to_owned())
-            .help(help.to_owned())
-    };
-    let mut actions = row().key("find-preview-actions").gap(6.0).center_y();
+    let mut actions = row()
+        .key("find-preview-actions")
+        .gap(6.0)
+        .center_y()
+        .flex_wrap();
     if at.uid.is_some() {
-        actions = actions.child(small(
-            &tr!("Show {} in Mods", cut(&at.name, 28)),
-            &lucide::PACKAGE,
-            Action::FindShowInMods,
+        actions = actions.child(tool(
             "find-show-in-mods",
-            tr("Select this mod on the Mods screen"),
-            false,
+            tr!("Show {} in Mods", cut(&at.name, 28)),
+            &lucide::PACKAGE,
+            Kind::Quiet,
+            tr("Select this mod on the Mods screen").to_string(),
+            Action::FindShowInMods,
         ));
     }
     if !f.made_up {
         actions = actions
-            .child(small(
-                tr("Open file"),
-                &lucide::EXTERNAL,
-                Action::FindOpenResult,
+            .child(tool(
                 "find-open",
-                tr("Open the file with the program the system uses for it (Return)"),
-                true,
+                tr("Open file").to_string(),
+                &lucide::EXTERNAL,
+                Kind::Secondary,
+                tr("Open the file with the program the system uses for it (Return)").to_string(),
+                Action::FindOpenResult,
             ))
-            .child(small(
-                tr("Open folder"),
-                &lucide::FOLDER,
-                Action::FindOpenFolder,
+            .child(tool(
                 "find-open-folder",
-                tr("Open the folder the file is in"),
-                true,
+                tr("Open folder").to_string(),
+                &lucide::FOLDER,
+                Kind::Quiet,
+                tr("Open the folder the file is in").to_string(),
+                Action::FindOpenFolder,
             ));
     }
-    actions = actions.child(small(
-        tr("Copy path"),
-        &lucide::COPY,
-        Action::FindCopyPath,
-        "find-copy-path",
-        tr("Copy the file's path"),
-        true,
-    ));
-    actions = actions.child(small(
-        tr("Copy line"),
-        &lucide::COPY,
-        Action::FindCopyLine,
-        "find-copy-line",
-        tr("Copy the line (Ctrl+C)"),
-        true,
-    ));
-    let about = row()
+    actions = actions
+        .child(tool(
+            "find-copy-path",
+            tr("Copy path").to_string(),
+            &lucide::COPY,
+            Kind::Quiet,
+            tr("Copy the file's path").to_string(),
+            Action::FindCopyPath,
+        ))
+        .child(tool(
+            "find-copy-line",
+            tr("Copy line").to_string(),
+            &lucide::COPY,
+            Kind::Quiet,
+            tr("Copy the line (Ctrl+C)").to_string(),
+            Action::FindCopyLine,
+        ));
+    let about = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(
+        text(tr!("{} · {} · line {}", at.name, at.shown, at.line))
+            .key("find-preview-about")
+            .font(k.ty.small_medium)
+            .color(t.ink)
+            .shrink()
+            .min_w(0.0)
+            .truncate(),
+    );
+    let head = row()
         .w_full()
+        .px(12.0)
+        .pt(8.0)
         .gap(8.0)
         .center_y()
-        .child(
-            text(tr!("{} · {} · line {}", at.name, at.shown, at.line))
-                .key("find-preview-about")
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted)
-                .shrink()
-                .truncate(),
-        )
-        .child(el().grow(1.0))
+        .flex_wrap()
+        .child(about)
         .child(actions);
     let input = TextInput::new(&f.preview_query)
         .placeholder(tr("Search preview"))
         .label(tr("Search the loaded preview"))
         .width(None)
+        .height(atlas::control_height())
         .clear_button()
         .on_action(|s: &mut App, _: &mut Tx| {
             act(
@@ -861,124 +946,109 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
         .min_w(0.0);
     let mut matches = 0;
     let mut ready = false;
-    let lines = match f.preview.as_ref().filter(|p| p.at == at) {
-        None => col().child(
-            text(tr("Reading the file…"))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        ),
-        Some(p) => match &p.problem {
-            Some(why) => col().child(text(why.clone()).font(k.ty.small).color(k.c.danger.fg)),
-            None => {
-                ready = true;
-                let marked_at = f.preview_line();
-                p.lines
-                    .iter()
-                    .enumerate()
-                    .fold(col().w_full(), |c, (i, line)| {
-                        let mut marks = Vec::new();
-                        if let Some(pattern) = &f.preview_pattern {
-                            marks.extend(pattern.find_in(line));
-                            if marks.is_empty() {
-                                return c;
-                            }
-                            matches += 1;
-                        }
-                        let display = match marks.first() {
-                            None => text(cut(line, LISTED_CHARS).replace('\t', "    ")),
-                            // Wrapped lines show whole, so nothing is trimmed to reach a match.
-                            Some(_) if f.preview_wrap => marked(line, &marks, k),
-                            Some(first) => {
-                                // Keep a little context when a match falls far into a long line.
-                                let start = line[..first.start]
-                                    .char_indices()
-                                    .rev()
-                                    .nth(16)
-                                    .map_or(0, |(at, _)| at);
-                                for mark in &mut marks {
-                                    *mark = mark.start - start..mark.end - start;
+    let lines =
+        match f.preview.as_ref().filter(|p| p.at == at) {
+            None => col().child(atlas::meta(tr("Reading the file…"))),
+            Some(p) => match &p.problem {
+                Some(why) => col().child(atlas::status(
+                    "find-preview-problem",
+                    Tone::Error,
+                    why.clone(),
+                )),
+                None => {
+                    ready = true;
+                    let marked_at = f.preview_line();
+                    p.lines
+                        .iter()
+                        .enumerate()
+                        .fold(col().w_full(), |c, (i, line)| {
+                            let mut marks = Vec::new();
+                            if let Some(pattern) = &f.preview_pattern {
+                                marks.extend(pattern.find_in(line));
+                                if marks.is_empty() {
+                                    return c;
                                 }
-                                marked(&line[start..], &marks, k)
+                                matches += 1;
                             }
-                        };
-                        let number = p.first_line + i;
-                        let here = marked_at == Some(i);
-                        let mut r = row()
-                            .key(format!("find-preview-line-{number}"))
-                            .w_full()
-                            .min_h(LINE)
-                            .gap(10.0)
-                            .center_y()
-                            .child(
-                                row().w(44.0).justify_end().child(
-                                    text(number.to_string())
-                                        .font(k.ty.mono)
-                                        .color(k.c.text_faint),
-                                ),
-                            )
-                            .child({
-                                let line = display
-                                    .font(k.ty.mono)
-                                    .color(if here {
-                                        k.c.text_strong
-                                    } else {
-                                        k.c.text_muted
-                                    })
-                                    .shrink();
-                                if f.preview_wrap {
-                                    line.min_w(0.0).wrap()
-                                } else {
-                                    line.truncate()
+                            let display = match marks.first() {
+                                None => text(cut(line, LISTED_CHARS).replace('\t', "    ")),
+                                // Wrapped lines show whole, so nothing is trimmed to reach a match.
+                                Some(_) if f.preview_wrap => marked(line, &marks),
+                                Some(first) => {
+                                    // Keep a little context when a match falls far into a long line.
+                                    let start = line[..first.start]
+                                        .char_indices()
+                                        .rev()
+                                        .nth(16)
+                                        .map_or(0, |(at, _)| at);
+                                    for mark in &mut marks {
+                                        *mark = mark.start - start..mark.end - start;
+                                    }
+                                    marked(&line[start..], &marks)
                                 }
-                            });
-                        if here {
-                            r = r.fill(k.c.bg_accent.alpha(0.28));
-                        }
-                        c.child(r)
-                    })
-            }
-        },
-    };
-    let mut search = row().w_full().px(12.0).gap(8.0).center_y().child(input);
+                            };
+                            let number = p.first_line + i;
+                            let here = marked_at == Some(i);
+                            let mut r =
+                                row()
+                                    .key(format!("find-preview-line-{number}"))
+                                    .w_full()
+                                    .min_h(LINE)
+                                    .gap(10.0)
+                                    .center_y()
+                                    .child(row().w(44.0).justify_end().child(
+                                        text(number.to_string()).font(k.ty.mono).color(t.faint),
+                                    ))
+                                    .child({
+                                        let line = display
+                                            .font(k.ty.mono)
+                                            .color(if here { t.ink } else { t.sub })
+                                            .shrink();
+                                        if f.preview_wrap {
+                                            line.min_w(0.0).wrap()
+                                        } else {
+                                            line.truncate()
+                                        }
+                                    });
+                            if here {
+                                r = r.fill(t.accent_soft);
+                            }
+                            c.child(r)
+                        })
+                }
+            },
+        };
+    let mut search = row()
+        .w_full()
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .child(input);
     if ready && f.preview_pattern.is_some() {
         let label = if matches == 0 {
             tr("No matching lines").into()
         } else {
             tr_n!(matches, "{} matching line", "{} matching lines")
         };
-        search = search.child(
-            text(label)
-                .key("find-preview-count")
-                .font(k.ty.small)
-                .color(k.c.text_muted),
-        );
+        search = search.child(atlas::meta(label).key("find-preview-count").min_w(0.0));
     }
     let step = |key: &str, says: &str, name: &str, by: isize| {
-        Button::new(says.to_owned())
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .disabled(!ready || f.preview_matches().is_empty())
-            .on_press(move |s: &mut App| act(s, Action::FindPreviewStep { by }))
-            .build(k)
-            .key(key.to_owned())
-            .label(name.to_owned())
-            .help(name.to_owned())
+        atlas::when(
+            atlas::button(key, says.to_owned(), Kind::Secondary, None)
+                .label(name.to_owned())
+                .help(name.to_owned()),
+            ready && !f.preview_matches().is_empty(),
+            move |s: &mut App| act(s, Action::FindPreviewStep { by }),
+        )
     };
     let wrap = f.preview_wrap;
     search = search
         .child(step("find-preview-previous", "‹", tr("Previous match"), -1))
         .child(step("find-preview-next", "›", tr("Next match"), 1))
         .child(
-            Button::new(tr("Wrap lines"))
-                .variant(if wrap {
-                    ButtonVariant::Neutral
-                } else {
-                    ButtonVariant::GhostMuted
-                })
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut App| act(s, Action::FindPreviewWrap { on: !wrap }))
-                .build(k)
-                .key("find-preview-wrap"),
+            atlas::chip("find-preview-wrap", tr("Wrap lines"), wrap)
+                .on_press(move |s: &mut App| act(s, Action::FindPreviewWrap { on: !wrap })),
         );
     Some(
         col()
@@ -989,9 +1059,9 @@ fn preview(s: &App, k: &Kit) -> Option<El> {
             .h(240.0)
             .shrink()
             .min_h(140.0)
-            .fill(k.c.layer_01)
-            .border(1.0, k.c.border_weak)
-            .child(row().w_full().h(40.0).px(12.0).center_y().child(about))
+            .fill(t.raised)
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+            .child(head)
             .child(search)
             .child(
                 col()

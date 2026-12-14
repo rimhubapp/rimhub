@@ -1,0 +1,7 @@
+<ModMetaData>
+  <name>RimHub Resume</name>
+  <author>RimHub</author>
+  <packageId>rimhub.resume</packageId>
+  <supportedVersions><li>1.7</li></supportedVersions>
+  <description>Optional local integration for Resume in RimHub. Loads a matching save once when launched with a RimHub request. Normal launches are unchanged.</description>
+</ModMetaData>

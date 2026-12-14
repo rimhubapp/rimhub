@@ -173,10 +173,32 @@ pub fn parse_list(bytes: &[u8]) -> Result<(String, Vec<String>), String> {
     Ok((version, ids))
 }
 
+// The review screen and the actual load order must describe the same packages.
+fn validate_order(manifest: &Manifest, ids: &[String]) -> Result<(), String> {
+    use rimstack_core::rimworld::id::fold;
+    let mut unique = std::collections::HashSet::new();
+    let mut positions = std::collections::HashSet::new();
+    if manifest.mods.len() != ids.len()
+        || manifest.mods.iter().any(|m| {
+            let id = fold(&m.package_id);
+            id.is_empty()
+                || !positions.insert(m.active_index)
+                || !unique.insert(id.clone())
+                || ids
+                    .get(m.active_index)
+                    .is_none_or(|listed| fold(listed) != id)
+        })
+    {
+        return Err(tr("The modpack manifest and load order disagree").into());
+    }
+    Ok(())
+}
+
 /// Writes the pack. `files` and `manifest.settings` must pair up and be settings names the
 /// write path accepts; nothing else can be put in.
 pub fn write(pack: &Pack) -> Result<Vec<u8>, String> {
     let manifest = &pack.manifest;
+    validate_order(manifest, &pack.ids)?;
     if manifest.settings.len() != pack.files.len() {
         return Err(tr("The modpack's files don't match its manifest").into());
     }
@@ -359,6 +381,7 @@ pub fn read(bytes: &[u8]) -> Result<Pack, String> {
         None if manifest.mods.is_empty() => (String::new(), Vec::new()),
         None => return Err(tr("The modpack has no list.xml").into()),
     };
+    validate_order(&manifest, &ids)?;
     Ok(Pack {
         manifest,
         ids,

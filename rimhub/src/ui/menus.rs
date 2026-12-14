@@ -133,6 +133,7 @@ fn glyph(id: &str) -> Option<&'static rune::Icon> {
         "subscribe" | "git-update" | "requirements" => &lucide::DOWNLOAD,
         "warn-again" | "version-warn" => &lucide::ALERT,
         "version-ignore" | "hub-read" => &lucide::CHECK,
+        "answer-remove" => &lucide::X,
         "hub-open" => &lucide::EXTERNAL,
         "hub-show" => &lucide::SEARCH,
         "hub-copy" => &lucide::COPY,

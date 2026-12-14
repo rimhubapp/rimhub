@@ -76,6 +76,7 @@ impl Snapshot {
             .collect();
         let (errors, _) = app.issues();
         let log = match (&app.logs.loaded, app.logs.selected_group()) {
+            _ if app.logs.record_shown().is_some() => Log::None,
             (Some(_), Some(g)) if from_logs => Log::Group(
                 std::iter::once(g.head.clone())
                     .chain(g.trace.iter().cloned())
@@ -132,7 +133,13 @@ fn cut(text: &str, most: usize) -> String {
 
 /// The context for `question`, redacted, within `budget` tokens. The load order takes what the
 /// rest leaves; the rest is capped by count, so it can't crowd it out.
-pub fn build(snap: &Snapshot, question: &str, redactor: &mut Redactor, budget: usize) -> Built {
+pub fn build(
+    snap: &Snapshot,
+    question: &str,
+    redactor: &mut Redactor,
+    budget: usize,
+    include_order: bool,
+) -> Built {
     let mut head = String::new();
     head.push_str(&format!(
         "Game: RimWorld {}\n",
@@ -203,7 +210,11 @@ pub fn build(snap: &Snapshot, question: &str, redactor: &mut Redactor, budget: u
     let mut order = String::from("\nActive load order (package IDs, first loads first):\n");
     let mut shown = 0;
     let mut used = 0;
-    for id in &snap.active {
+    for id in snap
+        .active
+        .iter()
+        .take(if include_order { usize::MAX } else { 0 })
+    {
         let cost = tokens(id) + 1;
         if used + cost > room {
             break;
@@ -213,7 +224,7 @@ pub fn build(snap: &Snapshot, question: &str, redactor: &mut Redactor, budget: u
         order.push_str(id);
         order.push('\n');
     }
-    if shown < snap.active.len() {
+    if include_order && shown < snap.active.len() {
         let hidden = snap.active.len() - shown;
         order.push_str(&format!(
             "[trimmed: {hidden} of {} mods not shown; call load_order with from={shown}]\n",
@@ -225,6 +236,13 @@ pub fn build(snap: &Snapshot, question: &str, redactor: &mut Redactor, budget: u
         ));
     }
 
+    if !include_order {
+        order.clear();
+
+        head.push_str(
+            "\nLoad order withheld. Request only relevant entries with load_order if needed.\n",
+        );
+    }
     let context = redactor.redact(&format!("{head}{order}"));
     let question = redactor.redact(question);
     Built {
@@ -297,6 +315,7 @@ mod tests {
             "Why does madeup_user's game crash?",
             &mut redactor(),
             6_000,
+            true,
         );
         let golden = "What RimHub sends with your question. Your name, folders, Steam id and save names are replaced.
 
@@ -344,7 +363,13 @@ Why does <user>'s game crash?
     fn the_context_stays_under_budget_for_2300_mods_and_marks_the_trimming() {
         let mut snap = small();
         snap.active = (0..2300).map(|i| format!("madeup.mod{i:04}")).collect();
-        let built = build(&snap, "What is wrong?", &mut redactor(), DEFAULT_BUDGET);
+        let built = build(
+            &snap,
+            "What is wrong?",
+            &mut redactor(),
+            DEFAULT_BUDGET,
+            true,
+        );
         assert!(built.tokens <= DEFAULT_BUDGET, "{} tokens", built.tokens);
         assert!(!built.trimmed.is_empty());
         assert!(
@@ -354,8 +379,20 @@ Why does <user>'s game crash?
         assert!(built.context.contains("call load_order with from="));
         assert!(whats_sent(&built).contains("(trimmed: "));
         // A roomy budget sends the whole order.
-        let all = build(&snap, "What is wrong?", &mut redactor(), 100_000);
+        let all = build(&snap, "What is wrong?", &mut redactor(), 100_000, true);
         assert!(all.trimmed.is_empty() && all.context.contains("madeup.mod2299"));
+    }
+
+    #[test]
+    fn a_record_without_a_log_never_shares_the_previous_log() {
+        let mut app = App::demo();
+        app.apply(&crate::app::Action::LogsGenerate { lines: 1000 })
+            .unwrap();
+        app.apply(&crate::app::Action::LogsSelectGroup { at: 0 })
+            .unwrap();
+        app.logs.show_record(1).unwrap();
+        assert!(matches!(Snapshot::of(&app, true).log, Log::None));
+        assert!(matches!(Snapshot::of(&app, false).log, Log::None));
     }
 
     #[test]

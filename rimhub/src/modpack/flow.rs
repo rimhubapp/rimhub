@@ -22,16 +22,25 @@ use crate::app::{Action, App};
 use crate::downloads;
 use crate::info::workshop_page;
 use crate::language::tr;
+use crate::layout::Screen;
 use crate::mod_settings::scan::{self, Problem};
 use crate::mod_settings::write::{self, Before};
 use crate::mod_settings::{self, Source as Where};
 use crate::model::Side;
 use crate::{tr, tr_n};
 
+mod drafts;
 #[derive(Default)]
 pub struct Modpack {
+    pub editor: drafts::Editor,
     pub export: Option<Draft>,
     pub import: Option<Preview>,
+    /// The screen an export workspace was opened from, when that wasn't the Lists page.
+    pub return_to: Option<Screen>,
+    /// The export workspace's narrow view: the pack's details instead of its mods.
+    pub details: bool,
+    /// A saved draft to open once the editor has read the library.
+    pub open_draft: Option<String>,
     exporting: Option<Receiver<Result<String, String>>>,
     reading: Option<Receiver<Result<Preview, String>>>,
     /// Bumped when either dialog's rows change, so lists re-key only then.
@@ -44,8 +53,52 @@ impl Modpack {
     }
 }
 
+/// Bind local settings to both the list name and its exact order. A name never becomes a path.
+#[derive(Clone, PartialEq)]
+pub struct Profile {
+    name: String,
+    ids: Vec<String>,
+    path: PathBuf,
+}
+
+impl Profile {
+    fn current(app: &App, name: &str) -> Result<Self, String> {
+        let kept = app
+            .lists
+            .find(name)
+            .ok_or_else(|| tr("Select a saved list first"))?;
+        let ids = crate::lists::active_ids(app);
+        if ids.is_empty() || !kept.ids.iter().map(|id| fold(id)).eq(ids.iter().cloned()) {
+            return Err(tr("Load this list before using its settings").into());
+        }
+        let own = app
+            .lists
+            .own
+            .as_ref()
+            .ok_or_else(|| tr("Profile storage is unavailable in this session"))?;
+        let key =
+            serde_json::to_vec(&(kept.name.to_lowercase(), &ids)).map_err(|e| e.to_string())?;
+        let path =
+            own.join("profiles")
+                .join(format!("{}.{}", write::sha256(&key), super::EXTENSION));
+        Ok(Self {
+            name: kept.name.clone(),
+            ids,
+            path,
+        })
+    }
+
+    fn verify(&self, app: &App) -> Result<(), String> {
+        if Self::current(app, &self.name)? != *self {
+            return Err(tr("The profile changed. Open its settings again").into());
+        }
+        Ok(())
+    }
+}
+
 /// The export dialog: the name and which settings files go in.
 pub struct Draft {
+    pub profile: Option<Profile>,
     pub name: String,
     /// The load order, in order, each with its tick.
     pub picks: Vec<DraftMod>,
@@ -55,6 +108,9 @@ pub struct Draft {
 }
 
 pub struct DraftMod {
+    pub source: String,
+    pub active: bool,
+    pub query: String,
     pub uid: u32,
     pub name: String,
     pub package_id: String,
@@ -66,28 +122,24 @@ impl Draft {
         self.picks.iter().filter(|m| m.on).count()
     }
 
-    /// A file follows its mod's tick: with the mod left out it is off and can't be ticked.
-    /// Files of mods outside the load order have no pick and stay their own.
+    /// Match the installed copy, including when multiple variants share a package ID.
     pub fn file_locked(&self, f: &DraftFile) -> bool {
-        let mut own = self.picks.iter().filter(|m| m.package_id == f.package_id);
-        own.clone().next().is_some() && !own.any(|m| m.on)
+        !self.picks.iter().any(|p| p.uid == f.uid && p.on)
     }
 
-    /// After a mod's tick changes: files of left-out mods go off; a mod coming back brings its
-    /// files back on if they start on (their mod is active).
     fn follow_mods(&mut self, only: Option<&str>) {
-        let locked: Vec<bool> = self.files.iter().map(|f| self.file_locked(f)).collect();
-        for (f, locked) in self.files.iter_mut().zip(locked) {
-            let own = self.picks.iter().any(|m| m.package_id == f.package_id);
-            if !own || only.is_some_and(|id| id != f.package_id) {
-                continue;
+        let selected: HashSet<_> = self.picks.iter().filter(|p| p.on).map(|p| p.uid).collect();
+        for f in &mut self.files {
+            if only.is_none_or(|id| id == f.package_id) {
+                f.on = f.active && selected.contains(&f.uid);
             }
-            f.on = !locked && f.active;
         }
     }
 }
 
 pub struct DraftFile {
+    pub uid: u32,
+    pub query: String,
     pub file: String,
     pub mod_name: String,
     pub package_id: String,
@@ -194,6 +246,7 @@ fn usable_git_link(link: &str) -> bool {
 
 /// A pack that passed its checks, as the preview dialog shows it.
 pub struct Preview {
+    pub profile: Option<Profile>,
     pub name: String,
     pub made_with: String,
     pub ids: Vec<String>,
@@ -227,6 +280,7 @@ struct FileIn {
 }
 
 struct ExportJob {
+    profile: bool,
     path: PathBuf,
     name: String,
     game_version: String,
@@ -306,8 +360,15 @@ fn export(job: ExportJob) -> Result<String, String> {
     };
     let (n_mods, n_files) = (manifest.mods.len(), manifest.settings.len());
     let bytes = super::write(&Pack::new(manifest, files, ids))?;
+    if job.profile {
+        // Never replace a usable local capture with an archive the reader would reject.
+        super::read(&bytes)?;
+    }
     atomic_file::write(&job.path, &bytes)
         .map_err(|e| tr!("The modpack couldn't be saved: {}", e))?;
+    if job.profile {
+        return Ok(tr!("Saved settings for {}", job.name));
+    }
     Ok(crate::tr_count!(
         n_mods,
         "Exported {} to {}: {} mod, {} settings files",
@@ -319,15 +380,28 @@ fn export(job: ExportJob) -> Result<String, String> {
     ))
 }
 
-/// Opens the export dialog over the load order's settings files.
-fn ask_export(app: &mut App) -> Result<String, String> {
-    let picks: Vec<DraftMod> = app
+fn source_name(app: &App, uid: u32) -> String {
+    if app.mods.get(uid).is_some_and(crate::model::is_official) {
+        return tr("Official").into();
+    }
+    match kind_of(app, uid) {
+        Kind::Workshop(_) => tr("Workshop").into(),
+        Kind::Git(_) => "Git".into(),
+        Kind::Local => tr("Local").into(),
+    }
+}
+fn ask_export(app: &mut App, profile: Option<Profile>) -> Result<String, String> {
+    let mut picks: Vec<DraftMod> = app
         .mods
         .list(Side::Active)
         .iter()
         .filter_map(|&uid| {
             let m = app.mods.get(uid)?;
+            let source = source_name(app, uid);
             Some(DraftMod {
+                source: source.clone(),
+                active: true,
+                query: format!("{} {} {}", m.name, crate::lists::id_of(m), source).to_lowercase(),
                 uid,
                 name: m.name.clone(),
                 package_id: crate::lists::id_of(m),
@@ -341,12 +415,35 @@ fn ask_export(app: &mut App) -> Result<String, String> {
     if app.modpack.exporting.is_some() {
         return Err(tr("Already exporting a modpack").into());
     }
-    let name = app
-        .lists
-        .chosen
-        .clone()
+    let name = profile
+        .as_ref()
+        .map(|p| p.name.clone())
+        .or_else(|| app.lists.chosen.clone())
         .unwrap_or_else(|| tr("My modpack").to_owned());
+    let editing = profile.is_none();
+    if editing {
+        let mut seen: HashSet<_> = picks.iter().map(|p| p.package_id.clone()).collect();
+        for &uid in app.mods.list(Side::Inactive) {
+            let Some(m) = app.mods.get(uid) else { continue };
+            let package_id = crate::lists::id_of(m);
+            if !seen.insert(package_id.clone()) {
+                continue;
+            }
+            let source = source_name(app, uid);
+            picks.push(DraftMod {
+                uid,
+                name: m.name.clone(),
+                query: format!("{} {} {}", m.name, package_id, source).to_lowercase(),
+                package_id,
+                source,
+                active: false,
+                on: false,
+            });
+        }
+        app.modpack.editor.start(&name);
+    }
     app.modpack.export = Some(Draft {
+        profile,
         name,
         picks,
         waiting: true,
@@ -357,7 +454,36 @@ fn ask_export(app: &mut App) -> Result<String, String> {
         mod_settings::start_scan(app);
     }
     fill(app);
+    if editing && app.lists.own.is_some() && !app.modpack.editor.busy() {
+        let _ = drafts::run(app, &Action::ModpackDraftRefresh);
+    }
+    if editing {
+        // The workspace lives on the Lists page: go there, and back to here when it closes.
+        app.modpack.details = false;
+        app.modpack.return_to = (app.screen != Screen::Lists).then_some(app.screen);
+        if app.modpack.return_to.is_some() {
+            app.show(Screen::Lists);
+        }
+    }
     Ok(tr("Choose what goes in the modpack").into())
+}
+
+/// Goes back to the screen an export was opened from, taking that visit off the history the way
+/// Back does (`show` records the Lists visit it leaves; that isn't one to go back to).
+fn back_to(app: &mut App, from: Screen) {
+    if app.screen == from {
+        return;
+    }
+    if app.screen_history.last() == Some(&from) {
+        app.screen_history.pop();
+    }
+    app.show(from);
+    app.screen_history.pop();
+    match from {
+        Screen::Saves => crate::saves::wanted(app),
+        Screen::Stats => crate::stats::wanted(app),
+        _ => {}
+    }
 }
 
 /// Fills the open export dialog once the settings listing has landed.
@@ -379,6 +505,15 @@ fn fill(app: &mut App) -> bool {
                     .map(|(folder, _)| scan::parts(&file.name, Some(folder)).0.to_owned())
                     .unwrap_or_default();
                 Some(DraftFile {
+                    uid,
+                    query: format!(
+                        "{} {} {} {}",
+                        m.name,
+                        crate::lists::id_of(m),
+                        file.name,
+                        source_name(app, uid)
+                    )
+                    .to_lowercase(),
                     file: file.name.clone(),
                     mod_name: m.name.clone(),
                     package_id: crate::lists::id_of(m),
@@ -393,6 +528,17 @@ fn fill(app: &mut App) -> bool {
     };
     if let Some(draft) = &mut app.modpack.export {
         draft.files = files;
+        let offered: HashSet<_> = draft.picks.iter().map(|p| p.uid).collect();
+        draft.files.retain(|f| offered.contains(&f.uid));
+        if draft.profile.is_some() {
+            draft.files.retain(|f| f.active);
+            for f in &mut draft.files {
+                f.on = false;
+            }
+        }
+        if draft.profile.is_none() {
+            draft.follow_mods(None);
+        }
         draft.waiting = false;
     }
     app.modpack.revision += 1;
@@ -417,7 +563,7 @@ fn kind_of(app: &App, uid: u32) -> Kind {
     }
 }
 
-fn export_to(app: &mut App, path: &str) -> Result<String, String> {
+fn export_to(app: &mut App, path: Option<&str>) -> Result<String, String> {
     let draft = app
         .modpack
         .export
@@ -429,6 +575,20 @@ fn export_to(app: &mut App, path: &str) -> Result<String, String> {
     if draft.waiting {
         return Err(tr("Still reading the mod settings").into());
     }
+    if draft.profile.is_none() && app.modpack.editor.name.text.trim().is_empty() {
+        return Err(tr("Enter a modpack name").into());
+    }
+    let path = match (&draft.profile, path) {
+        (None, Some(path)) => with_extension(path),
+        (Some(profile), None) => {
+            profile.verify(app)?;
+            if !draft.files.iter().any(|f| f.on) {
+                return Err(tr("Select at least one settings file").into());
+            }
+            profile.path.clone()
+        }
+        _ => return Err(tr("Open the matching settings dialog first").into()),
+    };
     let mods: Vec<ModIn> = draft
         .picks
         .iter()
@@ -444,6 +604,19 @@ fn export_to(app: &mut App, path: &str) -> Result<String, String> {
             })
         })
         .collect();
+    if !mods.iter().map(|m| &m.package_id).eq(draft
+        .picks
+        .iter()
+        .filter(|p| p.on)
+        .map(|p| &p.package_id))
+    {
+        return Err(tr("Installed mods changed. Reopen the modpack editor.").into());
+    }
+    if let Some(profile) = &draft.profile
+        && !mods.iter().map(|m| &m.package_id).eq(&profile.ids)
+    {
+        return Err(tr("The profile changed. Open its settings again").into());
+    }
     let files = draft
         .files
         .iter()
@@ -463,8 +636,13 @@ fn export_to(app: &mut App, path: &str) -> Result<String, String> {
         _ => None,
     };
     let job = ExportJob {
-        path: with_extension(path),
-        name: draft.name.clone(),
+        path,
+        profile: draft.profile.is_some(),
+        name: if draft.profile.is_some() {
+            draft.name.clone()
+        } else {
+            app.modpack.editor.name.text.trim().to_owned()
+        },
         game_version: app
             .game
             .as_ref()
@@ -666,6 +844,7 @@ fn preview(pack: Pack, local: &Local) -> Preview {
     let warning = (!theirs.is_empty() && !ours.is_empty() && theirs != ours)
         .then(|| tr!("Made on RimWorld {}; you run {}", theirs, ours));
     Preview {
+        profile: None,
         name: manifest.name,
         made_with: manifest.made_with,
         ids,
@@ -677,34 +856,67 @@ fn preview(pack: Pack, local: &Local) -> Preview {
 }
 
 /// Blocks on the disk: call it on a thread.
-fn read_pack(path: &Path, local: &Local) -> Result<Preview, String> {
-    let about = std::fs::metadata(path).map_err(|e| tr!("The modpack can't be read: {}", e))?;
+fn read_pack(path: &Path, local: &Local, profile: Option<Profile>) -> Result<Preview, String> {
+    let about = std::fs::metadata(path).map_err(|e| {
+        if profile.is_some() && e.kind() == std::io::ErrorKind::NotFound {
+            tr("No settings saved for this list and load order").to_owned()
+        } else {
+            tr!("The modpack can't be read: {}", e)
+        }
+    })?;
     if about.len() > super::MOST_TOTAL {
         return Err(tr("The modpack is too large").into());
     }
     let bytes = std::fs::read(path).map_err(|e| tr!("The modpack can't be read: {}", e))?;
-    Ok(preview(super::read(&bytes)?, local))
+    let pack = super::read(&bytes)?;
+    if let Some(profile) = profile {
+        let members: HashSet<_> = profile.ids.iter().map(String::as_str).collect();
+        if pack.ids != profile.ids
+            || !pack.manifest.name.eq_ignore_ascii_case(&profile.name)
+            || pack
+                .manifest
+                .settings
+                .iter()
+                .any(|entry| !members.contains(entry.package_id.as_str()))
+        {
+            return Err(tr("This settings archive does not match the selected profile").into());
+        }
+        let n = pack.manifest.settings.len();
+        let mut shown = preview(pack, local);
+        if !shown.missing.is_empty() || shown.files.len() != n {
+            return Err(tr("Some profile settings no longer match this installation").into());
+        }
+        for file in &mut shown.files {
+            file.on = false;
+        }
+        // Settings are optional and must never add another list or change the staged order.
+        shown.ids.clear();
+        shown.profile = Some(profile);
+        Ok(shown)
+    } else {
+        Ok(preview(pack, local))
+    }
 }
 
-fn import_from(app: &mut App, path: &str) -> Result<String, String> {
+fn import_from(app: &mut App, path: PathBuf, profile: Option<Profile>) -> Result<String, String> {
     if app.modpack.reading.is_some() {
         return Err(tr("Already reading a modpack").into());
     }
-    let (path, local) = (PathBuf::from(path), local_of(app));
+    let local = local_of(app);
     match app.waker.clone() {
         Some(wake) => {
             let (send, receive) = channel();
             let locale = crate::language::current_locale();
             std::thread::spawn(move || {
                 crate::language::install(Some(locale));
-                let _ = send.send(read_pack(&path, &local));
+                let _ = send.send(read_pack(&path, &local, profile));
                 wake();
             });
             app.modpack.reading = Some(receive);
             Ok(tr("Reading the modpack…").into())
         }
         None => {
-            let shown = read_pack(&path, &local)?;
+            let shown = read_pack(&path, &local, profile)?;
             Ok(open_preview(app, shown))
         }
     }
@@ -738,6 +950,12 @@ fn import_confirm(app: &mut App) -> Result<String, String> {
     let Some(shown) = &app.modpack.import else {
         return Err(tr("No modpack is waiting to be imported").into());
     };
+    if let Some(profile) = &shown.profile {
+        profile.verify(app)?;
+        if !shown.files.iter().any(|f| f.on) {
+            return Err(tr("Select at least one settings file").into());
+        }
+    }
     let chosen: Vec<(String, Before, Vec<u8>)> = shown
         .files
         .iter()
@@ -807,7 +1025,20 @@ fn capitalized(text: &str) -> String {
 }
 
 pub fn poll(app: &mut App) -> bool {
-    let mut changed = fill(app);
+    let mut changed = fill(app) | app.modpack.editor.poll();
+    // A draft opened from the Lists page waits for the library and the settings to land.
+    if let Some(name) = app.modpack.open_draft.clone()
+        && app
+            .modpack
+            .export
+            .as_ref()
+            .is_some_and(|d| d.profile.is_none() && !d.waiting)
+        && app.modpack.editor.ready()
+    {
+        app.modpack.open_draft = None;
+        app.notice = drafts::run(app, &Action::ModpackDraftOpen { name }).unwrap_or_else(|why| why);
+        changed = true;
+    }
     if let Some(receive) = &app.modpack.exporting {
         match receive.try_recv() {
             Err(TryRecvError::Empty) => {}
@@ -845,7 +1076,45 @@ pub fn poll(app: &mut App) -> bool {
 
 pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     Ok(match action {
-        Action::ModpackExportAsk => ask_export(app)?,
+        Action::ProfileCapture { name } | Action::ProfileReview { name } => {
+            if app.modpack.busy() || app.modpack.export.is_some() || app.modpack.import.is_some() {
+                return Err(tr("Finish the open modpack first").into());
+            }
+            let profile = Profile::current(app, name)?;
+            if matches!(action, Action::ProfileCapture { .. }) {
+                ask_export(app, Some(profile))?;
+                tr("Choose which settings to keep with this list").into()
+            } else {
+                import_from(app, profile.path.clone(), Some(profile))?
+            }
+        }
+        // From the Lists page, a draft opens the workspace first and then the draft once read.
+        Action::ModpackDraftOpen { name } if app.modpack.export.is_none() => {
+            ask_export(app, None)?;
+            app.modpack.open_draft = Some(name.clone());
+            tr("Opening the draft…").into()
+        }
+        Action::ModpackDraftEdit { .. }
+        | Action::ModpackDraftSave
+        | Action::ModpackDraftOpen { .. }
+        | Action::ModpackDraftRefresh => match drafts::run(app, action) {
+            Ok(s) => s,
+            Err(err) => {
+                app.modpack.editor.status = err.clone();
+                return Err(err);
+            }
+        },
+        Action::ProfileStore => export_to(app, None)?,
+        Action::ModpackExportAsk => ask_export(app, None)?,
+        Action::ModpackExportMod { .. } | Action::ModpackExportMods { .. }
+            if app
+                .modpack
+                .export
+                .as_ref()
+                .is_some_and(|d| d.profile.is_some()) =>
+        {
+            return Err(tr("Profile settings use the entire saved list").into());
+        }
         Action::ModpackExportToggle { file } => {
             let draft = app
                 .modpack
@@ -904,25 +1173,35 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 .as_mut()
                 .ok_or_else(|| tr("No modpack is being made"))?;
             for p in &mut draft.picks {
-                p.on = *all;
+                p.on = *all && p.active;
             }
             draft.follow_mods(None);
             app.modpack.revision += 1;
             if *all {
-                tr("Every mod goes in the modpack").into()
+                tr("Selected the active mods").into()
             } else {
                 tr("No mod goes in the modpack").into()
             }
         }
         Action::ModpackExportCancel => {
-            if app.modpack.export.take().is_none() {
-                return Err(tr("No modpack is being made").into());
-            }
+            let draft = app
+                .modpack
+                .export
+                .take()
+                .ok_or_else(|| tr("No modpack is being made"))?;
             app.modpack.revision += 1;
+            app.modpack.open_draft = None;
+            app.modpack.details = false;
+            // A workspace opened from another screen goes back to it.
+            if let Some(from) = app.modpack.return_to.take()
+                && draft.profile.is_none()
+            {
+                back_to(app, from);
+            }
             tr("Cancelled the export").into()
         }
-        Action::ModpackExportTo { path } => export_to(app, path)?,
-        Action::ModpackImportFrom { path } => import_from(app, path)?,
+        Action::ModpackExportTo { path } => export_to(app, Some(path))?,
+        Action::ModpackImportFrom { path } => import_from(app, PathBuf::from(path), None)?,
         Action::ModpackImportToggle { file } => {
             let shown = app
                 .modpack
@@ -1035,6 +1314,7 @@ pub fn sample(app: &App) -> Preview {
         expected: Before::Absent,
     };
     Preview {
+        profile: None,
         name: "Medieval run".into(),
         made_with: "RimHub 0.1.1".into(),
         ids,
@@ -1135,6 +1415,78 @@ mod tests {
                 path: to.display().to_string(),
             })
             .unwrap();
+    }
+
+    fn capture_profile(w: &mut World, name: &str) -> String {
+        let file = w.files[0].0.clone();
+        w.app.lists.own = Some(w.own.path().join("lists"));
+        w.app
+            .apply(&Action::ListSave { name: name.into() })
+            .unwrap();
+        w.app
+            .apply(&Action::ProfileCapture { name: name.into() })
+            .unwrap();
+        let draft = w.app.modpack.export.as_ref().unwrap();
+        assert!(draft.files.iter().all(|f| !f.on));
+        assert!(w.app.apply(&Action::ProfileStore).is_err());
+        w.app
+            .apply(&Action::ModpackExportToggle { file: file.clone() })
+            .unwrap();
+        w.app.apply(&Action::ProfileStore).unwrap();
+        file
+    }
+
+    #[test]
+    fn profile_settings_are_opt_in_reversible_and_never_add_another_list() {
+        let mut w = world("original", 1);
+        let name = "Medieval";
+        let order = crate::lists::active_ids(&w.app);
+        let file = capture_profile(&mut w, name);
+        std::fs::write(w.config.path().join(&file), xml("later")).unwrap();
+        w.app
+            .apply(&Action::ListLoad { name: name.into() })
+            .unwrap();
+        assert_eq!(at(&w, &file), xml("later"));
+        w.app
+            .apply(&Action::ProfileReview { name: name.into() })
+            .unwrap();
+        let shown = w.app.modpack.import.as_ref().unwrap();
+        assert!(shown.ids.is_empty());
+        assert_eq!(shown.files.len(), 1);
+        assert_eq!(shown.files[0].status, Status::Changed);
+        assert!(!shown.files[0].on);
+        assert!(w.app.apply(&Action::ModpackImportConfirm).is_err());
+        w.app
+            .apply(&Action::ModpackImportToggle { file: file.clone() })
+            .unwrap();
+        w.app.apply(&Action::ModpackImportConfirm).unwrap();
+        assert_eq!(w.app.lists.kept.len(), 1);
+        assert_eq!(crate::lists::active_ids(&w.app), order);
+        assert_eq!(at(&w, &file), xml("original"));
+        let id = w.app.history.kept.journal.last().unwrap().id;
+        w.app.apply(&Action::HistoryTakeBack { id }).unwrap();
+        assert_eq!(at(&w, &file), xml("later"));
+    }
+
+    #[test]
+    fn profile_refuses_changed_orders_and_external_edits() {
+        let mut w = world("original", 1);
+        let name = "Test";
+        let file = capture_profile(&mut w, name);
+        let review = Action::ProfileReview { name: name.into() };
+        std::fs::write(w.config.path().join(&file), xml("later")).unwrap();
+        w.app.apply(&review).unwrap();
+        w.app
+            .apply(&Action::ModpackImportToggle { file: file.clone() })
+            .unwrap();
+        std::fs::write(w.config.path().join(&file), xml("outside")).unwrap();
+        assert!(w.app.apply(&Action::ModpackImportConfirm).is_err());
+        assert_eq!(at(&w, &file), xml("outside"));
+        w.app.apply(&Action::ModpackImportCancel).unwrap();
+        w.app.lists.kept[0].ids.swap(0, 1);
+        assert!(w.app.apply(&review).is_err());
+        assert!(w.app.modpack.import.is_none());
+        assert_eq!(at(&w, &file), xml("outside"));
     }
 
     #[test]
@@ -1475,7 +1827,7 @@ mod tests {
             version: None,
             active_index: 0,
         };
-        let mods = vec![
+        let mut mods = vec![
             mod_of("madeup.gone", Source::Workshop { id: "9".into() }),
             mod_of(
                 "madeup.git",
@@ -1485,6 +1837,9 @@ mod tests {
             ),
             mod_of("madeup.local", Source::Local),
         ];
+        for (at, m) in mods.iter_mut().enumerate() {
+            m.active_index = at;
+        }
         let ids = vec![
             "madeup.gone".into(),
             "madeup.git".into(),
@@ -1631,7 +1986,16 @@ mod tests {
     fn a_list_only_pack_adds_a_list_and_a_settings_only_pack_adds_none() {
         let mut w = world("0", 1);
         let (_a, path) = pack_file(
-            manifest(Vec::new(), Vec::new()),
+            manifest(
+                vec![ModEntry {
+                    package_id: "madeup.x".into(),
+                    name: "X".into(),
+                    source: Source::Local,
+                    version: None,
+                    active_index: 0,
+                }],
+                Vec::new(),
+            ),
             vec!["madeup.x".into()],
             Vec::new(),
         );
@@ -1777,6 +2141,7 @@ mod tests {
             draft
                 .picks
                 .iter()
+                .filter(|p| p.on)
                 .map(|p| &p.package_id)
                 .collect::<Vec<_>>(),
             all.iter().collect::<Vec<_>>(),
@@ -1859,7 +2224,7 @@ mod tests {
     }
 
     #[test]
-    fn exporting_nothing_is_refused_but_settings_alone_are_allowed() {
+    fn excluded_inactive_mod_cannot_export_its_settings_alone() {
         let mut w = world("1", 1);
         // A settings file of a mod that isn't in the load order.
         let spare = {
@@ -1882,17 +2247,123 @@ mod tests {
         assert!(why.contains("Nothing is ticked"), "{why}");
         assert!(!path.exists());
         assert!(w.app.modpack.export.is_some(), "the dialog stays open");
-        // All/None leave an outside file alone; ticking it makes a settings-only pack.
+        assert!(
+            w.app
+                .apply(&Action::ModpackExportToggle { file: spare })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn reopen_pack_without_mutating_active_order_or_losing_metadata() {
+        let mut w = world("1", 0);
+        w.app.lists.own = Some(w.own.path().to_owned());
+        let original = order(&w);
+        w.app.apply(&Action::ModpackExportAsk).unwrap();
+        let first = w.app.modpack.export.as_ref().unwrap().files[0]
+            .package_id
+            .clone();
+        untick_mod(&mut w, &first);
+        let extra = w
+            .app
+            .modpack
+            .export
+            .as_ref()
+            .unwrap()
+            .picks
+            .iter()
+            .find(|p| !p.active)
+            .unwrap()
+            .uid;
         w.app
-            .apply(&Action::ModpackExportToggle {
-                file: spare.clone(),
+            .apply(&Action::ModpackExportMod {
+                name: format!("#{extra}"),
             })
             .unwrap();
-        w.app.apply(&to).unwrap();
+        for (field, value) in [
+            ("name", "Arid"),
+            ("description", "A desert"),
+            ("tags", "dry, hot"),
+            ("image", "cover.png"),
+            ("search", "local"),
+        ] {
+            w.app
+                .apply(&Action::ModpackDraftEdit {
+                    field: field.into(),
+                    value: value.into(),
+                })
+                .unwrap();
+        }
+        w.app.apply(&Action::ModpackDraftSave).unwrap();
+        w.app.apply(&Action::ModpackExportCancel).unwrap();
+        w.app.modpack = Modpack::default();
+        w.app.apply(&Action::ModpackExportAsk).unwrap();
+        w.app
+            .apply(&Action::ModpackDraftOpen {
+                name: "Arid".into(),
+            })
+            .unwrap();
+        let e = &w.app.modpack.editor;
+        assert_eq!(e.images, ["cover.png"]);
+        assert_eq!(e.tags.text, "dry, hot");
+        assert_eq!(e.description.text, "A desert");
+        let d = w.app.modpack.export.as_ref().unwrap();
+        assert!(d.picks.iter().any(|p| p.on && p.uid == extra));
+        assert!(
+            d.files
+                .iter()
+                .any(|f| f.package_id == first && !f.on && d.file_locked(f))
+        );
+        assert_eq!(order(&w), original);
+        let path = w.own.path().join("modpack-drafts.json");
+        std::fs::write(&path, "external").unwrap();
+        assert!(w.app.apply(&Action::ModpackDraftSave).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "external");
+    }
+
+    #[test]
+    fn draft_metadata_stays_private_and_inactive_mod_settings_require_selection() {
+        let mut w = world("1", 0);
+        w.app.lists.own = Some(w.own.path().to_owned());
+        let uid = w.app.mods.list(Side::Inactive)[0];
+        let name = w.app.mods.get(uid).unwrap().name.clone();
+        let file = format!("Mod_{}_Settings.xml", made_up_folder(&name));
+        std::fs::write(w.config.path().join(&file), xml("7")).unwrap();
+        w.app.apply(&Action::ModSettingsScan).unwrap();
+        w.app.apply(&Action::ModpackExportAsk).unwrap();
+        let toggle = Action::ModpackExportToggle { file: file.clone() };
+        assert!(w.app.apply(&toggle).is_err());
+        let pick = Action::ModpackExportMod {
+            name: format!("#{uid}"),
+        };
+        w.app.apply(&pick).unwrap();
+        w.app.apply(&toggle).unwrap();
+        w.app.apply(&pick).unwrap();
+        assert!(w.app.apply(&toggle).is_err());
+        for (field, value) in [
+            ("name", "Arid"),
+            ("image", "private/cover.png"),
+            ("tags", "draft only"),
+        ] {
+            w.app
+                .apply(&Action::ModpackDraftEdit {
+                    field: field.into(),
+                    value: value.into(),
+                })
+                .unwrap();
+        }
+        w.app.apply(&Action::ModpackDraftSave).unwrap();
+        let path = w.own.path().join("public.rhml");
+        w.app
+            .apply(&Action::ModpackExportTo {
+                path: path.display().to_string(),
+            })
+            .unwrap();
         let pack = read_pack(&path);
-        assert!(pack.ids.is_empty() && pack.manifest.mods.is_empty());
-        assert_eq!(pack.manifest.settings.len(), 1);
-        assert_eq!(pack.manifest.settings[0].file, spare);
+        assert_eq!(pack.manifest.name, "Arid");
+        assert!(pack.manifest.settings.iter().all(|s| s.file != file));
+        let manifest = serde_json::to_string(&pack.manifest).unwrap();
+        assert!(!manifest.contains("cover.png") && !manifest.contains("draft only"));
     }
 
     #[test]

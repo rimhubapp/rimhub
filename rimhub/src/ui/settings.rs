@@ -83,7 +83,10 @@ fn found(query: &[String], page: Page, words: &str) -> bool {
     query.iter().all(|word| all.contains(word.as_str()))
 }
 
-pub fn body(s: &App, k: &Kit) -> El {
+pub fn body(s: &App, _kit: &Kit) -> El {
+    // Settings is drawn in Atlas on every screen, Mods' classic kit included.
+    let atlas_kit = crate::theme::atlas_kit();
+    let k = &atlas_kit;
     let query: Vec<String> = s
         .options
         .find
@@ -94,7 +97,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         .collect();
     let page = s.options.page;
     // Align groups with the category rail and cap line lengths on wide displays.
-    let mut column = col().key("settings-column").w_full().max_w(860.0).gap(16.0);
+    let mut column = col().key("settings-column").w_full().max_w(860.0).gap(20.0);
     let heading = match query.is_empty() {
         true => tr(page.label()).to_owned(),
         false => tr!("Settings matching “{}”", s.options.find.text.trim()),
@@ -107,7 +110,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         Button::new(format!("{}  {marked}", tr("Reset this page")))
             .icon(&lucide::REVERT)
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| act(s, Action::SettingsReset { page }))
             .build(k)
             .key("settings-reset")
@@ -124,13 +127,25 @@ pub fn body(s: &App, k: &Kit) -> El {
             .child(
                 text(heading)
                     .key("settings-heading")
-                    .font(k.ty.body_medium)
+                    .font(super::atlas::heading_style())
                     .color(k.c.text_strong)
+                    .min_w(0.0)
+                    .shrink()
                     .truncate(),
             )
             .child(el().grow(1.0))
             .children(reset),
     );
+    // What a reset touches: this page's changed settings, and nothing on other pages.
+    if marked > 0 {
+        column = column.child(
+            super::atlas::meta(tr!(
+                "{} changed on this page. Reset restores only these.",
+                marked
+            ))
+            .key("settings-reset-scope"),
+        );
+    }
     if let Some(why) = &s.settings.not_kept {
         column = column.child(
             text(tr!("Not kept: {}", why))
@@ -164,8 +179,16 @@ pub fn body(s: &App, k: &Kit) -> El {
             shown_page = Some(found_in.page);
             column = column.child(section_label(tr(found_in.page.label()), k));
         }
+        // A group is its heading over open rows: each row closes with its own hairline.
         column = match found_in.title {
-            Some((title, glyph)) => column.child(section(tr(title), glyph, k).children(rows)),
+            Some((title, glyph)) => column.child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(0.0)
+                    .child(group_head(tr(title), glyph, k))
+                    .children(rows),
+            ),
             None => column.children(rows),
         };
     }
@@ -181,23 +204,36 @@ pub fn body(s: &App, k: &Kit) -> El {
         .key("settings-scroll")
         .grow(1.0)
         .min_w(0.0)
-        .h_full()
+        .min_h(0.0)
         .items_start()
-        .px(16.0)
+        .px(super::atlas::gutter(s))
         .py(16.0)
         .scroll(rune::ScrollSpec::default())
         .child(column)
         .scroll_bar_styled(ScrollBarStyle::from_kit(k).always_visible());
+    // Narrow: the categories sit above the page, which then has the whole width.
+    if super::atlas::narrow(s) {
+        return col()
+            .key("settings")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(sidebar(s, k, true))
+            .child(scrolled);
+    }
     row()
         .key("settings")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(sidebar(s, k))
-        .child(scrolled)
+        .child(sidebar(s, k, false))
+        .child(scrolled.h_full())
 }
 
-fn sidebar(s: &App, k: &Kit) -> El {
+/// The categories and the search. Beside the page when there's room; above it when narrow, the
+/// categories wrap across the width.
+fn sidebar(s: &App, k: &Kit, narrow: bool) -> El {
+    let t = super::atlas::t();
     let mut find = TextInput::new(&s.options.find)
         .placeholder(tr("Find a setting"))
         .label(tr("Find a setting"))
@@ -216,47 +252,68 @@ fn sidebar(s: &App, k: &Kit) -> El {
         });
     }
     let finding = !s.options.find.text.trim().is_empty();
-    let mut side = col()
-        .key("settings-sidebar")
-        .w(220.0)
-        .h_full()
-        .padding(10.0)
-        .gap(2.0)
-        .border(1.0, k.c.border_weak)
-        .child(
-            find.build(k)
-                .key("settings-find")
-                .label(tr("Find a setting")),
-        )
-        .child(el().h(6.0));
+    let side = match narrow {
+        true => col().key("settings-sidebar").w_full().gap(8.0),
+        false => col()
+            .key("settings-sidebar")
+            .w(220.0)
+            .h_full()
+            .padding(12.0)
+            .gap(4.0)
+            .border_sides([0.0, 1.0, 0.0, 0.0], t.line),
+    };
+    let mut nav = match narrow {
+        true => row()
+            .key("settings-pages")
+            .role("tablist")
+            .label(tr("Settings pages"))
+            .w_full()
+            .flex_wrap()
+            .gap(4.0),
+        false => col()
+            .key("settings-pages")
+            .role("tablist")
+            .label(tr("Settings pages"))
+            .w_full()
+            .gap(2.0),
+    };
     for page in Page::ALL {
         let on = !finding && s.options.page == page;
-        let mut item = row()
+        let says = tr(page.label());
+        let item = row()
             .key(format!("settings-page-{}", page.key()))
             .role("tab")
-            .label(tr(page.label()))
+            .label(says)
             .a11y_selected(on)
             .focusable(true)
-            .w_full()
-            .px(8.0)
-            .py(5.0)
-            .radius(6.0)
-            .hover(k.c.hover)
+            .cursor(rune::Cursor::Pointer)
+            .h(super::atlas::control_height())
+            .px(12.0)
+            .center_y()
+            .radius(k.radius.md)
+            .fill(if on { t.accent_soft } else { t.ctl.alpha(0.0) })
+            .hover_fill(if on { t.accent_soft } else { t.hover })
+            .press_fill(t.pressed)
+            .focus_ring(2.0, 2.0, t.focus)
+            .min_w(0.0)
+            .on_press(move |s: &mut App| act(s, Action::SettingsPage { page }))
             .child(
-                text(tr(page.label()))
-                    .font(k.ty.ui)
-                    .color(if on { k.c.text_strong } else { k.c.text_muted })
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .wrap(),
-            )
-            .on_press(move |s: &mut App| act(s, Action::SettingsPage { page }));
-        if on {
-            item = item.fill(k.c.bg_accent.alpha(0.16));
-        }
-        side = side.child(item);
+                text(says.to_owned())
+                    .font(if on { k.ty.ui_medium } else { k.ty.ui })
+                    .color(if on { t.accent_ink } else { t.sub })
+                    .truncate(),
+            );
+        nav = nav.child(match narrow {
+            true => item,
+            false => item.w_full(),
+        });
     }
-    side
+    side.child(
+        find.build(k)
+            .key("settings-find")
+            .label(tr("Find a setting")),
+    )
+    .child(nav)
 }
 
 pub(super) fn workspace_hint() -> &'static str {
@@ -280,7 +337,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
     let text_reset = ((prefs.text_scale - 1.0).abs() > 0.01).then(|| {
         Button::new(tr("Reset"))
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(|s: &mut App| act(s, Action::TextSize { scale: 1.0 }))
             .build(k)
             .key("settings-text-reset")
@@ -291,7 +348,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         .label(tr("Text size"))
         .hide_label()
         .value_text(scale_pct.clone())
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .fill()
         .on_change(|s: &mut App, v, _| {
             let scale = (v * 20.0).round() / 20.0;
@@ -360,7 +417,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
     let customize = Button::new(tr("Customize layout…"))
         .icon(&lucide::LAYOUT)
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .on_press(|s: &mut App| {
             act(s, Action::SettingsClose);
             act(s, Action::Customize);
@@ -561,6 +618,21 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
             &["Interface size"],
             stacked(tr("Interface size"), ui_scale, k),
         );
+    // The compact rail as icons: the same switch the bar's fold button and the palette use.
+    let fold = switch_row(
+        tr("Fold sidebar to icons").into(),
+        tr("Shows navigation as icons only. Narrow windows always use icons."),
+        Switch::new(prefs.rail_compact)
+            .label(tr("Fold sidebar to icons"))
+            .hide_label()
+            .on_toggle(|s: &mut App| {
+                let on = !s.settings.prefs.rail_compact;
+                act(s, Action::SidebarCompact { on })
+            })
+            .build(k)
+            .key("settings-rail-compact"),
+        k,
+    );
     let layout = group(Page::Appearance, "Layout", &lucide::PANEL_LEFT)
         .row(
             &["Starting workspace", "Simple", "Advanced"],
@@ -610,7 +682,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
                                 } else {
                                     ButtonVariant::Neutral
                                 })
-                                .control_size(ControlSize::Small)
+                                .control_size(ControlSize::Large)
                                 .on_press(move |s: &mut App| act(s, Action::StartupPage { page }))
                                 .build(k)
                                 .key(format!("startup-{page:?}")),
@@ -636,6 +708,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
                 k,
             )),
         )
+        .row(&["Fold sidebar to icons", "Rail", "Icons", "Compact"], fold)
         .row(&["Customize layout…"], row().child(customize));
     let ease = group(Page::Appearance, "Ease of use", &lucide::LAYERS)
         .row(&["Motion", "Reduce motion"], motion)
@@ -656,7 +729,7 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         .row(&["Patch hints"], patch_hints);
     let community = whole(
         Page::LoadOrder,
-        &["Community data"],
+        &["Community data", "Ask after games", "Mod answers"],
         super::community::settings(s, k),
     );
 
@@ -724,6 +797,14 @@ fn groups(s: &App, k: &Kit) -> Vec<Group> {
         assistant,
         review,
     ];
+    // What's sent comes after the review, so the controls above keep their places while it's open.
+    if let Some(shown) = super::assistant_settings::preview(s, k) {
+        all.push(whole(
+            Page::Assistant,
+            &["What's sent", "privacy", "redacted"],
+            shown,
+        ));
+    }
     all.extend(misbehaves(s, k));
     all.extend(about_groups);
     all
@@ -863,7 +944,7 @@ fn font_picker(s: &App, k: &Kit) -> El {
     let chosen = s.settings.prefs.font.clone();
     let button = Button::new(chosen.clone().unwrap_or_else(|| tr("RimHub's own").into()))
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .on_press(move |s: &mut App| act(s, Action::FontPicker { open: !open }))
         .build(k)
         .key("settings-font");
@@ -895,7 +976,7 @@ fn font_picker(s: &App, k: &Kit) -> El {
             } else {
                 ButtonVariant::GhostMuted
             })
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| {
                 act(
                     s,
@@ -940,7 +1021,7 @@ fn font_picker(s: &App, k: &Kit) -> El {
 fn small_button(key: &str, label: &str, enabled: bool, action: Action, k: &Kit) -> El {
     Button::new(tr(label))
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .disabled(!enabled)
         .on_press(move |s: &mut App| act(s, action.clone()))
         .build(k)
@@ -952,7 +1033,9 @@ pub(super) fn stacked(label: &str, control: El, k: &Kit) -> El {
     col()
         .w_full()
         .gap(6.0)
-        .child(text(label.to_owned()).font(k.ty.ui).color(k.c.text_base))
+        .py(6.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+        .child(text(label.to_owned()).font(k.ty.ui).color(k.c.text_strong))
         // At its own width, not stretched across the column.
         .child(col().w_full().items_start().child(control))
 }
@@ -1177,69 +1260,68 @@ pub(super) fn theme_card(t: &Theme, chosen: bool, k: &Kit) -> El {
     card
 }
 
+/// A titled group for a page that adds its own rows: the heading, then whatever is added.
 pub(super) fn section(title: &str, glyph: &'static rune::Icon, k: &Kit) -> El {
     col()
         .w_full()
-        .padding(14.0)
-        .gap(12.0)
-        .radius(8.0)
-        .fill(super::surfaces().panel)
-        .border(1.0, k.c.border_weak)
+        .min_w(0.0)
+        .gap(8.0)
+        .child(group_head(title, glyph, k))
+}
+
+/// A group's icon and title, over its rows.
+pub(super) fn group_head(title: &str, glyph: &'static rune::Icon, k: &Kit) -> El {
+    row()
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .pb(4.0)
+        .center_y()
+        .child(icon(glyph, 16.0).color(k.c.icon_muted))
         .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(icon(glyph, 14.0).color(k.c.icon_muted))
-                .child(
-                    text(title.to_owned())
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong),
-                ),
+            text(title.to_owned())
+                .font(super::atlas::heading_style())
+                .color(k.c.text_strong)
+                .min_w(0.0)
+                .shrink()
+                .truncate(),
         )
 }
 
-fn section_label(title: &str, k: &Kit) -> El {
-    text(title.to_owned())
-        .font(k.ty.small_medium)
-        .color(k.c.text_muted)
-        .mt(4.0)
+fn section_label(title: &str, _k: &Kit) -> El {
+    super::atlas::label(title.to_owned()).mt(12.0)
 }
 
 pub(super) fn hint(says: String, k: &Kit) -> El {
-    text(says).font(k.ty.small).color(k.c.text_faint).wrap()
+    text(says).font(k.ty.small).color(k.c.text_muted).wrap()
 }
 
+/// A toggle or another control: its name and explanation on the left, the control on the right.
 pub(super) fn switch_row(label: String, desc: &str, control: El, k: &Kit) -> El {
-    row().w_full().gap(10.0).center_y().child(control).child(
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(3.0)
-            .child(text(label).font(k.ty.ui).color(k.c.text_base).wrap())
-            .children((!desc.is_empty()).then(|| {
-                text(desc.to_owned())
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .wrap()
-            })),
-    )
+    setting_row(label, desc, control, k)
 }
 
+/// One setting: its name and what it does on the left, the control aligned on the right, and a
+/// hairline under it. A control too wide to sit beside the text wraps beneath it.
 pub(super) fn setting_row(label: String, desc: &str, control: El, k: &Kit) -> El {
     row()
         .w_full()
+        .min_h(k.text_size(56.0))
+        .py(6.0)
         .gap(16.0)
         .center_y()
+        .flex_wrap()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
         .child(
             col()
                 .grow(1.0)
-                .min_w(0.0)
+                .min_w(200.0)
                 .gap(2.0)
-                .child(text(label).font(k.ty.ui).color(k.c.text_base).wrap())
+                .child(text(label).font(k.ty.ui).color(k.c.text_strong).wrap())
                 .child(
                     text(desc.to_owned())
                         .font(k.ty.small)
-                        .color(k.c.text_faint)
+                        .color(k.c.text_muted)
                         .wrap(),
                 ),
         )
@@ -1254,7 +1336,7 @@ fn about(k: &Kit) -> El {
                 Button::new(tr(label))
                     .icon(&lucide::LINK)
                     .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .on_press_tx(move |_: &mut App, tx: &mut Tx| {
                         let _ = tx.open_url_then(
                             url,

@@ -22,6 +22,7 @@ pub fn body(s: &App, f: &FirstRun, k: &Kit) -> El {
         Button::new(tr("Back"))
             .variant(ButtonVariant::Neutral)
             .on_press(move |s: &mut App| act(s, Action::FirstRunStep { step: to }))
+            .control_size(ControlSize::ExtraLarge)
             .build(k)
             .key("first-back")
     });
@@ -29,6 +30,7 @@ pub fn body(s: &App, f: &FirstRun, k: &Kit) -> El {
         Button::new(tr("Skip to Start"))
             .variant(ButtonVariant::GhostMuted)
             .on_press(|s: &mut App| act(s, Action::FirstRunStart))
+            .control_size(ControlSize::ExtraLarge)
             .build(k)
             .key("first-skip")
             .help(tr("Keep everything as it is and start"))
@@ -39,6 +41,7 @@ pub fn body(s: &App, f: &FirstRun, k: &Kit) -> El {
             Button::new(tr("Next"))
                 .variant(ButtonVariant::Submit)
                 .on_press(move |s: &mut App| act(s, Action::FirstRunStep { step: to }))
+                .control_size(ControlSize::ExtraLarge)
                 .build(k)
                 .key("first-next")
         }
@@ -46,6 +49,7 @@ pub fn body(s: &App, f: &FirstRun, k: &Kit) -> El {
             .icon(&lucide::CHECK)
             .variant(ButtonVariant::Submit)
             .on_press(|s: &mut App| act(s, Action::FirstRunStart))
+            .control_size(ControlSize::ExtraLarge)
             .build(k)
             .key("first-start"),
     };
@@ -69,17 +73,8 @@ pub fn body(s: &App, f: &FirstRun, k: &Kit) -> El {
             col()
                 .w_full()
                 .gap(2.0)
-                .child(
-                    text(tr(name))
-                        .key("first-title")
-                        .font(TextStyle {
-                            size: 18.0,
-                            line_height: 24.0,
-                            ..k.ty.body_medium
-                        })
-                        .color(k.c.text_strong),
-                )
-                .child(text(tr(meaning)).font(k.ty.ui).color(k.c.text_muted).wrap()),
+                .child(super::atlas::display("first-title", tr(name)))
+                .child(super::atlas::meta(tr(meaning))),
         )
         .children((f.step == 0).then(|| {
             block(
@@ -109,8 +104,8 @@ pub fn body(s: &App, f: &FirstRun, k: &Kit) -> El {
         .w_full()
         .max_w(940.0)
         .h_full()
-        .max_h(600.0)
-        .gap(40.0)
+        .max_h(680.0)
+        .gap(48.0)
         .child(side(f, k))
         .child(right);
     col()
@@ -381,7 +376,7 @@ fn folder_line(s: &App, found: &Found, folder: Folder, k: &Kit) -> El {
     } else {
         ButtonVariant::Neutral
     })
-    .control_size(ControlSize::Small)
+    .control_size(ControlSize::ExtraLarge)
     .on_press_tx(move |_: &mut App, tx: &mut Tx| {
         let options = FileDialogOptions {
             title: tr!("Choose the {} folder", tr(folder.title())),
@@ -400,7 +395,7 @@ fn folder_line(s: &App, found: &Found, folder: Folder, k: &Kit) -> El {
     let automatic = chosen.then(|| {
         Button::new(tr("Automatic"))
             .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::ExtraLarge)
             .on_press(move |s: &mut App| act(s, Action::FirstRunFolder { folder, path: None }))
             .build(k)
             .key(format!("first-folder-{key}-auto"))

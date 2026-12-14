@@ -102,6 +102,36 @@ fn last_launch(store: Option<&crate::launches::Store>) -> Option<Vec<String>> {
     Some(launch.ids)
 }
 
+/// When the running game's process started, in seconds since 1970; `None` when it isn't found or
+/// the time can't be read. Inside a Flatpak the sandbox shows only its own processes, so nothing.
+/// The game is picked out the way `maintenance::game_running` does it.
+fn game_began(game_dir: &Path) -> Option<u64> {
+    use rimstack_core::sources::maintenance::{Process, game_among};
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    if rimstack_core::base::sandbox::sandboxed() {
+        return None;
+    }
+    let mut system = System::new().ok()?;
+    let wanted = ProcessRefreshKind::nothing()
+        .with_exe(UpdateKind::Always)
+        .with_cmd(UpdateKind::Always);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, wanted);
+    system
+        .processes()
+        .values()
+        .filter(|process| {
+            let listed = Process {
+                program: process.exe().map(Path::to_path_buf),
+                command: process.cmd().to_vec(),
+            };
+            game_among(std::slice::from_ref(&listed), game_dir)
+        })
+        .map(sysinfo::Process::start_time)
+        // 0 is what's given when the time couldn't be read.
+        .filter(|&began| began > 0)
+        .max()
+}
+
 fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>) -> Worker {
     let (stop, alive) = mpsc::channel();
     let (send, updates) = mpsc::sync_channel(1);
@@ -177,7 +207,18 @@ fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>)
                         .as_ref()
                         .map(|s| crate::launches::read_versions(&s.versions_file()))
                         .unwrap_or_default();
-                    crate::session::started(&launches, &versions, crate::launches::now())
+                    // Running at the first look: RimHub opened while the game ran, so the game's
+                    // own start time says whether it was this launch.
+                    match first {
+                        true => crate::session::resumed(
+                            &launches,
+                            &versions,
+                            paths.game.as_deref().and_then(game_began),
+                        ),
+                        false => {
+                            crate::session::started(&launches, &versions, crate::launches::now())
+                        }
+                    }
                 })
                 .flatten();
             let launch = (first || previous != config).then(|| last_launch(store.as_ref()));

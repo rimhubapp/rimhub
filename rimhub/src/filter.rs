@@ -36,6 +36,7 @@ pub const MISSING_DEPS: &str = "is:missing-deps";
 pub const ERRORS: &str = "is:error";
 pub const WARNINGS: &str = "is:warning";
 pub const CONFLICT: &str = "is:conflict";
+pub const REPLACED: &str = "is:replaced";
 pub const UPDATED: &str = "is:updated";
 /// Players consider it working on this game version (a figure of 70% or more).
 pub const PLAYERS_OK: &str = "is:players-ok";
@@ -91,6 +92,11 @@ pub const WORDS: &[Word] = &[
         CONFLICT,
         named("Sharing textures"),
         named("ships a texture another active mod also ships"),
+    ),
+    word(
+        REPLACED,
+        named("Replacement available"),
+        named("has a suggested replacement in the community database"),
     ),
     word(
         UPDATED,
@@ -379,7 +385,18 @@ fn term(word: &str) -> Term {
         "is:active" => Term::Side(Side::Active),
         "is:inactive" => Term::Side(Side::Inactive),
         w if w == IN_SEARCH => Term::Searched,
-        w if [NEW, NOTE, MISSING_DEPS, ERRORS, WARNINGS, CONFLICT, UPDATED].contains(&w) => {
+        w if [
+            NEW,
+            NOTE,
+            MISSING_DEPS,
+            ERRORS,
+            WARNINGS,
+            CONFLICT,
+            UPDATED,
+            REPLACED,
+        ]
+        .contains(&w) =>
+        {
             Term::Marked(w.into())
         }
         _ => Term::Text(word.into()),

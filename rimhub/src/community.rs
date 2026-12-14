@@ -1381,6 +1381,29 @@ mod tests {
     }
 
     #[test]
+    fn replacement_filter_matches_community_data() {
+        let mut app = App::demo();
+        app.apply(&Action::CommunityFetch).unwrap();
+        let expected = Side::ALL
+            .into_iter()
+            .flat_map(|side| app.mods.list(side).to_vec())
+            .filter(|&uid| replacement(&app, uid).is_some())
+            .count();
+        assert!(expected > 0);
+        app.apply(&Action::Filter {
+            text: "is:replaced".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            Side::ALL
+                .into_iter()
+                .map(|side| app.mods.matched(side))
+                .sum::<usize>(),
+            expected
+        );
+    }
+
+    #[test]
     fn replacements_and_missing_requirements_join_the_download_queue() {
         let mut s = App::demo();
         let needy = Side::ALL
@@ -1535,16 +1558,17 @@ mod tests {
             text,
         })
         .unwrap();
-        s.apply(&Action::ListLoad {
-            name: "Shared".into(),
-        })
-        .unwrap();
-        assert_eq!(s.lists.missing, [id, "someone.unknown"], "kept as IDs");
+        let before = s.mods.active_ids();
+        let error = s
+            .apply(&Action::ListLoad {
+                name: "Shared".into(),
+            })
+            .unwrap_err();
+        assert_eq!(before, s.mods.active_ids());
+        assert_eq!(s.lists.missing, [id, "someone.unknown"]);
         assert!(
-            s.notice
-                .contains(&format!("2 are not installed: {name}, someone.unknown")),
-            "{}",
-            s.notice
+            error.contains(&format!("{name}, someone.unknown")),
+            "{error}"
         );
     }
 

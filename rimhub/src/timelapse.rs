@@ -290,6 +290,13 @@ fn start_frames(s: &mut App) {
     }
 }
 
+/// Saves only needs the index. Do not open an editor or start encoder discovery.
+pub fn gallery_scan(s: &mut App) {
+    if !s.timelapse.is_scanning() {
+        start_scan(s);
+    }
+}
+
 /// The screen has come into view: read what it needs once.
 pub fn wanted(s: &mut App) {
     if s.timelapse.file.is_none() {

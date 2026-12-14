@@ -99,7 +99,7 @@ pub fn dialog(q: Question, k: &Kit, layer: &mut Vec<El>) {
         .child(
             Button::new(tr("Cancel"))
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::ExtraLarge)
                 .on_press(move |s: &mut App| act(s, cancel.clone()))
                 .build(k)
                 .key(format!("confirm-{key}-cancel")),
@@ -111,7 +111,7 @@ pub fn dialog(q: Question, k: &Kit, layer: &mut Vec<El>) {
                 } else {
                     ButtonVariant::Neutral
                 })
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::ExtraLarge)
                 .on_press(move |s: &mut App| act(s, on_confirm(ticked)))
                 .build(k)
                 .key(format!("confirm-{key}-ok")),

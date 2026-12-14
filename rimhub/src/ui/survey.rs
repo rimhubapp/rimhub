@@ -15,7 +15,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextInput};
 use super::{act, empty, lucide};
 use crate::app::{Action, App};
 use crate::language::tr;
-use crate::reports::Reviewed;
+use crate::reports::{Delivery, Receipt, Reviewed};
 use crate::session::{Answer, Note, Row};
 use crate::{tr, tr_n};
 
@@ -54,21 +54,31 @@ pub fn body(s: &App, k: &Kit) -> El {
             &lucide::INFO,
             tr("No game to answer about"),
             Some(tr(
-                "The question comes after a game you started from RimHub.",
+                "The question comes after a game you started from RimHub, or while it runs from Answer about mods.",
             )),
             k,
         );
     };
+    if let Some(receipt) = &s.reports.receipt {
+        return receipt_view(receipt, k);
+    }
     if let Some(reviewed) = &s.reports.reviewing {
         return review(s, reviewed, k);
     }
     let (rows, total) = crate::session::shown(s);
     let searching = !s.sessions.draft.search.text.trim().is_empty();
     let all = s.sessions.draft.all;
-    let said = match when(s).as_str() {
-        "" => tr("Did these mods work in your last game?").to_owned(),
-        w => tr!("Did these mods work in your last game ({})?", w),
+    let said = match (session.ended == 0, when(s).as_str()) {
+        // Opened from "Answer about mods": the game hasn't ended.
+        (true, "") => tr("Did these mods work in the game that is still running?").to_owned(),
+        (true, w) => tr!(
+            "Did these mods work in the game that is still running ({})?",
+            w
+        ),
+        (false, "") => tr("Did these mods work in your last game?").to_owned(),
+        (false, w) => tr!("Did these mods work in your last game ({})?", w),
     };
+    let sent = s.sessions.sent_count();
     let title = col()
         .key("survey-title")
         .w_full()
@@ -89,7 +99,18 @@ pub fn body(s: &App, k: &Kit) -> El {
             .font(k.ty.small)
             .color(k.c.text_muted)
             .wrap(),
-        );
+        )
+        .children((sent > 0).then(|| {
+            text(tr_n!(
+                sent,
+                "{} answer for this game was sent already. It is at the end of the list; change it there to send the change.",
+                "{} answers for this game were sent already. They are at the end of the list; change one there to send the change."
+            ))
+            .key("survey-sent-note")
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap()
+        }));
 
     let search = all.then(|| {
         let mut input = TextInput::new(&s.sessions.draft.search)
@@ -195,14 +216,14 @@ pub fn body(s: &App, k: &Kit) -> El {
             .child(
                 Button::new(tr("Show all"))
                     .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .on_press(|s: &mut App| act(s, Action::SurveyShowAll))
                     .build(k)
                     .key("survey-show-all"),
             )
     });
 
-    let answered = s.sessions.draft.answered();
+    let answered = s.sessions.to_send();
     let footer = row()
         .key("survey-footer")
         .w_full()
@@ -215,7 +236,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         .child(
             Button::new(tr("Review what will be sent"))
                 .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .disabled(answered == 0)
                 .on_press(|s: &mut App| act(s, Action::SurveyPreview))
                 .build(k)
@@ -225,9 +246,14 @@ pub fn body(s: &App, k: &Kit) -> El {
                 )),
         )
         .child(
-            text(match answered {
-                0 => tr("Nothing to send: every mod is set to don't know").to_owned(),
-                n => tr_n!(n, "{} answer to send", "{} answers to send"),
+            text(match (answered, sent) {
+                (0, 0) => tr("Nothing to send: every mod is set to don't know").to_owned(),
+                (0, n) => tr_n!(
+                    n,
+                    "Nothing new to send: {} answer was sent already",
+                    "Nothing new to send: {} answers were sent already"
+                ),
+                (n, _) => tr_n!(n, "{} answer to send", "{} answers to send"),
             })
             .font(k.ty.small)
             .color(k.c.text_muted)
@@ -238,7 +264,7 @@ pub fn body(s: &App, k: &Kit) -> El {
         .child(
             Button::new(tr("Cancel"))
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press(|s: &mut App| act(s, Action::SurveyCancel))
                 .build(k)
                 .key("survey-cancel"),
@@ -444,7 +470,7 @@ fn review(s: &App, r: &Reviewed, k: &Kit) -> El {
         .child(
             Button::new(tr("Send"))
                 .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .disabled(sending)
                 .on_press(|s: &mut App| act(s, Action::SurveySend))
                 .build(k)
@@ -461,7 +487,7 @@ fn review(s: &App, r: &Reviewed, k: &Kit) -> El {
         .child(
             Button::new(tr("Back"))
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press(|s: &mut App| act(s, Action::SurveyBack))
                 .build(k)
                 .key("review-back"),
@@ -479,9 +505,170 @@ fn review(s: &App, r: &Reviewed, k: &Kit) -> El {
         .child(footer)
 }
 
+/// What became of the report just sent, where Send was pressed: sent, going, waiting or refused,
+/// the answers it carried, and the ways back.
+fn receipt_view(r: &Receipt, k: &Kit) -> El {
+    let n = r.lines.len();
+    let (glyph, tone, head, why) = match &r.state {
+        Delivery::Sending => (
+            &lucide::UPLOAD,
+            k.c.text_muted,
+            tr_n!(n, "Sending {} answer…", "Sending {} answers…"),
+            None,
+        ),
+        Delivery::Sent => (
+            &lucide::CHECK,
+            k.c.success.fg,
+            tr_n!(n, "Sent {} answer", "Sent {} answers"),
+            Some(
+                tr("The server has them. You can still change an answer and send the change.")
+                    .to_owned(),
+            ),
+        ),
+        Delivery::Waiting(why) => (
+            &lucide::CLOCK,
+            k.c.warning.fg,
+            tr_n!(
+                n,
+                "{} answer is waiting to be sent",
+                "{} answers are waiting to be sent"
+            ),
+            Some(why.clone()),
+        ),
+        Delivery::Refused(why) => (
+            &lucide::CIRCLE_ALERT,
+            k.c.danger.fg,
+            tr("The server didn't take your answers").to_owned(),
+            Some(why.clone()),
+        ),
+    };
+    let title = col()
+        .key("receipt-title")
+        .w_full()
+        .px(14.0)
+        .pt(12.0)
+        .pb(8.0)
+        .gap(4.0)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(icon(glyph, 16.0).color(tone))
+                .child(
+                    text(head)
+                        .key("receipt-state")
+                        .role("status")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_strong)
+                        .wrap(),
+                ),
+        )
+        .children(why.map(|why| text(why).font(k.ty.small).color(k.c.text_muted).wrap()));
+    let lines = Arc::new(r.lines.clone());
+    let list = {
+        let drawn = lines.clone();
+        let kit = k.clone();
+        col()
+            .key("receipt-list")
+            .role("list")
+            .label(tr("The answers in this report"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(
+                col()
+                    .key("receipt-answers")
+                    .w_full()
+                    .growth(GrowthSpec::default())
+                    .virtual_rows_version(lines.len())
+                    .virtual_rows(
+                        lines.len(),
+                        PLAIN,
+                        move |_: &App, i| Cow::Owned(format!("receipt-answer-{i}")),
+                        move |_: &App, i| match drawn.get(i) {
+                            Some((name, worked)) => row()
+                                .key(format!("receipt-answer-{i}"))
+                                .w_full()
+                                .h(PLAIN)
+                                .px(14.0)
+                                .gap(8.0)
+                                .center_y()
+                                .child(
+                                    text(name.clone())
+                                        .font(kit.ty.ui)
+                                        .color(kit.c.text_base)
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(match worked {
+                                        true => tr("worked"),
+                                        false => tr("didn't work"),
+                                    })
+                                    .font(kit.ty.small_medium)
+                                    .color(match worked {
+                                        true => kit.c.success.fg,
+                                        false => kit.c.danger.fg,
+                                    }),
+                                ),
+                            None => el().h(PLAIN),
+                        },
+                    ),
+            )
+            .scroll_bar(k)
+    };
+    let footer = row()
+        .key("receipt-footer")
+        .w_full()
+        .px(14.0)
+        .py(8.0)
+        .gap(10.0)
+        .center_y()
+        .flex_wrap()
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+        .child(
+            Button::new(tr("Back to the survey"))
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Large)
+                .on_press(|s: &mut App| act(s, Action::SurveyBack))
+                .build(k)
+                .key("receipt-back"),
+        )
+        .child(
+            Button::new(tr("Close survey"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Large)
+                .on_press(|s: &mut App| act(s, Action::SurveyCancel))
+                .build(k)
+                .key("receipt-close"),
+        );
+    col()
+        .key("receipt")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(title)
+        .child(list)
+        .child(footer)
+}
+
 /// What a row says under the name: why it's here, and what was said before.
-fn note(r: &Row, game: &str) -> String {
+fn note(s: &App, r: &Row, game: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
+    if r.note == Note::Sent {
+        if let Some(sent) = s.sessions.sent_answer(&r.key) {
+            parts.push(match sent.answer {
+                Answer::Didnt => tr("Sent: didn't work").into(),
+                _ => tr("Sent: worked").into(),
+            });
+            if s.sessions.draft.answers.get(&r.key) != Some(sent) {
+                parts.push(tr("changed, not sent yet").into());
+            }
+        }
+        return parts.join(" · ");
+    }
     match r.note {
         Note::New => parts.push(tr("new since the last game").into()),
         Note::Updated(Some(at)) => parts.push(tr!(
@@ -491,7 +678,7 @@ fn note(r: &Row, game: &str) -> String {
         Note::Updated(None) => parts.push(tr("new version since the last game").into()),
         Note::Unlisted if game.is_empty() => parts.push(tr("doesn't list this game").into()),
         Note::Unlisted => parts.push(tr!("doesn't list RimWorld {}", game)),
-        Note::Plain => {}
+        Note::Plain | Note::Sent => {}
     }
     match r.hint {
         Some(true) => parts.push(tr("You said: worked").into()),
@@ -556,7 +743,13 @@ fn mod_row(s: &App, r: &Row, game: &str, k: &Kit) -> El {
             }
             c.child(pill)
         });
-    let said = note(r, game);
+    let said = note(s, r, game);
+    // An answer already sent reads in its answer's colour, so it stands apart from the questions.
+    let tone = match s.sessions.sent_answer(&r.key).map(|g| g.answer) {
+        Some(Answer::Worked) if r.note == Note::Sent => k.c.success.fg,
+        Some(Answer::Didnt) if r.note == Note::Sent => k.c.danger.fg,
+        _ => k.c.text_faint,
+    };
     row()
         .key(format!("survey-row-{}", r.uid))
         .w_full()
@@ -577,8 +770,7 @@ fn mod_row(s: &App, r: &Row, game: &str, k: &Kit) -> El {
                         .truncate(),
                 )
                 .children(
-                    (!said.is_empty())
-                        .then(|| text(said).font(k.ty.small).color(k.c.text_faint).truncate()),
+                    (!said.is_empty()).then(|| text(said).font(k.ty.small).color(tone).truncate()),
                 ),
         )
         .child(choices)

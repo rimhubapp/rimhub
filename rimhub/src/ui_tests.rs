@@ -508,9 +508,13 @@ fn a_requirement_in_details_selects_that_mod() {
 /// The Logs screen on a made-up log of `lines` lines, with the app's poll
 /// (which lands reads and filters, and brings jumped-to lines into view).
 fn logs_runtime(lines: usize) -> Runtime<App> {
-    use crate::app::Action;
+    logs_page_runtime(lines, crate::logs::Page::Raw)
+}
+
+fn logs_page_runtime(lines: usize, page: crate::logs::Page) -> Runtime<App> {
     let mut a = app();
     a.apply(&Action::LogsGenerate { lines }).unwrap();
+    a.apply(&Action::LogsPage { page }).unwrap();
     a.apply(&Action::Screen {
         screen: crate::layout::Screen::Logs,
     })
@@ -539,7 +543,7 @@ fn visible_lines(rt: &Runtime<App>) -> Vec<usize> {
 
 #[test]
 fn find_the_broken_mod_in_the_logs_header_starts_a_hunt() {
-    let mut rt = logs_runtime(2_000);
+    let mut rt = logs_page_runtime(2_000, crate::logs::Page::Overview);
     assert!(rt.find("logs-hunt").is_some());
     rt.click("logs-hunt");
     rt.frame(3.0 / 60.0);
@@ -575,6 +579,13 @@ fn arrows_move_through_the_log_lines_the_error_groups_and_the_launches() {
     assert_eq!(rt.state.logs.line, Some(last));
     assert!(visible_lines(&rt).contains(&last));
 
+    rt.update(|s, _| {
+        s.apply(&Action::LogsPage {
+            page: crate::logs::Page::Errors,
+        })
+        .unwrap();
+    });
+    rt.frame(1.5);
     let first = rt.state.logs.listed()[0];
     let second = rt.state.logs.listed()[1];
     at = 2.0;
@@ -582,6 +593,8 @@ fn arrows_move_through_the_log_lines_the_error_groups_and_the_launches() {
     tap(&mut rt, Key::Down, &mut at);
     assert_eq!(rt.state.logs.group, Some(second));
 
+    // The history is beside the report without asking for it.
+    rt.frame(2.5);
     rt.click("logs-launch-last");
     at = 3.0;
     tap(&mut rt, Key::Down, &mut at);
@@ -686,8 +699,11 @@ fn a_right_click_on_a_line_copies_it_and_wrapped_lines_grow_without_building_mor
         .headless_runtime(SIZE, Env::new(true, 1.0));
     rt.frame(0.0);
     rt.update(|s, _| {
-        s.apply(&crate::app::Action::LogsGenerate { lines: 200_000 })
-            .unwrap();
+        s.apply(&Action::LogsGenerate { lines: 200_000 }).unwrap();
+        s.apply(&Action::LogsPage {
+            page: crate::logs::Page::Raw,
+        })
+        .unwrap();
     });
     rt.frame(1.0 / 60.0);
     rt.settle_all();
@@ -722,13 +738,17 @@ fn a_right_click_on_a_line_copies_it_and_wrapped_lines_grow_without_building_mor
 }
 
 #[test]
-fn clicking_an_error_group_jumps_the_log_to_its_first_line() {
+fn show_in_log_jumps_to_the_first_line_and_back_restores_filters() {
     let mut rt = logs_runtime(20_000);
     let last = *rt.state.logs.listed().last().unwrap();
     let line = rt.state.logs.loaded.as_ref().unwrap().groups[last].line;
     assert!(!visible_lines(&rt).contains(&line), "starts elsewhere");
     rt.update(|s, _| {
         s.logs.filter_by("INFO", None);
+        s.apply(&Action::LogsPage {
+            page: crate::logs::Page::Errors,
+        })
+        .unwrap();
     });
     rt.frame(3.0 / 60.0);
     rt.wheel(
@@ -745,6 +765,12 @@ fn clicking_an_error_group_jumps_the_log_to_its_first_line() {
         rt.frame(t as f64 / 60.0);
     }
     assert_eq!(rt.state.logs.group, Some(last));
+    assert_eq!(rt.state.logs.filter.text, "INFO");
+    assert!(rt.find("logs-lines").is_none());
+    rt.click("logs-problem-show");
+    for t in 9..13 {
+        rt.frame(t as f64 / 60.0);
+    }
     assert_eq!(rt.state.logs.line, Some(line));
     assert!(
         rt.state.logs.filter.text.is_empty(),
@@ -766,10 +792,16 @@ fn clicking_an_error_group_jumps_the_log_to_its_first_line() {
     let r = rect(&rt, &format!("log-{other}"));
     rt.pointer_down(r[0] + 200.0, r[1] + r[3] / 2.0);
     rt.pointer_up(r[0] + 200.0, r[1] + r[3] / 2.0);
-    rt.frame(10.0 / 60.0);
-    rt.frame(11.0 / 60.0);
+    rt.frame(13.0 / 60.0);
+    rt.frame(14.0 / 60.0);
     assert_eq!(rt.state.logs.line, Some(other));
     assert_eq!(visible_lines(&rt), shown, "the list stays put");
+
+    rt.click("logs-back");
+    rt.frame(15.0 / 60.0);
+    assert!(rt.find("logs-problem-show").is_some());
+    assert_eq!(rt.state.logs.group, Some(last));
+    assert_eq!(rt.state.logs.filter.text, "INFO");
 }
 
 /// Wheels `frames` times by `dy` over the log, returning each frame's time (ms, sorted) and the
@@ -1848,6 +1880,9 @@ fn every_search_boxs_clear_button_empties_it() {
             vec![
                 Action::LogsGenerate { lines: 50 },
                 screen(Screen::Logs),
+                Action::LogsPage {
+                    page: crate::logs::Page::Raw,
+                },
                 Action::LogsFilter { text: text() },
             ],
             |s| &s.logs.filter.text,
@@ -1857,6 +1892,9 @@ fn every_search_boxs_clear_button_empties_it() {
             vec![
                 Action::LogsGenerate { lines: 500 },
                 screen(Screen::Logs),
+                Action::LogsPage {
+                    page: crate::logs::Page::Errors,
+                },
                 Action::LogsFilterErrors { text: text() },
             ],
             |s| &s.logs.group_filter.text,
@@ -2666,11 +2704,267 @@ fn hub_opens_the_selected_workshop_item_in_one_click() {
     let id = rt.state.workshop.discoveries[0].id.clone();
     let [x, _, width, _] = rect(&rt, "hub-discover");
     assert!(
-        x >= 900.0 && x + width <= 1441.0 && width >= 320.0,
+        x >= 720.0 && x + width <= 1441.0 && width >= 320.0,
         "{x} {width}"
     );
     rt.click("hub-discovery-0");
     rt.frame(2.0 / 60.0);
     assert_eq!(rt.state.screen, layout::Screen::Workshop);
     assert_eq!(rt.state.workshop.selected, Some(id));
+}
+
+/// A game RimHub started a minute ago is running, "Ask after games" is on, a made-up server takes
+/// reports, and the first `n` active mods have package IDs a report can carry. On the Saves tab,
+/// a single-panel tab, as in the layout the bug was reported with.
+fn game_under_way(n: usize) -> (App, Vec<u32>, std::sync::Arc<crate::reports::Fake>) {
+    let mut app = app();
+    app.settings.prefs.assistant.bubble = false;
+    let fake = std::sync::Arc::new(crate::reports::Fake::default());
+    app.reports.use_sender(fake.clone());
+    app.apply(&Action::ReportsUrl {
+        url: "http://reports.test".into(),
+    })
+    .unwrap();
+    app.apply(&Action::ReportsAsk { on: true }).unwrap();
+    app.apply(&Action::Screen {
+        screen: layout::Screen::Saves,
+    })
+    .unwrap();
+    let uids: Vec<u32> = app.mods.list(Side::Active)[..n].to_vec();
+    let chosen = uids.clone();
+    app.mods.learn(|uid, m| {
+        let Some(at) = chosen.iter().position(|&u| u == uid) else {
+            return false;
+        };
+        m.id = format!("madeup.mod{at}");
+        true
+    });
+    let ids = uids
+        .iter()
+        .map(|&u| crate::model::rule_key(app.mods.get(u).unwrap()))
+        .collect();
+    app.live.running = true;
+    let now = crate::launches::now();
+    app.sessions.observe_at(
+        true,
+        Some(crate::session::Session {
+            time: now - 60,
+            ids,
+            ..Default::default()
+        }),
+        true,
+        now,
+        "",
+    );
+    (app, uids, fake)
+}
+
+fn step(rt: &mut Runtime<App>) {
+    rt.frame(1.0 / 60.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+}
+
+/// Whether `key` is laid out and not on its way out.
+fn shown(rt: &Runtime<App>, key: &str) -> bool {
+    rt.elements()
+        .into_iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+/// Answer about mods, three answers, review, Send: the click path of the report.
+fn answer_and_send(rt: &mut Runtime<App>, uids: &[u32]) {
+    rt.click("play-answer");
+    step(rt);
+    for &u in &uids[..3] {
+        rt.click(&format!("survey-row-{u}-worked"));
+        step(rt);
+    }
+    rt.click("survey-review");
+    step(rt);
+    assert!(rt.state.reports.reviewing.is_some(), "{}", rt.state.notice);
+    rt.click("review-send");
+    step(rt);
+}
+
+#[test]
+fn after_send_the_survey_says_what_was_sent_and_answer_about_mods_works_again() {
+    let (app, uids, fake) = game_under_way(20);
+    let mut rt = runtime(app);
+    answer_and_send(&mut rt, &uids);
+    assert_eq!(fake.posted.lock().unwrap().len(), 1);
+    // Where Send was pressed: what became of it, the answers, and the ways back.
+    assert!(shown(&rt, "panel-survey"), "the survey stays in view");
+    let receipt = rt.state.reports.receipt.clone().expect("a receipt");
+    assert_eq!(receipt.state, crate::reports::Delivery::Sent);
+    assert_eq!(receipt.lines.len(), 3);
+    for key in [
+        "receipt-state",
+        "receipt-answer-2",
+        "receipt-back",
+        "receipt-close",
+    ] {
+        assert!(shown(&rt, key), "{key}");
+    }
+    assert!(!shown(&rt, "review-send"));
+    assert!(
+        !shown(&rt, "assistant-bubble"),
+        "it would cover the survey's buttons"
+    );
+
+    // Back to the survey: the three sent answers are marked and at the end, Review has nothing
+    // new to send, and a changed one can be sent.
+    rt.click("receipt-back");
+    step(&mut rt);
+    assert!(rt.state.reports.receipt.is_none());
+    let rows = crate::session::rows(&rt.state);
+    let sent: Vec<u32> = rows
+        .iter()
+        .filter(|r| r.note == crate::session::Note::Sent)
+        .map(|r| r.uid)
+        .collect();
+    assert_eq!(sent.len(), 3);
+    assert!(rows[rows.len() - 3..].iter().all(|r| sent.contains(&r.uid)));
+    assert!(!rows[..rows.len() - 3].iter().any(|r| sent.contains(&r.uid)));
+    assert_eq!(rt.state.sessions.to_send(), 0);
+    assert!(shown(&rt, "survey-sent-note"));
+    // Found by searching, as a long list would need.
+    let name = rt.state.mods.get(uids[1]).unwrap().name.clone();
+    rt.state
+        .apply(&Action::SurveySearch { text: name })
+        .unwrap();
+    step(&mut rt);
+    rt.click(&format!("survey-row-{}-didnt", uids[1]));
+    step(&mut rt);
+    assert_eq!(rt.state.sessions.to_send(), 1);
+    rt.click("survey-review");
+    step(&mut rt);
+    rt.click("review-send");
+    step(&mut rt);
+    let posted = fake.posted.lock().unwrap().clone();
+    assert_eq!(posted.len(), 2);
+    let second: serde_json::Value = serde_json::from_str(&posted[1].1).unwrap();
+    assert_eq!(
+        second["answers"].as_array().unwrap().len(),
+        1,
+        "only the change"
+    );
+    assert_eq!(second["answers"][0]["worked"], false);
+
+    // Closed, then Answer about mods: the survey again, at the questions, answers kept.
+    rt.click("receipt-close");
+    step(&mut rt);
+    assert!(!shown(&rt, "panel-survey"));
+    assert!(rt.state.sessions.survey.is_none());
+    for _ in 0..2 {
+        rt.click("play-answer");
+        step(&mut rt);
+        assert!(shown(&rt, "panel-survey"), "{}", rt.state.notice);
+        assert!(shown(&rt, "survey-review"));
+        assert_eq!(rt.state.sessions.draft.answered(), 3);
+        assert_eq!(rt.state.sessions.sent_count(), 3);
+        // Pressed while the survey is open on another tab, it comes to this one only.
+        rt.state
+            .apply(&Action::Screen {
+                screen: layout::Screen::Mods,
+            })
+            .unwrap();
+        step(&mut rt);
+    }
+    assert!(rt.state.layout.contains(&Panel::Survey));
+    assert!(
+        rt.state
+            .stashed
+            .values()
+            .all(|l| !l.contains(&Panel::Survey)),
+        "one survey, on the tab showing"
+    );
+}
+
+#[test]
+fn in_the_window_the_receipt_shows_sending_then_sent() {
+    let (mut app, uids, _) = game_under_way(20);
+    app.waker = Some(std::sync::Arc::new(|| {}));
+    let mut rt = runtime(app);
+    answer_and_send(&mut rt, &uids);
+    assert!(shown(&rt, "receipt-state"));
+    let mut landed = false;
+    for _ in 0..400 {
+        rt.state.poll();
+        if rt.state.reports.receipt.as_ref().map(|r| &r.state)
+            == Some(&crate::reports::Delivery::Sent)
+        {
+            landed = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(landed, "{:?}", rt.state.reports.receipt);
+    step(&mut rt);
+    assert!(shown(&rt, "receipt-state") && shown(&rt, "panel-survey"));
+    // Answer about mods from the receipt goes back to the questions.
+    rt.click("play-answer");
+    step(&mut rt);
+    assert!(rt.state.reports.receipt.is_none());
+    assert!(shown(&rt, "survey-review"));
+}
+
+#[test]
+fn answers_sent_before_a_restart_show_as_sent_in_the_same_game_and_after_it() {
+    let (app, uids, _) = game_under_way(20);
+    let mut rt = runtime(app);
+    answer_and_send(&mut rt, &uids);
+    let store = rt.state.reports.store.clone();
+    let session = rt.state.sessions.under_way().cloned().unwrap();
+    // RimHub restarts while the game runs: only reports.json remembers.
+    let (mut again, _, _) = game_under_way(20);
+    again.reports.store = store;
+    again.sessions = Default::default();
+    let ids = session.ids.clone();
+    again.sessions.observe_at(
+        true,
+        Some(crate::session::Session {
+            time: session.time,
+            ids,
+            ..Default::default()
+        }),
+        true,
+        session.time,
+        "",
+    );
+    let mut rt = runtime(again);
+    rt.click("play-answer");
+    step(&mut rt);
+    let check = |s: &App| {
+        assert_eq!(s.sessions.sent_count(), 3);
+        assert_eq!(s.sessions.draft.answered(), 3);
+        assert_eq!(s.sessions.to_send(), 0);
+        let rows = crate::session::rows(s);
+        assert!(
+            rows[rows.len() - 3..]
+                .iter()
+                .all(|r| r.note == crate::session::Note::Sent)
+        );
+    };
+    check(&rt.state);
+    assert!(shown(&rt, "survey-sent-note"));
+    assert!(
+        rt.state.apply(&Action::SurveyPreview).is_err(),
+        "nothing new to send"
+    );
+    // The game ends after one more restart: the after-game survey knows them too.
+    let store = rt.state.reports.store.clone();
+    let (mut after, _, _) = game_under_way(20);
+    after.reports.store = store;
+    after.sessions = Default::default();
+    after
+        .sessions
+        .observe_at(true, Some(session.clone()), true, session.time, "");
+    let game = after.mods.current_game();
+    after.live.running = false;
+    after
+        .sessions
+        .observe_at(false, None, true, crate::launches::now(), &game);
+    after.apply(&Action::SurveyOpen).unwrap();
+    check(&after);
 }

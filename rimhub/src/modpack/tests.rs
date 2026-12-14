@@ -87,7 +87,7 @@ fn manifest_json(settings: Vec<SettingEntry>) -> Vec<u8> {
 }
 
 fn list_bytes() -> Vec<u8> {
-    list_xml("1.6", &["madeup.one".into()]).into_bytes()
+    list_xml("1.6", &pack().ids).into_bytes()
 }
 
 /// The pieces of a good pack, with one of them swapped for the hostile one by each test.
@@ -342,4 +342,21 @@ fn list_xml_reads_what_it_writes_and_what_the_game_writes() {
     assert_eq!((version.as_str(), again), ("1.6.4871 rev598", ids));
     let game = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ModsConfigData>\n<version>1.5.4297 rev1114</version>\n<activeMods>\n<li>ludeon.rimworld</li>\n</activeMods>\n<knownExpansions><li>x</li></knownExpansions>\n</ModsConfigData>";
     assert_eq!(parse_list(game.as_bytes()).unwrap().1, ["ludeon.rimworld"]);
+}
+
+#[test]
+fn manifest_and_list_must_agree_on_unique_positions_and_packages() {
+    let mut p = pack();
+    p.ids.swap(0, 1);
+    assert!(write(&p).is_err());
+    let mut entries = good_entries();
+    entries.iter_mut().find(|(n, _)| n == LIST).unwrap().1 = list_xml("1.6", &p.ids).into_bytes();
+    assert!(read(&zip_entries(&entries)).is_err());
+    let mut p = pack();
+    p.manifest.mods[1].active_index = 0;
+    assert!(write(&p).is_err());
+    let mut p = pack();
+    p.ids[1] = "MadeUp.ONE".into();
+    p.manifest.mods[1].package_id = p.ids[1].clone();
+    assert!(write(&p).is_err());
 }

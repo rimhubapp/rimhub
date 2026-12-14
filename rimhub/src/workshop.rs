@@ -97,6 +97,8 @@ pub enum Switch {
     Mature,
     /// Hides installed items from the rows already loaded.
     HideInstalled,
+    /// Results as a dense list rather than cards (this session only).
+    Dense,
 }
 
 /// A key typed in: never printed, not even by `{:?}` of the action that carries it.
@@ -162,6 +164,15 @@ pub enum Reading {
     Busy,
     Missing,
     Ready,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Bookmark {
+    pub text: String,
+    picked: Picked,
+    sort: String,
+    collections: bool,
+    hide_installed: bool,
 }
 
 /// What the search asks.
@@ -365,6 +376,8 @@ pub struct Workshop {
     missing_pictures: HashSet<String>,
     /// Narrow windows: the filters shown in place of the results.
     pub filters_open: bool,
+    /// Results as a dense list rather than cards: a view choice for this session.
+    pub dense: bool,
     pub database: Option<Database>,
     sweep_started: bool,
     watch_check_at: Option<Instant>,
@@ -383,6 +396,7 @@ pub struct Workshop {
     pub page: usize,
     generation: u64,
     details_generation: u64,
+    preview: std::cell::RefCell<Option<Preview>>,
     pub revision: u64,
     /// RimStack kept a Steam key and RimHub hasn't asked for it yet: the first time the screen
     /// opens with no key of RimHub's own, RimStack's is read and kept as RimHub's.
@@ -442,6 +456,7 @@ impl Workshop {
             picture_order: VecDeque::new(),
             missing_pictures: HashSet::new(),
             filters_open: false,
+            dense: false,
             database: None,
             sweep_started: false,
             watch_check_at: None,
@@ -462,6 +477,7 @@ impl Workshop {
             page: PAGE,
             generation: 0,
             details_generation: 0,
+            preview: Default::default(),
             revision: 0,
             rimstacks_key: false,
             tx,
@@ -1049,12 +1065,20 @@ fn fetch_pictures(s: &mut App) {
 }
 
 pub fn fetch_pictures_for(s: &mut App, indices: impl IntoIterator<Item = usize>) {
-    let w = &mut s.workshop;
-    let Some(source) = w.source() else { return };
+    let w = &s.workshop;
     let ids: Vec<String> = indices
         .into_iter()
         .filter_map(|index| w.rows.get(index))
         .map(|r| r.id.clone())
+        .collect();
+    fetch_picture_ids(s, ids);
+}
+
+fn fetch_picture_ids(s: &mut App, ids: Vec<String>) {
+    let w = &mut s.workshop;
+    let Some(source) = w.source() else { return };
+    let ids: Vec<_> = ids
+        .into_iter()
         .filter(|id| !w.asked_pictures.contains(id))
         .collect();
     if ids.is_empty() {
@@ -1230,6 +1254,107 @@ pub fn standing(s: &App, id: &str) -> Standing {
     }
 }
 
+/// Both the preview and the action walk the same cached graph. The action always
+/// checks again since the user may have changed the queue in another panel.
+fn queue_plan(s: &App, source: &dyn Browse, id: &str) -> (Vec<(String, String)>, usize) {
+    let mut list = DownloadList::default();
+    for e in &s.downloads.entries {
+        if !e.state.finished() {
+            list.add(ListRow::new(e.source.clone(), e.title.clone(), Why::Added));
+        }
+    }
+    let already = list.rows().len();
+    let done = add_with_requirements(&mut list, source, &|at| installed(s, at), id);
+    let items = list.rows()[already..]
+        .iter()
+        .map(|r| (r.id.clone(), r.title.clone()))
+        .collect();
+    (items, done.unknown.len())
+}
+
+#[derive(Default)]
+pub struct Preview {
+    stamp: (u64, u64, u64, u64),
+    pub downloads: usize,
+    pub unknown: usize,
+    pub exact: Option<u32>,
+    pub alternatives: Vec<u32>,
+}
+
+/// Only an exact Workshop ID can identify a copy for activation. Sharing a
+/// package ID (including RimWorld's _steam suffix) is evidence of a variant.
+fn copies(s: &App, id: &str, package: Option<&str>) -> (Option<u32>, Vec<u32>) {
+    let exact = crate::unsubscribe::installed_from(s, id).or_else(|| {
+        s.downloads.entries.iter().find_map(|e| {
+            let uid = e.uid?;
+            (e.source == id
+                && e.state == crate::downloads::State::Done
+                && s.mods.place(uid).is_some())
+            .then_some(uid)
+        })
+    });
+    let Some(package) = exact
+        .and_then(|uid| s.mods.get(uid))
+        .map(|m| m.id.as_str())
+        .filter(|p| !p.is_empty())
+        .or(package)
+    else {
+        return (exact, vec![]);
+    };
+    let base = ids::split_steam(package).0;
+    if base.is_empty() {
+        return (exact, vec![]);
+    }
+    let alternatives = [Side::Active, Side::Inactive]
+        .into_iter()
+        .flat_map(|side| s.mods.list(side).iter().copied())
+        .filter(|&uid| {
+            Some(uid) != exact
+                && s.mods.get(uid).is_some_and(|m| {
+                    !m.id.is_empty()
+                        && (s.game.is_none() || m.installed.is_some())
+                        && ids::split_steam(&m.id).0 == base
+                })
+        })
+        .collect();
+    (exact, alternatives)
+}
+
+/// One selected item only. Never walk the installed library per card or frame.
+pub fn preview<'a>(s: &'a App, shown: &Shown) -> std::cell::Ref<'a, Preview> {
+    let w = &s.workshop;
+    let stamp = (
+        w.details_generation,
+        w.revision,
+        s.mods.revision(),
+        s.downloads.revision,
+    );
+    if w.preview.borrow().as_ref().is_none_or(|p| p.stamp != stamp) {
+        let source = w.source();
+        let package = source
+            .as_ref()
+            .and_then(|src| src.entry(&shown.id))
+            .and_then(|entry| entry.package_id);
+        let (exact, alternatives) = copies(s, &shown.id, package.as_deref());
+        let (downloads, unknown) = if let Some(src) = source
+            .filter(|_| !shown.collection && (!shown.requires.is_empty() || shown.unknown > 0))
+        {
+            let (items, unknown) = queue_plan(s, &*src, &shown.id);
+            (items.len(), unknown)
+        } else {
+            (0, shown.unknown)
+        };
+        w.preview.replace(Some(Preview {
+            stamp,
+            downloads,
+            unknown,
+            exact,
+            alternatives,
+        }));
+    }
+    std::cell::Ref::map(w.preview.borrow(), |p| p.as_ref().unwrap())
+}
+
 /// Hands an item (and, asked, what it requires and isn't installed) to the Downloads queue,
 /// waiting for Download there. A collection is queued whole: Downloads opens it into its items.
 fn add(s: &mut App, id: String, with_requirements: bool) -> Result<String, String> {
@@ -1262,24 +1387,7 @@ fn add(s: &mut App, id: String, with_requirements: bool) -> Result<String, Strin
     let mut items: Vec<(String, String)> = Vec::new();
     let mut unknown = 0;
     if with_requirements {
-        // Core's walk, run against a list holding what's queued already.
-        let mut list = DownloadList::default();
-        for e in &s.downloads.entries {
-            if !e.state.finished() {
-                list.add(ListRow::new(e.source.clone(), e.title.clone(), Why::Added));
-            }
-        }
-        let is_installed = |at: &str| installed(s, at);
-        let done = add_with_requirements(&mut list, &*source, &is_installed, &id);
-        unknown = done.unknown.len();
-        for added in done.added {
-            let title = list
-                .rows()
-                .iter()
-                .find(|r| r.id == added)
-                .map_or_else(|| added.clone(), |r| r.title.clone());
-            items.push((added, title));
-        }
+        (items, unknown) = queue_plan(s, &*source, &id);
     } else {
         items.push((id.clone(), title.clone()));
     }
@@ -1441,6 +1549,7 @@ fn forget_key(s: &mut App) -> Result<String, String> {
 pub fn discover(s: &mut App) {
     let w = &s.workshop;
     if s.screen != Screen::Hub
+        || s.settings.prefs.hide_hub_workshop
         || w.discovering
         || w.key.checking
         || w.discovered_at
@@ -1521,6 +1630,10 @@ fn land(s: &mut App, msg: Msg) {
             w.discovery_failed = result.is_err();
             w.discovered_at = result.is_ok().then(now);
             w.discoveries = result.unwrap_or_default();
+            if !s.settings.prefs.hide_hub_workshop && s.screen == Screen::Hub {
+                let ids = w.discoveries.iter().take(8).map(|r| r.id.clone()).collect();
+                fetch_picture_ids(s, ids);
+            }
         }
         Msg::Found {
             generation,
@@ -1604,6 +1717,7 @@ fn land(s: &mut App, msg: Msg) {
             match answer {
                 Ok(Some(shown)) => {
                     fetch_hero(s, &shown);
+                    s.workshop.preview.get_mut().take();
                     s.workshop.shown = Some(shown);
                 }
                 Ok(None) => {
@@ -1804,6 +1918,53 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             }
             Ok(String::new())
         }
+        Action::WorkshopBookmark => {
+            let w = &s.workshop;
+            let text = w.query.text.trim();
+            if text.is_empty() || text.len() > 1024 {
+                return Err(crate::language::tr("Enter a shorter, nonempty search").into());
+            }
+            let item = Bookmark {
+                text: text.to_owned(),
+                picked: w.asked.picked.clone(),
+                sort: w.sort_id().into(),
+                collections: w.asked.collections,
+                hide_installed: s.settings.prefs.workshop_hide_installed,
+            };
+            let saved = &mut s.settings.prefs.workshop_searches;
+            if saved.contains(&item) {
+                return Ok(crate::language::tr("Search already saved").into());
+            }
+            if saved.len() >= 12 {
+                return Err(crate::language::tr("Remove a saved search first").into());
+            }
+            saved.insert(0, item);
+            s.settings.changed();
+            Ok(crate::language::tr("Search saved").into())
+        }
+        Action::WorkshopForget { at } | Action::WorkshopRecall { at } => {
+            let saved = &mut s.settings.prefs.workshop_searches;
+            let item = saved
+                .get(*at)
+                .cloned()
+                .ok_or_else(|| crate::language::tr("Saved search unavailable"))?;
+            if matches!(action, Action::WorkshopForget { .. }) {
+                saved.remove(*at);
+                s.settings.changed();
+                return Ok(String::new());
+            }
+            s.workshop.asked.picked = item.picked;
+            s.workshop.asked.collections = item.collections;
+            s.workshop.wanted_sort = item.sort;
+            s.settings.prefs.workshop_hide_installed = item.hide_installed;
+            s.settings.changed();
+            run(
+                s,
+                &Action::WorkshopSearch {
+                    text: Some(item.text),
+                },
+            )
+        }
         Action::WorkshopSearch { text } => {
             if let Some(text) = text
                 && s.workshop.query.text != *text
@@ -1877,6 +2038,10 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                     s.settings.prefs.workshop_hide_installed =
                         flip(s.settings.prefs.workshop_hide_installed);
                     s.settings.changed();
+                    return Ok(String::new());
+                }
+                Switch::Dense => {
+                    w.dense = flip(w.dense);
                     return Ok(String::new());
                 }
                 Switch::HideUnowned => {
@@ -2059,4 +2224,80 @@ pub fn describe(s: &App) -> serde_json::Value {
         "key_status": key_status(s),
         "show_mature": s.settings.prefs.show_mature,
     })
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    #[test]
+    fn bookmarks_round_trip_without_storing_credentials() {
+        let mut s = App::demo();
+        s.apply(&Action::WorkshopQuery {
+            text: "storage".into(),
+        })
+        .unwrap();
+        s.workshop.asked.picked.hide_unowned = true;
+        for _ in 0..2 {
+            s.apply(&Action::WorkshopBookmark).unwrap();
+        }
+        assert_eq!(s.settings.prefs.workshop_searches.len(), 1);
+        let json = serde_json::to_string(&s.settings.prefs.workshop_searches).unwrap();
+        s.settings.prefs.workshop_searches = serde_json::from_str(&json).unwrap();
+        s.workshop.asked.picked.hide_unowned = false;
+        s.apply(&Action::WorkshopRecall { at: 0 }).unwrap();
+        assert!(s.workshop.asked.picked.hide_unowned);
+        assert_eq!(s.workshop.asked.text, "storage");
+        s.apply(&Action::WorkshopForget { at: 0 }).unwrap();
+        assert!(s.apply(&Action::WorkshopRecall { at: 0 }).is_err());
+    }
+    #[test]
+    fn queue_preview_matches_the_action_and_refreshes_without_activating() {
+        let mut s = App::demo();
+        s.apply(&Action::Screen {
+            screen: Screen::Workshop,
+        })
+        .unwrap();
+        s.apply(&Action::WorkshopSelect {
+            id: Some("3100000002".into()),
+        })
+        .unwrap();
+        let before = s.mods.list(crate::model::Side::Active).to_vec();
+        let plan = preview(&s, s.workshop.shown.as_ref().unwrap());
+        assert_eq!((plan.downloads, plan.unknown), (2, 1));
+        drop(plan);
+        s.apply(&Action::WorkshopAdd {
+            id: None,
+            with_requirements: true,
+        })
+        .unwrap();
+        assert_eq!(s.downloads.entries.len(), 2);
+        assert_eq!(preview(&s, s.workshop.shown.as_ref().unwrap()).downloads, 0);
+        assert_eq!(s.mods.list(crate::model::Side::Active), before);
+    }
+    #[test]
+    fn an_exact_copy_and_an_active_variant_are_separate() {
+        let mut s = App::demo();
+        let uid = *s
+            .mods
+            .list(Side::Inactive)
+            .iter()
+            .find(|&&uid| s.mods.get(uid).unwrap().workshop)
+            .unwrap();
+        let other = s.mods.list(Side::Active)[0];
+        s.mods.set_id(uid, "author.mod_steam");
+        s.mods.set_id(other, "Author.Mod");
+        let item = crate::unsubscribe::workshop_id(&s, uid).unwrap();
+        assert_eq!(copies(&s, &item, None), (Some(uid), vec![other]));
+    }
+    #[test]
+    fn shared_package_id_alone_never_enables_activation() {
+        let mut s = App::demo();
+        let uid = s.mods.list(crate::model::Side::Inactive)[0];
+        s.mods.set_id(uid, "Author.Mod_steam");
+        assert_eq!(
+            copies(&s, "3100000002", Some("author.mod")),
+            (None, vec![uid])
+        );
+        assert_eq!(copies(&s, "3100000002", Some("")), (None, vec![]));
+    }
 }

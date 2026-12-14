@@ -5,7 +5,7 @@
 
 use crate::language::tr;
 use crate::tr;
-use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 use rune_kit::{SegmentedControl, Switch};
 
@@ -21,19 +21,32 @@ pub type Rows = Vec<(&'static [&'static str], El)>;
 fn button(key: &str, label: &str, enabled: bool, action: Action, k: &Kit) -> El {
     Button::new(tr(label))
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .disabled(!enabled)
         .on_press(move |s: &mut App| act(s, action.clone()))
         .build(k)
         .key(key.to_owned())
 }
 
+/// The backends Settings lists: the offered ones, then a legacy one (LM Studio) while it is
+/// chosen or allowed, so old prefs still show what they use and it can be taken back.
+pub fn listed(s: &App) -> Vec<Backend> {
+    let cfg = &s.settings.prefs.assistant;
+    let mut out = s.chat.offered();
+    for b in Backend::LEGACY {
+        if (cfg.backend == Some(b) || cfg.allowed(b)) && !out.contains(&b) {
+            out.push(b);
+        }
+    }
+    out
+}
+
 /// The backend, model, key, what was allowed, steps and "What's sent".
 pub fn setup(s: &App, k: &Kit) -> Rows {
     let cfg = &s.settings.prefs.assistant;
     let chosen = cfg.backend;
-    // The built-in backends, and each coding CLI that was found on this PC.
-    let offered = s.chat.offered();
+    // The built-in backends, each coding CLI that was found on this PC, and a legacy one in use.
+    let offered = listed(s);
     let picker = SegmentedControl::new(
         &offered
             .iter()
@@ -44,14 +57,14 @@ pub fn setup(s: &App, k: &Kit) -> Rows {
     .label(tr("Backend"))
     .fit()
     .on_pick(|s: &mut App, i, _: &mut Tx| {
-        if let Some(&backend) = s.chat.offered().get(i) {
+        if let Some(&backend) = listed(s).get(i) {
             act(s, Action::AssistantUse { backend })
         }
     })
     .build(k)
     .key("settings-assistant-backend");
     let backend = stacked(tr("Backend"), picker, k).child(hint(
-        tr("Where questions are answered. Ollama and LM Studio run on this PC; nothing leaves it. A coding CLI shows here when it is installed.")
+        tr("Where questions are answered. Ollama runs on this PC; nothing leaves it. For LM Studio, Unsloth or llama.cpp, choose Custom server and give its address. A coding CLI shows here when it is installed.")
             .into(),
         k,
     ));
@@ -110,7 +123,7 @@ pub fn setup(s: &App, k: &Kit) -> Rows {
                 .font(k.ty.ui)
                 .color(k.c.text_base),
         );
-    for b in s.chat.offered() {
+    for b in listed(s) {
         let host = match openai::origin_of(&cfg.base_of(b)) {
             _ if b.is_acp() => tr("on this PC").to_owned(),
             h if h.trim_start_matches("://").is_empty() => tr("(address not set)").to_owned(),
@@ -144,6 +157,8 @@ pub fn setup(s: &App, k: &Kit) -> Rows {
         k,
     );
 
+    // The row only: the text it opens comes after the review (see `preview`), so the controls
+    // above it keep their places while it is open.
     let sent = {
         let link = button(
             "settings-assistant-sent",
@@ -154,38 +169,28 @@ pub fn setup(s: &App, k: &Kit) -> Rows {
             },
             k,
         );
-        let mut c = col().w_full().gap(8.0).child(setting_row(
+        setting_row(
             tr("What's sent").into(),
-            tr("Shows your next question as it would leave this PC, with your name, folders and Steam id replaced"),
+            tr(
+                "Shows your next question as it would leave this PC, with your name, folders and Steam id replaced",
+            ),
             link,
             k,
-        ));
-        if let Some(p) = &s.chat.preview {
-            c = c.child(
-                col()
-                    .key("settings-assistant-preview")
-                    .role("region")
-                    .label(tr("What's sent"))
-                    .w_full()
-                    .max_h(220.0)
-                    .padding(10.0)
-                    .radius(8.0)
-                    .border(1.0, k.c.border_base)
-                    .scroll(ScrollSpec::default())
-                    .child(
-                        text(p.clone())
-                            .font(k.ty.mono)
-                            .color(k.c.text_base)
-                            .wrap()
-                            .selectable(true),
-                    ),
-            );
-        }
-        c
+        )
     };
 
     let mut rows: Rows = vec![
-        (&["Backend", "OpenRouter", "Ollama", "LM Studio"], backend),
+        (
+            &[
+                "Backend",
+                "OpenRouter",
+                "Ollama",
+                "LM Studio",
+                "Unsloth",
+                "Custom server",
+            ],
+            backend,
+        ),
         (&["Model"], model),
     ];
     if let Some(key) = key {
@@ -195,6 +200,60 @@ pub fn setup(s: &App, k: &Kit) -> Rows {
     rows.push((&["Steps per question"], steps));
     rows.push((&["What's sent", "privacy", "redacted"], sent));
     rows
+}
+
+/// "What's sent" for the next question, when it is open: the text as it would leave this PC,
+/// with what the player can't see redacted, and a way to close it.
+pub fn preview(s: &App, k: &Kit) -> Option<El> {
+    let shown = s.chat.preview.as_ref()?;
+    Some(
+        col()
+            .key("settings-assistant-preview")
+            .role("region")
+            .label(tr("What's sent"))
+            .w_full()
+            .gap(8.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(super::atlas::heading(
+                        "settings-assistant-preview-title",
+                        tr("What's sent"),
+                    ))
+                    .child(el().grow(1.0))
+                    .child(button(
+                        "settings-assistant-preview-close",
+                        "Close",
+                        true,
+                        Action::AssistantPreview { show: false },
+                        k,
+                    )),
+            )
+            .child(hint(
+                tr("This is what the next message sends. Nothing is sent until you press Send.")
+                    .to_owned(),
+                k,
+            ))
+            .child(
+                col()
+                    .key("settings-assistant-preview-text")
+                    .w_full()
+                    .max_h(220.0)
+                    .padding(10.0)
+                    .radius(8.0)
+                    .fill(super::atlas::t().raised)
+                    .scroll(ScrollSpec::default())
+                    .child(
+                        text(shown.clone())
+                            .font(k.ty.mono)
+                            .color(k.c.text_base)
+                            .wrap()
+                            .selectable(true),
+                    ),
+            ),
+    )
 }
 
 /// The bubble, and passive review: its mode, the daily cap and "Review now".
@@ -239,7 +298,7 @@ pub fn review(s: &App, k: &Kit) -> Rows {
                 } else {
                     ButtonVariant::Neutral
                 })
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press(move |s: &mut App| act(s, Action::AssistantReviewMode { mode: m }))
                 .build(k)
                 .key(format!("settings-assistant-review-mode-{}", m.key()))

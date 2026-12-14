@@ -1122,6 +1122,9 @@ pub struct Find {
     stepped: Option<(Located, usize)>,
     /// Long lines of the preview run onto the next rather than being cut.
     pub preview_wrap: bool,
+    /// On a narrow window: the scope (where to look, file types, folders left out) is on show
+    /// instead of the results.
+    pub side_open: bool,
     type_counts: TypeCounts,
     count_scope: Option<CountScope>,
     counting_types: Option<(CountScope, Receiver<TypeCounts>)>,
@@ -1186,6 +1189,7 @@ impl Default for Find {
             preview_pattern: None,
             stepped: None,
             preview_wrap: false,
+            side_open: false,
             type_counts: Vec::new(),
             count_scope: None,
             counting_types: None,
@@ -1868,6 +1872,10 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             rerun(s, tr!("Reading {} files", text))?
         }
         Action::FindPreviewStep { by } => step_preview(s, *by)?,
+        Action::FindSide { on } => {
+            s.find.side_open = *on;
+            tr(if *on { "Where to look" } else { "Results" }).into()
+        }
         Action::FindPreviewWrap { on } => {
             s.find.preview_wrap = *on;
             if *on {

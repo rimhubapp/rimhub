@@ -1,37 +1,43 @@
-//! The Workshop browser, laid out as RimStack's: the search on top, the filters at the left, the
-//! results as cards with their pictures, and the opened item in a column at the right. A narrow
-//! window puts the filters behind a Filters button, as RimStack does, and the details cover the
-//! results when there's no room beside them.
+//! The Workshop in Atlas (`design/Atlas.md`, view contract 2): the search and the saved searches
+//! above a responsive grid of 16:9 covers (or a dense list), the filters at the left of a wide
+//! window, and the opened item in an inspector beside the results. A narrow window puts the
+//! filters and the inspector into views of their own, each with a Back.
 //!
-//! The logic is in `crate::workshop`; this only builds actions. The results come a page at a
-//! time, grouped into virtual rows of cards sized to the window's width.
+//! The logic is in `crate::workshop`; this only builds actions. Results come a page at a time as
+//! virtual rows sized from the room the page has, less the docked panes.
 
-use crate::language::{tr, upper};
+use crate::language::tr;
 use crate::tr;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
-use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    Menu, MenuItem, ScrollBar, TextInput,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, ScrollBar, TextInput};
 
-use super::{act, empty, lucide, menus, surfaces};
+use super::atlas::{self, Kind, Tone};
+use super::{act, cards, lucide, menus, surfaces};
 use crate::app::{Action, App};
-use crate::prefs::Nav;
-use crate::workshop::{
-    Facet, Mode, Origin, Picture, Reading, Related, Row, Shown, Standing, Switch, standing,
-};
+use crate::layout::Screen;
+use crate::workshop::{Facet, Mode, Origin, Reading, Related, Shown, Standing, Switch, standing};
 
 const PAD: f32 = 16.0;
-const GAP: f32 = 12.0;
-const SIDE: f32 = 236.0;
-const DETAILS: f32 = 372.0;
-const CARD_LEAST: f32 = 212.0;
-/// From this width the filters stay at the side; below it they're behind a button.
-const WIDE: f32 = 1180.0;
+const GAP: f32 = 16.0;
+/// The filters' column beside the results on a wide window.
+const FILTERS: f32 = 240.0;
+/// The inspector's column beside the results.
+const INSPECTOR: f32 = 360.0;
+/// Inside the inspector's own padding.
+const INSPECT_PAD: f32 = 16.0;
+/// From this width the filters sit beside the results; below it they're a view of their own.
+const WIDE: f32 = 1100.0;
+/// The grid's scroll bar gutter.
+const SCROLL: f32 = 12.0;
+/// Saved searches the store keeps; `WorkshopBookmark` refuses one more.
+const SAVED: usize = 12;
+/// A card's width is kept within these, the columns made from the room that's left.
+const CARD_LEAST: f32 = 220.0;
+const CARD_MOST: f32 = 310.0;
 
 thread_local! {
     static WIDTH: Cell<f32> = const { Cell::new(1440.0) };
@@ -51,15 +57,7 @@ pub fn reset_scroll(s: &mut App, tx: &mut Tx) -> bool {
 
 /// The window's width less the rail, as the Hub reckons how much room its notes have.
 pub fn window_width(s: &App) -> f32 {
-    width(s)
-}
-
-fn width(s: &App) -> f32 {
-    let rail = match s.settings.prefs.nav {
-        Nav::Rail => super::chrome::RAIL,
-        Nav::Tabs => 0.0,
-    };
-    WIDTH.with(Cell::get) - rail
+    WIDTH.with(Cell::get) - super::atlas::rail_width(s)
 }
 
 /// The panel header's count (only when the screen is split).
@@ -92,61 +90,81 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-/// How the screen is cut at this width.
+/// Whether the filters sit beside the results at this width.
+fn docked_filters(s: &App) -> bool {
+    atlas::content_width(s) >= WIDE
+}
+
+/// How the screen is cut at this width: which parts show, and how the results are gridded.
 struct Cut {
-    side: bool,
+    /// The filters beside the results.
+    filters_docked: bool,
+    /// The filters in place of the results (a narrow window, filters open).
+    filters_view: bool,
+    /// The results are shown.
     results: bool,
-    details: bool,
+    /// The inspector beside the results.
+    inspector_docked: bool,
+    /// The inspector in place of the results (a narrow window).
+    inspector_view: bool,
+    /// Cards across a line, and each card's width.
     across: usize,
     card: f32,
+    /// The results as a dense list rather than cards.
+    dense: bool,
 }
 
 fn cut(s: &App) -> Cut {
     let w = &s.workshop;
-    let avail = width(s);
-    let wide = avail >= WIDE;
-    let side = wide || w.filters_open;
-    let opened = w.selected.is_some();
-    let mut room = avail - PAD * 2.0;
-    if wide {
-        room -= SIDE + GAP;
+    let room = atlas::content_width(s);
+    let narrow = atlas::narrow(s);
+    let filters_docked = docked_filters(s);
+    let filters_view = !filters_docked && w.filters_open;
+    let opened = w.selected.is_some() && !filters_view;
+    let inspector_docked = opened && !narrow;
+    let inspector_view = opened && narrow;
+    // The room the grid has: the page less its gutters, the scroll bar, and any docked pane.
+    let mut room = room - atlas::gutter(s) * 2.0 - SCROLL;
+    if filters_docked {
+        room -= FILTERS + GAP;
     }
-    // Narrow with the filters open, they take the room; details wait.
-    let narrow_filters = !wide && w.filters_open;
-    let mut details = opened && !narrow_filters;
-    let mut results = !narrow_filters;
-    if details {
-        if room - DETAILS - GAP >= CARD_LEAST {
-            room -= DETAILS + GAP;
-        } else {
-            results = false;
-        }
+    if inspector_docked {
+        room -= INSPECTOR + GAP;
     }
-    if !results && !narrow_filters {
-        details = true;
-    }
-    // The scroll bar's gutter.
-    let usable = (room - 12.0).max(CARD_LEAST);
-    let across = (((usable + GAP) / (CARD_LEAST + GAP)).floor() as usize).max(1);
-    let card = ((usable + GAP) / across as f32 - GAP).floor();
+    let room = room.max(1.0);
+    let across = (((room + GAP) / (CARD_LEAST + GAP)).floor() as usize).max(1);
+    let card = ((room - GAP * ((across - 1) as f32)) / across as f32)
+        .min(CARD_MOST)
+        .floor();
     Cut {
-        side,
-        results,
-        details: details && opened,
+        filters_docked,
+        filters_view,
+        results: !filters_view && !inspector_view,
+        inspector_docked,
+        inspector_view,
         across,
         card,
+        dense: w.dense,
     }
 }
 
 pub fn body(s: &App, k: &Kit) -> El {
     if let Mode::Off(why) = &s.workshop.mode {
-        return empty::state(
-            "workshop-off",
-            &lucide::LIBRARY,
-            tr(why),
-            Some(tr("Open RimHub's window to search the Workshop.")),
-            k,
-        );
+        return atlas::page("workshop")
+            .child(atlas::header(
+                s,
+                "workshop",
+                tr("Workshop"),
+                None,
+                Vec::new(),
+            ))
+            .child(atlas::empty(
+                "workshop-off",
+                &lucide::LIBRARY,
+                tr(why),
+                tr("Open RimHub's window to search the Workshop."),
+                None,
+            ));
     }
     let c = cut(s);
     let main = row()
@@ -154,31 +172,87 @@ pub fn body(s: &App, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(PAD)
+        .px(atlas::gutter(s))
         .pb(PAD)
         .gap(GAP)
-        .children(c.side.then(|| side(s, &c, k)))
+        .children(c.filters_docked.then(|| side(s, &c, k)))
+        .children(c.filters_view.then(|| side(s, &c, k)))
         .children(c.results.then(|| results(s, &c, k)))
-        .children(c.details.then(|| details(s, &c, k)));
-    col()
-        .key("workshop")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .child(header(s, k))
-        .children(banner(s, k))
+        .children((c.inspector_docked || c.inspector_view).then(|| details(s, &c, k)));
+    atlas::page("workshop")
+        .child(header(s))
+        .child(search(s, k))
+        .children(pinned(s))
         .child(main)
 }
 
-fn header(s: &App, k: &Kit) -> El {
+fn header(s: &App) -> El {
+    let queued = s.downloads.count(|st| !st.finished());
+    let downloads = atlas::button(
+        "workshop-downloads",
+        match queued {
+            0 => tr("Downloads").to_owned(),
+            n => tr!("Downloads · {}", n),
+        },
+        Kind::Secondary,
+        Some(&lucide::DOWNLOAD),
+    )
+    .on_press(|s: &mut App| {
+        act(
+            s,
+            Action::Screen {
+                screen: Screen::Downloads,
+            },
+        );
+        act(
+            s,
+            Action::DownloadsSection {
+                section: crate::downloads::Section::Queue,
+            },
+        );
+    })
+    .help(tr(
+        "The Downloads queue: what's added here waits there for Download",
+    ));
+    atlas::header(
+        s,
+        "workshop",
+        tr("Workshop"),
+        Some(subtitle(s)),
+        vec![downloads],
+    )
+}
+
+/// Where the results come from, and how fresh the local copy is.
+fn subtitle(s: &App) -> String {
+    match s.workshop.origin() {
+        Origin::MadeUp => tr("Made-up items, for made-up mods").to_owned(),
+        Origin::Steam => tr("Live search on Steam, with your key").to_owned(),
+        Origin::Database => match cached(s) {
+            Some(age) => tr!("Local database · cached {}", age),
+            None => tr("Local database").to_owned(),
+        },
+        Origin::Nothing => tr("Nothing to search yet").to_owned(),
+        Origin::Off => tr("Searching is off here").to_owned(),
+    }
+}
+
+/// How long ago the local database was made: the age of the offline copy.
+fn cached(s: &App) -> Option<String> {
+    let db = s.workshop.database.as_ref()?;
+    let ago = rimstack_core::base::elapsed::ago(crate::saves::now().saturating_sub(db.at));
+    Some(crate::language::put(&ago))
+}
+
+fn search(s: &App, k: &Kit) -> El {
     let w = &s.workshop;
-    let wide = width(s) >= WIDE;
     let mut query = TextInput::new(&w.query)
         .placeholder(tr(
             "Search, or w: id  t: tag  d: expansion  m: needs a mod  a: author  or a link",
         ))
         .label(tr("Search the Workshop"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
+        .height(atlas::control_height())
         .width(None)
         .on_edit(|s: &mut App| &mut s.workshop.query)
         .on_change(|s: &mut App, _: &mut Tx| {
@@ -197,69 +271,104 @@ fn header(s: &App, k: &Kit) -> El {
             )
         });
     }
-    let filters = (!wide).then(|| {
-        let open = w.filters_open;
-        Button::new(tr("Filters"))
-            .icon(&lucide::FUNNEL)
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .pressed(open)
+    let field = query.build(k).key("workshop-query").grow(1.0).min_w(160.0);
+    let open = w.filters_open;
+    let filters = (!docked_filters(s)).then(|| {
+        atlas::chip("workshop-filters-toggle", tr("Filters"), open)
             .on_press(move |s: &mut App| act(s, Action::WorkshopFilters { open: !open }))
-            .build(k)
-            .key("workshop-filters-toggle")
             .help(tr("Show or hide the filters"))
     });
-    let queued = s.downloads.count(|st| !st.finished());
-    let downloads = Button::new(match queued {
-        0 => tr("Downloads").to_string(),
-        n => tr!("Downloads · {}", n),
-    })
-    .icon(&lucide::DOWNLOAD)
-    .variant(ButtonVariant::Neutral)
-    .control_size(ControlSize::Small)
-    .on_press(|s: &mut App| {
-        act(
-            s,
-            Action::Screen {
-                screen: crate::layout::Screen::Downloads,
-            },
-        );
-        let section = crate::downloads::Section::Queue;
-        act(s, Action::DownloadsSection { section });
-    })
-    .build(k)
-    .key("workshop-downloads")
-    .help(tr(
-        "The Downloads queue: what's added here waits there for Download",
-    ));
+    let search = atlas::when(
+        atlas::button(
+            "workshop-search",
+            tr("Search"),
+            Kind::Secondary,
+            Some(&lucide::SEARCH),
+        ),
+        w.source().is_some(),
+        |s: &mut App| act(s, Action::WorkshopSearch { text: None }),
+    )
+    .help(tr("Search the Workshop"));
     row()
-        .key("workshop-header")
+        .key("workshop-search-row")
         .w_full()
-        .h(52.0)
-        .px(PAD)
-        .gap(10.0)
+        .px(atlas::gutter(s))
+        .pb(12.0)
+        .gap(8.0)
         .center_y()
+        .flex_wrap()
+        .child(field)
         .children(filters)
-        .child(
+        .child(search)
+        .child(save_search(s))
+}
+
+/// Save search: keeps the current search and its filters, up to `SAVED`. At the limit it is
+/// disabled, and says why.
+fn save_search(s: &App) -> El {
+    let w = &s.workshop;
+    let full = s.settings.prefs.workshop_searches.len() >= SAVED;
+    let saveable = !w.query.text.trim().is_empty() && !full;
+    atlas::when(
+        atlas::button(
+            "workshop-bookmark",
+            tr("Save search"),
+            Kind::Quiet,
+            Some(&lucide::SAVE),
+        ),
+        saveable,
+        |s: &mut App| act(s, Action::WorkshopBookmark),
+    )
+    .help(if full {
+        tr("Remove a saved search first")
+    } else {
+        tr("Keep this search and its filters")
+    })
+}
+
+/// The saved searches, pinned above the results once there are any: each recalls its search and
+/// filters, and has its own remove.
+fn pinned(s: &App) -> Option<El> {
+    let w = &s.workshop;
+    let saved = &s.settings.prefs.workshop_searches;
+    if saved.is_empty() {
+        return None;
+    }
+    let mut r = row()
+        .key("workshop-pinned")
+        .w_full()
+        .px(atlas::gutter(s))
+        .pb(12.0)
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .child(atlas::label(tr("Saved searches")));
+    for (at, item) in saved.iter().take(SAVED).enumerate() {
+        let on = item.text == w.query.text;
+        r = r.child(
             row()
-                .w(640.0)
-                .shrink()
-                .min_w(180.0)
-                .child(query.build(k).key("workshop-query").w_full()),
-        )
-        .child(
-            Button::new(tr("Search"))
-                .icon(&lucide::SEARCH)
-                .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Small)
-                .disabled(w.source().is_none())
-                .on_press(|s: &mut App| act(s, Action::WorkshopSearch { text: None }))
-                .build(k)
-                .key("workshop-search")
-                .help(tr("Search the Workshop")),
-        )
-        .child(el().grow(1.0))
-        .child(downloads)
+                .gap(2.0)
+                .center_y()
+                .child(
+                    atlas::chip(
+                        &format!("workshop-recall-{at}"),
+                        crate::logs::cut(&item.text, 24),
+                        on,
+                    )
+                    .on_press(move |s: &mut App| act(s, Action::WorkshopRecall { at }))
+                    .help(item.text.clone()),
+                )
+                .child(
+                    atlas::icon_button(
+                        &format!("workshop-forget-{at}"),
+                        &lucide::X,
+                        tr!("Remove {}", item.text),
+                    )
+                    .on_press(move |s: &mut App| act(s, Action::WorkshopForget { at })),
+                ),
+        );
+    }
+    Some(r.child(atlas::meta(tr!("{} of {} saved", saved.len(), SAVED))))
 }
 
 /// A related list in place of the results: what it is, and the way back.
@@ -268,42 +377,36 @@ fn banner(s: &App, k: &Kit) -> Option<El> {
     Some(
         row()
             .key("workshop-related")
-            .mx(PAD)
-            .mb(10.0)
-            .px(10.0)
-            .py(6.0)
+            .w_full()
+            .px(12.0)
+            .py(8.0)
             .gap(10.0)
-            .radius(6.0)
             .center_y()
-            .fill(k.c.info.bg)
-            .border_sides([0.0, 0.0, 0.0, 2.0], k.c.info.fg)
-            .child(icon(&lucide::INFO, 13.0).color(k.c.info.fg))
+            .flex_wrap()
+            .border_sides([0.0, 0.0, 0.0, 2.0], atlas::t().accent)
             .child(
                 text(which.said(name))
                     .font(k.ty.small_medium)
-                    .color(k.c.text_base)
+                    .color(atlas::t().ink)
                     .grow(1.0)
                     .min_w(0.0)
                     .truncate(),
             )
             .child(
-                Button::new(tr("Back to results"))
-                    .icon(&lucide::ARROW_LEFT)
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
-                    .on_press(|s: &mut App| act(s, Action::WorkshopBack))
-                    .build(k)
-                    .key("workshop-back"),
+                atlas::button(
+                    "workshop-back",
+                    tr("Back to results"),
+                    Kind::Quiet,
+                    Some(&lucide::ARROW_LEFT),
+                )
+                .on_press(|s: &mut App| act(s, Action::WorkshopBack)),
             ),
     )
 }
 
-fn heading(t: &str, k: &Kit) -> El {
-    row().h(26.0).pt(8.0).center_y().child(
-        text(t.to_owned())
-            .font(k.ty.small_medium)
-            .color(k.c.text_strong),
-    )
+/// A group label in the filters: short, capitals, quiet.
+fn heading(t: &str) -> El {
+    atlas::label(t).pt(14.0).pb(2.0)
 }
 
 /// A key for an element from an id a player may type (`1.6`, an app id).
@@ -370,7 +473,7 @@ fn facet(f: &Facet, dlc: bool, k: &Kit) -> El {
     row()
         .key(format!("workshop-facet-{stem}"))
         .w_full()
-        .h(26.0)
+        .min_h(28.0)
         .gap(6.0)
         .center_y()
         .child(
@@ -416,16 +519,27 @@ fn switch(key: &str, on: bool, label: &str, switch: Switch, k: &Kit) -> El {
     })
 }
 
+/// The filters: the switches, the tags, the game versions, the expansions, and where results
+/// come from. Beside the results on a wide window; a view of its own on a narrow one.
 fn side(s: &App, c: &Cut, k: &Kit) -> El {
     let w = &s.workshop;
     let bar = &w.sidebar;
     let mut body = col()
         .key("workshop-side-body")
         .w_full()
-        .px(12.0)
-        .pb(14.0)
-        .gap(2.0)
-        .child(heading(tr("Filters"), k))
+        .px(16.0)
+        .pb(16.0)
+        .gap(4.0)
+        .children(c.filters_view.then(|| {
+            atlas::button(
+                "workshop-filters-back",
+                tr("Back to results"),
+                Kind::Quiet,
+                Some(&lucide::ARROW_LEFT),
+            )
+            .on_press(|s: &mut App| act(s, Action::WorkshopFilters { open: false }))
+        }))
+        .child(heading(tr("Filters")))
         .child(switch(
             "workshop-hide-installed",
             s.settings.prefs.workshop_hide_installed,
@@ -456,35 +570,33 @@ fn side(s: &App, c: &Cut, k: &Kit) -> El {
                 k,
             )
         }))
-        .child(el().w_full().h(1.0).mt(8.0).fill(k.c.border_weak))
-        .child(heading(tr("TYPE"), k))
+        .child(atlas::divider().mt(12.0))
+        .child(heading(tr("TYPE")))
         .children(bar.types.iter().map(|f| facet(f, false, k)));
     if !bar.versions.is_empty() {
         body = body
-            .child(heading(tr("GAME VERSION"), k))
+            .child(heading(tr("GAME VERSION")))
             .children(bar.versions.iter().map(|f| facet(f, false, k)));
     }
     if !bar.dlc.is_empty() {
         body = body
-            .child(heading(tr("NEEDS EXPANSION"), k))
+            .child(heading(tr("NEEDS EXPANSION")))
             .children(bar.dlc.iter().map(|f| facet(f, true, k)));
     }
     body = body.child(source_section(s, k));
-    let mut side = col()
+    let side = col()
         .key("workshop-side")
         .h_full()
         .min_h(0.0)
-        .radius(8.0)
-        .fill(surfaces().panel)
-        .border(1.0, k.c.border_weak)
         .scroll(ScrollSpec::default())
         .child(body)
         .scroll_bar(k);
-    side = match c.results || c.details {
-        true => side.w(SIDE),
-        false => side.grow(1.0),
-    };
-    side
+    match c.filters_docked {
+        true => side
+            .w(FILTERS)
+            .border_sides([0.0, 1.0, 0.0, 0.0], atlas::t().line),
+        false => side.grow(1.0).min_w(0.0),
+    }
 }
 
 /// Where results come from, and the key: Steam with a key, or the database.
@@ -493,10 +605,21 @@ fn source_section(s: &App, k: &Kit) -> El {
     let mut sec = col()
         .key("workshop-source")
         .w_full()
-        .gap(6.0)
-        .child(heading(tr("SOURCE"), k));
-    let line = |t: String| text(t).font(k.ty.text_xsmall).color(k.c.text_muted).wrap();
+        .gap(8.0)
+        .child(heading(tr("SOURCE")));
+    let line = |said: String| {
+        text(said)
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_muted)
+            .wrap()
+    };
     match w.origin() {
+        Origin::Database => {
+            sec = sec.child(
+                line(tr("Local results may be out of date. Refresh to check for changes.").into())
+                    .key("workshop-local-note"),
+            )
+        }
         Origin::MadeUp => sec = sec.child(line(tr("Made-up items, for made-up mods").into())),
         // The same words as Settings' Workshop section, so the two never disagree.
         Origin::Steam => {
@@ -514,17 +637,20 @@ fn source_section(s: &App, k: &Kit) -> El {
         )));
         if !w.key_mode() {
             sec = sec.child(
-                Button::new(if w.downloading {
-                    tr("Downloading…")
-                } else {
-                    tr("Download again")
-                })
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .disabled(w.downloading)
-                .on_press(|s: &mut App| act(s, Action::WorkshopDatabaseDownload))
-                .build(k)
-                .key("workshop-database-again")
+                atlas::when(
+                    atlas::button(
+                        "workshop-database-again",
+                        if w.downloading {
+                            tr("Downloading…")
+                        } else {
+                            tr("Download again")
+                        },
+                        Kind::Secondary,
+                        None,
+                    ),
+                    !w.downloading,
+                    |s: &mut App| act(s, Action::WorkshopDatabaseDownload),
+                )
                 .help(tr(
                     "Download the Workshop database again, for what's new since",
                 )),
@@ -533,15 +659,16 @@ fn source_section(s: &App, k: &Kit) -> El {
     }
     if w.key_mode() {
         return sec.child(
-            Button::new(tr("Forget the key"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut App| act(s, Action::WorkshopKeyForget))
-                .build(k)
-                .key("workshop-key-forget")
-                .help(tr(
-                    "Remove the key from the credential store; search the database",
-                )),
+            atlas::button(
+                "workshop-key-forget",
+                tr("Forget the key"),
+                Kind::Secondary,
+                None,
+            )
+            .on_press(|s: &mut App| act(s, Action::WorkshopKeyForget))
+            .help(tr(
+                "Remove the key from the credential store; search the database",
+            )),
         );
     }
     let input = TextInput::new(&w.key_input)
@@ -560,21 +687,28 @@ fn source_section(s: &App, k: &Kit) -> El {
         ))
         .child(input)
         .child(
-            Button::new(if w.key.checking { tr("Checking…") } else { tr("Keep the key") })
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .disabled(w.key.checking || w.key_input.text.trim().is_empty())
-                .on_press(|s: &mut App| act(s, Action::WorkshopKeyKeep { key: None }))
-                .build(k)
-                .key("workshop-key-keep")
-                .help(tr("Check the key with Steam, then keep it")),
+            atlas::when(
+                atlas::button(
+                    "workshop-key-keep",
+                    if w.key.checking {
+                        tr("Checking…")
+                    } else {
+                        tr("Keep the key")
+                    },
+                    Kind::Secondary,
+                    None,
+                ),
+                !(w.key.checking || w.key_input.text.trim().is_empty()),
+                |s: &mut App| act(s, Action::WorkshopKeyKeep { key: None }),
+            )
+            .help(tr("Check the key with Steam, then keep it")),
         );
     if let Some(note) = &w.key.note {
         sec = sec.child(
             text(note.clone())
                 .key("workshop-key-note")
                 .font(k.ty.text_xsmall)
-                .color(k.c.danger.fg)
+                .color(atlas::t().error)
                 .wrap(),
         );
     }
@@ -652,7 +786,7 @@ pub fn settings_key(s: &App, k: &Kit) -> El {
         (false, false) => tr("Keep the key"),
     })
     .variant(ButtonVariant::Neutral)
-    .control_size(ControlSize::Small)
+    .control_size(ControlSize::Large)
     .disabled(checking || !typed || off.is_some())
     .on_press(|s: &mut App| act(s, Action::WorkshopKeyKeep { key: None }))
     .build(k)
@@ -661,7 +795,7 @@ pub fn settings_key(s: &App, k: &Kit) -> El {
     let forget = held.then(|| {
         Button::new(tr("Forget the key"))
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .disabled(checking)
             .on_press(|s: &mut App| act(s, Action::WorkshopKeyForget))
             .build(k)
@@ -708,13 +842,20 @@ pub fn settings_key(s: &App, k: &Kit) -> El {
         )
 }
 
+/// The results: the notices, the results bar, the filters in use, and the grid, list or the
+/// state that stands in for them.
 fn results(s: &App, c: &Cut, k: &Kit) -> El {
     let w = &s.workshop;
-    let visible: Vec<_> = crate::workshop::visible_rows(s)
+    let visible: Vec<usize> = crate::workshop::visible_rows(s)
         .map(|(index, _)| index)
         .collect();
     let area = match empty_results(s, visible.is_empty(), k) {
-        Some(state) => state,
+        Some(state) => col()
+            .key("workshop-area")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(state),
         None => grid(s, c, visible, k),
     };
     col()
@@ -724,67 +865,117 @@ fn results(s: &App, c: &Cut, k: &Kit) -> El {
         .h_full()
         .min_h(0.0)
         .gap(8.0)
+        .children(banner(s, k))
         .children(w.notice.as_ref().map(|n| {
             text(n.clone())
                 .key("workshop-notice")
                 .font(k.ty.small)
-                .color(k.c.warning.fg)
+                .color(atlas::t().warn)
                 .wrap()
         }))
-        .children((w.searched && w.problem.is_none()).then(|| results_bar(s, k)))
+        .children((w.searched && w.problem.is_none()).then(|| results_bar(s, c, k)))
         .children(w.watch_notice.as_ref().map(|notice| {
             text(notice.clone())
                 .key("workshop-watch-notice")
                 .font(k.ty.small)
-                .color(k.c.text_strong)
+                .color(atlas::t().ink)
                 .wrap()
         }))
         .children(chips(s, k))
         .child(area)
 }
 
-/// How many, the sort, and that a search runs.
-fn results_bar(s: &App, k: &Kit) -> El {
+/// How many, the sort, the view and the source's collections, and that a search runs.
+fn results_bar(s: &App, c: &Cut, k: &Kit) -> El {
     let w = &s.workshop;
     let found = match &w.related {
         Some(_) => crate::tr_n!(w.rows.len(), "{} item", "{} items"),
         None => w.sidebar.found(),
     };
-    let offers = w.sort_offers();
     // Always there over a search's results, as in RimStack, even when the source offers one
     // sort: the order in use is worth seeing. A related list keeps its source's order.
+    let offers = w.sort_offers();
     let sort = (w.related.is_none() && !offers.is_empty()).then(|| {
-        let button = Button::new(tr(w.sort_label()))
-            .icon(&lucide::SORT)
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .on_press(|s: &mut App| menus::toggle(s, menus::WORKSHOP_SORT))
-            .build(k)
-            .key("workshop-sort")
-            .help(tr("Sort the results"));
+        let button = atlas::button(
+            "workshop-sort",
+            tr(w.sort_label()),
+            Kind::Quiet,
+            Some(&lucide::SORT),
+        )
+        .on_press(|s: &mut App| menus::toggle(s, menus::WORKSHOP_SORT))
+        .help(tr("Sort the results"));
         menus::trigger(s, menus::WORKSHOP_SORT, button, k)
     });
+    let keyed = w.key_mode() && w.related.is_none();
+    let collections = keyed.then(|| {
+        let on = w.asked.collections;
+        rune_kit::SegmentedControl::new(&[tr("Items"), tr("Collections")], Some(usize::from(on)))
+            .label(tr("Items or collections"))
+            .fit()
+            .on_pick(|s: &mut App, at: usize, _: &mut Tx| {
+                act(
+                    s,
+                    Action::WorkshopSwitch {
+                        switch: Switch::Collections,
+                        on: Some(at == 1),
+                    },
+                )
+            })
+            .build(k)
+            .key("workshop-collections")
+    });
+    let dense = c.dense;
+    let view = atlas::tabs(
+        "workshop-view",
+        tr("Results view"),
+        vec![
+            atlas::tab("workshop-view-grid", tr("Grid"), !dense).on_press(|s: &mut App| {
+                act(
+                    s,
+                    Action::WorkshopSwitch {
+                        switch: Switch::Dense,
+                        on: Some(false),
+                    },
+                )
+            }),
+            atlas::tab("workshop-view-list", tr("List"), dense).on_press(|s: &mut App| {
+                act(
+                    s,
+                    Action::WorkshopSwitch {
+                        switch: Switch::Dense,
+                        on: Some(true),
+                    },
+                )
+            }),
+        ],
+    );
     row()
         .key("workshop-results-bar")
         .w_full()
-        .h(30.0)
-        .gap(10.0)
+        .min_h(atlas::control_height())
+        .gap(12.0)
         .center_y()
+        .flex_wrap()
         .child(
             text(found)
                 .key("workshop-found")
                 .font(k.ty.small_medium)
-                .color(k.c.text_base)
+                .color(atlas::t().ink)
                 .shrink()
                 .min_w(0.0)
                 .truncate(),
         )
-        .children(w.searching.then(|| {
-            text(tr("Searching…"))
-                .font(k.ty.small)
-                .color(k.c.text_accent)
-        }))
+        .children(
+            (w.origin() == Origin::Database)
+                .then(|| atlas::meta(tr("Local database")).key("workshop-local")),
+        )
+        .children(
+            w.searching
+                .then(|| atlas::status("workshop-searching-note", Tone::Accent, tr("Searching…"))),
+        )
         .child(el().grow(1.0))
+        .child(view)
+        .children(collections)
         .children(sort)
 }
 
@@ -811,37 +1002,13 @@ pub fn sort_menu(s: &App, mut m: Menu) -> Menu {
     m
 }
 
-/// The filters in use, each with its clear; Items or Collections with the key.
-fn chips(s: &App, k: &Kit) -> Option<El> {
+/// The filters in use, each a pressed chip that clears it; and Clear filters beside two or more.
+fn chips(s: &App, _: &Kit) -> Option<El> {
     let w = &s.workshop;
     let bar = &w.sidebar;
-    let keyed = w.key_mode() && w.related.is_none();
-    if (bar.chips.is_empty() && !keyed) || !w.searched {
+    if bar.chips.is_empty() || !w.searched {
         return None;
     }
-    let chip = |key: String, label: String, danger: bool, action: Action| {
-        let tone = if danger {
-            k.c.danger.fg
-        } else {
-            k.c.text_accent
-        };
-        row()
-            .key(key)
-            .role("button")
-            .label(tr!("Remove the filter {}", label))
-            .focusable(true)
-            .h(24.0)
-            .px(8.0)
-            .gap(5.0)
-            .radius(12.0)
-            .center_y()
-            .fill(surfaces().ctl)
-            .border(1.0, k.c.border_weak)
-            .hover(k.c.hover)
-            .child(text(label).font(k.ty.small).color(tone))
-            .child(icon(&super::icons::CLOSE, 10.0).color(k.c.icon_faint))
-            .on_press(move |s: &mut App| act(s, action.clone()))
-    };
     let mut r = row()
         .key("workshop-chips")
         .w_full()
@@ -849,49 +1016,38 @@ fn chips(s: &App, k: &Kit) -> Option<El> {
         .flex_wrap()
         .center_y();
     for ch in &bar.chips {
-        r = r.child(chip(
-            format!("workshop-chip-{}", slug(&ch.id)),
-            if ch.exclude {
-                tr!("Not {}", tr(&ch.label))
-            } else {
-                tr(&ch.label).to_owned()
-            },
-            ch.exclude,
-            Action::WorkshopClear {
-                chip: Some(ch.id.clone()),
-            },
-        ));
+        let label = if ch.exclude {
+            tr!("Not {}", tr(&ch.label))
+        } else {
+            tr(&ch.label).to_owned()
+        };
+        let id = ch.id.clone();
+        r = r.child(
+            atlas::chip(
+                &format!("workshop-chip-{}", slug(&ch.id)),
+                label.clone(),
+                true,
+            )
+            .help(tr!("Remove the filter {}", label))
+            .on_press(move |s: &mut App| {
+                act(
+                    s,
+                    Action::WorkshopClear {
+                        chip: Some(id.clone()),
+                    },
+                )
+            }),
+        );
     }
     if bar.chips.len() > 1 {
         r = r.child(
-            Button::new(tr("Clear filters"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut App| act(s, Action::WorkshopClear { chip: None }))
-                .build(k)
-                .key("workshop-clear-filters"),
-        );
-    }
-    if keyed {
-        let on = w.asked.collections;
-        r = r.child(el().grow(1.0)).child(
-            rune_kit::SegmentedControl::new(
-                &[tr("Items"), tr("Collections")],
-                Some(usize::from(on)),
+            atlas::button(
+                "workshop-clear-filters",
+                tr("Clear filters"),
+                Kind::Quiet,
+                None,
             )
-            .label(tr("Items or collections"))
-            .fit()
-            .on_pick(|s: &mut App, at: usize, _: &mut Tx| {
-                act(
-                    s,
-                    Action::WorkshopSwitch {
-                        switch: Switch::Collections,
-                        on: Some(at == 1),
-                    },
-                )
-            })
-            .build(k)
-            .key("workshop-collections"),
+            .on_press(|s: &mut App| act(s, Action::WorkshopClear { chip: None })),
         );
     }
     Some(r)
@@ -900,378 +1056,154 @@ fn chips(s: &App, k: &Kit) -> Option<El> {
 /// What the results area says when it has no cards to show, with what to do next.
 fn empty_results(s: &App, no_visible_rows: bool, k: &Kit) -> Option<El> {
     let w = &s.workshop;
-    let button = |label: &str, key: &str, variant: ButtonVariant, action: Action| {
-        Button::new(label.to_owned())
-            .variant(variant)
-            .control_size(ControlSize::Small)
-            .on_press(move |s: &mut App| act(s, action.clone()))
-            .build(k)
-            .key(key.to_owned())
-    };
     if w.source().is_none() {
         return Some(match w.reading {
             Reading::Missing => {
-                let mut state = empty::state(
+                let download = atlas::when(
+                    atlas::button(
+                        "workshop-database-download",
+                        if w.downloading {
+                            tr("Downloading…")
+                        } else {
+                            tr("Download the Workshop database")
+                        },
+                        Kind::Primary,
+                        Some(&lucide::DOWNLOAD),
+                    ),
+                    !w.downloading,
+                    |s: &mut App| act(s, Action::WorkshopDatabaseDownload),
+                );
+                let problem = w.database_problem.as_ref().map(|why| {
+                    text(why.clone())
+                        .key("workshop-database-problem")
+                        .font(k.ty.small)
+                        .color(atlas::t().error)
+                        .align(rune::Align::Center)
+                        .wrap()
+                });
+                atlas::empty(
                     "workshop-no-database",
                     &lucide::DOWNLOAD,
                     tr("The Workshop database isn't downloaded"),
-                    Some(tr("Download the Workshop database (about 100 MB) or add a Steam Web API key in Settings.")),
-                    k,
+                    tr(
+                        "Download the Workshop database (about 100 MB) or add a Steam Web API key in Settings.",
+                    ),
+                    Some(
+                        col()
+                            .items_center()
+                            .gap(8.0)
+                            .child(download)
+                            .children(problem),
+                    ),
                 )
-                .child(
-                    Button::new(if w.downloading {
-                        tr("Downloading…")
-                    } else {
-                        tr("Download the Workshop database")
-                    })
-                    .icon(&lucide::DOWNLOAD)
-                    .variant(ButtonVariant::Submit)
-                    .control_size(ControlSize::Small)
-                    .disabled(w.downloading)
-                    .on_press(|s: &mut App| act(s, Action::WorkshopDatabaseDownload))
-                    .build(k)
-                    .key("workshop-database-download"),
-                );
-                if let Some(why) = &w.database_problem {
-                    state = state.child(
-                        text(why.clone())
-                            .font(k.ty.small)
-                            .color(k.c.danger.fg)
-                            .wrap(),
-                    );
-                }
-                state
             }
-            _ => empty::state(
-                "workshop-reading",
-                &lucide::LIBRARY,
-                tr("Reading the Workshop database…"),
-                None,
-                k,
-            ),
+            _ => atlas::loading("workshop-reading", tr("Reading the Workshop database…")),
         });
     }
     if !w.searched {
-        return Some(
-            empty::state(
-                "workshop-start",
-                &lucide::SEARCH,
-                tr("Search the Workshop"),
-                Some(tr("Press Enter to search.")),
-                k,
-            )
-            .child(button(
-                tr("Show the newest mods"),
-                "workshop-newest",
-                ButtonVariant::Neutral,
-                Action::WorkshopSearch {
-                    text: Some(String::new()),
-                },
-            )),
-        );
+        return Some(atlas::empty(
+            "workshop-start",
+            &lucide::SEARCH,
+            tr("Search the Workshop"),
+            tr("Press Enter to search."),
+            Some(
+                atlas::button(
+                    "workshop-newest",
+                    tr("Show the newest mods"),
+                    Kind::Secondary,
+                    None,
+                )
+                .on_press(|s: &mut App| {
+                    act(
+                        s,
+                        Action::WorkshopSearch {
+                            text: Some(String::new()),
+                        },
+                    )
+                }),
+            ),
+        ));
     }
     if let Some(why) = &w.problem {
-        return Some(
-            empty::state(
-                "workshop-problem",
-                &lucide::CIRCLE_ALERT,
-                tr("The search didn't work"),
-                Some(tr(why)),
-                k,
-            )
-            .child(button(
-                tr("Try again"),
-                "workshop-retry",
-                ButtonVariant::Neutral,
-                Action::WorkshopSearch { text: None },
-            )),
-        );
+        return Some(atlas::failure(
+            "workshop-problem",
+            tr("The search didn't work"),
+            tr(why),
+            Some(
+                atlas::button(
+                    "workshop-retry",
+                    tr("Try again"),
+                    Kind::Secondary,
+                    Some(&lucide::REFRESH),
+                )
+                .on_press(|s: &mut App| act(s, Action::WorkshopSearch { text: None })),
+            ),
+        ));
     }
     if no_visible_rows && !w.more {
         if w.searching {
-            return Some(empty::state(
-                "workshop-searching",
-                &lucide::SEARCH,
-                tr("Searching…"),
-                None,
-                k,
-            ));
+            return Some(atlas::loading("workshop-searching", tr("Searching…")));
         }
         if !w.rows.is_empty() {
-            return Some(
-                empty::state(
-                    "workshop-none-uninstalled",
-                    &lucide::SEARCH,
-                    tr("All matching mods are installed"),
-                    None,
-                    k,
-                )
-                .child(button(
-                    tr("Show installed"),
-                    "workshop-show-installed",
-                    ButtonVariant::Neutral,
-                    Action::WorkshopSwitch {
-                        switch: Switch::HideInstalled,
-                        on: Some(false),
-                    },
-                )),
-            );
+            return Some(atlas::empty(
+                "workshop-none-uninstalled",
+                &lucide::SEARCH,
+                tr("All matching mods are installed"),
+                tr("Hide installed is on, so they're left out."),
+                Some(
+                    atlas::button(
+                        "workshop-show-installed",
+                        tr("Show installed"),
+                        Kind::Secondary,
+                        None,
+                    )
+                    .on_press(|s: &mut App| {
+                        act(
+                            s,
+                            Action::WorkshopSwitch {
+                                switch: Switch::HideInstalled,
+                                on: Some(false),
+                            },
+                        )
+                    }),
+                ),
+            ));
         }
+        let hint = if w.origin() == Origin::Database {
+            tr("Local database only. Try fewer words or use a Steam API key for live search.")
+        } else {
+            tr("Try fewer words, or clear some filters.")
+        };
         let filtered = !w.sidebar.chips.is_empty();
-        let mut state = empty::state(
+        return Some(atlas::empty(
             "workshop-none",
             &lucide::SEARCH,
             tr("No mods match"),
-            Some(tr(if w.origin() == crate::workshop::Origin::Database {
-                "Local database only. Try fewer words or use a Steam API key for live search."
-            } else {
-                "Try fewer words, or clear some filters."
-            })),
-            k,
-        );
-        if filtered {
-            state = state.child(button(
-                tr("Clear filters"),
-                "workshop-none-clear",
-                ButtonVariant::Neutral,
-                Action::WorkshopClear { chip: None },
-            ));
-        }
-        return Some(state);
+            hint,
+            filtered.then(|| {
+                atlas::button(
+                    "workshop-none-clear",
+                    tr("Clear filters"),
+                    Kind::Secondary,
+                    None,
+                )
+                .on_press(|s: &mut App| act(s, Action::WorkshopClear { chip: None }))
+            }),
+        ));
     }
     None
 }
 
-fn picture_el(s: &App, p: Option<&Picture>, w: f32, h: f32, fit: SurfaceFit) -> Option<El> {
-    let pixels = match p? {
-        Picture::Painted(px) => px.clone(),
-        Picture::File(path) => {
-            let want = match fit {
-                SurfaceFit::Fit => crate::images::HERO,
-                _ => crate::images::Want::Fill((w * 2.0) as u32, (h * 2.0) as u32),
-            };
-            s.images.get(path, want)?
-        }
-    };
-    Some(
-        el().w(w)
-            .h(h)
-            .radius(6.0)
-            .clip_rounded(6.0)
-            .pixels_fit(&pixels, fit),
-    )
-}
-
-/// A card's picture that hasn't come yet: the control colour with a faint picture glyph, the
-/// look of a picture on its way.
-fn picture_loading(w: f32, h: f32, k: &Kit) -> El {
-    el().w(w)
-        .h(h)
-        .radius(6.0)
-        .fill(surfaces().ctl)
-        .center()
-        .role("img")
-        .label(tr("Loading the preview"))
-        .child(icon(&lucide::IMAGE, 20.0).color(k.c.icon_faint))
-}
-
-/// A card whose item has no picture (most collections), or whose picture couldn't be fetched:
-/// sunk into the card with a thin rim, a crossed-out picture and "No preview", so it reads as
-/// none rather than as one still loading. Never initials.
-fn no_picture(w: f32, h: f32, k: &Kit) -> El {
-    col()
-        .w(w)
-        .h(h)
-        .radius(6.0)
-        .fill(k.c.hover)
-        .border(1.0, k.c.border_weak)
-        .center()
-        .gap(6.0)
-        .role("img")
-        .label(tr("No preview"))
-        .child(icon(&lucide::IMAGE_OFF, 18.0).color(k.c.icon_faint))
-        .child(
-            text(tr("No preview"))
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_faint),
-        )
-}
-
-fn standing_badge(st: Standing, k: &Kit) -> Option<El> {
-    match st {
-        Standing::Installed => Some(
-            Badge::new(tr("Installed"))
-                .variant(BadgeVariant::Success)
-                .build(k),
-        ),
-        Standing::Queued => Some(
-            Badge::new(tr("Queued"))
-                .variant(BadgeVariant::Accent)
-                .build(k),
-        ),
-        Standing::New => None,
-    }
-}
-
-fn stars(on: &[bool], k: &Kit) -> Option<El> {
-    (!on.is_empty()).then(|| {
-        let filled = on.iter().filter(|o| **o).count();
-        on.iter().fold(
-            row()
-                .gap(1.0)
-                .role("img")
-                .label(tr!("{} of 5 stars", filled)),
-            |r, lit| {
-                let glyph = if *lit {
-                    &rune_kit::glyphs::STAR_FILLED
-                } else {
-                    &rune_kit::glyphs::STAR
-                };
-                r.child(icon(glyph, 11.0).color(if *lit { k.c.warning.fg } else { k.c.icon_faint }))
-            },
-        )
-    })
-}
-
-fn card(s: &App, r: &Row, each: f32, k: &Kit) -> El {
-    let w = &s.workshop;
-    let inner = each - 16.0;
-    let ph = (inner * 9.0 / 16.0).round();
-    let picture = picture_el(s, w.picture(&r.id), inner, ph, SurfaceFit::Fill)
-        .unwrap_or_else(|| match w.picture_missing(&r.id) {
-            true => no_picture(inner, ph, k),
-            false => picture_loading(inner, ph, k),
-        })
-        .key(format!("workshop-card-picture-{}", r.id));
-    let selected = w.selected.as_deref() == Some(r.id.as_str());
-    let st = standing(s, &r.id);
-    let id = r.id.clone();
-    let add_id = r.id.clone();
-    let star_row = w.stars.get(&r.id).and_then(|on| stars(on, k));
-    let action = match st {
-        Standing::New => Some(
-            Button::new(tr("Add"))
-                .icon(&lucide::PLUS)
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut App| {
-                    act(
-                        s,
-                        Action::WorkshopAdd {
-                            id: Some(add_id.clone()),
-                            with_requirements: false,
-                        },
-                    )
-                })
-                .build(k)
-                .key(format!("workshop-card-add-{}", r.id))
-                .help(tr("Queue it on Downloads")),
-        ),
-        _ => standing_badge(st, k),
-    };
-    let mut c = col()
-        .key(format!("workshop-card-{}", r.id))
-        .role("button")
-        .label(r.title.clone())
-        .a11y_selected(selected)
-        .focusable(true)
-        .w(each)
-        .padding(8.0)
-        .gap(6.0)
-        .radius(8.0)
-        .fill(surfaces().panel)
-        .border(
-            if selected { 2.0 } else { 1.0 },
-            if selected {
-                k.c.border_focus
-            } else {
-                k.c.border_weak
-            },
-        )
-        .hover(k.c.hover)
-        .child(picture)
-        .child(
-            col()
-                .w_full()
-                .gap(1.0)
-                .child(
-                    text(r.title.clone())
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong)
-                        .w_full()
-                        .truncate(),
-                )
-                .child(
-                    text(match &r.author {
-                        Some(a) => tr!("by {}", a),
-                        None => r
-                            .version_for(&w.asked.picked.include_tags)
-                            .map_or(String::new(), |v| tr!("for {}", v)),
-                    })
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .w_full()
-                    .truncate(),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .h(24.0)
-                .gap(6.0)
-                .center_y()
-                .children(star_row)
-                .child(el().grow(1.0))
-                .children(action),
-        )
-        .on_press(move |s: &mut App| {
-            act(
-                s,
-                Action::WorkshopSelect {
-                    id: Some(id.clone()),
-                },
-            )
-        });
-    if selected {
-        c = c.fill(k.c.bg_accent.alpha(0.08));
-    }
-    c
-}
-
-fn load_more(s: &App, k: &Kit) -> El {
-    let w = &s.workshop;
-    col()
-        .w_full()
-        .center()
-        .gap(4.0)
-        .children(w.page_problem.as_ref().map(|why| {
-            text(tr!("Couldn't load more results: {}", why))
-                .font(k.ty.small)
-                .color(k.c.danger.fg)
-                .truncate()
-        }))
-        .child(
-            Button::new(if w.searching {
-                tr("Loading…")
-            } else {
-                tr("Load more")
-            })
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .disabled(w.searching)
-            .on_press(|s: &mut App| act(s, Action::WorkshopMore))
-            .build(k)
-            .key("workshop-more"),
-        )
-}
-
+/// The results as virtual rows: lines of cards, or one row a line in the dense list.
 fn grid(s: &App, c: &Cut, visible: Vec<usize>, k: &Kit) -> El {
     let w = &s.workshop;
-    let across = c.across;
+    let dense = c.dense;
+    let across = if dense { 1 } else { c.across };
     let card_width = c.card;
-    let card_height =
-        ((card_width - 16.0) * 9.0 / 16.0).round() + 54.0 + 38.0 * s.settings.prefs.text_scale;
-    let line_height = card_height + GAP;
+    let line_height = match dense {
+        true => cards::row_height(k),
+        false => cards::card_height(card_width, k) + GAP,
+    };
     let lines = visible.len().div_ceil(across);
     let has_more = w.more;
     let kit = k.clone();
@@ -1288,6 +1220,7 @@ fn grid(s: &App, c: &Cut, visible: Vec<usize>, k: &Kit) -> El {
             w.searching,
             has_more,
             card_width.to_bits(),
+            dense,
             s.downloads.revision,
             s.mods.revision(),
             s.settings.prefs.language.as_deref(),
@@ -1305,9 +1238,11 @@ fn grid(s: &App, c: &Cut, visible: Vec<usize>, k: &Kit) -> El {
                 rendered[start..(start + across).min(rendered.len())]
                     .iter()
                     .fold(row().gap(GAP).h(line_height), |line, &index| {
-                        line.child(
-                            card(s, &s.workshop.rows[index], card_width, &kit).h(card_height),
-                        )
+                        let r = &s.workshop.rows[index];
+                        line.child(match dense {
+                            true => cards::workshop_row(s, r, &kit),
+                            false => cards::workshop_card(s, r, card_width, &kit),
+                        })
                     })
             },
         )
@@ -1336,96 +1271,99 @@ fn grid(s: &App, c: &Cut, visible: Vec<usize>, k: &Kit) -> El {
         .scroll_bar(k)
 }
 
-fn details(s: &App, c: &Cut, k: &Kit) -> El {
+fn load_more(s: &App, k: &Kit) -> El {
     let w = &s.workshop;
-    let column_w = if c.results { DETAILS } else { 0.0 };
-    let inner = (if c.results {
-        DETAILS
-    } else {
-        (width(s) - PAD * 2.0 - if c.side { SIDE + GAP } else { 0.0 }).min(720.0)
-    }) - 28.0
-        - 12.0;
-    let top = row()
-        .key("workshop-details-top")
+    col()
         .w_full()
-        .h(36.0)
-        .px(14.0)
-        .gap(8.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(
-            text(if w.opening {
-                tr("Opening…")
-            } else {
-                tr("Details")
-            })
-            .font(k.ty.small_medium)
-            .color(k.c.text_muted)
-            .grow(1.0),
-        )
-        .child(
-            IconButton::new(&super::icons::CLOSE)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .label(tr("Close the details"))
-                .on_press(|s: &mut App| act(s, Action::WorkshopSelect { id: None }))
-                .build(k)
-                .key("workshop-details-close"),
-        );
-    let content = match &w.shown {
-        Some(shown) => about(s, shown, inner, k),
-        None => col()
-            .w_full()
-            .padding(24.0)
-            .center()
-            .child(text(tr("Opening…")).font(k.ty.ui).color(k.c.text_muted)),
-    };
-    let mut d = col()
-        .key("workshop-details")
-        .h_full()
-        .min_h(0.0)
-        .radius(8.0)
-        .fill(surfaces().panel)
-        .border(1.0, k.c.border_weak)
-        .child(top)
-        .child(
-            col()
-                .key("workshop-details-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(content)
-                .scroll_bar(k),
-        );
-    d = match column_w > 0.0 {
-        true => d.w(column_w),
-        false => d.grow(1.0).min_w(0.0),
-    };
-    d
+        .items_center()
+        .gap(6.0)
+        .pt(8.0)
+        .children(w.page_problem.as_ref().map(|why| {
+            text(tr!("Couldn't load more results: {}", why))
+                .font(k.ty.small)
+                .color(atlas::t().error)
+                .align(rune::Align::Center)
+                .wrap()
+        }))
+        .child(atlas::when(
+            atlas::button(
+                "workshop-more",
+                if w.searching {
+                    tr("Loading…")
+                } else {
+                    tr("Load more")
+                },
+                Kind::Secondary,
+                None,
+            ),
+            !w.searching,
+            |s: &mut App| act(s, Action::WorkshopMore),
+        ))
 }
 
-fn small_button(
-    label: &str,
-    key: &str,
-    glyph: Option<&'static rune::Icon>,
-    variant: ButtonVariant,
-    action: Action,
-    help: &str,
-    k: &Kit,
-) -> El {
-    let mut b = Button::new(label.to_owned())
-        .variant(variant)
-        .control_size(ControlSize::Small)
-        .on_press(move |s: &mut App| act(s, action.clone()));
-    if let Some(g) = glyph {
-        b = b.icon(g);
+/// The item's standing in the Downloads queue.
+fn download_state(st: Standing) -> (Tone, String) {
+    match st {
+        Standing::Installed => (Tone::Ready, tr("Downloaded").to_owned()),
+        Standing::Queued => (Tone::Accent, tr("Queued in Downloads").to_owned()),
+        Standing::New => (Tone::Neutral, tr("Not downloaded").to_owned()),
     }
-    b.build(k).key(key.to_owned()).help(help.to_owned())
 }
 
-/// Where screenshot `n` of the details column is among the viewer's pictures: after the
-/// preview, when the item has one.
+/// Steam's subscription, as far as RimHub can know it: an installed copy from the Workshop says
+/// so, and nothing else does.
+fn subscription_state(s: &App, plan: &crate::workshop::Preview) -> (Tone, String) {
+    match plan
+        .exact
+        .and_then(|uid| crate::unsubscribe::workshop_id(s, uid))
+    {
+        Some(_) => (Tone::Ready, tr("Subscribed on Steam").to_owned()),
+        None => (Tone::Neutral, tr("Unknown until installed").to_owned()),
+    }
+}
+
+/// Whether the item's copy is in the active list: the words for each case.
+fn activation_state(s: &App, plan: &crate::workshop::Preview) -> (Tone, String) {
+    use crate::model::Side;
+    let active = |uid: u32| matches!(s.mods.place(uid), Some((Side::Active, _)));
+    match plan.exact {
+        Some(uid) if active(uid) => (Tone::Ready, tr("Active in Mods").to_owned()),
+        Some(uid) if s.mods.place(uid).is_some() => (
+            Tone::Neutral,
+            tr("Inactive: not in the active list").to_owned(),
+        ),
+        _ if plan.alternatives.iter().any(|&other| active(other)) => {
+            (Tone::Neutral, tr("Another copy is active").to_owned())
+        }
+        _ => (Tone::Neutral, tr("Not in Mods").to_owned()),
+    }
+}
+
+/// One of the inspector's three states: its label, and its word in a tone.
+fn state_line(key: &str, label: &str, state: (Tone, String)) -> El {
+    let (tone, word) = state;
+    row()
+        .key(key.to_owned())
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(atlas::meta(label.to_owned()).w(104.0))
+        .child(atlas::status(&format!("{key}-word"), tone, word))
+}
+
+/// A button that does `action` when pressed.
+fn act_button(
+    key: &str,
+    says: impl Into<String>,
+    kind: Kind,
+    glyph: Option<&'static rune::Icon>,
+    action: Action,
+) -> El {
+    atlas::button(key, says, kind, glyph).on_press(move |s: &mut App| act(s, action.clone()))
+}
+
+/// Where the screenshot `n` is among the viewer's pictures: after the preview, when the item has
+/// one.
 fn gallery_index(w: &crate::workshop::Workshop, shown: &Shown, n: usize) -> usize {
     let at = w
         .shot_urls
@@ -1436,25 +1374,144 @@ fn gallery_index(w: &crate::workshop::Workshop, shown: &Shown, n: usize) -> usiz
     at + usize::from(preview)
 }
 
-fn section(title: &str, k: &Kit) -> El {
-    text(title.to_owned())
-        .font(k.ty.text_xsmall_medium)
-        .color(k.c.text_muted)
+fn installation(s: &App, plan: &crate::workshop::Preview, k: &Kit) -> Option<El> {
+    use crate::model::Side;
+    if plan.exact.is_none() && plan.alternatives.is_empty() {
+        return None;
+    }
+    let t = atlas::t();
+    let mut panel = col()
+        .key("workshop-installed-copies")
+        .w_full()
+        .gap(8.0)
+        .child(atlas::label(tr("Installed copies")));
+    let note = |label: String| text(label).font(k.ty.small).color(t.sub).wrap();
+    if let Some(uid) = plan.exact
+        && let Some(m) = s.mods.get(uid)
+        && let Some((side, _)) = s.mods.place(uid)
+    {
+        let status = if side == Side::Active {
+            tr("Active")
+        } else {
+            tr("Inactive")
+        };
+        panel = panel.child(note(format!("{} · {} {}", status, m.name, m.version)));
+        if side == Side::Active && !s.mods.is_hidden(uid) {
+            panel = panel.child(
+                act_button(
+                    "workshop-deactivate",
+                    tr("Deactivate"),
+                    Kind::Secondary,
+                    None,
+                    Action::Deactivate {
+                        name: format!("#{uid}"),
+                    },
+                )
+                .help(tr(
+                    "Remove this copy from the active list. Save writes the change.",
+                )),
+            );
+        }
+        if crate::unsubscribe::available(s, uid)
+            && crate::unsubscribe::workshop_id(s, uid).as_deref() == s.workshop.selected.as_deref()
+        {
+            panel = panel.child(
+                act_button(
+                    "workshop-unsubscribe",
+                    tr("Unsubscribe on Steam"),
+                    Kind::Danger,
+                    None,
+                    Action::Unsubscribe {
+                        mods: vec![format!("#{uid}")],
+                    },
+                )
+                .help(tr("Unsubscribe from this Workshop item")),
+            );
+        }
+        if side == Side::Inactive && !s.mods.is_hidden(uid) {
+            let graph = s.deps();
+            let d = graph.of(uid);
+            panel = panel.child(note(tr!(
+                "{} inactive dependencies · {} missing · {} conflicts",
+                d.inactive_pull_in.len(),
+                d.missing_count,
+                d.incompatible_active.len()
+            )));
+            if plan.alternatives.iter().any(|&other| {
+                s.mods
+                    .place(other)
+                    .is_some_and(|(side, _)| side == Side::Active)
+            }) {
+                panel = panel.child(note(
+                    tr("Another copy is active. Switch copies in Mods.").into(),
+                ));
+            } else if d.missing_count == 0 && d.incompatible_active.is_empty() {
+                panel = panel.child(
+                    act_button(
+                        "workshop-activate",
+                        tr("Activate"),
+                        Kind::Primary,
+                        Some(&lucide::PLUS),
+                        Action::Activate {
+                            name: format!("#{uid}"),
+                        },
+                    )
+                    .help(tr(
+                        "Add this copy to the active list. Save writes the change.",
+                    )),
+                );
+            } else {
+                panel = panel.child(note(
+                    tr("Review missing requirements and conflicts in Mods.").into(),
+                ));
+            }
+        }
+    }
+    if !plan.alternatives.is_empty() {
+        panel = panel.child(note(tr!(
+            "Other copies with the same package ID: {}",
+            plan.alternatives.len()
+        )));
+        for &uid in plan.alternatives.iter().take(4) {
+            if let Some(m) = s.mods.get(uid)
+                && let Some((side, _)) = s.mods.place(uid)
+            {
+                let source = if m.git {
+                    tr("Git")
+                } else if m.workshop {
+                    tr("Workshop")
+                } else {
+                    tr("Local")
+                };
+                let status = if side == Side::Active {
+                    tr("Active")
+                } else {
+                    tr("Inactive")
+                };
+                panel = panel.child(note(format!(
+                    "{} · {} · {} {}",
+                    source, status, m.name, m.version
+                )));
+            }
+        }
+    }
+    Some(panel)
 }
 
+/// The opened item: its cover, what it is, the three states, the one next action, then what it
+/// needs, where it goes, its pictures, and its description and facts.
 fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
     let w = &s.workshop;
+    let t = atlas::t();
     let st = standing(s, &shown.id);
     let needs = !shown.requires.is_empty();
-    let hero = picture_el(
-        s,
-        w.hero.as_ref(),
-        inner,
-        (inner * 9.0 / 16.0).round(),
-        SurfaceFit::Fit,
-    )
-    .map(|p| {
-        p.key("workshop-hero")
+    let plan = crate::workshop::preview(s, shown);
+    let id = shown.id.clone();
+    // A short window keeps the title and the next action in view under the picture.
+    let cover_h = (inner * 9.0 / 16.0).min(atlas::window().1 * 0.3).round();
+    let hero = match cards::picture(s, w.hero.as_ref(), inner, cover_h, SurfaceFit::Fit, 8.0) {
+        Some(p) => p
+            .key("workshop-hero")
             .role("button")
             .label(tr!("{} preview: show it large", shown.title))
             .focusable(true)
@@ -1468,172 +1525,346 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                         name: None,
                     },
                 )
-            })
-    });
-    let mut badges = row().w_full().gap(6.0).flex_wrap();
-    if let Some(b) = standing_badge(st, k) {
-        badges = badges.child(b);
-    }
-    if shown.banned {
-        badges = badges.child(
-            Badge::new(tr("Banned"))
-                .variant(BadgeVariant::Danger)
-                .build(k),
-        );
-    }
-    if shown.collection {
-        badges = badges.child(
-            Badge::new(tr("Collection"))
-                .variant(BadgeVariant::Neutral)
-                .build(k),
-        );
-    }
-    for v in &shown.versions {
-        badges = badges.child(
-            Badge::new(v.clone())
-                .variant(BadgeVariant::Neutral)
-                .build(k),
-        );
-    }
-    let id = shown.id.clone();
-    let mut actions = row()
-        .key("workshop-details-actions")
+            }),
+        None if shown.preview_url.is_empty() => cards::no_cover(&shown.id, inner, cover_h),
+        None => cards::loading_cover(inner, cover_h),
+    };
+    let art_note = (w.hero.is_none() && shown.preview_url.is_empty())
+        .then(|| atlas::meta(tr("No preview")).key("workshop-hero-noart"));
+
+    let title = col()
+        .w_full()
+        .gap(4.0)
+        .child(
+            text(shown.title.clone())
+                .key("workshop-details-title")
+                .font(atlas::heading_style())
+                .color(t.ink)
+                .w_full()
+                .wrap(),
+        )
+        .children(shown.author.as_ref().map(|a| atlas::meta(tr!("by {}", a))))
+        .children(stars(&shown.stars, k));
+
+    let (ctone, csaid) = cards::compat_of(s, &shown.versions);
+    let mut badges = row()
         .w_full()
         .gap(6.0)
-        .flex_wrap();
-    if st == Standing::New {
-        if needs {
-            actions = actions.child(small_button(
-                tr("Add with requirements"),
-                "workshop-add-all",
-                Some(&lucide::PLUS),
-                ButtonVariant::Submit,
-                Action::WorkshopAdd {
-                    id: Some(id.clone()),
-                    with_requirements: true,
-                },
-                tr("Queue it on Downloads with what it requires that isn't installed"),
-                k,
-            ));
-        }
-        actions = actions.child(small_button(
-            tr("Add"),
-            "workshop-add",
-            Some(&lucide::PLUS),
-            if needs {
-                ButtonVariant::Neutral
-            } else {
-                ButtonVariant::Submit
-            },
-            Action::WorkshopAdd {
-                id: Some(id.clone()),
-                with_requirements: false,
-            },
-            tr("Queue it on Downloads"),
-            k,
+        .center_y()
+        .flex_wrap()
+        .child(atlas::pill("workshop-details-compat", ctone, csaid));
+    if shown.banned {
+        badges = badges.child(atlas::pill(
+            "workshop-details-banned",
+            Tone::Error,
+            tr("Banned"),
         ));
     }
-    actions = actions
-        .child(small_button(
-            if s.settings.prefs.workshop_watched.contains_key(&id) {
-                tr("Stop watching")
-            } else {
-                tr("Watch updates")
-            },
-            "workshop-watch",
-            None,
-            ButtonVariant::GhostMuted,
-            Action::WorkshopWatch {
-                id: Some(id.clone()),
-            },
-            tr("Toggle update notifications for this mod"),
-            k,
-        ))
-        .child(small_button(
-            tr("Workshop page"),
-            "workshop-page",
-            Some(&lucide::EXTERNAL),
-            ButtonVariant::GhostMuted,
-            Action::WorkshopOpenPage {
-                id: Some(id.clone()),
-                change_notes: false,
-            },
-            tr("Open its page on the Steam Workshop"),
-            k,
-        ))
-        .child(small_button(
-            tr("Change notes"),
-            "workshop-notes",
-            None,
-            ButtonVariant::GhostMuted,
-            Action::WorkshopOpenPage {
-                id: Some(id.clone()),
-                change_notes: true,
-            },
-            tr("Its change notes on the Workshop"),
-            k,
+    if shown.collection {
+        badges = badges.child(atlas::pill(
+            "workshop-details-collection",
+            Tone::Neutral,
+            tr("Collection"),
         ));
+    }
+
+    let states = col()
+        .key("workshop-states")
+        .w_full()
+        .gap(8.0)
+        .child(state_line(
+            "workshop-state-download",
+            tr("Download"),
+            download_state(st),
+        ))
+        .child(state_line(
+            "workshop-state-subscription",
+            tr("Subscription"),
+            subscription_state(s, &plan),
+        ))
+        .child(state_line(
+            "workshop-state-activation",
+            tr("Activation"),
+            activation_state(s, &plan),
+        ));
+
+    // The one next action, amber where it's the main thing to do; the rest are secondary.
+    let mut next = row()
+        .key("workshop-details-actions")
+        .w_full()
+        .gap(8.0)
+        .flex_wrap();
+    if st == Standing::New {
+        let queue = Action::WorkshopAdd {
+            id: Some(id.clone()),
+            with_requirements: false,
+        };
+        if needs && plan.downloads > 0 && !shown.collection {
+            next = next
+                .child(
+                    act_button(
+                        "workshop-add-all",
+                        tr("Download with requirements"),
+                        Kind::Primary,
+                        Some(&lucide::DOWNLOAD),
+                        Action::WorkshopAdd {
+                            id: Some(id.clone()),
+                            with_requirements: true,
+                        },
+                    )
+                    .help(tr("Queue missing items on Downloads")),
+                )
+                .child(
+                    act_button(
+                        "workshop-add",
+                        tr("Download only this"),
+                        Kind::Secondary,
+                        None,
+                        queue,
+                    )
+                    .help(tr("Queue it on Downloads")),
+                );
+        } else {
+            let (says, help) = match shown.collection {
+                true => (
+                    tr("Download the collection"),
+                    tr("Queue the whole collection on Downloads"),
+                ),
+                false => (tr("Download"), tr("Queue it on Downloads")),
+            };
+            next = next.child(
+                act_button(
+                    "workshop-add",
+                    says,
+                    Kind::Primary,
+                    Some(&lucide::DOWNLOAD),
+                    queue,
+                )
+                .help(help),
+            );
+        }
+    }
+    if let Some(entry) = s.downloads.entries.iter().find(|e| {
+        e.source == id
+            && e.state == crate::downloads::State::Queued
+            && e.kind != crate::downloads::Kind::Unsubscribe
+            && !e.update
+    }) {
+        next = next.child(
+            act_button(
+                "workshop-unqueue",
+                tr("Remove from queue"),
+                Kind::Secondary,
+                None,
+                Action::DownloadsCancel { id: entry.id },
+            )
+            .help(tr("Cancel this pending download")),
+        );
+    }
+    next = next
+        .child(
+            act_button(
+                "workshop-watch",
+                if s.settings.prefs.workshop_watched.contains_key(&id) {
+                    tr("Stop watching")
+                } else {
+                    tr("Watch updates")
+                },
+                Kind::Quiet,
+                None,
+                Action::WorkshopWatch {
+                    id: Some(id.clone()),
+                },
+            )
+            .help(tr("Toggle update notifications for this mod")),
+        )
+        .child(
+            act_button(
+                "workshop-page",
+                tr("Workshop page"),
+                Kind::Quiet,
+                Some(&lucide::EXTERNAL),
+                Action::WorkshopOpenPage {
+                    id: Some(id.clone()),
+                    change_notes: false,
+                },
+            )
+            .help(tr("Open its page on the Steam Workshop")),
+        )
+        .child(
+            act_button(
+                "workshop-notes",
+                tr("Change notes"),
+                Kind::Quiet,
+                None,
+                Action::WorkshopOpenPage {
+                    id: Some(id.clone()),
+                    change_notes: true,
+                },
+            )
+            .help(tr("Its change notes on the Workshop")),
+        );
+
+    let queue_note = (!shown.collection && (needs || shown.unknown > 0)).then(|| {
+        let mut line = tr!(
+            "With requirements: {} to queue · {} unknown",
+            plan.downloads,
+            plan.unknown
+        );
+        line.push_str(" · ");
+        line.push_str(tr("Active list unchanged"));
+        atlas::meta(line).key("workshop-queue-preview")
+    });
+
+    let destination = col()
+        .key("workshop-destination")
+        .w_full()
+        .gap(6.0)
+        .child(atlas::label(tr("Destination")))
+        .child(atlas::meta(tr(
+            "The Downloads queue, then the Mods list, where it waits inactive until you activate it.",
+        )))
+        .child(atlas::meta(if s.settings.prefs.workshop_in_steam {
+            tr("Its Workshop page opens in the Steam client.")
+        } else {
+            tr("Its Workshop page opens in your browser.")
+        }));
+
+    let link = |key: &str, says: &str, action: Action, help: &str| {
+        act_button(key, says, Kind::Quiet, None, action).help(help)
+    };
     let mut related = row()
         .key("workshop-details-related")
         .w_full()
-        .gap(6.0)
+        .gap(4.0)
         .flex_wrap();
-    let rel = |label: &str, key: &str, which: Related, help: &str| {
-        small_button(
-            label,
-            key,
-            None,
-            ButtonVariant::GhostMuted,
+    if shown.collection {
+        related = related.child(link(
+            "workshop-in-collection",
+            tr("Items in it"),
             Action::WorkshopRelated {
-                which,
+                which: Related::Collection,
                 id: Some(id.clone()),
             },
-            help,
-            k,
-        )
-    };
-    if shown.collection {
-        related = related.child(rel(
-            tr("Items in it"),
-            "workshop-in-collection",
-            Related::Collection,
             tr("The items this collection holds"),
         ));
     } else {
         related = related
-            .child(rel(
-                tr("Requires"),
+            .child(link(
                 "workshop-requires",
-                Related::Requires,
+                tr("Requires"),
+                Action::WorkshopRelated {
+                    which: Related::Requires,
+                    id: Some(id.clone()),
+                },
                 tr("The mods this one needs"),
             ))
-            .child(rel(
-                tr("Needed by"),
+            .child(link(
                 "workshop-needed-by",
-                Related::NeededBy,
+                tr("Needed by"),
+                Action::WorkshopRelated {
+                    which: Related::NeededBy,
+                    id: Some(id.clone()),
+                },
                 tr("The mods that need this one"),
             ));
     }
     if shown.author.is_some() || w.key_mode() {
-        related = related.child(rel(
-            tr("Same author"),
+        related = related.child(link(
             "workshop-same-author",
-            Related::SameAuthor,
+            tr("Same author"),
+            Action::WorkshopRelated {
+                which: Related::SameAuthor,
+                id: Some(id.clone()),
+            },
             tr("More by whoever made it"),
         ));
     }
+
+    let requires = needs.then(|| {
+        col()
+            .key("workshop-requires-list")
+            .w_full()
+            .gap(4.0)
+            .child(atlas::label(tr("Requires")))
+            .children(shown.requires.iter().map(|need| {
+                let st = standing(s, &need.id);
+                let nid = need.id.clone();
+                row()
+                    .key(format!("workshop-need-{}", need.id))
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        act_button(
+                            &format!("workshop-need-open-{}", need.id),
+                            need.title.clone(),
+                            Kind::Quiet,
+                            None,
+                            Action::WorkshopSelect {
+                                id: Some(need.id.clone()),
+                            },
+                        )
+                        .grow(1.0)
+                        .min_w(0.0),
+                    )
+                    .child(match st {
+                        Standing::New => act_button(
+                            &format!("workshop-need-add-{nid}"),
+                            tr("Download"),
+                            Kind::Quiet,
+                            Some(&lucide::DOWNLOAD),
+                            Action::WorkshopAdd {
+                                id: Some(nid.clone()),
+                                with_requirements: false,
+                            },
+                        )
+                        .help(tr("Queue it on Downloads")),
+                        _ => {
+                            let (tone, word) = cards::standing_word(st);
+                            atlas::status(&format!("workshop-need-state-{nid}"), tone, word)
+                        }
+                    })
+            }))
+    });
+
+    let unknown = shown
+        .unknown_said()
+        .map(|said| atlas::status("workshop-unknown-needs", Tone::Warning, said));
+
+    let dlc = (!shown.dlc.is_empty()).then(|| {
+        col()
+            .key("workshop-dlc")
+            .w_full()
+            .gap(6.0)
+            .child(atlas::label(tr("Needs the expansion")))
+            .child(
+                shown
+                    .dlc
+                    .iter()
+                    .fold(row().w_full().gap(6.0).flex_wrap(), |r, name| {
+                        r.child(atlas::pill(
+                            &format!("workshop-dlc-{}", slug(name)),
+                            Tone::Warning,
+                            name.clone(),
+                        ))
+                    }),
+            )
+    });
+
     let shots = (!w.shots.is_empty()).then(|| {
         let each = ((inner - 12.0) / 3.0).floor();
-        w.shots.iter().enumerate().fold(
+        let pictures = w.shots.iter().enumerate().fold(
             row().key("workshop-shots").w_full().gap(6.0).flex_wrap(),
             |r, (n, p)| {
                 r.children(
-                    picture_el(
+                    cards::picture(
                         s,
                         Some(p),
                         each,
                         (each * 9.0 / 16.0).round(),
                         SurfaceFit::Fill,
+                        6.0,
                     )
                     .map(|e| {
                         let at = gallery_index(w, shown, n);
@@ -1654,183 +1885,181 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
                     }),
                 )
             },
-        )
+        );
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(atlas::label(tr("Pictures")))
+            .child(pictures)
     });
+
     let description = (!shown.description_text.is_empty()).then(|| {
         let preview = shown.description_preview();
         let expanded = w.description_expanded;
         let content = match (expanded, preview) {
-            (false, Some(preview)) => format!("{preview}…"),
+            (false, Some(p)) => format!("{p}…"),
             _ => shown.description_text.clone(),
         };
         col()
             .key("workshop-description")
             .w_full()
             .gap(8.0)
-            .child(section(&upper("Description"), k))
-            .child(
-                text(content)
-                    .font(k.ty.small)
-                    .color(k.c.text_base)
-                    .w_full()
-                    .wrap(),
-            )
+            .child(atlas::label(tr("Description")))
+            .child(atlas::body(content))
             .children(preview.map(|_| {
-                Button::new(if expanded {
-                    tr("Show less")
-                } else {
-                    tr("Show more")
-                })
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                atlas::button(
+                    "workshop-description-toggle",
+                    if expanded {
+                        tr("Show less")
+                    } else {
+                        tr("Show more")
+                    },
+                    Kind::Quiet,
+                    None,
+                )
                 .on_press(|s: &mut App| act(s, Action::WorkshopDescription { expanded: None }))
-                .build(k)
-                .key("workshop-description-toggle")
             }))
     });
-    let requires = needs.then(|| {
-        col()
-            .key("workshop-requires-list")
-            .w_full()
-            .gap(4.0)
-            .child(section(&upper("Requires"), k))
-            .children(shown.requires.iter().map(|need| {
-                let st = standing(s, &need.id);
-                let nid = need.id.clone();
-                let open = need.id.clone();
-                row()
-                    .key(format!("workshop-need-{}", need.id))
-                    .w_full()
-                    .h(28.0)
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        row()
-                            .role("link")
-                            .label(tr!("Open {}", need.title))
-                            .focusable(true)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(
-                                text(need.title.clone())
-                                    .font(k.ty.small)
-                                    .color(k.c.text_accent)
-                                    .truncate(),
-                            )
-                            .on_press(move |s: &mut App| {
-                                act(
-                                    s,
-                                    Action::WorkshopSelect {
-                                        id: Some(open.clone()),
-                                    },
-                                )
-                            }),
-                    )
-                    .children(match st {
-                        Standing::New => Some(small_button(
-                            tr("Add"),
-                            &format!("workshop-need-add-{nid}"),
-                            Some(&lucide::PLUS),
-                            ButtonVariant::GhostMuted,
-                            Action::WorkshopAdd {
-                                id: Some(nid.clone()),
-                                with_requirements: false,
-                            },
-                            tr("Queue it on Downloads"),
-                            k,
-                        )),
-                        _ => standing_badge(st, k),
-                    })
-            }))
-    });
+
     let facts = (!shown.stats.is_empty() || shown.has_facts()).then(|| {
         let mut f = col()
             .key("workshop-facts")
             .w_full()
-            .gap(3.0)
-            .child(section(&upper("Details"), k));
+            .gap(4.0)
+            .child(atlas::label(tr("Facts")));
         for (label, value) in &shown.stats {
             f = f.child(
                 row()
                     .w_full()
                     .gap(8.0)
-                    .child(
-                        text(tr(label))
-                            .font(k.ty.small)
-                            .color(k.c.text_muted)
-                            .grow(1.0),
-                    )
-                    .child(text(value.clone()).font(k.ty.small).color(k.c.text_base)),
+                    .child(atlas::meta(tr(label)).grow(1.0))
+                    .child(text(value.clone()).font(k.ty.small).color(t.ink)),
             );
         }
         f.children(
             shown
                 .facts()
-                .map(|t| text(t).font(k.ty.small).color(k.c.text_muted)),
+                .map(|line| text(line).font(k.ty.small).color(t.sub).wrap()),
         )
     });
-    let dlc = (!shown.dlc.is_empty()).then(|| {
-        col()
-            .key("workshop-dlc")
-            .w_full()
-            .gap(6.0)
-            .child(section(&upper("Needs the expansion"), k))
-            .child(
-                shown
-                    .dlc
-                    .iter()
-                    .fold(row().gap(6.0).flex_wrap(), |r, name| {
-                        r.child(
-                            Badge::new(name.clone())
-                                .variant(BadgeVariant::Warning)
-                                .build(k),
-                        )
-                    }),
-            )
-    });
+
     col()
         .key("workshop-about")
         .w_full()
-        .padding(14.0)
-        .gap(12.0)
-        .children(hero)
-        .child(
-            col()
-                .gap(2.0)
-                .w_full()
-                .child(
-                    text(shown.title.clone())
-                        .key("workshop-title")
-                        .font(k.ty.body_medium)
-                        .color(k.c.text_strong)
-                        .wrap(),
-                )
-                .children(shown.author.as_ref().map(|a| {
-                    text(tr!("by {}", a))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .wrap()
-                }))
-                .children(stars(&shown.stars, k)),
-        )
+        .padding(INSPECT_PAD)
+        .gap(16.0)
+        .child(hero)
+        .children(art_note)
+        .child(title)
         .child(badges)
-        .child(actions)
-        .child(related)
         .children(shown.problem.as_ref().map(|p| {
             text(tr!("Steam couldn't be asked: {}", p))
                 .key("workshop-details-problem")
                 .font(k.ty.small)
-                .color(k.c.danger.fg)
+                .color(t.error)
                 .wrap()
         }))
-        .children(shots)
+        .child(states)
+        .child(next)
+        .children(queue_note)
+        .children(installation(s, &plan, k))
+        .child(destination)
+        .child(related)
         .children(requires)
-        .children(
-            shown
-                .unknown_said()
-                .map(|u| text(u).font(k.ty.small).color(k.c.warning.fg).wrap()),
-        )
+        .children(unknown)
         .children(dlc)
+        .children(shots)
         .children(description)
         .children(facts)
+}
+
+/// The inspector: a column docked beside the results on a wide window, or the whole view with a
+/// Back on a narrow one.
+fn details(s: &App, c: &Cut, k: &Kit) -> El {
+    let w = &s.workshop;
+    let t = atlas::t();
+    let docked = c.inspector_docked;
+    let top = row()
+        .key("workshop-details-top")
+        .w_full()
+        .min_h(atlas::control_height())
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            atlas::label(if w.opening {
+                tr("Opening…")
+            } else {
+                tr("Details")
+            })
+            .grow(1.0)
+            .min_w(0.0),
+        )
+        .child(
+            atlas::button(
+                "workshop-details-close",
+                if docked { tr("Close") } else { tr("Back") },
+                Kind::Quiet,
+                Some(if docked {
+                    &lucide::X
+                } else {
+                    &lucide::ARROW_LEFT
+                }),
+            )
+            .on_press(|s: &mut App| act(s, Action::WorkshopSelect { id: None }))
+            .help(tr("Close the details")),
+        );
+    let room = if docked {
+        INSPECTOR
+    } else {
+        atlas::content_width(s) - atlas::gutter(s) * 2.0
+    };
+    let inner = room.min(680.0) - INSPECT_PAD * 2.0 - SCROLL;
+    let content = match &w.shown {
+        Some(shown) => about(s, shown, inner, k),
+        None => atlas::loading("workshop-details-opening", tr("Opening…")),
+    };
+    let view = col()
+        .key("workshop-details")
+        .h_full()
+        .min_h(0.0)
+        .radius(12.0)
+        .fill(if docked { t.raised } else { t.canvas })
+        .child(top)
+        .child(atlas::divider())
+        .child(
+            col()
+                .key("workshop-details-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(content)
+                .scroll_bar(k),
+        );
+    match docked {
+        true => view.w(INSPECTOR),
+        false => view.grow(1.0).min_w(0.0),
+    }
+}
+
+/// Stars for a score, as Steam shows it: nothing without votes.
+fn stars(on: &[bool], k: &Kit) -> Option<El> {
+    (!on.is_empty()).then(|| {
+        let filled = on.iter().filter(|o| **o).count();
+        on.iter().fold(
+            row()
+                .gap(1.0)
+                .role("img")
+                .label(tr!("{} of 5 stars", filled)),
+            |r, lit| {
+                let glyph = if *lit {
+                    &rune_kit::glyphs::STAR_FILLED
+                } else {
+                    &rune_kit::glyphs::STAR
+                };
+                r.child(icon(glyph, 11.0).color(if *lit { k.c.warning.fg } else { k.c.icon_faint }))
+            },
+        )
+    })
 }

@@ -86,17 +86,23 @@ pub struct Plan {
     pub source_pixels: u64,
 }
 
+/// The exact encoded size, also shown before starting an export.
+pub fn dimensions(ed: &Editor) -> (u32, u32) {
+    let out = ed.out();
+    if ed.project.format != Format::Gif || out.1 <= GIF_MOST_HEIGHT {
+        return out;
+    }
+    let scale = GIF_MOST_HEIGHT as f32 / out.1 as f32;
+    let width = (out.0 as f32 * scale).round() as u32;
+    (width.max(2) / 2 * 2, GIF_MOST_HEIGHT)
+}
+
 /// The video of the open project. GIFs are held to 720 pixels tall and 600 pictures.
 pub fn plan(ed: &Editor, colony: &Colony) -> Plan {
     let p = &ed.project;
-    let mut out = ed.out();
+    let out = dimensions(ed);
     let mut play = ed.sel.play.clone();
     if p.format == Format::Gif {
-        if out.1 > GIF_MOST_HEIGHT {
-            let even = |v: f32| (((v.round() as u32).max(2)) / 2) * 2;
-            let scale = GIF_MOST_HEIGHT as f32 / out.1 as f32;
-            out = (even(out.0 as f32 * scale), GIF_MOST_HEIGHT);
-        }
         play = project::evenly(&play, GIF_MOST_FRAMES);
     }
     let fps = p.fps.max(1);

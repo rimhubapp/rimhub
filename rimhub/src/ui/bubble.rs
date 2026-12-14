@@ -17,8 +17,9 @@ use crate::tr;
 use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, Tx, col, el, icon, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
 
-use super::chrome::{STATUS, TOP};
-use super::{act, lucide, surfaces};
+use super::atlas::BAR as TOP;
+use super::chrome::STATUS;
+use super::{act, atlas, lucide};
 use crate::app::{Action, App};
 use crate::assistant::chat::{Corner, FLOAT_MAX, FLOAT_MIN, docked_visible};
 
@@ -97,7 +98,14 @@ pub fn overlay(s: &App, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
     if s.chat.float_open && !docked {
         layer.push(float(s, k, float_rect(s, window)));
     }
-    if s.settings.prefs.assistant.bubble && (!s.chat.float_open || docked) {
+    // Redesigned pages keep their actions at the foot, which a floating button would cover;
+    // there the utility bar's Assistant button opens the chat. The bubble stays on Mods, and
+    // comes back anywhere a review is waiting. Never over the survey, whose buttons are there.
+    let wanted = !s.layout.contains(&crate::layout::Panel::Survey)
+        && (s.screen == crate::layout::Screen::Mods
+            || s.settings.prefs.nav != crate::prefs::Nav::Rail
+            || s.chat.review.unseen > 0);
+    if s.settings.prefs.assistant.bubble && wanted && (!s.chat.float_open || docked) {
         layer.push(bubble(s, k, window));
     }
 }
@@ -286,9 +294,9 @@ fn float(s: &App, k: &Kit, at: [f32; 4]) -> El {
         .label(tr("Assistant"))
         .w_full()
         .h_full()
-        .radius(10.0)
-        .fill(surfaces().win)
-        .border(1.0, k.c.border_weak)
+        .radius(12.0)
+        .fill(atlas::t().canvas)
+        .border(1.0, atlas::t().line)
         .on_key(on_key)
         .child(header)
         .child(super::assistant::body(s, k))

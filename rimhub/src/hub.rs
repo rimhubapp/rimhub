@@ -573,10 +573,47 @@ pub fn state(app: &App, item: &Item) -> State {
     }
 }
 
+/// Exact counts over some items, for the Hub's summary line and `--describe`: never rounded
+/// or capped (the rail's "99+" is the only shortened count, and its spoken label is exact).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Items counted.
+    pub items: usize,
+    /// Of them, unread.
+    pub unread: usize,
+    /// Of them, updates that are not on disk yet.
+    pub pending: usize,
+    /// Of them, about how many distinct mods (news that isn't about a mod is left out).
+    pub mods: usize,
+}
+
+/// Counts `items` exactly, with their read state and whether they're on disk as `app` sees them.
+pub fn tally<'a>(app: &App, items: impl IntoIterator<Item = &'a Item>) -> Counts {
+    let mut counts = Counts::default();
+    let mut mods = BTreeSet::new();
+    for item in items {
+        counts.items += 1;
+        if app.hub.is_unread(item) {
+            counts.unread += 1;
+        }
+        if state(app, item) == State::Pending {
+            counts.pending += 1;
+        }
+        if let Some(key) = &item.mod_key {
+            mods.insert(key.as_str());
+        }
+    }
+    counts.mods = mods.len();
+    counts
+}
+
 /// What `--describe` says.
 pub fn describe(app: &App) -> serde_json::Value {
     let hub = &app.hub;
+    let counts = tally(app, hub.shown());
     json!({
+        "pending": counts.pending,
+        "mods": counts.mods,
         "items": hub.items.len(),
         "shown": hub.shown().count(),
         "unread": hub.unread(),
@@ -601,6 +638,15 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     }
     let hub = &mut app.hub;
     match action {
+        Action::HubWorkshop { visible, first } => {
+            app.settings.prefs.hide_hub_workshop = !*visible;
+            app.settings.prefs.hub_workshop_first = *first;
+            app.settings.changed();
+            if *visible {
+                crate::workshop::discover(app);
+            }
+            Ok(String::new())
+        }
         Action::HubRefresh { name } => {
             if app.hub.fetching() {
                 return Err(tr("Already fetching change notes.").into());
@@ -789,6 +835,11 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 false => tr("Muted mods folded"),
             }
             .into())
+        }
+        Action::HubSuggestions { open } => {
+            hub.view.suggestions = *open;
+            hub.touch();
+            Ok(String::new())
         }
         Action::HubSourcesMenu { open } => {
             hub.view.sources_open = *open;
@@ -1097,3 +1148,71 @@ Known issue: the tooltip on the new gizmo is cut off at small text sizes.",
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn app() -> App {
+        App::with(
+            crate::model::Mods::new(rimstack_core::mods::demo::generate(4), Vec::new()),
+            "test",
+        )
+    }
+
+    #[test]
+    fn tally_counts_items_unread_pending_and_distinct_mods_exactly() {
+        let mut a = app();
+        let mut items = made_up(NOW);
+        items[1].state = State::Pending;
+        // A second item about the same mod is one mod, two items.
+        let mut again = items[0].clone();
+        again.id = "about:example.tools:again".into();
+        again.added = NOW - 50 * 3600;
+        items.push(again);
+        a.hub.seen.read_before = NOW - 2 * 3600;
+        a.hub.items = items;
+        let counts = tally(&a, a.hub.items.iter());
+        assert_eq!(
+            counts,
+            Counts {
+                items: 4,
+                unread: 1,
+                pending: 1,
+                mods: 2,
+            }
+        );
+        assert_eq!(counts.unread, a.hub.unread());
+    }
+
+    #[test]
+    fn tally_of_many_items_is_never_capped() {
+        let mut a = app();
+        let base = made_up(NOW).remove(0);
+        a.hub.seen.read_before = 0;
+        a.hub.items = (0..150)
+            .map(|i| Item {
+                id: format!("about:example.tools:{i}"),
+                ..base.clone()
+            })
+            .collect();
+        let counts = tally(&a, a.hub.items.iter());
+        assert_eq!((counts.items, counts.mods), (150, 1));
+        let said = describe(&a);
+        assert_eq!(said["shown"], 150);
+        assert_eq!(said["pending"], 0);
+        assert_eq!(said["mods"], 1);
+    }
+
+    #[test]
+    fn muted_items_leave_the_described_counts() {
+        let mut a = app();
+        a.hub.items = made_up(NOW);
+        a.hub.seen.muted.insert("example.tools".into());
+        let said = describe(&a);
+        assert_eq!(said["shown"], 2);
+        assert_eq!(said["mods"], 1);
+    }
+}

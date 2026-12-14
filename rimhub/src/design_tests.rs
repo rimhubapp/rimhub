@@ -277,14 +277,15 @@ fn no_panel_editing_chrome_outside_customize_mode() {
 #[test]
 fn play_is_primary_accent_and_details_tabs_do_not_truncate() {
     let k = Theme::built_in(ThemeName::default()).kit();
+    // The shell is Atlas on every screen: on Mods, Play is its amber main action.
+    let accent = Theme::built_in(ThemeName::default()).tokens().accent;
     for size in [(1440.0, 880.0), (1280.0, 720.0)] {
         let rt = runtime(App::demo(), size);
         let play = find(&rt, "play");
         assert!(
-            approx_color(play.fill, k.c.bg_icon_button_contrast),
-            "Play at {size:?} uses primary submit accent: {:?} vs {:?}",
+            approx_color(play.fill, accent),
+            "Play at {size:?} uses the shell's accent: {:?} vs {accent:?}",
             play.fill,
-            k.c.bg_icon_button_contrast
         );
         for key in ["details-toggle", "sort", "save", "customize"] {
             let el = find(&rt, key);
@@ -1112,8 +1113,7 @@ fn faint_text_switches_segments_and_placeholders_keep_contrast_in_every_theme() 
     }
 }
 
-/// The Logs screen at 900 px wide: the log keeps a readable width, the problem pane moves under
-/// it, and nothing leaves the window or lands on the filter bar.
+/// Errors and Raw log each fit at 900 px without overlapping controls.
 #[test]
 fn logs_fit_900_px() {
     let (w, h) = (900.0_f32, 700.0_f32);
@@ -1124,17 +1124,35 @@ fn logs_fit_900_px() {
         screen: Screen::Logs,
     })
     .unwrap();
-    let rt = runtime(a, (w, h));
+    a.apply(&Action::LogsPage {
+        page: crate::logs::Page::Errors,
+    })
+    .unwrap();
+    let mut rt = runtime(a, (w, h));
     let window = [0.0, 0.0, w, h];
+    let groups = rect(&rt, "logs-groups-side");
+    let problem = rect(&rt, "logs-problem");
+    for r in [groups, problem] {
+        assert!(inside(r, window) && r[2] >= 100.0, "{r:?}");
+    }
+    assert!(
+        groups[0] + groups[2] <= problem[0] + 0.5 || groups[1] + groups[3] <= problem[1] + 0.5,
+        "overlap: {groups:?} {problem:?}"
+    );
+    rt.update(|s, _| {
+        s.apply(&Action::LogsPage {
+            page: crate::logs::Page::Raw,
+        })
+        .unwrap();
+    });
+    rt.frame(2.0 / 60.0);
     let keys = [
-        "logs-groups-side",
         "logs-right",
         "logs-filter-bar",
         "logs-filter",
         "logs-wrap-lines",
         "logs-lines",
         "logs-detail",
-        "logs-problem",
     ];
     for key in keys {
         let r = rect(&rt, key);
@@ -1153,17 +1171,10 @@ fn logs_fit_900_px() {
         ],
         "logs filter bar at 900 px",
     );
-    assert_no_horizontal_overlap(
-        &[
-            ("groups", rect(&rt, "logs-groups-side")),
-            ("log", rect(&rt, "logs-right")),
-        ],
-        "logs columns at 900 px",
-    );
     // Stacked in the log's column, in order, none on another.
     let right = rect(&rt, "logs-right");
     let mut y = bar[1] + bar[3];
-    for key in ["logs-lines", "logs-detail", "logs-problem"] {
+    for key in ["logs-lines", "logs-detail"] {
         let r = rect(&rt, key);
         assert!(inside(r, right), "{key} {r:?} outside the log column");
         assert!(r[1] >= y - 0.5, "{key} {r:?} overlaps what is above it");
@@ -1305,6 +1316,33 @@ fn stats_fit_900_px() {
     let header = rect(&rt, "stats-header");
     for key in ["stats-summary", "stats-show-excluded", "stats-read"] {
         assert!(inside(rect(&rt, key), header), "{key} outside the header");
+    }
+}
+
+#[test]
+fn timelapse_playback_range_and_export_stay_above_the_status_bar() {
+    for size in [(900.0, 560.0), (1550.0, 720.0), (1920.0, 1080.0)] {
+        let mut a = App::demo();
+        a.mod_settings.own = Some(std::env::temp_dir().join(format!(
+            "rimhub-design-map-{}-{}",
+            size.0,
+            std::process::id()
+        )));
+        assert!(crate::timelapse::editor::made_up_project(&mut a, 12));
+        let rt = runtime(a, size);
+        let viewport = [0.0, 40.0, size.0, size.1 - 64.0];
+        for key in [
+            "timelapse-preview",
+            "timelapse-transport",
+            "timelapse-scrub",
+            "timelapse-filmstrip",
+            "timelapse-range-card",
+            "timelapse-export-card",
+            "timelapse-export-go",
+        ] {
+            let r = rect(&rt, key);
+            assert!(inside(r, viewport), "{size:?}: {key} {r:?}");
+        }
     }
 }
 

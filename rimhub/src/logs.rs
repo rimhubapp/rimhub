@@ -142,6 +142,11 @@ fn is_workshop_id(folder: &str) -> bool {
     folder.len() >= 6 && folder.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// How many different errors `text` holds, as the Errors tab and the launches count them.
+pub fn count_errors(text: &str) -> usize {
+    blame(text, Owners::new()).0.len()
+}
+
 /// The errors' groups with the mods each points at, and the errors counted by mod, through
 /// `rimstack-core`'s `mods::blame`. Mods are named by their shown names.
 fn blame(text: &str, owners: Owners) -> (Vec<Group>, Vec<Culprit>) {
@@ -312,6 +317,51 @@ pub fn title_and_detail(head: &str) -> (&str, &str) {
     }
 }
 
+// Pin only digests of exact group headers. Never retain a second log or its file path.
+type Signatures = Arc<Vec<[u8; 32]>>;
+fn signatures(groups: &[Group]) -> Option<Signatures> {
+    use sha2::{Digest, Sha256};
+    if groups.len() > 50_000 {
+        return None;
+    }
+    Some(Arc::new(
+        groups
+            .iter()
+            .map(|g| Sha256::digest(g.head.as_bytes()).into())
+            .collect(),
+    ))
+}
+
+pub struct Baseline {
+    keys: Signatures,
+    pub label: String,
+    pub delta: Option<Delta>,
+}
+pub struct Delta {
+    pub added: Vec<usize>,
+    pub gone: usize,
+    pub shared: usize,
+}
+
+impl Baseline {
+    fn compare(&mut self, loaded: &Loaded) {
+        self.delta = loaded.signatures.as_ref().map(|current| {
+            let mut previous: std::collections::HashSet<_> = self.keys.iter().collect();
+            let mut added = Vec::new();
+            for (at, key) in current.iter().enumerate() {
+                if !previous.remove(key) {
+                    added.push(at);
+                }
+            }
+            Delta {
+                shared: current.len() - added.len(),
+                added,
+                gone: previous.len(),
+            }
+        });
+    }
+}
+
 /// A log read and grouped. Shared with filter threads, so it's never copied.
 pub struct Loaded {
     /// What the log is: its path, or "Sample log".
@@ -336,6 +386,7 @@ pub struct Loaded {
     starts: Vec<usize>,
     pub levels: Vec<Option<Level>>,
     pub groups: Vec<Group>,
+    signatures: Option<Arc<Vec<[u8; 32]>>>,
     /// The errors counted by mod: the ones pointing at no mod first, then the most logged.
     pub culprits: Vec<Culprit>,
     pub errors: usize,
@@ -344,6 +395,9 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    pub fn signatures_available(&self) -> bool {
+        self.signatures.is_some()
+    }
     /// Blocks on the disk and on the whole log: call it off the window's thread.
     pub fn read(source: Source, owners: Owners) -> Result<Loaded, String> {
         let started = Instant::now();
@@ -444,6 +498,7 @@ impl Loaded {
             text,
             starts,
             levels,
+            signatures: signatures(&groups),
             groups,
             culprits,
             errors,
@@ -527,8 +582,23 @@ pub fn cut(text: &str, most: usize) -> std::borrow::Cow<'_, str> {
 type SinceCache = ((u64, u64), Rc<SinceClean>);
 
 /// The panel's state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    #[default]
+    Overview,
+    Errors,
+    Raw,
+}
+
 #[derive(Default)]
 pub struct Logs {
+    pub page: Page,
+    /// The player's choice for the launch history; `None` leaves it to the window: beside the
+    /// report where there is room, folded away where it would take the page.
+    pub history_open: Option<bool>,
+    pub baseline: Option<Baseline>,
+    pub return_filter: Option<String>,
     pub loaded: Option<Arc<Loaded>>,
     pub filter: TextEdit,
     /// The lines the filter lets through; `None` shows every line.
@@ -570,6 +640,9 @@ pub struct Logs {
     open_runs: BTreeSet<usize>,
     /// The mod highlighted in the Mods view, by its place in the culprits.
     pub culprit: Option<usize>,
+    /// In a narrow window, whether the error list is folded to its header so the reader has the
+    /// page.
+    pub list_folded: bool,
     /// Whether the since-the-last-clean-launch card lists the mods.
     pub since_open: bool,
     since: RefCell<Option<SinceCache>>,
@@ -595,6 +668,38 @@ impl LineSelection {
 }
 
 impl Logs {
+    pub fn pin(&mut self, on: bool) -> Result<String, String> {
+        if !on {
+            self.baseline = None;
+            return Ok(String::new());
+        }
+        let loaded = self
+            .loaded
+            .as_ref()
+            .filter(|_| self.record_shown().is_none())
+            .ok_or_else(|| tr("No log is open"))?;
+        let keys = loaded
+            .signatures
+            .clone()
+            .ok_or_else(|| tr("Too many error groups to compare"))?;
+        let time = self
+            .picked
+            .and_then(|p| self.history.time(p))
+            .unwrap_or(loaded.written);
+        let label = if time > 0 {
+            crate::launches::moment(time)
+        } else {
+            loaded.name.clone()
+        };
+        self.baseline = Some(Baseline {
+            keys,
+            label,
+            delta: None,
+        });
+        self.history_open = Some(true);
+        Ok(tr("Choose another launch to compare").into())
+    }
+
     pub fn selection_count(&self) -> usize {
         self.selection.len()
     }
@@ -909,6 +1014,14 @@ impl Logs {
         if let Some(pick) = self.picked {
             self.history.read_as(pick, loaded.distinct());
         }
+        if let Some(query) = self.return_filter.take() {
+            self.filter = TextEdit::new(&query);
+        }
+        if let Some(base) = &mut self.baseline {
+            base.compare(&loaded);
+        }
+        self.reveal = None;
+        self.filtering = None;
         self.loaded = Some(Arc::new(loaded));
         self.line = None;
         self.clear_selection();
@@ -1056,7 +1169,7 @@ impl Logs {
             self.list_groups();
         }
         self.group = Some(at);
-        self.show_line(group.line);
+        self.page = Page::Errors;
         Ok(tr!(
             "{}× {} (first at line {})",
             group.count,
@@ -1245,6 +1358,15 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 tr("Showing only the counts since the last clean launch").into()
             })
         }
+        Action::LogsListFold { on } => {
+            app.logs.list_folded = *on;
+            let said = if *on {
+                tr("Error list hidden")
+            } else {
+                tr("Error list shown")
+            };
+            Ok(said.into())
+        }
         _ => Err(tr("Not a Logs action").into()),
     }
 }
@@ -1322,6 +1444,19 @@ fn use_list(app: &mut App, launch: Option<usize>) -> Result<String, String> {
     if order.is_empty() {
         return Err(tr!("None of that launch's mods is installed ({})", when));
     }
+    if !left_out.is_empty() {
+        let names: Vec<String> = left_out
+            .iter()
+            .take(3)
+            .map(|id| app.mods.missing_name(id))
+            .collect();
+        return Err(tr_n!(
+            left_out.len(),
+            "Load order unchanged. {} missing mod: {}",
+            "Load order unchanged. {} missing mods: {}",
+            names.join(", ")
+        ));
+    }
     if !app.mods.replace_active(order.clone()) {
         return Ok(tr!("The load order already matches the launch of {}", when));
     }
@@ -1330,23 +1465,10 @@ fn use_list(app: &mut App, launch: Option<usize>) -> Result<String, String> {
     // The load order, its Save and its undo are on the Mods screen, as in RimStack.
     app.show(crate::layout::Screen::Mods);
     app.selected = order.first().copied();
-    let mut said = tr!(
+    let said = tr!(
         "Load order set to the launch of {} (undo takes it back; Save writes it)",
         when
     );
-    if !left_out.is_empty() {
-        let names: Vec<String> = left_out
-            .iter()
-            .take(3)
-            .map(|id| app.mods.missing_name(id))
-            .collect();
-        said += &tr_n!(
-            left_out.len(),
-            ". {} mod of it is not installed: {}",
-            ". {} mods of it are not installed: {}",
-            names.join(", ")
-        );
-    }
     Ok(said)
 }
 
@@ -1484,6 +1606,156 @@ fn mods_namespace(name: &str) -> String {
         .collect()
 }
 
+/// Why part of a launch comparison can't be told, so the screen says so rather than guess.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unknown {
+    /// No recorded launch has had a log read with no errors yet.
+    NoCleanLaunch,
+    /// The picked log's errors haven't been counted: it hasn't been read.
+    NotRead,
+    /// The picked log is a game log RimHub didn't start (from Steam, or the one before last),
+    /// so its load order wasn't recorded.
+    OrderNotRecorded,
+}
+
+/// What differs between the load orders of the picked launch and the last clean one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderChange {
+    /// In the clean launch, gone from the picked one: by name.
+    pub removed: Vec<String>,
+    /// New in the picked launch since the clean one: by name.
+    pub added: Vec<String>,
+    pub reordered: bool,
+}
+
+impl OrderChange {
+    pub fn is_none(&self) -> bool {
+        self.removed.is_empty() && self.added.is_empty() && !self.reordered
+    }
+}
+
+/// The picked launch set beside the last launch with no errors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    /// When the picked launch was, in seconds since 1970; `None` when unknown.
+    pub time: Option<u64>,
+    /// The picked log's distinct errors, or why they're unknown.
+    pub errors: Result<usize, Unknown>,
+    /// When the last clean launch was, or why there's none to compare with.
+    pub clean_time: Result<u64, Unknown>,
+    /// The picked launch is the clean one itself.
+    pub is_clean: bool,
+    /// What changed in the load order from the clean launch to the picked one, or why that
+    /// can't be told.
+    pub order: Result<OrderChange, Unknown>,
+}
+
+#[cfg(test)]
+impl Comparison {
+    /// More errors than the clean launch's none: `None` when either side is unknown.
+    pub fn new_errors(&self) -> Option<usize> {
+        self.clean_time.ok()?;
+        self.errors.ok()
+    }
+}
+
+/// The load order a pick was launched with, when RimHub recorded it. The newest game log is the
+/// newest recorded launch's unless the game was started some other way since.
+pub fn sources(g: &Group) -> Vec<&str> {
+    let mut names = Vec::new();
+    for line in &g.trace {
+        if let Some(name) = line
+            .trim()
+            .strip_prefix("[Source:")
+            .and_then(|s| s.strip_suffix(']'))
+            .map(str::trim)
+            && !name.is_empty()
+            && name.len() <= 160
+            && !name.contains(['/', '\\'])
+            && !names.contains(&name)
+        {
+            names.push(name);
+            if names.len() == 12 {
+                break;
+            }
+        }
+    }
+    names
+}
+
+pub(crate) fn order_of(history: &History, pick: Pick) -> Option<&[String]> {
+    let at = match pick {
+        Pick::Last if !history.outside => 0,
+        Pick::Last | Pick::Previous => return None,
+        Pick::Recorded(at) => at,
+    };
+    history.recorded.get(at).map(|r| r.ids.as_slice())
+}
+
+/// Only link package IDs actually present in the selected error's evidence.
+pub fn added_evidence<'a>(logs: &Logs, g: &'a Group) -> Option<&'a str> {
+    use rimstack_core::rimworld::id::fold;
+    let clean = logs.history.clean.as_ref()?;
+    let current = order_of(&logs.history, logs.picked?)?;
+    g.ids
+        .iter()
+        .find(|id| {
+            let id = fold(id);
+            !id.is_empty()
+                && current.iter().any(|m| m.eq_ignore_ascii_case(&id))
+                && !clean.ids.iter().any(|m| m.eq_ignore_ascii_case(&id))
+        })
+        .map(String::as_str)
+}
+
+/// Compares the launch `pick` shows with the last clean one, naming mods with `name_of`.
+pub fn compare_launch(
+    history: &History,
+    pick: Pick,
+    name_of: &dyn Fn(&str) -> String,
+) -> Comparison {
+    let errors = history.errors(pick).ok_or(Unknown::NotRead);
+    let order = order_of(history, pick);
+    let Some(clean) = history.clean.as_ref() else {
+        return Comparison {
+            time: history.time(pick),
+            errors,
+            clean_time: Err(Unknown::NoCleanLaunch),
+            is_clean: false,
+            order: Err(Unknown::NoCleanLaunch),
+        };
+    };
+    let is_clean = order.is_some()
+        && match pick {
+            Pick::Recorded(at) => history
+                .recorded
+                .get(at)
+                .is_some_and(|r| r.time == clean.time),
+            _ => history
+                .recorded
+                .first()
+                .is_some_and(|r| r.time == clean.time),
+        };
+    let order = order.ok_or(Unknown::OrderNotRecorded).map(|ids| {
+        let difference = rimstack_core::rimworld::saves::compare(&clean.ids, ids);
+        let named = |of: &[String], places: &[usize]| -> Vec<String> {
+            places.iter().map(|&i| name_of(&of[i])).collect()
+        };
+        OrderChange {
+            removed: named(&clean.ids, &difference.missing),
+            added: named(ids, &difference.added),
+            reordered: difference.reordered,
+        }
+    });
+    Comparison {
+        time: history.time(pick),
+        errors,
+        clean_time: Ok(clean.time),
+        is_clean,
+        order,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1544,7 +1816,27 @@ mod tests {
     }
 
     #[test]
-    fn selecting_a_group_clears_a_filter_that_hides_its_line() {
+    fn comparing_logs_counts_headers_once_and_tracks_source_groups() {
+        let mut logs = Logs::default();
+        logs.landed(loaded(3000), None);
+        logs.pin(true).unwrap();
+        logs.landed(loaded(3000), None);
+        let delta = logs.baseline.as_ref().unwrap().delta.as_ref().unwrap();
+        assert_eq!((delta.added.len(), delta.gone), (0, 0));
+        assert!(delta.shared > 0);
+        let mut next = loaded(3000);
+        next.groups[0].head = "A different problem".into();
+        next.signatures = signatures(&next.groups);
+        logs.landed(next, None);
+        let delta = logs.baseline.as_ref().unwrap().delta.as_ref().unwrap();
+        assert_eq!(delta.added, [0]);
+        assert_eq!(delta.gone, 1);
+        logs.pin(false).unwrap();
+        assert!(logs.baseline.is_none());
+    }
+
+    #[test]
+    fn selecting_a_group_keeps_raw_search() {
         let mut logs = Logs::default();
         logs.open(
             Source::Sample {
@@ -1560,8 +1852,8 @@ mod tests {
         let first = logs.loaded.as_ref().unwrap().groups[0].line;
         assert!(!logs.is_shown(first));
         logs.select_group(0).unwrap();
-        assert!(logs.filter.text.is_empty());
-        assert_eq!((logs.line, logs.reveal), (Some(first), Some(first)));
+        assert_eq!(logs.filter.text, "INFO");
+        assert!(!logs.is_shown(first));
         assert!(logs.select_group(10_000).is_err());
     }
 
@@ -1661,5 +1953,109 @@ mod tests {
     fn long_lines_are_cut_with_an_ellipsis() {
         assert_eq!(cut("abcdef", 3), "abc…");
         assert_eq!(cut("abc", 3), "abc");
+    }
+    fn ids() -> Vec<String> {
+        (0..6).map(|n| format!("madeup.mod{n}")).collect()
+    }
+
+    #[test]
+    fn changed_mod_evidence_requires_a_recorded_order_and_matching_package() {
+        let mut logs = Logs {
+            history: History::sample(&ids()),
+            picked: Some(Pick::Recorded(0)),
+            ..Default::default()
+        };
+        let mut group = Group {
+            head: String::new(),
+            count: 1,
+            line: 0,
+            trace: vec![],
+            mods: vec![],
+            ids: vec!["MADEUP.mod4".into()],
+        };
+        assert_eq!(added_evidence(&logs, &group), Some("MADEUP.mod4"));
+        group.ids = vec!["madeup.mod0".into()];
+        assert_eq!(added_evidence(&logs, &group), None);
+        group.ids = vec!["madeup.mod4".into()];
+        logs.picked = Some(Pick::Previous);
+        assert_eq!(added_evidence(&logs, &group), None);
+    }
+
+    fn named(id: &str) -> String {
+        format!("<{id}>")
+    }
+
+    #[test]
+    fn the_clean_launch_compares_with_itself_as_unchanged() {
+        let history = History::sample(&ids());
+        let it = compare_launch(&history, Pick::Recorded(2), &named);
+        assert!(it.is_clean);
+        assert_eq!(it.errors, Ok(0));
+        assert_eq!(it.clean_time, Ok(history.recorded[2].time));
+        assert!(it.order.unwrap().is_none());
+        assert_eq!(it.time, Some(history.recorded[2].time));
+    }
+
+    #[test]
+    fn a_later_launch_names_what_changed_since_the_clean_one() {
+        let history = History::sample(&ids());
+        let it = compare_launch(&history, Pick::Recorded(0), &named);
+        assert!(!it.is_clean);
+        assert_eq!(it.errors, Ok(12));
+        assert_eq!(it.new_errors(), Some(12));
+        let order = it.order.unwrap();
+        assert_eq!(order.removed, vec!["<madeup.retired0>".to_string()]);
+        assert_eq!(
+            order.added,
+            vec!["<madeup.mod4>".to_string(), "<madeup.mod5>".into()]
+        );
+        assert!(order.reordered);
+    }
+
+    #[test]
+    fn an_unread_launch_says_its_errors_are_unknown_but_still_compares_its_order() {
+        let history = History::sample(&ids());
+        let it = compare_launch(&history, Pick::Recorded(1), &named);
+        assert_eq!(it.errors, Err(Unknown::NotRead));
+        assert_eq!(it.new_errors(), None);
+        assert!(
+            !it.is_clean,
+            "same order as the clean launch, but a different launch"
+        );
+        assert!(it.order.unwrap().is_none());
+    }
+
+    #[test]
+    fn game_logs_started_elsewhere_have_no_recorded_order() {
+        let mut history = History::sample(&ids());
+        for pick in [Pick::Last, Pick::Previous] {
+            let it = compare_launch(&history, pick, &named);
+            assert_eq!(it.order, Err(Unknown::OrderNotRecorded), "{pick:?}");
+            assert_eq!(it.errors, Err(Unknown::NotRead));
+            assert!(!it.is_clean);
+        }
+        // Started from RimHub: the newest log is the newest recorded launch's.
+        history.outside = false;
+        history.read_as(Pick::Last, 3);
+        let it = compare_launch(&history, Pick::Last, &named);
+        assert_eq!(it.errors, Ok(3));
+        assert_eq!(it.order.unwrap().added.len(), 2);
+        let it = compare_launch(&history, Pick::Previous, &named);
+        assert_eq!(it.order, Err(Unknown::OrderNotRecorded));
+    }
+
+    #[test]
+    fn with_no_clean_launch_nothing_is_compared() {
+        let mut history = History::sample(&ids());
+        history.clean = None;
+        let it = compare_launch(&history, Pick::Recorded(0), &named);
+        assert_eq!(it.clean_time, Err(Unknown::NoCleanLaunch));
+        assert_eq!(it.order, Err(Unknown::NoCleanLaunch));
+        assert_eq!(it.errors, Ok(12));
+        assert_eq!(it.new_errors(), None);
+        assert!(!it.is_clean);
+        let empty = compare_launch(&History::default(), Pick::Last, &named);
+        assert_eq!(empty.time, None);
+        assert_eq!(empty.errors, Err(Unknown::NotRead));
     }
 }

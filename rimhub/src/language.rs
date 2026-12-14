@@ -120,11 +120,6 @@ pub fn put(said: &Sentence) -> String {
     said.put(ON_SCREEN.get())
 }
 
-/// A heading shown in capitals, in the language on screen ("DETAILS", "DÉTAILS").
-pub fn upper(english: &str) -> String {
-    tr(english).to_uppercase()
-}
-
 /// `tr!("{} of {}", a, b)`: a text with places, looked up then filled.
 #[macro_export]
 macro_rules! tr {
@@ -372,7 +367,6 @@ mod tests {
         assert_eq!(put(&ago(3 * 60)), "3 минуты назад");
         assert_eq!(put(&ago(5 * 60)), "5 минут назад");
         install(Some("de"));
-        assert_eq!(upper("Details"), "DETAILS");
         assert_eq!(tr!("List: {}", "Medieval"), "Liste: Medieval");
         install(None);
         assert_eq!(tr!("List: {}", "Medieval"), "List: Medieval");

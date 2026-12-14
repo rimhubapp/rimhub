@@ -408,6 +408,99 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
             Action::WarnAgain { name: name.clone() },
         ));
     }
+    if !crate::model::is_official(m) {
+        let game = s.mods.current_game();
+        let marking: Vec<u32> = targets
+            .iter()
+            .copied()
+            .filter(|&u| s.mods.get(u).is_some_and(|m| !crate::model::is_official(m)))
+            .collect();
+        if !marking.is_empty() {
+            let many_marking = marking.len() > 1;
+            let all_worked = marking
+                .iter()
+                .all(|&u| matches!(crate::reports::mark_state(s, u), Some(st) if st.worked()));
+            let all_didnt = marking
+                .iter()
+                .all(|&u| matches!(crate::reports::mark_state(s, u), Some(st) if !st.worked()));
+            let worked = item(
+                "answer-worked",
+                if many_marking {
+                    tr_n!(
+                        marking.len(),
+                        "{} mod marked worked on RimWorld {}",
+                        "{} mods marked worked on RimWorld {}",
+                        game
+                    )
+                } else {
+                    tr!("Worked on RimWorld {}", game)
+                },
+                Action::ModAnswer {
+                    mods: crate::selection::names(&marking),
+                    answer: crate::session::Answer::Worked,
+                },
+            );
+            about.push(match worked {
+                Entry::Item(i) => Entry::Item(Item {
+                    checked: all_worked,
+                    ..i
+                }),
+                other => other,
+            });
+            let didnt = item(
+                "answer-didnt",
+                if many_marking {
+                    tr_n!(
+                        marking.len(),
+                        "{} mod marked didn't work on RimWorld {}",
+                        "{} mods marked didn't work on RimWorld {}",
+                        game
+                    )
+                } else {
+                    tr!("Didn't work on RimWorld {}", game)
+                },
+                Action::ModAnswer {
+                    mods: crate::selection::names(&marking),
+                    answer: crate::session::Answer::Didnt,
+                },
+            );
+            about.push(match didnt {
+                Entry::Item(i) => Entry::Item(Item {
+                    checked: all_didnt,
+                    ..i
+                }),
+                other => other,
+            });
+            let pending: Vec<u32> = marking
+                .iter()
+                .copied()
+                .filter(|&u| {
+                    matches!(
+                        crate::reports::mark_state(s, u),
+                        Some(crate::reports::MarkState::Pending { .. })
+                    )
+                })
+                .collect();
+            if !pending.is_empty() {
+                let text = match pending.len() > 1 {
+                    true => tr_n!(
+                        pending.len(),
+                        "Remove the mark from {} mod",
+                        "Remove the mark from {} mods"
+                    ),
+                    false => tr("Remove the mark").to_owned(),
+                };
+                about.push(item(
+                    "answer-remove",
+                    text,
+                    Action::ModAnswer {
+                        mods: crate::selection::names(&pending),
+                        answer: crate::session::Answer::Unknown,
+                    },
+                ));
+            }
+        }
+    }
     about.push(item(
         "textures",
         tr("Texture conflicts"),

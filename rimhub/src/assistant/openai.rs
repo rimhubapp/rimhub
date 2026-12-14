@@ -24,7 +24,12 @@ use crate::tr;
 
 pub const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1";
 pub const OLLAMA_URL: &str = "http://localhost:11434/v1";
+/// LM Studio's usual address. It is no longer offered as its own backend (a Custom server at
+/// this address does the same), but prefs that chose it still work.
 pub const LM_STUDIO_URL: &str = "http://localhost:1234/v1";
+/// OpenRouter's router over its free models: the default, so a new key works with no choice
+/// made and costs nothing. Paid models are listed only once the player asks for them.
+pub const OPENROUTER_FREE: &str = "openrouter/free";
 
 /// A wait for `Retry-After` longer than this is told to the player instead.
 pub const MAX_WAIT: u64 = 20;
@@ -86,6 +91,7 @@ pub enum Backend {
     #[serde(alias = "openrouter")]
     OpenRouter,
     Ollama,
+    /// Legacy: no longer offered, kept so prefs that chose it (`lm_studio`) still load and work.
     LmStudio,
     Custom,
     /// A local coding CLI, spoken to over ACP (A6): Claude Code's adapter ...
@@ -98,12 +104,12 @@ pub enum Backend {
 
 impl Backend {
     /// The backends that need no program on this PC; always offered.
-    pub const ALL: [Backend; 4] = [
-        Backend::OpenRouter,
-        Backend::Ollama,
-        Backend::LmStudio,
-        Backend::Custom,
-    ];
+    pub const ALL: [Backend; 3] = [Backend::OpenRouter, Backend::Ollama, Backend::Custom];
+
+    /// Backends no longer offered for new setups. Prefs that chose one keep it working, and
+    /// the setup cards and Settings still show it while it is chosen or allowed, so it can be
+    /// taken back.
+    pub const LEGACY: [Backend; 1] = [Backend::LmStudio];
 
     /// The coding CLIs; each is offered only when it is found on `PATH`.
     pub const CLIS: [Backend; 3] = [Backend::ClaudeCode, Backend::Codex, Backend::Gemini];
@@ -124,6 +130,7 @@ impl Backend {
     pub fn from_id(id: &str) -> Option<Backend> {
         Backend::ALL
             .into_iter()
+            .chain(Backend::LEGACY)
             .chain(Backend::CLIS)
             .find(|b| b.id() == id)
     }
@@ -154,7 +161,7 @@ impl Backend {
         }
     }
 
-    /// Ollama and LM Studio need no key; the others may.
+    /// Only OpenRouter asks for a key here; a local or custom server is used without one.
     pub fn needs_key(self) -> bool {
         matches!(self, Backend::OpenRouter)
     }
@@ -453,7 +460,54 @@ pub fn models(ep: &Endpoint) -> Result<Vec<Model>, Failure> {
         .map_err(|_| Failure::Broken(Broken::CutOff))?;
     let value: Value = serde_json::from_str(&text)
         .map_err(|_| Failure::Broken(Broken::Other(tr("That isn't a model list").into())))?;
-    Ok(parse_models(&value))
+    let list = parse_models(&value);
+    Ok(match ep.backend {
+        Backend::OpenRouter => with_free_router(list),
+        _ => list,
+    })
+}
+
+/// Asking costs nothing: OpenRouter's free router, or a `:free` model.
+pub fn is_free_model(id: &str) -> bool {
+    id == OPENROUTER_FREE || id.ends_with(":free")
+}
+
+/// OpenRouter's list with its free router first, added when the list leaves it out, so the
+/// model chosen for a new key (the list's first) is the free one.
+pub fn with_free_router(mut list: Vec<Model>) -> Vec<Model> {
+    let router = match list.iter().position(|m| m.id == OPENROUTER_FREE) {
+        Some(i) => list.remove(i),
+        None => Model {
+            id: OPENROUTER_FREE.to_owned(),
+            name: "Free models router".to_owned(),
+            context: None,
+            free: true,
+            price: None,
+        },
+    };
+    list.insert(
+        0,
+        Model {
+            free: true,
+            price: None,
+            ..router
+        },
+    );
+    list
+}
+
+/// The models the picker lists. OpenRouter's paid ones only once the player opts in (or the
+/// chosen model is already a paid one); other servers say nothing of price, so all of theirs.
+pub fn shown_models<'a>(
+    backend: Backend,
+    list: &'a [Model],
+    paid: bool,
+    current: &str,
+) -> Vec<&'a Model> {
+    let paid = paid || list.iter().any(|m| m.id == current && !m.free);
+    list.iter()
+        .filter(|m| backend != Backend::OpenRouter || paid || m.free)
+        .collect()
 }
 
 pub fn parse_models(value: &Value) -> Vec<Model> {
@@ -480,7 +534,7 @@ pub fn parse_models(value: &Value) -> Vec<Model> {
                     .and_then(|s| s.parse::<f64>().ok())
             };
             let (input, output) = (per_token("prompt"), per_token("completion"));
-            let free = id.ends_with(":free") || (input == Some(0.0) && output == Some(0.0));
+            let free = is_free_model(&id) || (input == Some(0.0) && output == Some(0.0));
             let price = match (free, input) {
                 (false, Some(p)) => Some(format!("${:.2}/M", p * 1_000_000.0)),
                 _ => None,

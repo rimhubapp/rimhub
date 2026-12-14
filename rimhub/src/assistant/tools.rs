@@ -111,6 +111,14 @@ pub fn class(action: &Action) -> Class {
         | A::SetupImport { .. }
         | A::SetupUndo
         | A::Play
+        | A::VersionsOptIn { .. }
+        | A::VersionSnapshot { .. }
+        | A::VersionRestore { .. }
+        | A::VersionRestoreConfirm { .. }
+        | A::VersionRestoreCancel
+        | A::VersionRestoreUndo { .. }
+        | A::VersionDelete { .. }
+        | A::ResumeSave { .. }
         | A::PlayForce
         | A::PlayClose
         | A::PlaySave
@@ -141,6 +149,7 @@ pub fn class(action: &Action) -> Class {
         | A::SortPreview
         | A::SortApply
         | A::SortCancel
+        | A::ListSnapshot
         | A::ListSave { .. }
         | A::ListLoad { .. }
         | A::EarlierRestore { .. }
@@ -157,10 +166,12 @@ pub fn class(action: &Action) -> Class {
         | A::HubMute { .. }
         | A::HubMutedList { .. }
         | A::HubSourcesMenu { .. }
+        | A::HubSuggestions { .. }
         | A::HubForget
         | A::HubGitReleases { .. }
         | A::HubGitReleasesWorkshop { .. }
         | A::HubCopy { .. }
+        | A::HubWorkshop { .. }
         | A::HubNews { .. }
         | A::HubRefresh { .. }
         | A::HubUpdate { .. }
@@ -245,11 +256,16 @@ pub fn class(action: &Action) -> Class {
         | A::TextSize { .. }
         | A::UiScale { .. }
         | A::ReduceMotion { .. }
+        | A::SidebarCompact { .. }
         | A::SettingsOpen
         | A::SettingsClose
         | A::LogsOpen { .. }
         | A::LogsGenerate { .. }
         | A::LogsFilter { .. }
+        | A::LogsPin { .. }
+        | A::LogsHistory
+        | A::LogsSource
+        | A::LogsPage { .. }
         | A::LogsSelectGroup { .. }
         | A::LogsSelectLine { .. }
         | A::LogsSelectRange { .. }
@@ -265,6 +281,7 @@ pub fn class(action: &Action) -> Class {
         | A::LogsToggleRun { .. }
         | A::LogsSelectMod { .. }
         | A::LogsSinceList { .. }
+        | A::LogsListFold { .. }
         | A::LogsUseList { .. }
         | A::LogsReread
         | A::LogsOpenFile
@@ -284,11 +301,13 @@ pub fn class(action: &Action) -> Class {
         | A::HuntCancel
         | A::HuntDropFound
         | A::HuntOpenBackups
+        | A::SavesGallery { .. }
         | A::SavesRead
         | A::SavesSelect { .. }
         | A::SavesFilter { .. }
         | A::SavesFolder { .. }
         | A::SavesShowAll { .. }
+        | A::SavesOverview
         | A::SavesUseList { .. }
         | A::SavesKeepList { .. }
         | A::SavesOpenFolder
@@ -352,7 +371,14 @@ pub fn class(action: &Action) -> Class {
         | A::TimelapseExportCancel
         | A::TimelapseMadeOpen
         | A::TimelapseMadeShow
+        | A::ProfileCapture { .. }
+        | A::ProfileReview { .. }
+        | A::ProfileStore
         | A::ModpackExportAsk
+        | A::ModpackDraftEdit { .. }
+        | A::ModpackDraftSave
+        | A::ModpackDraftOpen { .. }
+        | A::ModpackDraftRefresh
         | A::ModpackExportToggle { .. }
         | A::ModpackExportMod { .. }
         | A::ModpackExportMods { .. }
@@ -385,6 +411,7 @@ pub fn class(action: &Action) -> Class {
         | A::FindCopyPath
         | A::FindPreviewStep { .. }
         | A::FindPreviewWrap { .. }
+        | A::FindSide { .. }
         | A::FindRecent { .. }
         | A::FindShowMods
         | A::UpdateAuto { .. }
@@ -395,6 +422,7 @@ pub fn class(action: &Action) -> Class {
         | A::DatabaseToggle { .. }
         | A::ReportsAsk { .. }
         | A::SurveyOpen
+        | A::SurveyNow
         | A::SurveyDismiss { .. }
         | A::SurveyCancel
         | A::ReportsNote
@@ -407,6 +435,10 @@ pub fn class(action: &Action) -> Class {
         | A::SurveyAnswer { .. }
         | A::SurveyShowAll
         | A::SurveySearch { .. }
+        | A::AnswersOpen
+        | A::ModAnswer { .. }
+        | A::AnswersSearch { .. }
+        | A::AnswersShowAnswered { .. }
         | A::UserRuleAdd { .. }
         | A::UserRuleRemove { .. }
         | A::UserRulePick { .. }
@@ -436,6 +468,9 @@ pub fn class(action: &Action) -> Class {
         | A::UserRulesImport
         | A::ReplacementOpen { .. }
         | A::ReplacementIgnore { .. }
+        | A::WorkshopBookmark
+        | A::WorkshopRecall { .. }
+        | A::WorkshopForget { .. }
         | A::WorkshopQuery { .. }
         | A::WorkshopSearch { .. }
         | A::WorkshopSort { .. }
@@ -524,6 +559,11 @@ pub fn class(action: &Action) -> Class {
         | A::AssistantAsk { .. }
         | A::AssistantStop
         | A::AssistantNew
+        | A::AssistantRemove { .. }
+        | A::AssistantDetach { .. }
+        | A::AssistantHistory { .. }
+        | A::AssistantForgetHistory
+        | A::AssistantLaunch
         | A::AssistantPreview { .. }
         | A::AssistantRetry
         | A::AssistantSteps { .. }

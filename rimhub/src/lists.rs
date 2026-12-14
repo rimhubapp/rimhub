@@ -500,6 +500,19 @@ fn start_fresh(app: &mut App, expansions: bool) -> Result<String, String> {
 pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
     let waker = app.waker.clone();
     Ok(match action {
+        Action::ListSnapshot => {
+            let base = crate::tr!(
+                "Snapshot {}",
+                chrono::Local::now().format("%Y-%m-%d %H-%M-%S")
+            );
+            let mut name = base.clone();
+            let mut n = 1;
+            while app.lists.find(&name).is_some() {
+                n += 1;
+                name = format!("{base} ({n})");
+            }
+            return run(app, &Action::ListSave { name });
+        }
         Action::ListSave { name } => {
             let ids = active_ids(app);
             let n = ids.len();
@@ -515,11 +528,16 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         Action::ListLoad { name } => {
             let list = named(app, name)?.clone();
             let found = by_id(app);
-            let (mut order, mut missing) = (Vec::new(), Vec::new());
+            let mut order = Vec::new();
+            let mut missing = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             for id in &list.ids {
-                match found.get(&rimstack_core::rimworld::id::fold(id)) {
-                    Some(&uid) if !order.contains(&uid) => order.push(uid),
-                    Some(_) => {}
+                let key = rimstack_core::rimworld::id::fold(id);
+                if key.is_empty() || !seen.insert(key.clone()) {
+                    return Err(crate::tr!("Invalid or duplicate package ID: {}", id));
+                }
+                match found.get(&key) {
+                    Some(&uid) => order.push(uid),
                     None => missing.push(id.clone()),
                 }
             }
@@ -532,10 +550,24 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                     format!("{:?}", list.name)
                 ));
             }
+            if !missing.is_empty() {
+                let names: Vec<_> = missing
+                    .iter()
+                    .take(3)
+                    .map(|id| app.mods.missing_name(id))
+                    .collect();
+                return Err(crate::tr_n!(
+                    missing.len(),
+                    "Load order unchanged. {} missing mod: {}",
+                    "Load order unchanged. {} missing mods: {}",
+                    some(&names, 3)
+                ));
+            }
+            app.dep_prompt = None;
             app.sort = None;
             let n = order.len();
             let moved = app.mods.replace_active(order);
-            let mut said = if moved {
+            if moved {
                 crate::tr_count!(
                     n,
                     "Loaded {}: {} mod (undo takes it back; Save writes it)",
@@ -545,19 +577,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 )
             } else {
                 crate::tr!("{} is already the load order", format!("{:?}", list.name))
-            };
-            if !missing.is_empty() {
-                // Named as the Workshop names them, when its database knows them.
-                let named: Vec<String> =
-                    missing.iter().map(|id| app.mods.missing_name(id)).collect();
-                said += &crate::tr_n!(
-                    missing.len(),
-                    ". {} is not installed: {}",
-                    ". {} are not installed: {}",
-                    some(&named, 3)
-                );
             }
-            said
         }
         Action::ListDelete { name } => {
             let list = named(app, name)?.clone();
@@ -827,6 +847,19 @@ mod tests {
     }
 
     #[test]
+    fn snapshots_preserve_the_order_without_replacing_previous_copies() {
+        let (mut a, root) = app("snapshots");
+        let ids = active_ids(&a);
+        a.apply(&Action::ListSnapshot).unwrap();
+        a.apply(&Action::ListSnapshot).unwrap();
+        assert_eq!(a.lists.kept.len(), 2);
+        assert_ne!(a.lists.kept[0].name, a.lists.kept[1].name);
+        assert!(a.lists.kept.iter().all(|l| l.ids == ids));
+        assert_eq!(active_ids(&a), ids);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_list_is_saved_loaded_as_one_undo_step_and_deleted() {
         let (mut a, root) = app("cycle");
         let first = active(&a);
@@ -881,13 +914,15 @@ mod tests {
         assert_eq!(a.lists.kept.len(), 1);
         assert_eq!(a.lists.kept[0].from, Origin::RimStack);
 
-        a.apply(&Action::ListLoad {
-            name: "Medieval run".into(),
-        })
-        .unwrap();
-        assert_eq!(active(&a), ["Mod 12", "Mod 3", "Mod 30"]);
-        assert_eq!(a.lists.missing, ["someone.gone"], "reported, not dropped");
-        assert!(a.notice.contains("someone.gone"), "{}", a.notice);
+        let before = active(&a);
+        let error = a
+            .apply(&Action::ListLoad {
+                name: "Medieval run".into(),
+            })
+            .unwrap_err();
+        assert_eq!(active(&a), before);
+        assert_eq!(a.lists.missing, ["someone.gone"]);
+        assert!(error.contains("someone.gone"), "{error}");
 
         assert!(
             a.apply(&Action::ListDelete {

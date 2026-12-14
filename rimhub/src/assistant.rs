@@ -39,3 +39,5 @@ mod proposals_tests;
 
 #[cfg(test)]
 mod review_tests;
+#[cfg(test)]
+mod setup_tests;

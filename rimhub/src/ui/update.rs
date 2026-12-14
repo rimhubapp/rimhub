@@ -11,7 +11,7 @@ use crate::update_actions::Phase;
 fn button(key: &str, label: &str, enabled: bool, action: Action, k: &Kit) -> El {
     Button::new(label)
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .disabled(!enabled)
         .on_press(move |s: &mut App| act(s, action.clone()))
         .build(k)
@@ -101,7 +101,7 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
                     tr("Update")
                 })
                 .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press(|s: &mut App| act(s, Action::UpdateInstall))
                 .build(k)
                 .key("update-install"),
@@ -288,7 +288,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
                 row().child(
                     Button::new(tr("Update"))
                         .variant(ButtonVariant::Submit)
-                        .control_size(ControlSize::Small)
+                        .control_size(ControlSize::Large)
                         .disabled(!idle)
                         .on_press(|s: &mut App| act(s, Action::UpdateInstall))
                         .build(k)

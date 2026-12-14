@@ -8,10 +8,12 @@ use crate::info::{Info, date};
 use crate::language::{put, tr};
 use crate::model::{Claim, Level, Verdict};
 use crate::tr;
+use crate::workshop::{Picture, Row, Standing, standing};
 use rimstack_core::mods::list::{Category, Mod};
-use rune::{El, col, el, icon, row, text};
+use rune::{Cursor, El, SurfaceFit, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 
+use super::atlas::{self, Kind, Tone};
 use super::panels::hue;
 use super::{act, icons, lucide};
 
@@ -22,8 +24,8 @@ pub fn card(key: &str, title: &str, end: Option<El>, body: El, k: &Kit) -> El {
         .role("group")
         .label(title.to_owned())
         .w_full()
-        .padding(10.0)
-        .gap(8.0)
+        .padding(8.0)
+        .gap(6.0)
         .radius(8.0)
         .border(1.0, k.c.border_weak)
         .child(
@@ -263,11 +265,12 @@ pub fn players_pill(uid: u32, claim: &Claim<'_>, game: &str, k: &Kit) -> Option<
 
 /// Details' account of whether the mod works on this game version: one line per source, shown
 /// when any source has something to say.
-pub fn players_card(s: &App, m: &Mod, k: &Kit) -> Option<El> {
+pub fn players_card(s: &App, uid: u32, m: &Mod, k: &Kit) -> Option<El> {
     let game = s.mods.current_game();
     let claim = s.mods.version_claim(m);
     let heard = s.mods.has_players();
-    if claim.figure.is_none() && !heard && !claim.on_list && !claim.marked {
+    let official = crate::model::is_official(m);
+    if official && claim.figure.is_none() && !heard && !claim.on_list && !claim.marked {
         return None;
     }
     let line =
@@ -293,6 +296,89 @@ pub fn players_card(s: &App, m: &Mod, k: &Kit) -> Option<El> {
     }
     if claim.marked {
         body = body.child(line(tr("You: marked as working").into(), k.c.text_base));
+    }
+    if !official {
+        let state = crate::reports::mark_state(s, uid);
+        let (said, tone) = match state {
+            None => (tr("Not marked yet").to_owned(), k.c.text_muted),
+            Some(crate::reports::MarkState::Pending { worked: true })
+            | Some(crate::reports::MarkState::Waiting { worked: true }) => {
+                (tr("Pending: worked").to_owned(), k.c.success.fg)
+            }
+            Some(crate::reports::MarkState::Pending { worked: false })
+            | Some(crate::reports::MarkState::Waiting { worked: false }) => {
+                (tr("Pending: didn't work").to_owned(), k.c.danger.fg)
+            }
+            Some(crate::reports::MarkState::Sent { worked: true }) => {
+                (tr("Sent: worked").to_owned(), k.c.success.fg)
+            }
+            Some(crate::reports::MarkState::Sent { worked: false }) => {
+                (tr("Sent: didn't work").to_owned(), k.c.danger.fg)
+            }
+        };
+        let target = format!("#{uid}");
+        let answer = |answer, label: String, key: &'static str| {
+            let target = target.clone();
+            Button::new(label)
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::ModAnswer {
+                            mods: vec![target.clone()],
+                            answer,
+                        },
+                    )
+                })
+                .build(k)
+                .key(key)
+        };
+        let mut actions = row()
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .flex_wrap()
+            .child(
+                text(said)
+                    .key("details-mark-state")
+                    .role("status")
+                    .font(k.ty.small)
+                    .color(tone)
+                    .shrink()
+                    .min_w(0.0)
+                    .wrap(),
+            )
+            .child(answer(
+                crate::session::Answer::Worked,
+                tr!("Worked on RimWorld {}", game),
+                "details-mark-worked",
+            ));
+        actions = actions.child(answer(
+            crate::session::Answer::Didnt,
+            tr!("Didn't work on RimWorld {}", game),
+            "details-mark-didnt",
+        ));
+        if matches!(state, Some(crate::reports::MarkState::Pending { .. })) {
+            let target = format!("#{uid}");
+            actions = actions.child(
+                Button::new(tr("Remove the mark"))
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::ModAnswer {
+                                mods: vec![target.clone()],
+                                answer: crate::session::Answer::Unknown,
+                            },
+                        )
+                    })
+                    .build(k)
+                    .key("details-mark-remove"),
+            );
+        }
+        body = body.child(actions);
     }
     Some(card(
         "details-players",
@@ -694,4 +780,365 @@ pub fn file_sections(s: &App, read: Option<&Read>, k: &Kit) -> El {
         );
     }
     sections
+}
+
+// ---- Workshop results ----
+//
+// A result is a card: its 16:9 cover over the title, the game version it's made for and its
+// standing. In the dense list it's a row with a small cover. The whole card or row is the button;
+// its Download button queues the item without opening it.
+
+/// Seeds RimHub's landscape for an item with no preview, so the same item always gets the same art.
+fn seed(id: &str) -> u32 {
+    id.bytes()
+        .fold(0u32, |at, b| at.wrapping_mul(31).wrapping_add(u32::from(b)))
+}
+
+/// A picture laid over `w` by `h`, or None while it loads or when there is none.
+pub fn picture(
+    s: &App,
+    p: Option<&Picture>,
+    w: f32,
+    h: f32,
+    fit: SurfaceFit,
+    radius: f32,
+) -> Option<El> {
+    let pixels = match p? {
+        Picture::Painted(px) => px.clone(),
+        Picture::File(path) => {
+            let want = match fit {
+                SurfaceFit::Fit => crate::images::HERO,
+                _ => crate::images::Want::Fill((w * 2.0) as u32, (h * 2.0) as u32),
+            };
+            s.images.get(path, want)?
+        }
+    };
+    Some(
+        el().w(w)
+            .h(h)
+            .radius(radius)
+            .clip_rounded(radius)
+            .pixels_fit(&pixels, fit),
+    )
+}
+
+/// A cover whose picture is still on its way: the control colour and a faint picture glyph.
+pub fn loading_cover(w: f32, h: f32) -> El {
+    let t = atlas::t();
+    el().w(w)
+        .h(h)
+        .fill(t.ctl)
+        .center()
+        .role("img")
+        .label(tr("Loading the preview"))
+        .child(icon(&lucide::IMAGE, 20.0).color(t.faint))
+}
+
+/// The cover of an item with no preview: RimHub's own landscape. It is art, not the item's
+/// picture; the card says so beside it.
+pub fn no_cover(id: &str, w: f32, h: f32) -> El {
+    atlas::landscape(&format!("workshop-art-{id}"), seed(id), false)
+        .w(w)
+        .h(h)
+}
+
+/// A result's cover: its picture, RimHub's art when it has none, or a well while it loads.
+pub fn cover(s: &App, id: &str, w: f32, h: f32, radius: f32) -> El {
+    let wk = &s.workshop;
+    picture(s, wk.picture(id), w, h, SurfaceFit::Fill, radius).unwrap_or_else(|| {
+        if wk.picture_missing(id) {
+            no_cover(id, w, h)
+        } else {
+            loading_cover(w, h)
+        }
+    })
+}
+
+/// How a Workshop item is already on this PC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Here {
+    /// Its copy is in the load order.
+    Active,
+    /// Its copy is installed and left out of the load order.
+    Installed,
+}
+
+/// Whether item `id` is installed, and whether that copy is active; `None` when it isn't here.
+pub fn here(s: &App, id: &str) -> Option<Here> {
+    use crate::model::Side;
+    let copy = crate::unsubscribe::installed_from(s, id).or_else(|| {
+        s.downloads
+            .entries
+            .iter()
+            .find(|e| e.source == id && e.state == crate::downloads::State::Done)
+            .and_then(|e| e.uid)
+    });
+    match copy {
+        Some(uid) if matches!(s.mods.place(uid), Some((Side::Active, _))) => Some(Here::Active),
+        Some(_) => Some(Here::Installed),
+        None => crate::workshop::installed(s, id).then_some(Here::Installed),
+    }
+}
+
+impl Here {
+    pub fn word(self) -> (Tone, String) {
+        match self {
+            Here::Active => (Tone::Ready, tr("Active").to_owned()),
+            Here::Installed => (Tone::Neutral, tr("Installed").to_owned()),
+        }
+    }
+}
+
+/// The check on a picture's corner: filled green for an active mod, a white ring for one that is
+/// installed but not active. `size` is its width in points.
+pub fn here_mark(key: &str, here: Here, size: f32) -> El {
+    let (says, fill, edge, ink) = match here {
+        Here::Active => (
+            tr("Installed and active"),
+            atlas::t().ready,
+            atlas::art_ink(),
+            atlas::art_shade(),
+        ),
+        Here::Installed => (
+            tr("Installed, not active"),
+            atlas::art_shade().alpha(0.82),
+            atlas::art_ink(),
+            atlas::art_ink(),
+        ),
+    };
+    row()
+        .key(key.to_owned())
+        .role("img")
+        .label(says.to_owned())
+        .size(size, size)
+        .radius(size / 2.0)
+        .center()
+        .fill(fill)
+        .border(1.5, edge)
+        .child(icon(&lucide::CHECK, (size * 0.6).round()).color(ink))
+        .help(says.to_owned())
+}
+
+/// `picture` with its installed check in the top right corner, when the item is here.
+pub fn marked(picture: El, key: &str, here: Option<Here>, size: f32, inset: f32) -> El {
+    let Some(here) = here else {
+        return picture;
+    };
+    el().child(picture)
+        .child(here_mark(key, here, size).pin(None, Some(inset), Some(inset), None))
+}
+
+/// Whether a result has no preview at all (not merely one still loading).
+pub fn no_preview(s: &App, id: &str) -> bool {
+    s.workshop.picture(id).is_none() && s.workshop.picture_missing(id)
+}
+
+/// The game version a result is made for, read against the game in use. The version is the
+/// author's tag, so the words say what the tag says and no more.
+pub fn compat_of(s: &App, versions: &[String]) -> (Tone, String) {
+    let Some(newest) = versions.last() else {
+        return (Tone::Neutral, tr("No version tag").to_owned());
+    };
+    if s.game.is_none() {
+        return (Tone::Neutral, tr!("Tagged {}", newest));
+    }
+    let game = s.mods.current_game();
+    if versions.contains(&game) {
+        (Tone::Ready, tr!("Made for {}", game))
+    } else {
+        (Tone::Warning, tr!("Tagged {}, game is {}", newest, game))
+    }
+}
+
+/// A standing in its tone and words: installed, queued, or not downloaded.
+pub fn standing_word(st: Standing) -> (Tone, String) {
+    match st {
+        Standing::Installed => (Tone::Ready, tr("Installed").to_owned()),
+        Standing::Queued => (Tone::Accent, tr("Queued").to_owned()),
+        Standing::New => (Tone::Neutral, tr("Not downloaded").to_owned()),
+    }
+}
+
+/// A card's height at `width`: its 16:9 cover, then the info lines and the standing row.
+pub fn card_height(width: f32, k: &Kit) -> f32 {
+    (width * 9.0 / 16.0).round() + k.text_size(102.0) + atlas::control_height()
+}
+
+/// A dense row's height.
+pub fn row_height(k: &Kit) -> f32 {
+    k.text_size(60.0)
+}
+
+/// A Workshop result as a card: the whole card is the button, and its Download adds the item
+/// to the queue without opening it.
+pub fn workshop_card(s: &App, r: &Row, width: f32, k: &Kit) -> El {
+    let t = atlas::t();
+    let selected = s.workshop.selected.as_deref() == Some(r.id.as_str());
+    let st = standing(s, &r.id);
+    let (ctone, said) = compat_of(s, &r.versions);
+    let mut info = col().w_full().min_w(0.0).gap(4.0).padding(12.0).child(
+        text(r.title.clone())
+            .font(k.ty.ui_medium)
+            .color(t.ink)
+            .w_full()
+            .truncate(),
+    );
+    info = info.children(r.author.as_ref().map(|a| {
+        text(tr!("by {}", a))
+            .font(k.ty.text_small)
+            .color(t.sub)
+            .w_full()
+            .truncate()
+    }));
+    let mut tags = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .child(atlas::pill(
+            &format!("workshop-card-compat-{}", r.id),
+            ctone,
+            said,
+        ));
+    if no_preview(s, &r.id) {
+        tags = tags.child(atlas::pill(
+            &format!("workshop-card-noart-{}", r.id),
+            Tone::Neutral,
+            tr("No preview"),
+        ));
+    }
+    let here = here(s, &r.id);
+    let (stone, word) = here.map_or_else(|| standing_word(st), Here::word);
+    let add_id = r.id.clone();
+    let standing_row = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        // A new item's Download says it isn't downloaded; a narrow card shows only that.
+        .children(
+            (st != Standing::New || width >= k.text_size(290.0)).then(|| {
+                atlas::status(&format!("workshop-card-status-{}", r.id), stone, word)
+                    .min_w(0.0)
+                    .shrink()
+            }),
+        )
+        .child(el().grow(1.0))
+        .children((st == Standing::New).then(|| {
+            let key = format!("workshop-card-add-{}", r.id);
+            // A narrow card has room for the standing and a glyph, not for both sets of words.
+            let button = match width >= k.text_size(290.0) {
+                true => atlas::button(&key, tr("Download"), Kind::Quiet, Some(&lucide::DOWNLOAD)),
+                false => atlas::icon_button(&key, &lucide::DOWNLOAD, tr("Download")),
+            };
+            button
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::WorkshopAdd {
+                            id: Some(add_id.clone()),
+                            with_requirements: false,
+                        },
+                    )
+                })
+                .help(tr("Queue it on Downloads"))
+        }));
+    let id = r.id.clone();
+    col()
+        .key(format!("workshop-card-{}", r.id))
+        .role("button")
+        .label(r.title.clone())
+        .a11y_selected(selected)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .press_scale(0.985)
+        .focus_ring(2.0, 2.0, t.focus)
+        .w(width)
+        .h(card_height(width, k))
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(if selected { t.accent_soft } else { t.raised })
+        .border(
+            if selected { 2.0 } else { 1.0 },
+            if selected { t.accent } else { t.line },
+        )
+        .hover_fill(if selected { t.accent_soft } else { t.ctl })
+        .press_fill(t.pressed)
+        .child(marked(
+            cover(s, &r.id, width, (width * 9.0 / 16.0).round(), 0.0)
+                .key(format!("workshop-card-picture-{}", r.id)),
+            &format!("workshop-card-here-{}", r.id),
+            here,
+            28.0,
+            8.0,
+        ))
+        .child(info.child(tags).child(standing_row))
+        .on_press(move |s: &mut App| {
+            act(
+                s,
+                Action::WorkshopSelect {
+                    id: Some(id.clone()),
+                },
+            )
+        })
+}
+
+/// A result as a row of the dense list: a small cover, the title with its author and version,
+/// the standing, and Download where it isn't queued or installed.
+pub fn workshop_row(s: &App, r: &Row, k: &Kit) -> El {
+    let selected = s.workshop.selected.as_deref() == Some(r.id.as_str());
+    let st = standing(s, &r.id);
+    let (_, said) = compat_of(s, &r.versions);
+    let about = match &r.author {
+        Some(a) => format!("{} · {}", tr!("by {}", a), said),
+        None => said,
+    };
+    let here = here(s, &r.id);
+    let (stone, word) = here.map_or_else(|| standing_word(st), Here::word);
+    let add_id = r.id.clone();
+    let id = r.id.clone();
+    atlas::item(
+        &format!("workshop-card-{}", r.id),
+        r.title.clone(),
+        selected,
+    )
+    .h(row_height(k))
+    .child(marked(
+        cover(s, &r.id, 64.0, 36.0, 6.0).key(format!("workshop-card-picture-{}", r.id)),
+        &format!("workshop-card-here-{}", r.id),
+        here,
+        18.0,
+        2.0,
+    ))
+    .child(atlas::item_text(r.title.clone(), about))
+    .child(atlas::status(
+        &format!("workshop-card-status-{}", r.id),
+        stone,
+        word,
+    ))
+    .children((st == Standing::New).then(|| {
+        atlas::button(
+            &format!("workshop-card-add-{}", r.id),
+            tr("Download"),
+            Kind::Quiet,
+            Some(&lucide::DOWNLOAD),
+        )
+        .on_press(move |s: &mut App| {
+            act(
+                s,
+                Action::WorkshopAdd {
+                    id: Some(add_id.clone()),
+                    with_requirements: false,
+                },
+            )
+        })
+        .help(tr("Queue it on Downloads"))
+    }))
+    .on_press(move |s: &mut App| {
+        act(
+            s,
+            Action::WorkshopSelect {
+                id: Some(id.clone()),
+            },
+        )
+    })
 }

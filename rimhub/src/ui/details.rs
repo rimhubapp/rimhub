@@ -90,14 +90,16 @@ pub fn details(s: &App, k: &Kit) -> El {
     let body = match tab {
         DetailsTab::About => about(s, uid, m, &info, k),
         DetailsTab::Order => order(s, uid, m, &info, &dep_snap, k),
-        DetailsTab::Files => files(s, uid, m, &info, k).children(super::marks::files(s, uid, k)),
+        DetailsTab::Files => files(s, uid, m, &info, k)
+            .children(super::marks::files(s, uid, k))
+            .children(versions(s, uid, m, k)),
         DetailsTab::Settings => super::mod_settings::tab(s, k),
     };
     col()
         .key("details")
         .w_full()
         .padding(16.0)
-        .gap(12.0)
+        .gap(8.0)
         .scroll(ScrollSpec::default())
         .children((crate::mod_updates::count(s) > 0).then(|| {
             let count = crate::mod_updates::count(s);
@@ -250,9 +252,9 @@ fn about(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
     col()
         .key("details-about")
         .w_full()
-        .gap(10.0)
+        .gap(6.0)
         .children(cards::version_card(s, uid, m, k))
-        .children(cards::players_card(s, m, k))
+        .children(cards::players_card(s, uid, m, k))
         .child(cards::card(
             "details-description",
             tr("Description"),
@@ -445,6 +447,144 @@ fn files(s: &App, uid: u32, m: &Mod, info: &Info, k: &Kit) -> El {
             .key("details-textures")
         }))
         .child(cards::file_sections(s, s.facts.of(uid), k))
+}
+
+fn version_button(key: String, label: &str, enabled: bool, action: Action, k: &Kit) -> El {
+    Button::new(tr(label))
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
+        .disabled(!enabled)
+        .on_press(move |s: &mut App| act(s, action.clone()))
+        .build(k)
+        .key(key)
+}
+
+/// Local versions of a local mod: an explained opt-in first, then its archives with restore,
+/// undo and delete. Workshop mods have none: Steam manages their files.
+fn versions(s: &App, uid: u32, m: &Mod, k: &Kit) -> Option<El> {
+    if !crate::versions::applies(s, uid) {
+        return None;
+    }
+    let v = &s.versions;
+    let idle = !v.busy();
+    let usage = sizes::of_bytes(v.usage()).to_string();
+    let retention = tr!(
+        "Keeps the newest {} per mod, up to {} each, in RimHub's own folder.",
+        crate::versions::KEEP,
+        sizes::of_bytes(crate::versions::MAX_BYTES)
+    );
+    let note = |line: String| {
+        text(line)
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .w_full()
+            .wrap()
+    };
+    let mut c = col()
+        .key("details-versions")
+        .w_full()
+        .gap(8.0)
+        .child(heading(tr("Local versions"), k));
+    if !v.opted_in {
+        return Some(
+            c.child(note(
+                tr("Off. Archive copies of this mod so an older version can be restored as a separate copy. The current copy is never changed.").into(),
+            ))
+            .child(note(retention))
+            .child(note(tr!("Archives use {} now.", usage)))
+            .child(version_button(
+                "details-versions-on".into(),
+                "Turn on local versions",
+                idle,
+                Action::VersionsOptIn { on: true },
+                k,
+            )),
+        );
+    }
+    c = c.child(version_button(
+        "details-versions-save".into(),
+        "Save this version",
+        idle && crate::versions::can_snapshot(s, uid),
+        Action::VersionSnapshot {
+            name: format!("#{uid}"),
+        },
+        k,
+    ));
+    let mut any = false;
+    for snap in v.of(&m.id) {
+        any = true;
+        let id = snap.id.clone();
+        let line = tr!(
+            "{} · {} · game {} · {} · {}",
+            or_dash(&snap.mod_version),
+            date(snap.created),
+            or_dash(&snap.game_version),
+            sizes::of_bytes(snap.bytes),
+            crate::tr_n!(snap.files, "{} file", "{} files")
+        );
+        let mut buttons = row().gap(6.0).flex_wrap().child(version_button(
+            format!("details-versions-restore-{id}"),
+            "Restore as a copy",
+            idle,
+            Action::VersionRestore {
+                name: format!("#{uid}"),
+                id: id.clone(),
+            },
+            k,
+        ));
+        if !snap.restored.is_empty() {
+            buttons = buttons.child(version_button(
+                format!("details-versions-undo-{id}"),
+                "Undo restore",
+                idle,
+                Action::VersionRestoreUndo {
+                    name: format!("#{uid}"),
+                    id: id.clone(),
+                },
+                k,
+            ));
+        }
+        buttons = buttons.child(version_button(
+            format!("details-versions-delete-{id}"),
+            "Delete",
+            idle && snap.restored.is_empty(),
+            Action::VersionDelete {
+                name: format!("#{uid}"),
+                id: id.clone(),
+            },
+            k,
+        ));
+        c = c.child(
+            col()
+                .key(format!("details-versions-{id}"))
+                .w_full()
+                .gap(4.0)
+                .padding(8.0)
+                .radius(6.0)
+                .border(1.0, k.c.border_weak)
+                .child(
+                    text(line)
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_strong)
+                        .w_full()
+                        .wrap(),
+                )
+                .child(buttons),
+        );
+    }
+    if !any {
+        c = c.child(note(tr("No local versions of this mod yet.").into()));
+    }
+    Some(
+        c.child(note(tr!("{} Archives use {}.", retention, usage)))
+            .child(version_button(
+                "details-versions-off".into(),
+                "Turn off",
+                idle,
+                Action::VersionsOptIn { on: false },
+                k,
+            )),
+    )
 }
 
 /// The colour and hover note for the newest game version a mod lists, when it's older than the

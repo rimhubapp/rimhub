@@ -6,12 +6,16 @@
 //! (`kept::launches`). The game keeps only its last two logs, so each time a game log is read
 //! RimHub copies both into `<data>/RimHub/logs`, named by when they were written (core's
 //! `logs::keep`, the newest `KEPT_LOGS`); a recorded launch opens the copy written after it. A
-//! launch's error count is noted the first time a log written after it is read. All of it runs
+//! launch's error count is noted the first time a log written after it is read, and corrected from
+//! its kept log whenever the history is read: that first read may have caught the game still
+//! starting, with no errors in the file yet. All of it runs
 //! on the thread that reads the log, and only for an installed game in a real window: headless
 //! runs and tests get no `Store` and touch nothing. RimStack's own record isn't read: its launches
 //! weren't started by RimHub, and its kept logs are its own.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use rimstack_core::kept::launches::{self, Launch};
 use rimstack_core::rimworld::logs;
@@ -163,7 +167,16 @@ impl History {
         };
         let (last, previous) = (game_log(0), game_log(1));
         let (record, kept) = match store {
-            Some(store) => (launches::read(&store.file()), logs::kept(&store.logs())),
+            Some(store) => {
+                let kept = logs::kept(&store.logs());
+                let mut record = launches::read(&store.file());
+                if recount(&mut record, &kept)
+                    && let Err(why) = launches::write(&store.file(), &record)
+                {
+                    eprintln!("rimhub: launch outcomes not corrected: {why}");
+                }
+                (record, kept)
+            }
             None => (Vec::new(), Vec::new()),
         };
         History::of(last, previous, &record, active, &kept)
@@ -324,6 +337,47 @@ impl History {
         }
         .filter(|&t| t > 0)
     }
+}
+
+/// Raises each launch's error count to what its kept log holds, the log that opening the launch
+/// shows. True when any changed. It only raises: errors in a log only pile up, and a copy with
+/// none may itself have been taken early, so it proves nothing.
+fn recount(record: &mut [Launch], kept: &[(u64, PathBuf)]) -> bool {
+    let mut changed = false;
+    for at in 0..record.len() {
+        let next = record.get(at + 1).map(|l| l.time);
+        let Some(log) = logs::kept_for(kept, record[at].time, next) else {
+            continue;
+        };
+        if let Some(errors) = errors_in(log)
+            && errors > record[at].errors.unwrap_or(0)
+        {
+            record[at].errors = Some(errors);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// How many different errors the log at `path` holds, counted once a session while the file
+/// stays as it is.
+fn errors_in(path: &Path) -> Option<usize> {
+    /// More than the launches and kept logs RimHub holds; past it the counts start over.
+    const HELD: usize = 64;
+    type Read = (PathBuf, u64, u64);
+    static COUNTED: LazyLock<Mutex<HashMap<Read, usize>>> = LazyLock::new(Mutex::default);
+    let meta = std::fs::metadata(path).ok()?;
+    let key = (path.to_path_buf(), written(path), meta.len());
+    if let Some(&errors) = COUNTED.lock().ok()?.get(&key) {
+        return Some(errors);
+    }
+    let errors = crate::logs::count_errors(&logs::read(path).ok()?);
+    let mut counted = COUNTED.lock().ok()?;
+    if counted.len() >= HELD {
+        counted.clear();
+    }
+    counted.insert(key, errors);
+    Some(errors)
 }
 
 /// After a game log is read on its thread: notes the newest recorded launch's outcome when the
@@ -520,6 +574,38 @@ mod tests {
 
     fn ids(names: &[&str]) -> Vec<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_launch_noted_clean_too_early_takes_its_kept_logs_errors() {
+        let dir = temp();
+        let store = Store {
+            dir: dir.path().join(crate::brand::FOLDER),
+        };
+        store.record(&ids(&["a"]), 100).unwrap();
+        store.record(&ids(&["a", "b"]), 200).unwrap();
+        // The first read caught the game still starting: nothing logged yet.
+        let mut record = launches::read(&store.file());
+        record[0].errors = Some(0);
+        record[1].errors = Some(0);
+        launches::write(&store.file(), &record).unwrap();
+        std::fs::create_dir_all(store.logs()).unwrap();
+        std::fs::write(
+            store.logs().join("150.log"),
+            "Could not resolve cross reference: A\nException ticking B: oh no\n",
+        )
+        .unwrap();
+        std::fs::write(store.logs().join("250.log"), "Loading game from file\n").unwrap();
+        let history = History::read(&[], Some(&store), &ids(&["a", "b"]));
+        let expected = crate::logs::count_errors(
+            "Could not resolve cross reference: A\nException ticking B: oh no\n",
+        );
+        assert!(expected > 0);
+        // Newest first: the second launch is clean in truth, the first is not.
+        assert_eq!(history.errors(Pick::Recorded(0)), Some(0));
+        assert_eq!(history.errors(Pick::Recorded(1)), Some(expected));
+        let saved = launches::read(&store.file());
+        assert_eq!(saved[0].errors, Some(expected), "kept for next time");
     }
 
     #[test]

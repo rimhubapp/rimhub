@@ -11,7 +11,7 @@ use crate::{tr, tr_n};
 fn quiet(key: String, label: &str, action: Action, k: &Kit) -> El {
     Button::new(label)
         .variant(ButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .on_press(move |s: &mut App| act(s, action.clone()))
         .build(k)
         .key(key)
@@ -171,7 +171,7 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     Button::new(tr("Report a problem"))
                         .icon(&lucide::INFO)
                         .variant(ButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Small)
+                        .control_size(ControlSize::Large)
                         .on_press(|s: &mut App| act(s, Action::ReportProblem))
                         .build(k)
                         .key("notices-report")

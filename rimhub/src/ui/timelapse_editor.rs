@@ -1,12 +1,17 @@
-//! The timelapse editor: a project's preview, play controls, scrub bar, filmstrip and range, and
-//! its render, overlay and framing settings. Every control is an `Action`; the preview is the
-//! composed picture from the playback ring (the same compositor the export will use).
+//! The timelapse editor (Atlas view 4): the picture on a dark stage, a fixed transport, scrub bar
+//! and trim range under it, and on the side the output settings (what the file is) apart from the
+//! capture and text settings (what is taken from the pictures and how it is drawn). Every control
+//! is an `Action`; the preview is the composed picture from the playback ring (the same
+//! compositor the export will use).
+//!
+//! On a short window the filmstrip collapses to its one line, so the controls keep their room.
 
 use rune::{Drag, El, KeyEvent, Phase, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, TextInput,
 };
 
+use super::atlas;
 use super::cards::card;
 use super::timelapse::note;
 use super::{act, lucide};
@@ -16,6 +21,7 @@ use crate::language::tr;
 use crate::timelapse::cache;
 use crate::timelapse::compose;
 use crate::timelapse::editor::{Edit, Editor};
+use crate::timelapse::export;
 use crate::timelapse::frames::{Colony, GameDate};
 use crate::timelapse::playback;
 use crate::timelapse::project::{self, Corner, DateForm, Fit, RenderPreset, Size, Style, View};
@@ -39,15 +45,30 @@ pub fn note_height(height: f32) {
     WINDOW_H.with(|h| h.set(height));
 }
 
-/// What the window keeps for everything but the picture, top to bottom: the top and status bars,
-/// the page's padding, the header, the transport and the scrub bar, and the gaps between them.
-const AROUND_PREVIEW: f32 = 40.0 + 24.0 + 32.0 + 32.0 + 40.0 + 28.0 + 30.0 + 8.0;
+/// Below this window height the filmstrip keeps only its line, so the controls keep their room.
+const STRIP_FROM: f32 = 720.0;
 
-/// The widest the preview may be so that its height leaves the transport and scrub bar on
-/// screen, for a picture `aspect` (width over height) wide.
-fn preview_max_w(window_h: f32, aspect: f32) -> f32 {
-    (window_h - AROUND_PREVIEW).max(160.0) * aspect
+fn collapsed() -> bool {
+    WINDOW_H.with(|h| h.get()) < STRIP_FROM
 }
+
+// Keep both columns beside each other down to the minimum window size. The date
+// range can wrap on narrow screens, so budget one more line there.
+const INSET: f32 = 16.0;
+const GUTTER: f32 = 12.0;
+const MIN_MAIN: f32 = 380.0;
+
+fn preview_max_w(main_width: f32, aspect: f32) -> f32 {
+    // What the window spends besides the picture: the top bar and status bar (80), the editor's
+    // padding and header (62), the stage's padding (20), the transport (36), the scrub bar (22),
+    // the filmstrip, the range (62), the notes (24), the dock's gaps and foot (58), and a little
+    // slack (4). A collapsed filmstrip is only its line.
+    let strip = if collapsed() { 40.0 } else { 76.0 };
+    let reserve = 80.0 + 62.0 + 20.0 + 36.0 + 22.0 + strip + 62.0 + 24.0 + 58.0 + 4.0;
+    let wrap = if main_width < 580.0 { 32.0 } else { 0.0 };
+    (WINDOW_H.with(|h| h.get()) - reserve - wrap).max(100.0) * aspect
+}
+
 /// Thumbnails shown around the playhead, and one's size in points.
 const STRIP: usize = 11;
 const THUMB: (f32, f32) = (64.0, 36.0);
@@ -60,7 +81,7 @@ pub(super) fn edit(f: impl FnOnce(&mut Edit)) -> Action {
 
 fn small(label: String, k: &Kit) -> Button {
     let _ = k;
-    Button::new(label).control_size(ControlSize::Small)
+    Button::new(label).control_size(ControlSize::Large)
 }
 
 fn pill(key: String, label: String, on: bool, to: Action, k: &Kit) -> El {
@@ -125,7 +146,7 @@ fn stepper(
         let disabled = to.is_none();
         IconButton::new(glyph)
             .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .label(name)
             .disabled(disabled)
             .on_press(move |s: &mut App| {
@@ -226,6 +247,11 @@ fn round_to(frac: f32, len: usize) -> usize {
     (frac * len.saturating_sub(1) as f32).round() as usize
 }
 
+/// A heading for a group of cards: what they are for.
+fn group(says: String) -> El {
+    atlas::label(says)
+}
+
 pub fn body(s: &App, k: &Kit) -> El {
     let Some(ed) = s.timelapse.editor.as_ref() else {
         return col();
@@ -235,49 +261,90 @@ pub fn body(s: &App, k: &Kit) -> El {
         .found
         .as_ref()
         .and_then(|f| f.colonies.iter().find(|c| c.id == ed.project.colony));
+    // Wide: the picture and its controls on the left, the settings in their own scrolling
+    // column on the right. Narrow: one column that scrolls as a whole.
+    let available = super::workshop::window_width(s) - INSET * 2.0;
+    let wide = available >= MIN_MAIN + SIDE + GUTTER;
+    let width = if wide {
+        available - SIDE - GUTTER
+    } else {
+        available
+    };
     let main = col()
         .key("timelapse-editor-main")
         .grow(1.0)
-        .min_w(480.0)
+        .min_w(MIN_MAIN)
+        .gap(10.0);
+    // Only the wide layout has a fixed height to share out; a column that scrolls as a whole
+    // takes each part at its own height, so the picture never spills over its controls.
+    let main = if wide {
+        main.h_full().min_h(0.0)
+    } else {
+        main.shrink_by(0.0)
+    };
+    let main = main
+        .child(stage(ed, colony, width, wide, k))
+        .child(dock(s, ed, colony, width, k));
+
+    let cards = col()
+        .key("timelapse-editor-cards")
+        .w_full()
         .gap(10.0)
-        .child(preview(ed, colony, k))
-        .child(transport(ed, k))
-        .child(scrub(ed, k))
-        .child(strip(ed, colony, k))
-        .child(range(s, ed, colony, k))
-        .child(footer(ed, colony, k));
-    let side = col()
-        .key("timelapse-editor-side")
-        .w(SIDE)
-        .gap(10.0)
+        .child(group(tr("Output").into()))
+        .child(super::timelapse_export::export_card(s, ed, k))
         .child(video_card(ed, k))
-        .child(writing_card(ed, k))
+        .child(group(tr("Capture and text").into()))
         .child(framing_card(ed, colony, k))
-        .child(super::timelapse_export::export_card(s, ed, k));
+        .child(writing_card(ed, k));
+    let side = col().key("timelapse-editor-side").w(SIDE).min_h(0.0);
+    let side = if wide {
+        side.h_full()
+            .scroll(rune::ScrollSpec::default())
+            .child(cards)
+            .scroll_bar(k)
+    } else {
+        side.child(cards)
+    };
+
+    let body_row = row()
+        .key("timelapse-editor-body")
+        .w_full()
+        .gap(GUTTER)
+        .flex_wrap()
+        .child(main)
+        .child(side);
+    let body_row = if wide {
+        body_row.grow(1.0).min_h(0.0)
+    } else {
+        body_row
+    };
     let column = col()
         .key("timelapse-editor-column")
         .w_full()
         .gap(10.0)
         .child(header(ed, k))
-        .child(
-            row()
-                .key("timelapse-editor-body")
-                .w_full()
-                .gap(16.0)
-                .flex_wrap()
-                .child(main)
-                .child(side),
-        );
-    col()
-        .key("timelapse-editor")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .px(24.0)
-        .py(16.0)
-        .scroll(rune::ScrollSpec::default())
-        .child(column)
-        .scroll_bar(k)
+        .child(body_row);
+    if wide {
+        col()
+            .key("timelapse-editor")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .px(INSET)
+            .pt(16.0)
+            .child(column.h_full().min_h(0.0))
+    } else {
+        col()
+            .key("timelapse-editor")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .px(INSET)
+            .py(16.0)
+            .scroll(rune::ScrollSpec::default())
+            .child(column)
+            .scroll_bar(k)
+    }
 }
 
 fn header(ed: &Editor, k: &Kit) -> El {
@@ -306,7 +373,7 @@ fn header(ed: &Editor, k: &Kit) -> El {
             .child(
                 Button::new(tr("Save"))
                     .variant(ButtonVariant::Submit)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .on_press(|s: &mut App| act(s, Action::TimelapseRenameSave))
                     .build(k)
                     .key("timelapse-rename-save"),
@@ -314,7 +381,7 @@ fn header(ed: &Editor, k: &Kit) -> El {
             .child(
                 Button::new(tr("Cancel"))
                     .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .on_press(|s: &mut App| act(s, Action::TimelapseRenameCancel))
                     .build(k)
                     .key("timelapse-rename-cancel"),
@@ -336,7 +403,7 @@ fn header(ed: &Editor, k: &Kit) -> El {
             .child(
                 Button::new(tr("Rename"))
                     .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .on_press(|s: &mut App| act(s, Action::TimelapseRenameStart))
                     .build(k)
                     .key("timelapse-rename"),
@@ -352,7 +419,7 @@ fn header(ed: &Editor, k: &Kit) -> El {
             Button::new(tr("All timelapses"))
                 .icon(&lucide::ARROW_LEFT)
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press(|s: &mut App| act(s, Action::TimelapseClose))
                 .build(k)
                 .key("timelapse-back"),
@@ -360,7 +427,23 @@ fn header(ed: &Editor, k: &Kit) -> El {
         .child(title)
 }
 
-fn preview(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
+/// The dark stage the picture sits on: a contained map, never cropped by the window.
+fn stage(ed: &Editor, colony: Option<&Colony>, width: f32, wide: bool, k: &Kit) -> El {
+    let stage = col().key("timelapse-stage").w_full();
+    let stage = if wide {
+        stage.grow(1.0).min_h(0.0)
+    } else {
+        stage.shrink_by(0.0)
+    };
+    stage
+        .center()
+        .padding(10.0)
+        .radius(8.0)
+        .fill(atlas::t().well)
+        .child(preview(ed, colony, width, k))
+}
+
+fn preview(ed: &Editor, colony: Option<&Colony>, width: f32, k: &Kit) -> El {
     let (w, h) = playback::preview_size(ed.out());
     let aspect = w as f32 / h as f32;
     let at = ed.play.at;
@@ -379,12 +462,12 @@ fn preview(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
             None => tr("No picture").into(),
         })
         .w_full()
-        .max_w(preview_max_w(WINDOW_H.with(|h| h.get()), aspect))
+        .max_w(preview_max_w(width, aspect))
         .aspect_ratio(aspect)
         .radius(6.0)
         .clip_rounded(6.0)
         .border(1.0, k.c.border_weak)
-        .fill(k.c.layer_02)
+        .fill(atlas::t().well)
         .cursor(rune::Cursor::Grab);
     let frame = match ed.ring.get(at) {
         Some(pixels) => frame.pixels_fit(&pixels, SurfaceFit::Fill),
@@ -421,6 +504,21 @@ fn preview(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
     });
     // Narrower than the column when the window is short, and in the middle of it.
     col().w_full().items_center().child(frame)
+}
+
+/// The fixed bottom of the picture: the transport, the scrub bar, the filmstrip, the trim range
+/// and the notes. It never scrolls away.
+fn dock(s: &App, ed: &Editor, colony: Option<&Colony>, width: f32, k: &Kit) -> El {
+    col()
+        .key("timelapse-dock")
+        .w_full()
+        .gap(10.0)
+        .pb(8.0)
+        .child(transport(ed, k))
+        .child(scrub(ed, k))
+        .child(strip(ed, colony, width, k))
+        .child(range(s, ed, colony, k))
+        .child(footer(ed, colony, k))
 }
 
 fn transport(ed: &Editor, k: &Kit) -> El {
@@ -498,8 +596,68 @@ fn scrub(ed: &Editor, k: &Kit) -> El {
     )
 }
 
-/// The pictures around the playhead; a click picks one.
-fn strip(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
+/// The pictures around the playhead, with a button to leave one out. On a short window only the
+/// button's line is kept.
+fn strip(ed: &Editor, colony: Option<&Colony>, width: f32, k: &Kit) -> El {
+    let leave = leave_out(ed, colony, k);
+    if collapsed() {
+        return col().key("timelapse-filmstrip").w_full().gap(6.0).child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(atlas::label(tr("Pictures")))
+                .child(el().grow(1.0))
+                .child(leave),
+        );
+    }
+    col()
+        .key("timelapse-filmstrip")
+        .w_full()
+        .gap(6.0)
+        .child(thumbnails(ed, colony, width, k))
+        .child(row().gap(8.0).center_y().child(leave))
+}
+
+/// The "Leave out" button for the picture in focus, or the one playing.
+fn leave_out(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
+    let focused = ed
+        .focus
+        .clone()
+        .or_else(|| colony.and_then(|c| ed.playing_at().map(|i| c.frames[i].file.clone())));
+    let is_out = focused
+        .as_ref()
+        .is_some_and(|f| ed.project.excluded.contains(f));
+    small(
+        match is_out {
+            true => tr("Bring back").into(),
+            false => tr("Leave out").into(),
+        },
+        k,
+    )
+    .variant(match is_out {
+        true => ButtonVariant::Neutral,
+        false => ButtonVariant::GhostMuted,
+    })
+    .disabled(focused.is_none())
+    .on_press(move |s: &mut App| {
+        if let Some(file) = &focused {
+            act(
+                s,
+                Action::TimelapseLeaveOut {
+                    frame: file.clone(),
+                    out: !is_out,
+                },
+            )
+        }
+    })
+    .build(k)
+    .key("timelapse-leave-out")
+}
+
+/// The thumbnails of the pictures around the playhead; a click picks one.
+fn thumbnails(ed: &Editor, colony: Option<&Colony>, width: f32, k: &Kit) -> El {
     let mut strip = row()
         .key("timelapse-strip")
         .role("list")
@@ -518,11 +676,12 @@ fn strip(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
     let Some(here) = browse.iter().position(|&i| i == centre) else {
         return strip;
     };
+    let count = (((width + 4.0) / (THUMB.0 + 4.0)) as usize).clamp(1, STRIP);
     let first = here
-        .saturating_sub(STRIP / 2)
-        .min(browse.len().saturating_sub(STRIP));
+        .saturating_sub(count / 2)
+        .min(browse.len().saturating_sub(count));
     let root = cache::root(&ed.cache_data());
-    for (n, &i) in browse.iter().enumerate().skip(first).take(STRIP) {
+    for (n, &i) in browse.iter().enumerate().skip(first).take(count) {
         let f = &colony.frames[i];
         let out = ed.project.excluded.contains(&f.file);
         let on = n == here;
@@ -550,7 +709,7 @@ fn strip(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
             .h(THUMB.1)
             .radius(4.0)
             .clip_rounded(4.0)
-            .fill(k.c.layer_02)
+            .fill(atlas::t().well)
             .border(
                 if on { 2.0 } else { 1.0 },
                 match (on, out) {
@@ -575,44 +734,7 @@ fn strip(ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
             ),
         );
     }
-    let focused = ed
-        .focus
-        .clone()
-        .or_else(|| ed.playing_at().map(|i| colony.frames[i].file.clone()));
-    let is_out = focused
-        .as_ref()
-        .is_some_and(|f| ed.project.excluded.contains(f));
-    let leave = small(
-        match is_out {
-            true => tr("Bring back").into(),
-            false => tr("Leave out").into(),
-        },
-        k,
-    )
-    .variant(match is_out {
-        true => ButtonVariant::Neutral,
-        false => ButtonVariant::GhostMuted,
-    })
-    .disabled(focused.is_none())
-    .on_press(move |s: &mut App| {
-        if let Some(file) = &focused {
-            act(
-                s,
-                Action::TimelapseLeaveOut {
-                    frame: file.clone(),
-                    out: !is_out,
-                },
-            )
-        }
-    })
-    .build(k)
-    .key("timelapse-leave-out");
-    col()
-        .key("timelapse-filmstrip")
-        .w_full()
-        .gap(6.0)
-        .child(strip)
-        .child(row().gap(8.0).center_y().child(leave))
+    strip
 }
 
 fn range(s: &App, ed: &Editor, colony: Option<&Colony>, k: &Kit) -> El {
@@ -783,6 +905,9 @@ fn video_card(ed: &Editor, k: &Kit) -> El {
             format!("{:.1}", v / p.fps.max(1) as f32)
         )
     });
+    // The source's own size, and what the file will be encoded at: the size option decides.
+    let (sw, sh) = ed.source;
+    let (ew, eh) = export::dimensions(ed);
     let body = col()
         .gap(8.0)
         .child(pills("render-preset", tr("Preset").into(), presets, k))
@@ -812,7 +937,23 @@ fn video_card(ed: &Editor, k: &Kit) -> El {
         ))
         .children(per_year.map(|says| note("timelapse-per-year", says, k)))
         .child(pills("size", tr("Size").into(), sizes, k))
-        .child(pills("fit", tr("Picture").into(), fits, k));
+        .child(pills("fit", tr("Picture").into(), fits, k))
+        .child(
+            col()
+                .key("timelapse-dimensions")
+                .w_full()
+                .gap(2.0)
+                .child(note(
+                    "timelapse-source-size",
+                    tr!("Source pictures {} × {} px", sw, sh),
+                    k,
+                ))
+                .child(note(
+                    "timelapse-encoded-size",
+                    tr!("Encoded video {} × {} px", ew, eh),
+                    k,
+                )),
+        );
     card("timelapse-video-card", tr("Video"), None, body, k)
 }
 

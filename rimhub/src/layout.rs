@@ -50,12 +50,14 @@ pub enum Panel {
     Timelapse,
     /// The questions after a game: did these mods work? Opens with "Yes" on the banner.
     Survey,
+    /// The answers page: mark active mods worked or didn't work, review and send.
+    Answers,
     /// The AI assistant: asks about a crash, a log line or the load order; proposals only.
     Assistant,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 20] = [
+    pub const ALL: [Panel; 21] = [
         Panel::Inactive,
         Panel::Active,
         Panel::Details,
@@ -75,6 +77,7 @@ impl Panel {
         Panel::ModSettings,
         Panel::Timelapse,
         Panel::Survey,
+        Panel::Answers,
         Panel::Assistant,
     ];
 
@@ -99,6 +102,7 @@ impl Panel {
             Panel::ModSettings => named("Mod config"),
             Panel::Timelapse => named("Timelapse"),
             Panel::Survey => named("Did it work?"),
+            Panel::Answers => named("Mod answers"),
             Panel::Assistant => named("Assistant"),
         }
     }
@@ -125,6 +129,7 @@ impl Panel {
             Panel::ModSettings => "mod-settings",
             Panel::Timelapse => "timelapse",
             Panel::Survey => "survey",
+            Panel::Answers => "answers",
             Panel::Assistant => "assistant",
         }
     }
@@ -182,6 +187,9 @@ impl Panel {
             Panel::Survey => {
                 named("Say which mods worked in your last game. Nothing is sent from here.")
             }
+            Panel::Answers => named(
+                "Mark which active mods worked or didn't work, review and send answers at any time.",
+            ),
             Panel::Assistant => named(
                 "Ask about a crash, a log line or your load order. It can only propose changes; you approve them.",
             ),
@@ -354,12 +362,14 @@ pub enum Screen {
     ModSettings,
     /// Pictures of the colony as the player plays, and a video made from them.
     Timelapse,
+    /// The answers page: mark mods at any time and send answers when reviewed.
+    Answers,
     /// Opened by the toolbar's gear rather than a tab of its own.
     Settings,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 13] = [
+    pub const ALL: [Screen; 14] = [
         Screen::Mods,
         Screen::Hub,
         Screen::Downloads,
@@ -372,6 +382,7 @@ impl Screen {
         Screen::Textures,
         Screen::ModSettings,
         Screen::Timelapse,
+        Screen::Answers,
         Screen::Settings,
     ];
     /// The tabs drawn in the toolbar, in order; Ctrl+Tab steps through these.
@@ -404,6 +415,7 @@ impl Screen {
             Screen::Textures => named("Textures"),
             Screen::ModSettings => named("Mod config"),
             Screen::Timelapse => named("Timelapse"),
+            Screen::Answers => named("Mod answers"),
             Screen::Settings => named("Settings"),
         }
     }
@@ -423,6 +435,7 @@ impl Screen {
             Screen::Textures => "textures",
             Screen::ModSettings => "mod-settings",
             Screen::Timelapse => "timelapse",
+            Screen::Answers => "answers",
             Screen::Settings => "settings",
         }
     }
@@ -447,6 +460,7 @@ impl Screen {
             Screen::Textures => return DockLayout::single(Textures),
             Screen::ModSettings => return DockLayout::single(ModSettings),
             Screen::Timelapse => return DockLayout::single(Timelapse),
+            Screen::Answers => return DockLayout::single(Answers),
             Screen::Settings => return DockLayout::single(Settings),
         };
         DockLayout::from_root(Some(root))
@@ -470,6 +484,7 @@ impl Panel {
             Panel::Textures => Screen::Textures,
             Panel::ModSettings => Screen::ModSettings,
             Panel::Timelapse => Screen::Timelapse,
+            Panel::Answers => Screen::Answers,
             _ => Screen::Mods,
         }
     }
@@ -482,8 +497,10 @@ pub fn closed_on(layout: &DockLayout<Panel>, screen: Screen) -> Vec<Panel> {
         .into_iter()
         .filter(|p| {
             // The assistant sits beside Mods or Logs.
-            !matches!(p, Panel::Sort | Panel::Survey | Panel::Settings)
-                && (p.home() == screen || (*p == Panel::Assistant && screen == Screen::Logs))
+            !matches!(
+                p,
+                Panel::Sort | Panel::Survey | Panel::Settings | Panel::Answers
+            ) && (p.home() == screen || (*p == Panel::Assistant && screen == Screen::Logs))
                 && !layout.contains(p)
         })
         .collect()

@@ -20,7 +20,7 @@ use crate::{tr, tr_n};
 
 fn small(label: String, key: &'static str, to: Action, k: &Kit) -> El {
     Button::new(label)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .on_press(move |s: &mut App| act(s, to.clone()))
         .build(k)
         .key(key)
@@ -123,7 +123,7 @@ pub(super) fn ffmpeg_row(s: &App, k: &Kit) -> El {
                     Button::new(tr("Remove FFmpeg"))
                         .icon(&lucide::TRASH)
                         .variant(ButtonVariant::Neutral)
-                        .control_size(ControlSize::Small)
+                        .control_size(ControlSize::Large)
                         .on_press(|s: &mut App| act(s, Action::TimelapseFfmpegRemove))
                         .build(k)
                         .key("timelapse-ffmpeg-remove")
@@ -141,7 +141,7 @@ pub(super) fn ffmpeg_row(s: &App, k: &Kit) -> El {
                 buttons = buttons.child(
                     Button::new(tr("Get FFmpeg"))
                         .icon(&lucide::DOWNLOAD)
-                        .control_size(ControlSize::Small)
+                        .control_size(ControlSize::Large)
                         .on_press(|s: &mut App| act(s, Action::TimelapseFfmpegGet))
                         .build(k)
                         .key("timelapse-ffmpeg-get")
@@ -169,7 +169,7 @@ pub(super) fn ffmpeg_row(s: &App, k: &Kit) -> El {
         Button::new(tr("Find again"))
             .icon(&lucide::REFRESH)
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(|s: &mut App| act(s, Action::TimelapseFfmpegFind))
             .build(k)
             .key("timelapse-ffmpeg-find"),
@@ -238,7 +238,7 @@ pub(super) fn export_card(s: &App, ed: &Editor, k: &Kit) -> El {
         Button::new(tr("Choose folder…"))
             .icon(&lucide::FOLDER)
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press_tx(|_: &mut App, tx: &mut Tx| {
                 let options = FileDialogOptions {
                     title: tr("Choose the folder for videos").into(),
@@ -262,7 +262,7 @@ pub(super) fn export_card(s: &App, ed: &Editor, k: &Kit) -> El {
         where_ = where_.child(
             Button::new(tr("Use RimHub's folder"))
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press(|s: &mut App| act(s, Action::TimelapseOut { path: None }))
                 .build(k)
                 .key("timelapse-export-default-folder"),
@@ -350,7 +350,7 @@ pub(super) fn export_card(s: &App, ed: &Editor, k: &Kit) -> El {
                         .child(
                             Button::new(tr("Open file"))
                                 .icon(&lucide::EXTERNAL)
-                                .control_size(ControlSize::Small)
+                                .control_size(ControlSize::Large)
                                 .on_press(|s: &mut App| act(s, Action::TimelapseMadeOpen))
                                 .build(k)
                                 .key("timelapse-export-open"),
@@ -359,7 +359,7 @@ pub(super) fn export_card(s: &App, ed: &Editor, k: &Kit) -> El {
                             Button::new(tr("Show in folder"))
                                 .icon(&lucide::FOLDER)
                                 .variant(ButtonVariant::Neutral)
-                                .control_size(ControlSize::Small)
+                                .control_size(ControlSize::Large)
                                 .on_press(|s: &mut App| act(s, Action::TimelapseMadeShow))
                                 .build(k)
                                 .key("timelapse-export-show"),
@@ -391,5 +391,18 @@ pub(super) fn export_card(s: &App, ed: &Editor, k: &Kit) -> El {
     if let Some(said) = &x.said {
         body = body.child(note("timelapse-export-said", said.clone(), k));
     }
-    card("timelapse-export-card", tr("Make the video"), None, body, k)
+    let resolution = (!ed.sel.play.is_empty()).then(|| {
+        let (w, h) = export::dimensions(ed);
+        text(format!("{w} \u{d7} {h} px"))
+            .key("timelapse-export-resolution")
+            .font(k.ty.small_medium)
+            .color(k.c.text_muted)
+    });
+    card(
+        "timelapse-export-card",
+        tr("Make the video"),
+        resolution,
+        body,
+        k,
+    )
 }

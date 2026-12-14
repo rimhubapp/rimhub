@@ -23,7 +23,7 @@ fn quiet(
 ) -> El {
     let b = Button::new(label)
         .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::ExtraLarge)
         .on_press(move |s: &mut App| act(s, action.clone()));
     let b = match icon {
         Some(i) => b.icon(i),
@@ -73,7 +73,7 @@ fn primary_fix(way: Way, hunt_free: bool, k: &Kit) -> El {
         |key: &'static str, label: String, action: Action, icon: Option<&'static Icon>| {
             let b = Button::new(label)
                 .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::ExtraLarge)
                 .on_press(move |s: &mut App| act(s, action.clone()));
             let b = match icon {
                 Some(i) => b.icon(i),
@@ -170,7 +170,7 @@ pub fn overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let plain = |key: &'static str, label: String, action: Action| {
         Button::new(label)
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::ExtraLarge)
             .on_press(move |s: &mut App| act(s, action.clone()))
             .build(k)
             .key(key)
@@ -245,13 +245,13 @@ pub fn reset_offer(s: &App, k: &Kit) -> Option<El> {
     );
     let use_last = Button::new(tr("Use that list"))
         .variant(ButtonVariant::Submit)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::ExtraLarge)
         .on_press(|s: &mut App| act(s, Action::GameResetUseLast))
         .build(k)
         .key("reset-use-last");
     let use_file = Button::new(tr("Use the file's"))
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::ExtraLarge)
         .on_press(|s: &mut App| act(s, Action::GameResetUseFile))
         .build(k)
         .key("reset-use-file");
@@ -291,7 +291,7 @@ pub fn session_prompt(s: &App, k: &Kit) -> Option<El> {
     let button = |key: &str, label: &str, variant, action: Action| {
         Button::new(label.to_owned())
             .variant(variant)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::ExtraLarge)
             .on_press(move |s: &mut App| act(s, action.clone()))
             .build(k)
             .key(key.to_owned())
@@ -365,6 +365,23 @@ pub fn running(s: &App, k: &Kit) -> Option<El> {
             .help(tr(
                 "RimWorld is running. It reads the list of mods only when it starts.",
             ))
+    })
+}
+
+/// "Answer about mods", by Play while a game RimHub started runs and "Ask after games" is on: a
+/// quiet button, never a banner or a dialog during the game.
+pub fn answer_now(s: &App) -> Option<El> {
+    crate::session::can_answer_now(s).then(|| {
+        super::atlas::button(
+            "play-answer",
+            tr("Answer about mods"),
+            super::atlas::Kind::Quiet,
+            None,
+        )
+        .help(tr(
+            "Say which mods of the running game worked. Answers are kept, and you can change them when the game ends. You can also mark mods at any time from their menu, the About tab, or the answers page.",
+        ))
+        .on_press(|s: &mut App| act(s, Action::SurveyNow))
     })
 }
 

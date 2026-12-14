@@ -44,6 +44,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         Panel::ModSettings => super::mod_settings::body(s, k),
         Panel::Timelapse => super::timelapse::body(s, k),
         Panel::Survey => super::survey::body(s, k),
+        Panel::Answers => super::answers::body(s, k),
         Panel::Assistant => super::assistant::body(s, k),
     };
     // Three-tier depth from RimStack: focal work areas sit on `win`, side panels sit on `panel`.
@@ -57,6 +58,7 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         | Panel::Stats
         | Panel::Find
         | Panel::Survey
+        | Panel::Answers
         | Panel::Hub
         | Panel::Assistant
         | Panel::Workshop => sf.win,
@@ -66,7 +68,25 @@ pub fn panel(s: &App, p: Panel, k: &Kit) -> El {
         Panel::Timelapse => sf.win,
     };
     // A screen of one panel (Downloads, Logs, Settings) needs no header naming it: the tab does.
-    let alone = s.layout.panes().len() == 1 && !matches!(p, Panel::Active | Panel::Inactive);
+    // Nor does a redesigned page beside others: it carries its own title.
+    let titled = matches!(
+        p,
+        Panel::Lists
+            | Panel::Saves
+            | Panel::Stats
+            | Panel::Downloads
+            | Panel::Logs
+            | Panel::Find
+            | Panel::Textures
+            | Panel::ModSettings
+            | Panel::Timelapse
+            | Panel::Workshop
+            | Panel::Hub
+            | Panel::Answers
+            | Panel::Settings
+    );
+    let alone = (s.layout.panes().len() == 1 && !matches!(p, Panel::Active | Panel::Inactive))
+        || (titled && s.screen != crate::layout::Screen::Mods);
     let header = match (s.is_customizing(), alone) {
         (true, _) => Some(grip_bar(s, p, k)),
         (false, true) => None,

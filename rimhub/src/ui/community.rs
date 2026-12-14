@@ -49,7 +49,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
     let ask = super::settings::switch_row(
         tr("Ask after games").into(),
         tr(
-            "After a game you started from RimHub ends, ask whether its mods worked. Nothing is sent without your say-so.",
+            "After a game you started from RimHub ends, ask whether its mods worked. While it runs, Answer about mods next to Play lets you answer early. You can also mark mods at any time from their menu, the About tab, or the answers page. Nothing is sent without your say-so.",
         ),
         Switch::new(s.settings.prefs.ask_after_games)
             .label(tr("Ask after games"))
@@ -65,6 +65,26 @@ pub fn settings(s: &App, k: &Kit) -> El {
             .key("settings-ask-after-games"),
         k,
     );
+    let pending = crate::reports::pending_count(s);
+    let answers_said = match pending {
+        0 => tr!("Mark whether mods worked and review what to send. Works even when Ask after games is off.").to_owned(),
+        n => tr_n!(
+            n,
+            "Mark whether mods worked and review what to send. {} answer is waiting to be sent. Works even when Ask after games is off.",
+            "Mark whether mods worked and review what to send. {} answers are waiting to be sent. Works even when Ask after games is off."
+        ),
+    };
+    let answers = setting_row(
+        tr("Mod answers").into(),
+        &answers_said,
+        Button::new(tr("Open answers"))
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Large)
+            .on_press(|s: &mut App| act(s, Action::AnswersOpen))
+            .build(k)
+            .key("settings-answers-open"),
+        k,
+    );
     let sending = reports(s, k);
     let fetching = s.community.is_fetching();
     let any = Database::ALL.iter().any(|&d| s.community.has(d));
@@ -77,7 +97,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
     let fetch = Button::new(label)
         .icon(&lucide::DOWNLOAD)
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .disabled(fetching || all_off)
         .on_press(|s: &mut App| act(s, Action::CommunityFetch))
         .build(k)
@@ -123,7 +143,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
             })
             .icon(&lucide::DOWNLOAD)
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .disabled(importing)
             .on_press(|s: &mut App| act(s, Action::UserRulesImport))
             .build(k)
@@ -143,7 +163,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
             ),
             Button::new(tr("Suggest again"))
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press(|s: &mut App| act(s, Action::ReplacementIgnore { name: None }))
                 .build(k)
                 .key("settings-replacements-unignore"),
@@ -161,6 +181,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
         ))
         .children(switches)
         .child(ask)
+        .child(answers)
         .child(sending)
         .child(row().gap(10.0).center_y().child(fetch))
         .children(problem)
@@ -182,12 +203,43 @@ fn reports(s: &App, k: &Kit) -> El {
         })
         .build(k)
         .key("settings-reports-url");
+    // What the server said when the address was set, under the field.
+    use crate::reports::Health;
+    let status = crate::reports::shown_health(s).map(|health| {
+        let (mark, said, color) = match health {
+            Health::Checking => (None, tr("Checking…"), k.c.text_muted),
+            Health::Answered => (
+                Some(&lucide::CHECK),
+                tr("Saved. The server answered."),
+                k.c.success.fg,
+            ),
+            Health::Failed => (
+                Some(&lucide::ALERT),
+                tr("Saved, but the server didn't answer."),
+                k.c.warning.fg,
+            ),
+        };
+        row()
+            .key("settings-reports-check")
+            .gap(5.0)
+            .center_y()
+            .children(mark.map(|m| icon(m, 12.0).color(color)))
+            .child(
+                text(said)
+                    .font(k.ty.small)
+                    .color(color)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            )
+    });
+    let control = col().w(260.0).gap(4.0).child(url).children(status);
     let server = setting_row(
         tr("Reports server").into(),
         tr(
-            "Where your answers go. Empty by default: with no address set, nothing is ever sent. Press Enter to use it.",
+            "The server your answers are sent to. Clear the address and nothing is sent. Press Enter to save it.",
         ),
-        url,
+        control,
         k,
     );
     let hash = s.reports.hash();
@@ -201,7 +253,7 @@ fn reports(s: &App, k: &Kit) -> El {
         .child(
             Button::new(tr("Copy"))
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .disabled(hash.is_none())
                 .on_press(|s: &mut App| act(s, Action::ReportsInstallHash { copy: true }))
                 .build(k)
@@ -211,7 +263,7 @@ fn reports(s: &App, k: &Kit) -> El {
         .child(
             Button::new(tr("Forget and delete my answers"))
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .disabled(hash.is_none() || s.reports.busy())
                 .on_press(|s: &mut App| act(s, Action::ReportsForgetInstall { delete_first: true }))
                 .build(k)
@@ -223,7 +275,7 @@ fn reports(s: &App, k: &Kit) -> El {
         .child(
             Button::new(tr("Forget without deleting"))
                 .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .disabled(hash.is_none() || s.reports.busy())
                 .on_press(|s: &mut App| {
                     act(
@@ -298,7 +350,7 @@ pub fn replaced(s: &App, uid: u32, k: &Kit) -> Option<El> {
         Button::new(tr("Get it"))
             .icon(&lucide::DOWNLOAD)
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| {
                 act(
                     s,
@@ -316,7 +368,7 @@ pub fn replaced(s: &App, uid: u32, k: &Kit) -> Option<El> {
         buttons = buttons.child(
             Button::new(tr("Workshop page"))
                 .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
                     act(
                         s,
@@ -333,7 +385,7 @@ pub fn replaced(s: &App, uid: u32, k: &Kit) -> Option<El> {
     buttons = buttons.child(
         Button::new(tr("Ignore"))
             .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| {
                 act(
                     s,
@@ -410,7 +462,7 @@ pub fn issues_replacements(s: &App, k: &Kit) -> Option<El> {
             .child(
                 Button::new(tr("Get"))
                     .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .on_press(move |s: &mut App| {
                         act(
                             s,
@@ -426,7 +478,7 @@ pub fn issues_replacements(s: &App, k: &Kit) -> Option<El> {
             .child(
                 IconButton::new(&lucide::EYE_OFF)
                     .variant(IconButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .label(tr!("Don't suggest a replacement for {} again", old.name))
                     .on_press(move |s: &mut App| {
                         act(
@@ -511,7 +563,7 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
             .map(|lower| {
                 Button::new(tr("Move"))
                     .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .on_press(move |s: &mut App| {
                         act(
                             s,
@@ -553,7 +605,7 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
             .child(
                 IconButton::new(&icons::CLOSE)
                     .variant(IconButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .label(tr!("Remove your rule: {} {}", what, other_name))
                     .on_press(move |s: &mut App| {
                         // Rules from RimStack can name mods no longer installed: remove by key.
@@ -575,7 +627,7 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
         Button::new(label)
             .icon(&lucide::PLUS)
             .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .on_press(move |s: &mut App| act(s, Action::UserRulePick { how: Some(how) }))
             .build(k)
             .key(key.to_owned())
@@ -604,7 +656,7 @@ pub fn your_rules(s: &App, uid: u32, k: &Kit) -> El {
                 row().child(
                     Button::new(tr("Cancel"))
                         .variant(ButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Small)
+                        .control_size(ControlSize::Large)
                         .on_press(|s: &mut App| act(s, Action::UserRulePick { how: None }))
                         .build(k)
                         .key("details-yours-cancel"),

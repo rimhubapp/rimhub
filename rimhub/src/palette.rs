@@ -91,6 +91,7 @@ pub fn commands(s: &App) -> Vec<Entry> {
     let mut out = Vec::new();
     let order = "Load order";
     out.push(entry("Game", say!("Play RimWorld"), &[], Action::Play));
+    out.push(entry("Game", say!("Mod answers"), &[], Action::AnswersOpen));
     let changes = s.mods.changes();
     if s.sort.is_some() {
         out.push(entry(order, say!("Keep the sort"), &[], Action::SortApply));
@@ -431,6 +432,18 @@ pub fn commands(s: &App) -> Vec<Entry> {
         false => say!("Allow motion"),
     };
     out.push(entry(settings, label, &[], Action::ReduceMotion { on }));
+    let on = !s.settings.prefs.rail_compact;
+    let label = match on {
+        true => say!("Fold the sidebar to icons"),
+        false => say!("Show the sidebar's labels"),
+    };
+    out.push(entry(settings, label, &[], Action::SidebarCompact { on }));
+    out.push(entry(
+        "Go to",
+        say!("Modpack editor"),
+        &[],
+        Action::ModpackExportAsk,
+    ));
     out.push(entry(
         settings,
         say!("Download the community rules"),

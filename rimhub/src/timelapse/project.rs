@@ -24,10 +24,10 @@ pub const AUTOSAVE: Duration = Duration::from_secs(1);
 pub enum Size {
     P480,
     P720,
-    #[default]
     P1080,
     P1440,
     P2160,
+    #[default]
     Source,
 }
 
@@ -106,6 +106,7 @@ pub enum Format {
 #[serde(rename_all = "snake_case")]
 pub enum RenderPreset {
     #[default]
+    Map,
     Share,
     QuickLook,
     Best,
@@ -114,7 +115,8 @@ pub enum RenderPreset {
 }
 
 impl RenderPreset {
-    pub const ALL: [RenderPreset; 4] = [
+    pub const ALL: [RenderPreset; 5] = [
+        RenderPreset::Map,
         RenderPreset::Share,
         RenderPreset::QuickLook,
         RenderPreset::Best,
@@ -123,6 +125,7 @@ impl RenderPreset {
 
     pub fn key(self) -> &'static str {
         match self {
+            RenderPreset::Map => "map",
             RenderPreset::Share => "share",
             RenderPreset::QuickLook => "quick",
             RenderPreset::Best => "best",
@@ -133,6 +136,7 @@ impl RenderPreset {
 
     pub fn label(self) -> &'static str {
         match self {
+            RenderPreset::Map => "Map",
             RenderPreset::Share => "Share",
             RenderPreset::QuickLook => "Quick look",
             RenderPreset::Best => "Best quality",
@@ -345,16 +349,16 @@ impl Default for Project {
             excluded: BTreeSet::new(),
             fps: 24,
             hold_last_s: 2,
-            size: Size::P1080,
+            size: Size::Source,
             fit: Fit::Cover,
             view: View::default(),
-            preset: RenderPreset::Share,
+            preset: RenderPreset::Map,
             overlay: Overlay::default(),
             keep_abandoned: false,
             format: Format::Mp4,
             changed: 0,
         };
-        p.apply_preset(RenderPreset::Share);
+        p.apply_preset(RenderPreset::Map);
         p
     }
 }
@@ -393,6 +397,7 @@ impl Project {
     /// A render preset's settings (the range and the left-out pictures stay as they are).
     pub fn apply_preset(&mut self, preset: RenderPreset) {
         let (fps, nth, max, size, fit, hold, format) = match preset {
+            RenderPreset::Map => (24, 1, None, Size::Source, Fit::Contain, 2, Format::Mp4),
             RenderPreset::Share | RenderPreset::Custom => {
                 (24, 1, None, Size::P1080, Fit::Cover, 2, Format::Mp4)
             }
@@ -893,6 +898,17 @@ mod tests {
         assert!((n - 60.0).abs() < 0.01);
         assert_eq!(Size::P1080.pixels((8000, 8000)), (1920, 1080));
         assert_eq!(Size::Source.pixels((1081, 721)), (1080, 720));
+    }
+
+    #[test]
+    fn the_default_preserves_the_map_and_share_is_still_widescreen() {
+        let mut p = Project::default();
+        assert_eq!(p.out_size((1600, 1600)), (1600, 1600));
+        assert_eq!(p.out_size((2048, 1536)), (2048, 1536));
+        p.apply_preset(RenderPreset::Share);
+        assert_eq!(p.out_size((1600, 1600)), (1920, 1080));
+        p.apply_preset(RenderPreset::Map);
+        assert_eq!(p, Project::default());
     }
 
     #[test]

@@ -1,15 +1,17 @@
 //! Mod updates on the Downloads screen: what the last check found, grouped by how each is
 //! updated, and the copies and checkouts the check has something else to say about.
 //!
-//! Nothing here updates by itself: every Update and Update all is a press. Rows are one line (the
-//! name, a muted old → new, a chip when there's something to say, an Update button); the
-//! lists are headed by small muted titles, and inactive mods fold away under their active ones.
+//! Nothing here updates by itself: every Update and Update all is a press. Each group is an open
+//! list under a small label, with a hairline between groups; rows are one line of name, a muted
+//! old → new, a chip when there's something to say, and a quiet button at the end. Inactive mods
+//! fold away under their active ones.
 
 use std::collections::HashMap;
 
 use rune::{Color, El, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
+use super::atlas;
 use super::{act, lucide};
 use crate::app::{Action, App};
 use crate::language::tr;
@@ -37,7 +39,8 @@ enum Tone {
     Warn,
 }
 
-/// A small status label that isn't a control: "Sent to Steam", "Not updated".
+/// A small status label that isn't a control: "Sent to Steam", "Not updated". Its words and
+/// its icon say what it is, never colour alone.
 fn chip(k: &Kit, key: String, said: String, tone: Tone, glyph: &'static rune::Icon) -> El {
     let (fg, bg): (Color, Color) = match tone {
         Tone::Good => (k.c.success.fg, k.c.success.bg),
@@ -61,7 +64,7 @@ fn chip(k: &Kit, key: String, said: String, tone: Tone, glyph: &'static rune::Ic
 fn quiet(said: &str) -> Button {
     Button::new(said.to_owned())
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
 }
 
 /// One line of a list.
@@ -75,6 +78,8 @@ struct Line {
     go: Option<(String, Action, bool)>,
 }
 
+/// A list row: at least 56 points, the name first, what changed muted after it, then chips and
+/// the row's one button at the end.
 fn line(k: &Kit, l: Line) -> El {
     let key = l.key;
     let said = format!("{} {}", l.name, l.change);
@@ -83,21 +88,24 @@ fn line(k: &Kit, l: Line) -> El {
         .role("listitem")
         .label(said.trim().to_owned())
         .w_full()
-        .h(36.0)
+        .min_h(56.0)
+        .py(6.0)
         .gap(8.0)
         .center_y()
+        .flex_wrap()
         .child(
             text(l.name.clone())
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)
                 .shrink()
                 .truncate()
+                .min_w(0.0)
                 .help(l.name.clone()),
         )
         .child(
             text(l.change)
                 .key(format!("{key}-change"))
-                .font(k.ty.small)
+                .font(k.ty.text_small)
                 .color(k.c.text_muted)
                 .shrink()
                 .truncate(),
@@ -118,20 +126,17 @@ fn line(k: &Kit, l: Line) -> El {
     r
 }
 
-/// A small muted title with how many are under it, and optionally one button at its end.
+/// A group's label: its title in small capitals with how many are under it, and optionally one
+/// button at its end.
 fn heading(k: &Kit, key: &str, title: &str, count: usize, end: Option<El>) -> El {
     row()
         .key(key.to_owned())
         .role("heading")
         .label(title.to_owned())
         .w_full()
-        .gap(6.0)
+        .gap(8.0)
         .center_y()
-        .child(
-            text(title.to_uppercase())
-                .font(k.ty.text_xsmall_medium)
-                .color(k.c.text_muted),
-        )
+        .child(atlas::label(title.to_owned()))
         .child(
             text(count.to_string())
                 .font(k.ty.text_xsmall)
@@ -141,7 +146,8 @@ fn heading(k: &Kit, key: &str, title: &str, count: usize, end: Option<El>) -> El
         .children(end)
 }
 
-/// A boxed part of the screen: its title, an optional note and button, then what's in it.
+/// A group: its label, an optional note, then what's in it, with a hairline after it. Only the
+/// group that needs the player's attention takes a tone; the rest are plain.
 fn card(
     k: &Kit,
     key: &str,
@@ -151,15 +157,15 @@ fn card(
     tone: Option<Color>,
     body: Vec<El>,
 ) -> El {
+    let rule = tone.map_or(k.c.border_weak, |c| c.alpha(0.6));
     col()
         .key(key.to_owned())
         .role("region")
         .label(title.to_owned())
         .w_full()
-        .padding(12.0)
         .gap(6.0)
-        .radius(8.0)
-        .border(1.0, tone.map_or(k.c.border_weak, |c| c.alpha(0.5)))
+        .pb(14.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], rule)
         .child(heading(k, &format!("{key}-heading"), title, count, end))
         .children(body)
 }
@@ -167,7 +173,7 @@ fn card(
 fn note(k: &Kit, key: String, said: String) -> El {
     text(said)
         .key(key)
-        .font(k.ty.small)
+        .font(k.ty.text_small)
         .color(k.c.text_faint)
         .wrap()
 }
@@ -249,7 +255,7 @@ fn update_line(s: &App, k: &Kit, item: &Shown) -> El {
     .children(news)
 }
 
-/// The foldable "Inactive mods" heading under a list's active ones.
+/// The foldable "Inactive mods" row under a list's active ones.
 fn fold_row(k: &Kit, key: String, said: String, section: &str, open: bool) -> El {
     let section = section.to_owned();
     row()
@@ -257,12 +263,13 @@ fn fold_row(k: &Kit, key: String, said: String, section: &str, open: bool) -> El
         .role("button")
         .label(said.clone())
         .focusable(true)
+        .cursor(rune::Cursor::Pointer)
         .w_full()
-        .h(24.0)
+        .min_h(36.0)
         .gap(6.0)
         .center_y()
-        .radius(4.0)
-        .hover(k.c.text_muted.alpha(0.08))
+        .radius(6.0)
+        .hover(k.c.hover)
         .child(
             icon(
                 if open {
@@ -274,7 +281,7 @@ fn fold_row(k: &Kit, key: String, said: String, section: &str, open: bool) -> El
             )
             .color(k.c.text_faint),
         )
-        .child(text(said).font(k.ty.small).color(k.c.text_muted))
+        .child(text(said).font(k.ty.text_small).color(k.c.text_muted))
         .on_press(move |s: &mut App| {
             act(
                 s,
@@ -369,7 +376,7 @@ fn named_line(
         .role("listitem")
         .label(name.to_owned())
         .w_full()
-        .h(36.0)
+        .min_h(44.0)
         .gap(8.0)
         .center_y()
         .child(
@@ -378,11 +385,12 @@ fn named_line(
                 .color(k.c.text_base)
                 .shrink()
                 .truncate()
+                .min_w(0.0)
                 .help(name.to_owned()),
         )
         .children(said.map(|said| {
             text(said)
-                .font(k.ty.small)
+                .font(k.ty.text_small)
                 .color(tone.unwrap_or(k.c.text_muted))
                 .shrink()
                 .truncate()
@@ -579,7 +587,7 @@ fn changed_card(s: &App, k: &Kit, installed: &HashMap<ModId, (u32, bool)>) -> Op
         }
         footer = footer.child(
             text(format!("{} / {}", page + 1, last + 1))
-                .font(k.ty.small)
+                .font(k.ty.text_small)
                 .color(k.c.text_muted),
         );
     }
@@ -623,7 +631,7 @@ pub fn section(s: &App, k: &Kit) -> El {
     let check = || {
         Button::new(tr("Check now"))
             .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Large)
             .disabled(checking)
             .on_press(|s: &mut App| act(s, Action::ModUpdatesCheck))
             .build(k)
@@ -751,17 +759,12 @@ pub fn section(s: &App, k: &Kit) -> El {
     let bare = parts.is_empty() && changed.is_none() && waits.is_none();
     let head = row()
         .key("downloads-updates-head")
-        // In line with the cards below, which keep clear of the scroll bar.
-        .pr(14.0)
         .w_full()
-        .h(28.0)
-        .gap(8.0)
+        .min_h(36.0)
+        .gap(10.0)
         .center_y()
-        .child(
-            text(tr("Mod updates"))
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base),
-        )
+        .flex_wrap()
+        .child(atlas::heading("downloads-updates-title", tr("Mod updates")))
         .children((installed > 0).then(|| {
             rune_kit::Badge::new(installed.to_string())
                 .variant(rune_kit::BadgeVariant::Accent)
@@ -772,7 +775,7 @@ pub fn section(s: &App, k: &Kit) -> El {
             text(status)
                 .key("downloads-updates-status")
                 .role("status")
-                .font(k.ty.small)
+                .font(k.ty.text_small)
                 .color(if checking {
                     k.c.text_accent
                 } else {
@@ -792,9 +795,9 @@ pub fn section(s: &App, k: &Kit) -> El {
         let said = said.map_or_else(|| tr("No updates to show").to_owned(), |(said, _)| said);
         return page.child(super::downloads::empty(
             "downloads-updates-note",
+            &lucide::CHECK,
             said,
             Some(check()),
-            k,
         ));
     }
     let content = col()
@@ -810,7 +813,7 @@ pub fn section(s: &App, k: &Kit) -> El {
         .children(said.map(|(said, tone)| {
             text(said)
                 .key("downloads-updates-note")
-                .font(k.ty.small)
+                .font(k.ty.text_small)
                 .color(tone)
                 .w_full()
                 .wrap()
@@ -819,7 +822,7 @@ pub fn section(s: &App, k: &Kit) -> El {
             col()
                 .key("downloads-updates-list")
                 .w_full()
-                .gap(18.0)
+                .gap(14.0)
                 .children(parts)
         }));
     page.child(super::downloads::scrolling(content, k))

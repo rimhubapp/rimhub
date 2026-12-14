@@ -207,6 +207,32 @@ pub enum Action {
     Play,
     /// Launches RimWorld with the saved list, whatever is in the way.
     PlayForce,
+    ResumeSave {
+        file: String,
+    },
+    VersionsOptIn {
+        on: bool,
+    },
+    VersionSnapshot {
+        name: String,
+    },
+    VersionRestore {
+        name: String,
+        id: String,
+    },
+    VersionRestoreConfirm {
+        name: String,
+        id: String,
+    },
+    VersionRestoreCancel,
+    VersionRestoreUndo {
+        name: String,
+        id: String,
+    },
+    VersionDelete {
+        name: String,
+        id: String,
+    },
     /// Closes "Before you play".
     PlayClose,
     /// "Save and play": saves the load order, then starts RimWorld with it.
@@ -306,6 +332,7 @@ pub enum Action {
     SortApply,
     SortCancel,
     /// Keeps the load order as a list named `name` (replacing RimHub's list of that name).
+    ListSnapshot,
     ListSave {
         name: String,
     },
@@ -335,6 +362,10 @@ pub enum Action {
     HubReadAll,
     /// The hub: whose news to show: `"active"` (the load order), `"installed"`, or
     /// `{"mod": {"name": "Example Tools"}}`.
+    HubWorkshop {
+        visible: bool,
+        first: bool,
+    },
     HubScope {
         scope: crate::hub::view::Scope,
     },
@@ -371,6 +402,11 @@ pub enum Action {
     },
     /// The hub: opens or closes the Sources popover (Git releases, Workshop links, RimWorld news).
     HubSourcesMenu {
+        open: bool,
+    },
+    /// The hub, stacked on a narrow window: shows the Workshop suggestions instead of the feed
+    /// (`false` shows the feed again).
+    HubSuggestions {
         open: bool,
     },
     /// The hub: clears the kept items, not what's read or muted.
@@ -671,6 +707,10 @@ pub enum Action {
     ReduceMotion {
         on: bool,
     },
+    /// The sidebar folded to icons, or showing its labels.
+    SidebarCompact {
+        on: bool,
+    },
     /// Opens Settings beside the dock (a locked layout too: it's not a rearrangement).
     SettingsOpen,
     SettingsClose,
@@ -688,8 +728,15 @@ pub enum Action {
     LogsFilter {
         text: String,
     },
-    /// Selects an error group (0-based, as listed: the most frequent first) and jumps the log to
-    /// its first line.
+    LogsPage {
+        page: crate::logs::Page,
+    },
+    LogsHistory,
+    LogsPin {
+        on: bool,
+    },
+    LogsSource,
+    /// Selects an error group without disturbing the raw search.
     LogsSelectGroup {
         at: usize,
     },
@@ -750,6 +797,11 @@ pub enum Action {
     },
     /// Whether the since-the-last-clean-launch card lists the mods.
     LogsSinceList {
+        on: bool,
+    },
+    /// Folds the Errors list to its header in a narrow window, or opens it again, so the reader
+    /// has the page.
+    LogsListFold {
         on: bool,
     },
     /// Makes a recorded launch's load order (without `launch`, the last clean one's) the list
@@ -824,6 +876,13 @@ pub enum Action {
     HuntOpenBackups,
     /// Reads the installed game's saves again (made-up mods get made-up saves).
     SavesRead,
+    SavesGallery {
+        open: bool,
+        #[serde(default)]
+        colony: Option<String>,
+        #[serde(default)]
+        frame: Option<usize>,
+    },
     /// Selects a save by its file name or shown name.
     SavesSelect {
         name: String,
@@ -840,6 +899,8 @@ pub enum Action {
     SavesShowAll {
         on: bool,
     },
+    /// Shows every colony on the Saves screen again, instead of the one open.
+    SavesOverview,
     /// Puts a save's mods (the selected save's without a name) in the load order as one undo
     /// step; the game gets it only on Save.
     SavesUseList {
@@ -1085,6 +1146,23 @@ pub enum Action {
     /// Opens the export dialog for a modpack (`.rhml`) of the load order: its list, where each
     /// mod comes from, and the settings files of the mods that are on.
     ModpackExportAsk,
+    ModpackDraftEdit {
+        field: String,
+        value: String,
+    },
+    ModpackDraftSave,
+    ModpackDraftOpen {
+        name: String,
+    },
+    ModpackDraftRefresh,
+
+    ProfileCapture {
+        name: String,
+    },
+    ProfileStore,
+    ProfileReview {
+        name: String,
+    },
     /// Ticks or clears one settings file in the export dialog.
     ModpackExportToggle {
         file: String,
@@ -1198,6 +1276,11 @@ pub enum Action {
     },
     /// Shows every mod with matches on the Mods screen: its filter becomes `in:search`.
     FindShowMods,
+    /// On a narrow window: shows the scope (where to look, file types, folders left out) instead
+    /// of the results, or back.
+    FindSide {
+        on: bool,
+    },
     UpdateAuto {
         on: bool,
     },
@@ -1220,6 +1303,9 @@ pub enum Action {
     },
     /// Says yes to the banner: the finished game becomes the one to answer questions about.
     SurveyOpen,
+    /// Opens the survey for the game RimHub started that is still running, with "Ask after
+    /// games" on. Leaves the after-game banner as it is; answers given now are kept for it.
+    SurveyNow,
     /// Closes the banner without answering; `never` also turns asking off.
     SurveyDismiss {
         #[serde(default)]
@@ -1262,6 +1348,22 @@ pub enum Action {
     /// Searches the survey's mods by name or package ID; empty clears it.
     SurveySearch {
         text: String,
+    },
+    /// Opens the answers page at any time, without a game having run.
+    AnswersOpen,
+    /// Marks one or more mods worked or didn't work for the current RimWorld version, or
+    /// (`unknown`) removes a local mark. Kept locally until reviewed and sent.
+    ModAnswer {
+        mods: Vec<String>,
+        answer: crate::session::Answer,
+    },
+    /// Searches the active mods on the answers page; empty clears it.
+    AnswersSearch {
+        text: String,
+    },
+    /// Shows or hides mods already answered and sent for this game version on the answers page.
+    AnswersShowAnswered {
+        on: bool,
     },
     /// A rule of your own: `first` loads before `then`. Outranks the community's and the mods'.
     UserRuleAdd {
@@ -1374,6 +1476,13 @@ pub enum Action {
         name: Option<String>,
     },
     /// Types into the Workshop browser's box; Return (or `workshop_search`) searches.
+    WorkshopBookmark,
+    WorkshopRecall {
+        at: usize,
+    },
+    WorkshopForget {
+        at: usize,
+    },
     WorkshopQuery {
         text: String,
     },
@@ -1723,6 +1832,18 @@ pub enum Action {
     AssistantStop,
     /// Clears the chat.
     AssistantNew,
+    AssistantRemove {
+        index: usize,
+    },
+    AssistantDetach {
+        index: usize,
+    },
+    AssistantHistory {
+        index: Option<usize>,
+    },
+    AssistantForgetHistory,
+    AssistantLaunch,
+
     /// Shows, or puts away, what the next question would send, redacted.
     AssistantPreview {
         show: bool,
@@ -1806,6 +1927,7 @@ pub struct App {
     pub swipe: crate::swipe::State,
     pub rentry: crate::rentry::State,
     pub steamcmd: crate::steamcmd::State,
+    pub versions: crate::versions::State,
     pub local_copy: Option<crate::local_copy::Pending>,
     /// Text waiting for the window to put on the clipboard.
     pub clipboard: Option<String>,
@@ -1816,6 +1938,8 @@ pub struct App {
     pub sessions: crate::session::Sessions,
     /// Reports: the install key, the outbox and the way they are sent.
     pub reports: crate::reports::Reports,
+    /// The answers page's search and the "Show answered" switch.
+    pub answers: crate::answers::Answers,
     /// A sort on show, waiting to be kept or dropped.
     pub sort: Option<sorting::Preview>,
     pub(crate) sort_files: sorting::FileRules,
@@ -2022,6 +2146,7 @@ impl App {
             swipe: Default::default(),
             rentry: Default::default(),
             steamcmd: Default::default(),
+            versions: Default::default(),
             local_copy: None,
             clipboard: None,
             game: None,
@@ -2035,6 +2160,7 @@ impl App {
             lists: Default::default(),
             sessions: Default::default(),
             reports: Default::default(),
+            answers: Default::default(),
             history: journal_writers(),
             hub: Default::default(),
             palette: Default::default(),
@@ -2786,6 +2912,7 @@ impl App {
             }
             Action::HubRead { .. }
             | Action::HubReadAll
+            | Action::HubWorkshop { .. }
             | Action::HubScope { .. }
             | Action::HubSources { .. }
             | Action::HubUnreadOnly { .. }
@@ -2795,6 +2922,7 @@ impl App {
             | Action::HubMute { .. }
             | Action::HubMutedList { .. }
             | Action::HubSourcesMenu { .. }
+            | Action::HubSuggestions { .. }
             | Action::HubRefresh { .. }
             | Action::HubUpdate { .. }
             | Action::HubGitReleases { .. }
@@ -2882,6 +3010,14 @@ impl App {
             | Action::LogsGoToMod { .. }
             | Action::LogsCopyTrace => return crate::workbench::run(self, action),
             Action::Play => return crate::before_play::press(self),
+            Action::VersionsOptIn { .. }
+            | Action::VersionSnapshot { .. }
+            | Action::VersionRestore { .. }
+            | Action::VersionRestoreConfirm { .. }
+            | Action::VersionRestoreCancel
+            | Action::VersionRestoreUndo { .. }
+            | Action::VersionDelete { .. } => return crate::versions::run(self, action),
+            Action::ResumeSave { file } => return crate::play::resume(self, file),
             Action::PlayForce => return crate::before_play::force(self),
             Action::PlayClose
             | Action::PlaySave
@@ -2896,7 +3032,8 @@ impl App {
                 self.swipe.added = 0;
                 tr("Mod Swipe starts over").into()
             }
-            Action::ListSave { .. }
+            Action::ListSnapshot
+            | Action::ListSave { .. }
             | Action::ListLoad { .. }
             | Action::ListDelete { .. }
             | Action::ListRename { .. }
@@ -3006,6 +3143,7 @@ impl App {
             Action::TextSize { scale } => self.settings.set_text_scale(*scale)?,
             Action::UiScale { scale } => self.settings.set_ui_scale(*scale)?,
             Action::ReduceMotion { on } => self.settings.set_reduce_motion(*on),
+            Action::SidebarCompact { on } => self.settings.set_rail_compact(*on),
             // Settings is a tab of its own (the gear), so it's a place to go, not a rearrangement.
             Action::SettingsOpen => {
                 self.show(Screen::Settings);
@@ -3042,7 +3180,8 @@ impl App {
             | Action::LogsOpenFile
             | Action::LogsCopyPath
             | Action::LogsCopyLine { .. }
-            | Action::LogsLineMenu { .. } => return crate::logs::run(self, action),
+            | Action::LogsLineMenu { .. }
+            | Action::LogsListFold { .. } => return crate::logs::run(self, action),
             Action::LogsGenerate { lines } => {
                 let mods = self
                     .mods
@@ -3065,6 +3204,40 @@ impl App {
                 )?
             }
             Action::LogsFilter { text } => self.logs.filter_by(text, self.waker.as_ref()),
+            Action::LogsPin { on } => self.logs.pin(*on)?,
+            Action::LogsHistory => {
+                let shown = self
+                    .logs
+                    .history_open
+                    .unwrap_or(!crate::ui::atlas::narrow(self));
+                self.logs.history_open = Some(!shown);
+                String::new()
+            }
+            Action::LogsPage { page } => {
+                if *page != crate::logs::Page::Raw
+                    && let Some(query) = self.logs.return_filter.take()
+                {
+                    self.logs.filter_by(&query, self.waker.as_ref());
+                }
+                self.logs.page = *page;
+                String::new()
+            }
+            Action::LogsSource => {
+                let line = self
+                    .logs
+                    .loaded
+                    .as_ref()
+                    .filter(|_| self.logs.record_shown().is_none())
+                    .and_then(|l| l.groups.get(self.logs.group?))
+                    .ok_or_else(|| tr("Select a problem to read it whole"))?
+                    .line;
+                self.logs
+                    .return_filter
+                    .get_or_insert_with(|| self.logs.filter.text.clone());
+                self.logs.filter_by("", None);
+                self.logs.page = crate::logs::Page::Raw;
+                self.logs.select_line_with(line + 1, Default::default())?
+            }
             Action::LogsSelectGroup { at } => self.logs.select_group(*at)?,
             Action::LogsSelectLine { line, how } => self.logs.select_line_with(*line, *how)?,
             Action::LogsSelectRange { from, to } => self.logs.select_range(*from, *to)?,
@@ -3112,6 +3285,7 @@ impl App {
             | Action::FindCopyPath
             | Action::FindPreviewStep { .. }
             | Action::FindPreviewWrap { .. }
+            | Action::FindSide { .. }
             | Action::FindRecent { .. }
             | Action::FindShowMods => return crate::find::run(self, action),
             Action::UpdateChannel { .. }
@@ -3120,11 +3294,13 @@ impl App {
             | Action::UpdateCheck
             | Action::UpdateInstall
             | Action::UpdateDismiss => return crate::update_actions::run(self, action),
-            Action::SavesRead
+            Action::SavesGallery { .. }
+            | Action::SavesRead
             | Action::SavesSelect { .. }
             | Action::SavesFilter { .. }
             | Action::SavesFolder { .. }
             | Action::SavesShowAll { .. }
+            | Action::SavesOverview
             | Action::SavesUseList { .. }
             | Action::SavesKeepList { .. }
             | Action::SavesOpenFolder
@@ -3196,7 +3372,14 @@ impl App {
             | Action::ModSettingsSetAside { .. } => {
                 return crate::mod_settings::run(self, action);
             }
-            Action::ModpackExportAsk
+            Action::ProfileCapture { .. }
+            | Action::ProfileReview { .. }
+            | Action::ProfileStore
+            | Action::ModpackExportAsk
+            | Action::ModpackDraftEdit { .. }
+            | Action::ModpackDraftSave
+            | Action::ModpackDraftOpen { .. }
+            | Action::ModpackDraftRefresh
             | Action::ModpackExportToggle { .. }
             | Action::ModpackExportMod { .. }
             | Action::ModpackExportMods { .. }
@@ -3211,6 +3394,7 @@ impl App {
             | Action::ModpackImportConfirm => return crate::modpack::flow::run(self, action),
             Action::ReportsAsk { .. }
             | Action::SurveyOpen
+            | Action::SurveyNow
             | Action::SurveyDismiss { .. }
             | Action::SurveyCancel
             | Action::SurveyAnswer { .. }
@@ -3225,6 +3409,10 @@ impl App {
             | Action::SurveySend
             | Action::ReportsForgetInstall { .. }
             | Action::ReportsInstallHash { .. } => return crate::reports::run(self, action),
+            Action::AnswersOpen
+            | Action::ModAnswer { .. }
+            | Action::AnswersSearch { .. }
+            | Action::AnswersShowAnswered { .. } => return crate::answers::run(self, action),
             Action::CommunityFetch
             | Action::DatabaseToggle { .. }
             | Action::ReplacementOpen { .. }
@@ -3284,6 +3472,11 @@ impl App {
             | Action::AssistantAsk { .. }
             | Action::AssistantStop
             | Action::AssistantNew
+            | Action::AssistantRemove { .. }
+            | Action::AssistantDetach { .. }
+            | Action::AssistantHistory { .. }
+            | Action::AssistantForgetHistory
+            | Action::AssistantLaunch
             | Action::AssistantPreview { .. }
             | Action::AssistantRetry
             | Action::AssistantSteps { .. }
@@ -3320,7 +3513,10 @@ impl App {
             | Action::ConfirmYes
             | Action::ConfirmNo
             | Action::AskBefore { .. } => return crate::confirm::run(self, action),
-            Action::WorkshopQuery { .. }
+            Action::WorkshopBookmark
+            | Action::WorkshopRecall { .. }
+            | Action::WorkshopForget { .. }
+            | Action::WorkshopQuery { .. }
             | Action::WorkshopSearch { .. }
             | Action::WorkshopSort { .. }
             | Action::WorkshopTag { .. }
@@ -3586,7 +3782,10 @@ impl App {
         let changed = changed | crate::mod_updates::poll(self);
         let changed = changed | self.poll_sort() | crate::facts::poll(self);
         let changed = changed | crate::columns::poll(self);
-        let changed = changed | crate::local_copy::poll(self) | crate::play::poll_backup(self);
+        let changed = changed
+            | crate::versions::poll(self)
+            | crate::local_copy::poll(self)
+            | crate::play::poll_backup(self);
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::textures::poll(self);
         let changed = changed | crate::community::poll(self);
@@ -3835,6 +4034,7 @@ impl App {
         self.screen_history.push(self.screen);
         self.screen = screen;
         if screen == Screen::Hub {
+            crate::saves::wanted(self);
             crate::workshop::wanted(self);
         }
         self.layout_changed();
@@ -4329,7 +4529,14 @@ mod tests {
         let shown = a.logs.rows();
         assert!(shown > 0 && shown < 5_000, "{shown}");
         a.apply(&Action::LogsSelectGroup { at: 0 }).unwrap();
+        assert_eq!(a.logs.rows(), shown);
+        a.apply(&Action::LogsSource).unwrap();
         assert_eq!(a.logs.line, Some(groups[0].line));
+        a.apply(&Action::LogsPage {
+            page: crate::logs::Page::Errors,
+        })
+        .unwrap();
+        assert_eq!(a.logs.rows(), shown);
         assert!(
             a.apply(&Action::LogsSelectLine {
                 line: 0,
@@ -4408,6 +4615,18 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_launch_recovery_keeps_the_current_order() {
+        let mut a = app();
+        a.apply(&Action::LogsGenerate { lines: 500 }).unwrap();
+        let before = crate::logs::ids_now(&a);
+        a.logs.history.recorded[3]
+            .ids
+            .push("missing.fixture".into());
+        assert!(a.apply(&Action::LogsUseList { launch: Some(3) }).is_err());
+        assert_eq!(crate::logs::ids_now(&a), before);
+    }
+
+    #[test]
     fn a_recorded_load_order_is_used_as_an_unsaved_edit_that_undo_takes_back() {
         let mut a = app();
         assert!(a.apply(&Action::LogsUseList { launch: None }).is_err());
@@ -4424,21 +4643,18 @@ mod tests {
 
         a.apply(&Action::LogsSinceList { on: true }).unwrap();
         assert!(a.logs.since_open);
-        a.apply(&Action::LogsUseList { launch: None }).unwrap();
-        let said = a.notice.clone();
-        assert!(said.contains("Save writes it"), "{said}");
-        assert!(said.contains("madeup.retired0"), "left out: {said}");
+        let error = a.apply(&Action::LogsUseList { launch: None }).unwrap_err();
+        assert!(error.contains("madeup.retired0"), "{error}");
+        assert_eq!(crate::logs::ids_now(&a), before);
+        // A complete recorded order can still be staged and undone.
+        a.apply(&Action::LogsUseList { launch: Some(3) }).unwrap();
+        assert!(a.notice.contains("Save writes it"));
         assert_eq!(a.screen, crate::layout::Screen::Mods);
         assert_ne!(crate::logs::ids_now(&a), before);
         assert!(a.mods.changes() > 0, "an edit, not a save");
-        // The card follows the load order.
-        let since = crate::logs::since(&a).unwrap();
-        assert!(since.added.is_empty() && !since.reordered);
+        assert_eq!(crate::logs::ids_now(&a).len(), before.len() - 1);
         a.apply(&Action::Undo).unwrap();
         assert_eq!(crate::logs::ids_now(&a), before);
-
-        a.apply(&Action::LogsUseList { launch: Some(3) }).unwrap();
-        assert_eq!(crate::logs::ids_now(&a).len(), before.len() - 1);
         assert!(a.apply(&Action::LogsUseList { launch: Some(99) }).is_err());
     }
 

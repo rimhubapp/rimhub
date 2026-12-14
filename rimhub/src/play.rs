@@ -31,20 +31,165 @@ pub fn launch(app: &mut crate::app::App) -> Result<String, String> {
     // Recorded for the Logs screen's launches, once the game has started. A round of a mod hunt
     // isn't: it plays a list the player never chose, as RimStack's rounds aren't recorded.
     if app.hunt.is_none() {
-        job.record = app
-            .logs
-            .store
-            .clone()
-            .map(|store| (store, app.mods.active_ids()));
-        job.versions = app
-            .mods
-            .list(crate::model::Side::Active)
-            .iter()
-            .filter_map(|&u| app.mods.get(u))
-            .map(|m| (crate::model::rule_key(m), m.version.clone()))
-            .collect();
+        record_saved_order(app, game, &mut job);
     }
     queue(job, SystemLauncher, waker)
+}
+
+// Play can explicitly bypass a draft. Only the on-disk order belongs in launch history.
+fn record_saved_order(app: &App, game: &Game, job: &mut Job) {
+    job.record = app
+        .logs
+        .store
+        .clone()
+        .map(|store| (store, game.saved_ids.clone()));
+    job.versions = app
+        .mods
+        .saved()
+        .iter()
+        .filter_map(|&u| app.mods.get(u))
+        .map(|m| (crate::model::rule_key(m), m.version.clone()))
+        .collect();
+}
+const RESUME_ID: &str = "rimhub.resume";
+pub fn has_resume(app: &App) -> bool {
+    app.game.as_ref().is_some_and(|game| {
+        game.library.game_version.starts_with("1.7.")
+            && game
+                .saved_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(RESUME_ID))
+    })
+}
+
+fn same_order(ids: &[String], saved: &[String]) -> bool {
+    let order = |list: &[String]| {
+        list.iter()
+            .filter(|id| !id.eq_ignore_ascii_case(RESUME_ID))
+            .map(|id| id.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+    };
+    let expected = order(ids);
+    !expected.is_empty() && expected == order(saved)
+}
+
+pub fn resume(app: &mut App, file: &str) -> LaunchResult {
+    use crate::language::tr;
+    let game = ready_game(app)?;
+    if !has_resume(app) {
+        return Err(tr("Enable RimHub Resume in RimWorld 1.7 first").into());
+    }
+    if app.live.running || app.hunt.is_some() || app.in_the_way().count() != 0 {
+        return Err(tr("Close the game and resolve pending changes before resuming").into());
+    }
+    let save = app
+        .saves
+        .read
+        .as_ref()
+        .and_then(|r| r.saves.iter().find(|s| s.file == file))
+        .ok_or_else(|| tr("Refresh Saves before resuming"))?;
+    let path = save.path.clone().ok_or_else(|| tr("No local save file"))?;
+    let header = save
+        .header
+        .as_ref()
+        .map_err(|_| tr("The save could not be read"))?;
+    if !same_order(&header.mod_ids, &game.saved_ids)
+        || !header
+            .game_version
+            .as_ref()
+            .is_some_and(|v| v.starts_with("1.7."))
+    {
+        return Err(tr("Review the game version and mod order before resuming").into());
+    }
+    let prefs = &app.settings.prefs;
+    let mut job = Job::new(game, prefs.launch_directly, prefs.launch_arguments.clone())?;
+    record_saved_order(app, game, &mut job);
+    job.resume = Some(Resume {
+        path,
+        modified: save.modified,
+        bytes: save.bytes,
+        config: game.config.clone(),
+        ids: game.saved_ids.clone(),
+    });
+    queue(job, SystemLauncher, live_waker(app)?)
+}
+
+struct Resume {
+    path: PathBuf,
+    modified: u64,
+    bytes: u64,
+    config: PathBuf,
+    ids: Vec<String>,
+}
+
+impl Resume {
+    fn argument(&self, saves: &Path, arguments: &str) -> Result<String, String> {
+        use crate::language::tr;
+        use sha2::{Digest, Sha256};
+        let changed = || tr("The save or load order changed. Refresh before resuming.").to_owned();
+        let args = arguments.to_ascii_lowercase();
+        if ["quicktest", "savedatafolder", "rimhub-resume"]
+            .iter()
+            .any(|s| args.contains(s))
+            || saves.join("autostart.rws").try_exists().unwrap_or(true)
+        {
+            return Err(
+                tr("Another startup option or autostart save conflicts with Resume").into(),
+            );
+        }
+        let file = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(changed)?;
+        if self.path.parent() != Some(saves) || !file.to_ascii_lowercase().ends_with(".rws") {
+            return Err(changed());
+        }
+        let meta = self.path.symlink_metadata().map_err(|_| changed())?;
+        if !meta.is_file()
+            || meta.len() != self.bytes
+            || meta
+                .modified()
+                .ok()
+                .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                != Some(self.modified)
+        {
+            return Err(changed());
+        }
+        let header = saves::read_header(&self.path).map_err(|_| changed())?;
+        if !same_order(&header.mod_ids, &self.ids)
+            || !header.game_version.is_some_and(|v| v.starts_with("1.7."))
+        {
+            return Err(changed());
+        }
+        let mut reader = std::fs::File::open(&self.path).map_err(|_| changed())?;
+        let mut hash = Sha256::new();
+        let mut buf = [0u8; 65536];
+        loop {
+            let n = std::io::Read::read(&mut reader, &mut buf).map_err(|_| changed())?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+        }
+        if rimstack_core::rimworld::modsconfig::read(&self.config)
+            .map_err(|_| changed())?
+            .active
+            != self.ids
+        {
+            return Err(changed());
+        }
+        let mut token = String::from("-rimhub-resume=");
+        use std::fmt::Write as _;
+        for byte in Sha256::digest(file.as_bytes())
+            .iter()
+            .chain(hash.finalize().iter())
+        {
+            write!(token, "{byte:02X}").expect("writing a string");
+        }
+        Ok(token)
+    }
 }
 
 fn ready_game(app: &App) -> Result<&Game, String> {
@@ -194,6 +339,7 @@ pub fn poll_backup(app: &mut crate::app::App) -> bool {
 }
 
 struct Job {
+    resume: Option<Resume>,
     game: PathBuf,
     home: PathBuf,
     saves: PathBuf,
@@ -216,6 +362,7 @@ impl Job {
         ))?;
         let backups = save_backups(&game.home)?;
         Ok(Self {
+            resume: None,
             game: dir.clone(),
             home: game.home.clone(),
             saves: game.settings_dir().join("Saves"),
@@ -245,8 +392,17 @@ impl Job {
             // A large copy can give the player time to start the game elsewhere.
             check_running()?;
         }
+        let mut arguments = self.arguments;
+        if let Some(resume) = self.resume {
+            let token = resume.argument(&self.saves, &arguments)?;
+            if !warning.is_empty() {
+                return Err(warning);
+            }
+            arguments = format!("{} {}", arguments.trim(), token).trim().to_string();
+            check_running()?;
+        }
         launcher
-            .start(self.method, &self.game, &self.arguments)
+            .start(self.method, &self.game, &arguments)
             .map_err(|why| crate::tr!("Could not launch RimWorld. {}{}", why, warning))?;
         // Only a launch that started is recorded, as RimStack records them.
         if let Some((store, ids)) = &self.record
@@ -419,6 +575,7 @@ mod tests {
 
         fn job(&self) -> Job {
             Job {
+                resume: None,
                 game: self.root.join("RimWorld"),
                 home: self.root.clone(),
                 saves: self.root.join("Saves"),
@@ -456,6 +613,50 @@ mod tests {
     }
 
     #[test]
+    fn resume_token_binds_the_filename_and_content_and_refuses_external_changes() {
+        let f = Fixture::new();
+        let dir = f.root.join("Saves");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("Demo.rws");
+        let xml = "<savegame><meta><gameVersion>1.7.5028</gameVersion><modIds><li>core</li></modIds></meta></savegame>";
+        fs::write(&path, xml).unwrap();
+        let config = f.root.join("ModsConfig.xml");
+        fs::write(&config,"<ModsConfigData><version>1.7.5028</version><activeMods><li>core</li><li>rimhub.resume</li></activeMods></ModsConfigData>").unwrap();
+        let selected = saves::list(&dir).remove(0);
+        let req = Resume {
+            path,
+            modified: selected.modified,
+            bytes: selected.bytes,
+            config,
+            ids: vec!["core".into(), RESUME_ID.into()],
+        };
+        let arg = req.argument(&dir, "").unwrap();
+        assert_eq!(
+            arg,
+            "-rimhub-resume=434D480E6DF826FCE680F2ADECAA1A6ECC5B85B0422E04927CE846A9B9BD81169FCB76143B253C54AA2C10A2CA1F067EF48DAD933D8C2CD4E152F876277E6588"
+        );
+        assert!(req.argument(&dir, "-quicktest").is_err());
+        fs::write(&req.config, "<ModsConfigData/>").unwrap();
+        assert!(req.argument(&dir, "").is_err());
+    }
+
+    #[test]
+    fn resume_checks_order_ignoring_only_the_bridge() {
+        let a = vec!["a".into(), "B".into()];
+        assert!(same_order(&a, &["a".into(), RESUME_ID.into(), "b".into()]));
+        assert!(!same_order(&a, &["B".into(), "a".into()]));
+        assert!(!same_order(&a, &["a".into()]));
+        assert!(!same_order(&[], &[]));
+        assert!(
+            App::demo()
+                .apply(&crate::app::Action::ResumeSave {
+                    file: "test".into()
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
     fn made_up_mods_cannot_launch_rimworld() {
         assert_eq!(
             launch(&mut App::demo()).unwrap_err(),
@@ -470,6 +671,14 @@ mod tests {
         app.waker = Some(Arc::new(|| panic!("launch is unavailable here")));
         let uid = app.mods.list(Side::Inactive)[0];
         assert!(app.mods.move_to(uid, Side::Active, None));
+        app.logs.store = Some(crate::launches::Store {
+            dir: std::path::PathBuf::new(),
+        });
+        let mut job = fixture.job();
+        let game = app.game.as_ref().unwrap();
+        record_saved_order(&app, game, &mut job);
+        assert_eq!(job.record.unwrap().1, game.saved_ids);
+        assert_eq!(job.versions.len(), app.mods.saved().len());
         // It gets as far as the window check: nothing about the unsaved change refuses it.
         assert_eq!(launch(&mut app), Err(HEADLESS.into()));
         assert_eq!(app.mods.changes(), 1);

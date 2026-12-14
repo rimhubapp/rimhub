@@ -14,21 +14,22 @@
 //! The view installs the theme in use at the start of each run (`install`), and `ui::kit()`
 //! hands out its kit, so panel code takes colours from `ui::kit()` / `k: &Kit` as before.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
-use rune::{Color, color::hex, oklch};
-use rune_kit::{Kit, PaletteFocus, PaletteSeed};
+use rune::{Color, TextStyle, color::hex, oklch};
+use rune_kit::{BySize, Kit, PaletteFocus, PaletteSeed, SwitchLook, SwitchMetrics};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeName {
+    /// Charcoal and amber (`design/Atlas.md`), and RimHub's default.
+    #[default]
     RimhubDark,
     RimhubLight,
-    /// RimStack's cool slate-navy dark, and RimHub's default.
-    #[default]
+    /// RimStack's cool slate-navy dark.
     Midnight,
     Oled,
     Daylight,
@@ -40,8 +41,8 @@ pub enum ThemeName {
 impl ThemeName {
     /// The built-ins, in the order the picker shows them. `Own` joins them when its file exists.
     pub const BUILT_IN: [ThemeName; 6] = [
-        ThemeName::Midnight,
         ThemeName::RimhubDark,
+        ThemeName::Midnight,
         ThemeName::RimhubLight,
         ThemeName::Oled,
         ThemeName::Daylight,
@@ -102,12 +103,11 @@ fn rgb(text: &str) -> Color {
 impl Theme {
     pub fn built_in(name: ThemeName) -> Theme {
         let (label, bg, fg, accent, brand, high_contrast) = match name {
-            // RimHub's first colours: RimStack's warm "Rim" dark.
             ThemeName::RimhubDark => (
                 "RimHub Dark",
-                "#1c1b19",
-                "#ede9e2",
-                "#5466c8",
+                "#181919",
+                "#f5f1e8",
+                "#ffc16f",
                 "#e2bb7c",
                 false,
             ),
@@ -119,7 +119,7 @@ impl Theme {
                 "#8a5a1c",
                 false,
             ),
-            // RimStack's Dark, the default: cool slate navy, colour kept for Play and warnings.
+            // RimStack's Dark: cool slate navy, colour kept for Play and warnings.
             ThemeName::Midnight | ThemeName::Own => (
                 "Midnight", "#1c1f2c", "#eef0f7", "#4161d6", "#dcbc8e", false,
             ),
@@ -155,7 +155,7 @@ impl Theme {
         let base = get("base")
             .and_then(ThemeName::from_key)
             .filter(|t| *t != ThemeName::Own)
-            .unwrap_or_default();
+            .unwrap_or(ThemeName::Midnight);
         let mut theme = Theme::built_in(base);
         theme.name = ThemeName::Own;
         theme.label = get("name").unwrap_or("Your theme").to_owned();
@@ -229,16 +229,16 @@ impl Theme {
                 moved: rgb("#82b4ff"),
             },
             ThemeName::RimhubDark => Surfaces {
-                bar: rgb("#121110"),
-                panel: rgb("#161513"),
-                win: rgb("#1c1b19"),
-                well: rgb("#131211"),
-                seg: rgb("#141311"),
-                ctl: rgb("#2d2b27"),
-                ctl_hi: rgb("#3b3833"),
-                chosen: rgb("#272c4c"),
-                focus: rgb("#a3b0f5"),
-                moved: rgb("#a3b0f5"),
+                bar: rgb("#111212"),
+                panel: rgb("#1c1d1d"),
+                win: rgb("#181919"),
+                well: rgb("#101111"),
+                seg: rgb("#111212"),
+                ctl: rgb("#2a2c2a"),
+                ctl_hi: rgb("#363836"),
+                chosen: rgb("#392f23"),
+                focus: rgb("#ffc16f"),
+                moved: rgb("#ffc16f"),
             },
             ThemeName::Oled => Surfaces {
                 bar: rgb("#121211"),
@@ -362,12 +362,12 @@ impl Theme {
                 k.c.border_base = rgb("#3b415c");
             }
             ThemeName::RimhubDark => {
-                k.c.text_accent = rgb("#adb9fa");
-                k.c.info.fg = rgb("#9bb3fa");
-                k.c.danger.fg = rgb("#ff7b6b");
-                k.c.warning.fg = rgb("#f2b04a");
-                k.c.success.fg = rgb("#8fce7a");
-                k.c.border_weak = rgb("#34322d");
+                k.c.text_accent = rgb("#ffc16f");
+                k.c.info.fg = rgb("#ffc16f");
+                k.c.danger.fg = rgb("#ff9486");
+                k.c.warning.fg = rgb("#e9d56f");
+                k.c.success.fg = rgb("#8ed9b7");
+                k.c.border_weak = rgb("#393b38");
             }
             ThemeName::Oled => {
                 k.c.text_accent = rgb("#6ee0d8");
@@ -434,6 +434,11 @@ impl Theme {
         k.c.submit_fg = ink;
         k.c.submit_icon = ink;
         k.c.submit_highlight = Color::WHITE.alpha(0.18);
+        // A flat track with a round knob: white on the resting track, the accent's ink when on.
+        if !self.high_contrast {
+            k.c.knob = Color::WHITE;
+            k.c.knob_on = ink;
+        }
         k.c.submit_hover = Color::WHITE.alpha(0.12);
         k.c.contrast_pressed = Color::BLACK.alpha(0.16);
         // Helper text and hints keep 4.5:1 on every surface they sit on; the track of a switch
@@ -444,8 +449,249 @@ impl Theme {
         if !self.is_dark() || self.high_contrast {
             k.c.layer_04 = at_least(k.c.layer_04, self.fg, &[sf.win, sf.panel], 3.0);
         }
+        flat_switches(&mut k);
         k
     }
+}
+
+/// The Atlas desktop palette, for the shell and every page but the Mods workbench. RimHub Dark
+/// is the charcoal and amber of `design/Atlas.md`; every other theme derives its own, so a
+/// player's choice shows on every screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tokens {
+    /// Navigation rail and utility bar.
+    pub nav: Color,
+    /// The page behind everything.
+    pub canvas: Color,
+    /// Elevated editors, inspectors and cards.
+    pub raised: Color,
+    /// Sunken fields and map stages.
+    pub well: Color,
+    /// A resting control's fill, and its hover.
+    pub ctl: Color,
+    pub ctl_hi: Color,
+    /// Dividers, and the stronger edge of a field.
+    pub line: Color,
+    pub line_strong: Color,
+    /// Primary, supporting and quiet text.
+    pub ink: Color,
+    pub sub: Color,
+    pub faint: Color,
+    /// The one main action and the selected navigation, with its hover, press and ink.
+    pub accent: Color,
+    pub accent_hi: Color,
+    pub accent_press: Color,
+    pub on_accent: Color,
+    /// The accent as words and glyphs: a shade of it that reads on every surface.
+    pub accent_ink: Color,
+    /// A selected surface.
+    pub accent_soft: Color,
+    /// Ready or complete, errors, and warnings. Always beside a word or an icon.
+    pub ready: Color,
+    pub error: Color,
+    pub warn: Color,
+    /// Overlays on whatever is under the pointer.
+    pub hover: Color,
+    pub pressed: Color,
+    pub focus: Color,
+}
+
+impl Theme {
+    fn atlas_charcoal(&self) -> bool {
+        self.name == ThemeName::RimhubDark
+    }
+
+    pub fn tokens(&self) -> Tokens {
+        if self.atlas_charcoal() {
+            let ink = rgb("#f5f1e8");
+            return Tokens {
+                nav: rgb("#111212"),
+                canvas: rgb("#181919"),
+                raised: rgb("#232524"),
+                well: rgb("#101111"),
+                ctl: rgb("#2a2c2a"),
+                ctl_hi: rgb("#363836"),
+                line: rgb("#393b38"),
+                line_strong: rgb("#6a6d66"),
+                ink,
+                sub: rgb("#babbb7"),
+                faint: rgb("#a0a49e"),
+                accent: rgb("#ffc16f"),
+                accent_hi: rgb("#ffd597"),
+                accent_press: rgb("#eaa955"),
+                on_accent: rgb("#241a0d"),
+                accent_ink: rgb("#ffc16f"),
+                accent_soft: rgb("#392f23"),
+                ready: rgb("#8ed9b7"),
+                error: rgb("#ff9486"),
+                warn: rgb("#e9d56f"),
+                hover: ink.alpha(0.07),
+                pressed: ink.alpha(0.13),
+                focus: rgb("#ffc16f"),
+            };
+        }
+        let k = self.kit();
+        let sf = self.surfaces();
+        let dark = self.is_dark();
+        let accent = self.accent;
+        let on_accent = if accent.luminance() > 0.35 {
+            Color::BLACK
+        } else {
+            Color::WHITE
+        };
+        // Hover moves away from the ink on the fill, so its words stay readable.
+        let away = if on_accent == Color::BLACK {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        };
+        // `mix` works in linear light, where a little of a bright ink goes a long way.
+        let raised = if dark {
+            mix(sf.win, self.fg, 0.012)
+        } else {
+            sf.well
+        };
+        Tokens {
+            nav: sf.bar,
+            canvas: sf.win,
+            raised,
+            well: sf.well,
+            ctl: if dark {
+                mix(sf.win, self.fg, 0.025)
+            } else {
+                mix(sf.win, self.fg, 0.07)
+            },
+            ctl_hi: sf.ctl_hi,
+            line: k.c.border_weak,
+            line_strong: k.c.border_base,
+            ink: self.fg,
+            sub: at_least(k.c.text_muted, self.fg, &[sf.win, sf.panel, raised], 6.0),
+            faint: at_least(k.c.text_faint, self.fg, &[sf.win, sf.bar, raised], 4.6),
+            accent,
+            accent_hi: mix(accent, away, 0.12),
+            accent_press: mix(accent, away, 0.22),
+            on_accent,
+            accent_ink: at_least(
+                k.c.text_accent,
+                self.fg,
+                &[sf.win, sf.panel, sf.bar, raised, sf.chosen],
+                4.5,
+            ),
+            accent_soft: sf.chosen,
+            ready: k.c.success.fg,
+            error: k.c.danger.fg,
+            warn: k.c.warning.fg,
+            hover: self.fg.alpha(if self.high_contrast { 0.16 } else { 0.07 }),
+            pressed: self.fg.alpha(if self.high_contrast { 0.24 } else { 0.13 }),
+            focus: sf.focus,
+        }
+    }
+
+    /// The surfaces page code asks for by name, in Atlas colours.
+    pub fn atlas_surfaces(&self) -> Surfaces {
+        let t = self.tokens();
+        Surfaces {
+            bar: t.nav,
+            panel: t.canvas,
+            win: t.canvas,
+            well: t.well,
+            seg: t.nav,
+            ctl: t.ctl,
+            ctl_hi: t.ctl_hi,
+            chosen: t.accent_soft,
+            focus: t.focus,
+            moved: t.accent,
+        }
+    }
+
+    /// The kit the redesigned pages build their controls from: Atlas colours, and a larger,
+    /// calmer type scale than the dense Mods rows use.
+    pub fn atlas_kit(&self) -> Kit {
+        let mut k = self.kit();
+        let t = self.tokens();
+        k.c.page = t.canvas;
+        k.c.bg_base = t.canvas;
+        k.c.bg_deep = t.nav;
+        k.c.layer_01 = t.raised;
+        k.c.layer_02 = t.ctl;
+        k.c.layer_03 = t.ctl_hi;
+        k.c.surface_base = t.canvas;
+        k.c.surface_raised = t.raised;
+        k.c.surface_raised_base = t.raised;
+        k.c.surface_float = t.raised;
+        k.c.surface_weak = t.well;
+        k.c.text_base = t.ink;
+        k.c.text_strong = t.ink;
+        k.c.text_muted = t.sub;
+        k.c.text_faint = t.faint;
+        k.c.text_weak = t.faint;
+        k.c.text_accent = t.accent_ink;
+        k.c.icon_base = t.ink;
+        k.c.icon_muted = t.sub;
+        k.c.icon_faint = t.faint;
+        k.c.icon_accent = t.accent_ink;
+        k.c.border_muted = t.line;
+        k.c.border_weak = t.line;
+        k.c.border_base = t.line_strong;
+        k.c.std_border = t.line_strong;
+        k.c.border_focus = t.focus;
+        k.c.bg_accent = t.accent;
+        k.c.bg_icon_button_contrast = t.accent;
+        k.c.submit_fg = t.on_accent;
+        k.c.submit_icon = t.on_accent;
+        k.c.hover = t.hover;
+        k.c.pressed = t.pressed;
+        for (state, fg) in [
+            (&mut k.c.success, t.ready),
+            (&mut k.c.danger, t.error),
+            (&mut k.c.warning, t.warn),
+            (&mut k.c.info, t.accent_ink),
+        ] {
+            state.fg = fg;
+            state.icon = fg;
+            state.bg = fg.alpha(0.14);
+            state.border = fg.alpha(0.4);
+        }
+        k.ty.ui = TextStyle::new(14.0, 400.0).lh(20.0);
+        k.ty.ui_medium = TextStyle::new(14.0, 550.0).lh(20.0);
+        k.ty.ui_compact = TextStyle::new(14.0, 400.0).lh(18.0);
+        k.ty.small = TextStyle::new(13.0, 400.0).lh(18.0);
+        k.ty.small_medium = TextStyle::new(13.0, 550.0).lh(18.0);
+        k.ty.body = TextStyle::new(16.0, 400.0).lh(24.0);
+        k.ty.body_medium = TextStyle::new(16.0, 600.0).lh(24.0);
+        k.ty.text_small = TextStyle::new(14.0, 400.0).lh(20.0);
+        k.ty.text_small_medium = TextStyle::new(14.0, 550.0).lh(20.0);
+        k.ty.text_xsmall = TextStyle::new(13.0, 400.0).lh(18.0);
+        k.ty.text_xsmall_medium = TextStyle::new(13.0, 550.0).lh(18.0);
+        k.ty.mono = TextStyle::new(14.0, 400.0).lh(21.0).mono();
+        k.radius.sm = 6.0;
+        k.radius.md = 7.0;
+        k.radius.lg = 10.0;
+        k.radius.xl = 12.0;
+        k
+    }
+}
+
+/// Toggles as a plain capsule and a round knob, with no sheen, gradient or shadow.
+fn flat_switches(k: &mut Kit) {
+    let size = |track_width, track_height, knob: f32, inset| SwitchMetrics {
+        track_width,
+        track_height,
+        knob_width: knob,
+        knob_height: knob,
+        inset,
+    };
+    k.metrics.switch = Some(BySize {
+        mini: size(28.0, 16.0, 12.0, 2.0),
+        small: size(34.0, 20.0, 14.0, 3.0),
+        regular: size(40.0, 22.0, 16.0, 3.0),
+        large: size(44.0, 24.0, 18.0, 3.0),
+        extra_large: size(52.0, 30.0, 24.0, 3.0),
+    });
+    k.metrics.switch_look = Some(SwitchLook::flat(k));
+    k.elevation.switch_on.clear();
+    k.elevation.switch_off.clear();
+    k.elevation.knob.clear();
 }
 
 fn ratio(a: Color, b: Color) -> f32 {
@@ -472,17 +718,35 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
-/// The theme and text size the view runs with, and the kit built from them, kept per thread
-/// (the UI thread, or a test's) so the kit is built once per change, not once per frame.
+/// The theme and text size the view runs with, and the kits built from them, kept per thread
+/// (the UI thread, or a test's) so each is built once per change, not once per frame.
 struct Current {
     theme: Theme,
     text_scale: f32,
     kit: Kit,
     surfaces: Surfaces,
+    atlas_kit: Kit,
+    atlas_surfaces: Surfaces,
+    tokens: Tokens,
+}
+
+impl Current {
+    fn new(theme: Theme, text_scale: f32) -> Current {
+        Current {
+            kit: theme.kit().with_text_scale(text_scale),
+            surfaces: theme.surfaces(),
+            atlas_kit: theme.atlas_kit().with_text_scale(text_scale),
+            atlas_surfaces: theme.atlas_surfaces(),
+            tokens: theme.tokens(),
+            theme,
+            text_scale,
+        }
+    }
 }
 
 thread_local! {
     static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
+    static ATLAS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Makes `theme` at `text_scale` the one `kit()`, `surfaces()`, `brand()` and `hue()` answer with.
@@ -494,36 +758,47 @@ pub fn install(theme: &Theme, text_scale: f32) {
         {
             return;
         }
-        *c = Some(Current {
-            kit: theme.kit().with_text_scale(text_scale),
-            surfaces: theme.surfaces(),
-            theme: theme.clone(),
-            text_scale,
-        });
+        *c = Some(Current::new(theme.clone(), text_scale));
     });
+}
+
+/// Whether `kit()` and `surfaces()` answer with the Atlas set. The view turns it on for every
+/// screen but Mods, before it builds anything.
+pub fn use_atlas(on: bool) {
+    ATLAS.set(on);
 }
 
 fn with<T>(f: impl FnOnce(&Current) -> T) -> T {
     CURRENT.with(|c| {
         if c.borrow().is_none() {
             let theme = Theme::built_in(ThemeName::default());
-            *c.borrow_mut() = Some(Current {
-                kit: theme.kit(),
-                surfaces: theme.surfaces(),
-                theme,
-                text_scale: 1.0,
-            });
+            *c.borrow_mut() = Some(Current::new(theme, 1.0));
         }
         f(c.borrow().as_ref().expect("installed above"))
     })
 }
 
 pub fn kit() -> Kit {
-    with(|c| c.kit.clone())
+    with(|c| match ATLAS.get() {
+        true => c.atlas_kit.clone(),
+        false => c.kit.clone(),
+    })
+}
+
+/// The Atlas kit, whatever screen is up: the shell and dialogs over any screen.
+pub fn atlas_kit() -> Kit {
+    with(|c| c.atlas_kit.clone())
 }
 
 pub fn surfaces() -> Surfaces {
-    with(|c| c.surfaces)
+    with(|c| match ATLAS.get() {
+        true => c.atlas_surfaces,
+        false => c.surfaces,
+    })
+}
+
+pub fn tokens() -> Tokens {
+    with(|c| c.tokens)
 }
 
 pub fn current() -> Theme {
@@ -549,6 +824,31 @@ pub fn read_own(path: &Path) -> Option<Theme> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atlas_text_and_statuses_read_on_every_built_in_theme() {
+        for name in ThemeName::BUILT_IN {
+            let t = Theme::built_in(name).tokens();
+            for surface in [t.nav, t.canvas, t.raised] {
+                for (what, colour) in [
+                    ("ink", t.ink),
+                    ("sub", t.sub),
+                    ("faint", t.faint),
+                    ("ready", t.ready),
+                    ("error", t.error),
+                    ("warn", t.warn),
+                    ("accent ink", t.accent_ink),
+                ] {
+                    let got = ratio(colour, surface);
+                    assert!(got >= 4.5, "{name:?} {what} {got}");
+                }
+            }
+            for fill in [t.accent, t.accent_hi] {
+                let got = ratio(t.on_accent, fill);
+                assert!(got >= 4.5, "{name:?} on accent {got}");
+            }
+        }
+    }
 
     fn contrast(a: Color, b: Color) -> f32 {
         let (a, b) = (a.luminance(), b.luminance());
@@ -591,20 +891,24 @@ mod tests {
         assert!(!own.is_dark());
         assert_eq!(
             Theme::own("{}").unwrap().bg,
-            Theme::built_in(ThemeName::default()).bg
+            Theme::built_in(ThemeName::Midnight).bg
         );
         assert_eq!(Theme::own("[1, 2]"), None);
         assert_eq!(Theme::own("not json"), None);
     }
 
     #[test]
-    fn the_default_theme_is_rimstacks_midnight_and_the_warm_one_stays() {
+    fn the_default_theme_is_charcoal_and_midnight_stays_slate() {
         let t = Theme::built_in(ThemeName::default());
-        assert_eq!(t.name, ThemeName::Midnight);
-        assert_eq!(t.bg, crate::ui::hex(0x1c1f2c));
-        assert_eq!(t.accent, crate::ui::hex(0x4161d6));
-        let warm = Theme::built_in(ThemeName::RimhubDark);
-        assert_eq!(warm.bg, crate::ui::hex(0x1c1b19));
+        assert_eq!(t.name, ThemeName::RimhubDark);
+        assert_eq!(t.bg, crate::ui::hex(0x181919));
+        assert_eq!(t.accent, crate::ui::hex(0xffc16f));
+        // Each theme's colours reach the redesigned pages: none borrows another's.
+        let slate = Theme::built_in(ThemeName::Midnight);
+        assert_eq!(slate.bg, crate::ui::hex(0x1c1f2c));
+        assert_eq!(slate.tokens().accent, slate.accent);
+        assert_eq!(slate.tokens().canvas, slate.surfaces().win);
+        assert_ne!(slate.tokens().canvas, t.tokens().canvas);
         for name in ThemeName::BUILT_IN {
             assert_eq!(ThemeName::from_key(name.key()), Some(name));
         }

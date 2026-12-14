@@ -16,7 +16,7 @@
 //! on the next send and at start, honouring `Retry-After` (at most a day); 400, 413 and 415 are
 //! final: the report is dropped and the server's `why` shown as given (works-on.md section 3).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender as Channel, channel};
@@ -39,6 +39,8 @@ pub const SCHEMA: u32 = 1;
 pub const OUTBOX_MAX: usize = 50;
 /// Answers remembered as sent; the oldest go first.
 pub const SENT_MAX: usize = 2_000;
+/// Local answers waiting to be reviewed and sent; the oldest go first.
+pub const PENDING_MAX: usize = 2_000;
 /// Answers in one report, and the bytes of its body: the server's limits.
 pub const MAX_ANSWERS: usize = 1_000;
 pub const MAX_BODY: usize = 256 * 1024;
@@ -201,6 +203,57 @@ pub struct Sent {
     pub game: String,
     /// Folded package ID and whether it worked.
     pub answers: Vec<(String, bool)>,
+    /// The folded package ID -> mod version each answer was given for; an empty string is a
+    /// mod that listed none. No entry means an answer kept by an older build.
+    #[serde(default)]
+    pub mod_versions: HashMap<String, String>,
+}
+
+/// A local answer waiting to be reviewed and sent, or made while no game was running. Kept by
+/// folded package ID and RimWorld version, with the mod version it was given for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingAnswer {
+    pub package_id: String,
+    pub game: String,
+    pub worked: bool,
+    #[serde(default)]
+    pub mod_version: String,
+    #[serde(default)]
+    pub workshop_id: String,
+    #[serde(default)]
+    pub time: u64,
+}
+
+/// Where a mod's answer stands for the current RimWorld version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkState {
+    /// Marked locally; not reviewed and sent yet.
+    Pending { worked: bool },
+    /// Reviewed and pressed Send, still in the outbox waiting for the server.
+    Waiting { worked: bool },
+    /// Taken by the server.
+    Sent { worked: bool },
+}
+
+impl MarkState {
+    pub fn worked(self) -> bool {
+        match self {
+            MarkState::Pending { worked }
+            | MarkState::Waiting { worked }
+            | MarkState::Sent { worked } => worked,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            MarkState::Pending { worked: true } => "pending-worked",
+            MarkState::Pending { worked: false } => "pending-didnt",
+            MarkState::Waiting { worked: true } => "waiting-worked",
+            MarkState::Waiting { worked: false } => "waiting-didnt",
+            MarkState::Sent { worked: true } => "sent-worked",
+            MarkState::Sent { worked: false } => "sent-didnt",
+        }
+    }
 }
 
 /// A report waiting to go: its exact body, and when to try next.
@@ -223,6 +276,71 @@ pub struct Store {
     pub key: String,
     pub sent: Vec<Sent>,
     pub outbox: Vec<Queued>,
+    /// Local answers marked by hand or given in a survey, not sent yet.
+    #[serde(default)]
+    pub pending: Vec<PendingAnswer>,
+}
+
+impl Store {
+    /// The pending answer for `package_id` on `game`, if there is one.
+    pub fn pending_for(&self, package_id: &str, game: &str) -> Option<&PendingAnswer> {
+        self.pending
+            .iter()
+            .rev()
+            .find(|p| p.package_id == package_id && p.game == game)
+    }
+
+    /// Sets the pending answer, replacing an older one for the same mod and game.
+    pub fn set_pending(&mut self, answer: PendingAnswer) -> bool {
+        let same = |p: &PendingAnswer| p.package_id == answer.package_id && p.game == answer.game;
+        if let Some(at) = self.pending.iter().rposition(same) {
+            if self.pending[at] == answer {
+                return false;
+            }
+            self.pending.remove(at);
+        }
+        self.pending.push(answer);
+        self.trim();
+        true
+    }
+
+    /// Removes the pending answer for `package_id` on `game`; whether there was one.
+    pub fn remove_pending(&mut self, package_id: &str, game: &str) -> bool {
+        let before = self.pending.len();
+        self.pending
+            .retain(|p| !(p.package_id == package_id && p.game == game));
+        before != self.pending.len()
+    }
+
+    /// The newest sent answer for `package_id` on `game` that was given for `version`.
+    pub fn sent_answer(&self, package_id: &str, game: &str, version: &str) -> Option<bool> {
+        let version = clean_version(version).unwrap_or_default();
+        for sent in self.sent.iter().rev() {
+            if sent.game != game {
+                continue;
+            }
+            let Some(worked) = sent
+                .answers
+                .iter()
+                .find(|(id, _)| id == package_id)
+                .map(|(_, worked)| *worked)
+            else {
+                continue;
+            };
+            if let Some(then) = sent.mod_versions.get(package_id)
+                && *then != version
+            {
+                continue;
+            }
+            return Some(worked);
+        }
+        None
+    }
+
+    /// Whether `package_id` on `game` was already sent with this answer and version.
+    pub fn sent_exact(&self, package_id: &str, game: &str, worked: bool, version: &str) -> bool {
+        self.sent_answer(package_id, game, version) == Some(worked)
+    }
 }
 
 fn random_key() -> Result<String, String> {
@@ -247,7 +365,7 @@ impl Store {
         Ok(true)
     }
 
-    /// Keeps the bounds: 2,000 answers remembered, 50 reports waiting.
+    /// Keeps the bounds: 2,000 answers remembered, 50 reports waiting, 2,000 marks kept.
     fn trim(&mut self) {
         let mut total: usize = self.sent.iter().map(|s| s.answers.len()).sum();
         while total > SENT_MAX && !self.sent.is_empty() {
@@ -256,9 +374,12 @@ impl Store {
         while self.outbox.len() > OUTBOX_MAX {
             self.outbox.remove(0);
         }
+        while self.pending.len() > PENDING_MAX {
+            self.pending.remove(0);
+        }
     }
 
-    fn read(dir: &std::path::Path) -> Store {
+    pub(crate) fn read(dir: &std::path::Path) -> Store {
         // Stored bodies are JSON strings, with room for escaping and the sent-answer history.
         const MAX_FILE: u64 = (OUTBOX_MAX * MAX_BODY * 2 + 1024 * 1024) as u64;
         let mut text = String::new();
@@ -295,6 +416,8 @@ pub trait Sender: Send + Sync {
     fn post(&self, url: &str, body: &str) -> Result<u64, Failure>;
     /// `DELETE /v1/installs/me` with the raw key in `X-Install-Key`: how many answers it removed.
     fn delete(&self, url: &str, key: &str) -> Result<u64, Failure>;
+    /// `GET /healthz`: whether the server answered 200. Asked when the player sets the address.
+    fn health(&self, url: &str) -> bool;
 }
 
 /// The error body every non-2xx has: `{ "error", "why", "retry_after" }`.
@@ -392,6 +515,20 @@ impl Sender for Web {
             "deleted",
         )
     }
+
+    fn health(&self, url: &str) -> bool {
+        // Short: the player is looking at the field, waiting for the check.
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build()
+            .into();
+        agent
+            .get(url)
+            .call()
+            .is_ok_and(|response| response.status().as_u16() == 200)
+    }
 }
 
 /// Says why nothing can be sent.
@@ -404,6 +541,10 @@ impl Sender for Unavailable {
 
     fn delete(&self, _: &str, _: &str) -> Result<u64, Failure> {
         Err(self.failure())
+    }
+
+    fn health(&self, _: &str) -> bool {
+        false
     }
 }
 
@@ -429,6 +570,10 @@ pub struct Fake {
     /// What the next posts answer; empty means "taken".
     pub replies: Mutex<VecDeque<Result<u64, Failure>>>,
     pub delete_replies: Mutex<VecDeque<Result<u64, Failure>>>,
+    /// Each health check's address, in the order asked.
+    pub checked: Mutex<Vec<String>>,
+    /// Addresses whose health check fails; every other one answers 200.
+    pub down: Mutex<Vec<String>>,
 }
 
 impl Sender for Fake {
@@ -456,6 +601,11 @@ impl Sender for Fake {
             .pop_front()
             .unwrap_or(Ok(0))
     }
+
+    fn health(&self, url: &str) -> bool {
+        self.checked.lock().unwrap().push(url.to_owned());
+        !self.down.lock().unwrap().iter().any(|d| d == url)
+    }
 }
 
 /// `base` + `path`, whatever slashes the player typed.
@@ -477,6 +627,42 @@ pub struct Reviewed {
     pub body: String,
     /// "Better Pawns: worked", in the order of the report.
     pub lines: Vec<(String, bool)>,
+    /// Built from the answers page rather than an open game's survey, so Send rebuilds the same.
+    pub page: bool,
+}
+
+/// What became of the report just sent, shown in the survey's panel in place of the review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    /// The report's `Queued::id`.
+    pub id: u64,
+    /// "Better Pawns: worked", as the review showed them.
+    pub lines: Vec<(String, bool)>,
+    pub state: Delivery,
+}
+
+/// Where a sent report is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// Going out on a thread.
+    Sending,
+    /// The server took it.
+    Sent,
+    /// Kept in the outbox to go later, and why.
+    Waiting(String),
+    /// The server refused it for good, as it said.
+    Refused(String),
+}
+
+impl Delivery {
+    pub fn key(&self) -> &'static str {
+        match self {
+            Delivery::Sending => "sending",
+            Delivery::Sent => "sent",
+            Delivery::Waiting(_) => "waiting",
+            Delivery::Refused(_) => "refused",
+        }
+    }
 }
 
 /// What a thread found out about a batch of waiting reports.
@@ -485,6 +671,36 @@ struct Landed {
     results: Vec<(u64, Result<u64, Failure>)>,
 }
 
+/// What the reports server said when its address was set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Health {
+    Checking,
+    Answered,
+    Failed,
+}
+
+impl Health {
+    pub fn key(self) -> &'static str {
+        match self {
+            Health::Checking => "checking",
+            Health::Answered => "answered",
+            Health::Failed => "failed",
+        }
+    }
+}
+
+/// The check of the address the player last set. `id` tells a reply for an older setting,
+/// even of the same address, from the current one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerCheck {
+    pub id: u64,
+    pub url: String,
+    pub health: Health,
+}
+
+/// A health reply: the check's id, and whether the server answered 200.
+type Reply = (u64, bool);
+
 pub struct Reports {
     /// RimHub's folder; `None` keeps everything for this run only.
     pub dir: Option<PathBuf>,
@@ -492,10 +708,21 @@ pub struct Reports {
     pub store: Store,
     /// The review on show: the survey's panel shows it instead of the list.
     pub reviewing: Option<Reviewed>,
+    /// What became of the report just sent: the survey's panel shows it until the player goes
+    /// back to the questions or closes the survey.
+    pub receipt: Option<Receipt>,
     /// Why the last send didn't go through, until one does.
     pub problem: Option<String>,
     /// The address being typed in Settings.
     pub url_edit: rune::TextEdit,
+    /// The answers page's search and its "Show answered" switch.
+    pub search: rune::TextEdit,
+    pub show_answered: bool,
+    /// Whether the address set last answered; `None` until one is set, and once it is cleared.
+    pub check: Option<ServerCheck>,
+    /// Health replies by check id, from threads.
+    checks: Option<(Channel<Reply>, Receiver<Reply>)>,
+    checks_made: u64,
     sending: Option<Receiver<Landed>>,
     forgetting: Option<Receiver<(String, Result<u64, Failure>)>>,
     writer: Option<Channel<(PathBuf, String)>>,
@@ -515,8 +742,14 @@ impl Reports {
             sender,
             store: Store::default(),
             reviewing: None,
+            receipt: None,
             problem: None,
             url_edit: rune::TextEdit::new(""),
+            search: rune::TextEdit::new(""),
+            show_answered: false,
+            check: None,
+            checks: None,
+            checks_made: 0,
             sending: None,
             forgetting: None,
             writer: None,
@@ -577,6 +810,7 @@ impl Reports {
         self.store.key = key;
         self.store.outbox.clear();
         self.reviewing = None;
+        self.receipt = None;
         self.problem = None;
     }
 }
@@ -605,6 +839,131 @@ pub fn attach(s: &mut App, headless: bool) {
     remember(s);
 }
 
+/// The answers sent, or waiting in the outbox, for `session`'s game since it was launched, by
+/// folded package ID: whether each worked, the latest winning. `reports.json` keeps them, so a
+/// survey opened again after RimHub restarts during the same game still knows them.
+pub fn sent_for(s: &App, session: &crate::session::Session) -> HashMap<String, bool> {
+    let mut found = HashMap::new();
+    if session.game.is_empty() {
+        return found;
+    }
+    let ours = |time: u64, game: &str| time >= session.time && game == session.game;
+    for sent in s
+        .reports
+        .store
+        .sent
+        .iter()
+        .filter(|x| ours(x.time, &x.game))
+    {
+        found.extend(sent.answers.iter().cloned());
+    }
+    for queued in s
+        .reports
+        .store
+        .outbox
+        .iter()
+        .filter(|q| ours(q.time, &q.game))
+    {
+        if let Ok(report) = serde_json::from_str::<Report>(&queued.body) {
+            found.extend(
+                report
+                    .answers
+                    .iter()
+                    .map(|a| (a.package_id.clone(), a.worked)),
+            );
+        }
+    }
+    found
+}
+
+/// What a queued report still waiting for the server says worked for `package_id` on `game`
+/// at `version`, the newest winning.
+pub fn outbox_answer(store: &Store, package_id: &str, game: &str, version: &str) -> Option<bool> {
+    let version = clean_version(version).unwrap_or_default();
+    for queued in store.outbox.iter().rev() {
+        let Ok(report) = serde_json::from_str::<Report>(&queued.body) else {
+            continue;
+        };
+        if report.game != game {
+            continue;
+        }
+        if let Some(answer) = report.answers.iter().rev().find(|a| {
+            a.package_id == package_id
+                && clean_version(a.mod_version.as_deref().unwrap_or("")).unwrap_or_default()
+                    == version
+        }) {
+            return Some(answer.worked);
+        }
+    }
+    None
+}
+
+/// Whether a queued report carries this exact answer already.
+pub fn outbox_has(
+    store: &Store,
+    package_id: &str,
+    game: &str,
+    worked: bool,
+    version: &str,
+) -> bool {
+    outbox_answer(store, package_id, game, version) == Some(worked)
+}
+
+/// Where `uid`'s answer stands for the current RimWorld version: pending, waiting to send, sent,
+/// or nothing. An answer for another mod version doesn't count for this one.
+pub fn mark_state(s: &App, uid: u32) -> Option<MarkState> {
+    let m = s.mods.get(uid)?;
+    let key = crate::model::rule_key(m);
+    let game = s.mods.current_game();
+    let version = clean_version(&m.version).unwrap_or_default();
+    if let Some(pending) = s.reports.store.pending_for(&key, &game)
+        && clean_version(&pending.mod_version).unwrap_or_default() == version
+    {
+        return Some(MarkState::Pending {
+            worked: pending.worked,
+        });
+    }
+    if let Some(worked) = outbox_answer(&s.reports.store, &key, &game, &version) {
+        return Some(MarkState::Waiting { worked });
+    }
+    s.reports
+        .store
+        .sent_answer(&key, &game, &version)
+        .map(|worked| MarkState::Sent { worked })
+}
+
+/// How many local answers for the current RimWorld version are waiting to be reviewed and sent:
+/// what the top bar's indicator counts.
+pub fn pending_count(s: &App) -> usize {
+    let game = s.mods.current_game();
+    s.reports
+        .store
+        .pending
+        .iter()
+        .filter(|p| {
+            if p.game != game {
+                return false;
+            }
+            let version = clean_version(&p.mod_version).unwrap_or_default();
+            [crate::model::Side::Active, crate::model::Side::Inactive]
+                .into_iter()
+                .flat_map(|side| s.mods.list(side).iter().copied())
+                .any(|uid| {
+                    s.mods.get(uid).is_some_and(|m| {
+                        crate::model::rule_key(m) == p.package_id
+                            && clean_version(&m.version).unwrap_or_default() == version
+                    })
+                })
+        })
+        .count()
+}
+
+/// Writes `reports.json` after a local change (a mark or a survey answer).
+pub(crate) fn save_now(s: &mut App) {
+    let threaded = s.waker.is_some();
+    s.reports.save(threaded);
+}
+
 /// The hints: what was sent before, by mod and game.
 fn remember(s: &mut App) {
     s.sessions.said.clear();
@@ -620,23 +979,9 @@ fn remember(s: &mut App) {
 // ---------------------------------------------------------------------------------------------
 // Building and reviewing
 
-/// The report for the open survey's draft, and the plain-language list of it. Makes the install
-/// key if there is none.
-fn build(s: &mut App) -> Result<(Report, Reviewed), String> {
-    let session = s
-        .sessions
-        .survey
-        .as_ref()
-        .ok_or_else(|| tr("There is no survey open").to_owned())?;
-    if s.sessions.draft.answered() == 0 {
-        return Err(tr("Nothing to send: every mod is set to don't know").into());
-    }
-    if session.game.is_empty() {
-        return Err(tr("RimHub doesn't know which RimWorld version that game ran on").into());
-    }
-    let game = session.game.clone();
-    // "1.6.4871 rev598" in Version.txt: the first word. Made-up mods have a made-up build.
-    let build = match &s.game {
+/// "1.6.4871 rev598" in Version.txt: the first word. Made-up mods have a made-up build.
+fn game_build(s: &App, game: &str) -> String {
+    match &s.game {
         None => format!("{game}.4633"),
         Some(g) => g
             .paths
@@ -644,38 +989,137 @@ fn build(s: &mut App) -> Result<(Report, Reviewed), String> {
             .as_deref()
             .and_then(|v| v.split_whitespace().next())
             .filter(|v| build_ok(v) && v.starts_with(&format!("{game}.")))
-            .map_or_else(|| game.clone(), str::to_owned),
+            .map_or_else(|| game.to_owned(), str::to_owned),
+    }
+}
+
+/// The report for the open survey's draft or for the answers page's pending marks, and the
+/// plain-language list of it. Makes the install key if there is none.
+fn build(s: &mut App, page: bool) -> Result<(Report, Reviewed), String> {
+    let (game, answers, lines) = if page {
+        let game = s.mods.current_game();
+        let mut names: HashMap<String, (String, String)> = HashMap::new();
+        for side in [crate::model::Side::Active, crate::model::Side::Inactive] {
+            for &uid in s.mods.list(side) {
+                if let Some(m) = s.mods.get(uid)
+                    && !m.id.trim().is_empty()
+                {
+                    names.insert(
+                        crate::model::rule_key(m),
+                        (
+                            m.name.clone(),
+                            clean_version(&m.version).unwrap_or_default(),
+                        ),
+                    );
+                }
+            }
+        }
+        let mut pending: Vec<PendingAnswer> = s
+            .reports
+            .store
+            .pending
+            .iter()
+            .filter(|p| p.game == game)
+            .cloned()
+            .collect();
+        pending.sort_by(|a, b| a.package_id.cmp(&b.package_id));
+        let mut answers = Vec::new();
+        let mut lines = Vec::new();
+        let mut repeated = 0;
+        for p in pending {
+            // One report's worth; the rest stay pending for the next Send.
+            if answers.len() == MAX_ANSWERS {
+                break;
+            }
+            let Some((name, version)) = names.get(&p.package_id) else {
+                continue;
+            };
+            if clean_version(&p.mod_version).unwrap_or_default() != *version {
+                continue;
+            }
+            if !package_ok(&p.package_id) {
+                continue;
+            }
+            if s.reports
+                .store
+                .sent_exact(&p.package_id, &game, p.worked, version)
+                || outbox_has(&s.reports.store, &p.package_id, &game, p.worked, version)
+            {
+                repeated += 1;
+                continue;
+            }
+            answers.push(Reported {
+                package_id: p.package_id.clone(),
+                workshop_id: Some(p.workshop_id.clone()).filter(|w| !w.is_empty()),
+                mod_version: clean_version(&p.mod_version),
+                worked: p.worked,
+            });
+            lines.push((name.clone(), p.worked));
+        }
+        if answers.is_empty() && repeated > 0 {
+            return Err(tr("Nothing new to send: those answers were sent already").into());
+        }
+        if answers.is_empty() {
+            return Err(tr("Nothing to send: mark at least one mod first").into());
+        }
+        (game, answers, lines)
+    } else {
+        let session = s
+            .sessions
+            .survey
+            .as_ref()
+            .ok_or_else(|| tr("There is no survey open").to_owned())?;
+        if s.sessions.draft.answered() == 0 {
+            return Err(tr("Nothing to send: every mod is set to don't know").into());
+        }
+        if session.game.is_empty() {
+            return Err(tr("RimHub doesn't know which RimWorld version that game ran on").into());
+        }
+        let game = session.game.clone();
+        let names: HashMap<String, String> = crate::session::rows(s)
+            .iter()
+            .filter(|r| s.mods.get(r.uid).is_some_and(|m| !m.id.trim().is_empty()))
+            .map(|r| (r.key.clone(), r.name.clone()))
+            .collect();
+        let mut given: Vec<_> = s.sessions.draft.answers.iter().collect();
+        given.sort_by(|a, b| a.0.cmp(b.0));
+        let mut answers = Vec::new();
+        let mut lines = Vec::new();
+        let mut repeated = 0;
+        for (key, g) in given {
+            // Sent before for this game just as it is: the server already has it.
+            if s.sessions.already_sent(key, g) {
+                repeated += 1;
+                continue;
+            }
+            let worked = match g.answer {
+                Answer::Worked => true,
+                Answer::Didnt => false,
+                Answer::Unknown => continue,
+            };
+            // Survey row keys can fall back to a mod name, even when it looks like a package ID.
+            let Some(name) = names.get(key).filter(|_| package_ok(key)) else {
+                continue;
+            };
+            answers.push(Reported {
+                package_id: key.clone(),
+                workshop_id: Some(g.workshop_id.clone()).filter(|w| !w.is_empty()),
+                mod_version: clean_version(&g.mod_version),
+                worked,
+            });
+            lines.push((name.clone(), worked));
+        }
+        if answers.is_empty() && repeated > 0 {
+            return Err(tr("Nothing new to send: those answers were sent already").into());
+        }
+        if answers.is_empty() {
+            return Err(
+                tr("Nothing to send: none of those mods has an ID the server takes").into(),
+            );
+        }
+        (game, answers, lines)
     };
-    let names: std::collections::HashMap<String, String> = crate::session::rows(s)
-        .iter()
-        .filter(|r| s.mods.get(r.uid).is_some_and(|m| !m.id.trim().is_empty()))
-        .map(|r| (r.key.clone(), r.name.clone()))
-        .collect();
-    let mut given: Vec<_> = s.sessions.draft.answers.iter().collect();
-    given.sort_by(|a, b| a.0.cmp(b.0));
-    let mut answers = Vec::new();
-    let mut lines = Vec::new();
-    for (key, g) in given {
-        let worked = match g.answer {
-            Answer::Worked => true,
-            Answer::Didnt => false,
-            Answer::Unknown => continue,
-        };
-        // Survey row keys can fall back to a mod name, even when it looks like a package ID.
-        let Some(name) = names.get(key).filter(|_| package_ok(key)) else {
-            continue;
-        };
-        answers.push(Reported {
-            package_id: key.clone(),
-            workshop_id: Some(g.workshop_id.clone()).filter(|w| !w.is_empty()),
-            mod_version: clean_version(&g.mod_version),
-            worked,
-        });
-        lines.push((name.clone(), worked));
-    }
-    if answers.is_empty() {
-        return Err(tr("Nothing to send: none of those mods has an ID the server takes").into());
-    }
+    // Daily limits are the server's to keep: a "later" from it leaves the report in the outbox.
     if answers.len() > MAX_ANSWERS {
         return Err(tr("That's too many answers for one report: at most 1,000").into());
     }
@@ -686,22 +1130,69 @@ fn build(s: &mut App) -> Result<(Report, Reviewed), String> {
     let report = Report {
         schema: SCHEMA,
         install: s.reports.store.hash().unwrap_or_default(),
-        game,
-        game_build: build,
+        game: game.clone(),
+        game_build: game_build(s, &game),
         rimhub: env!("CARGO_PKG_VERSION").to_owned(),
         answers,
     };
     check(&report)?;
     let body = render(&report);
     if body.len() > MAX_BODY {
-        return Err(tr("That report is too big to send").into());
+        return Err(tr("That report is too big to send: the server takes at most 256 KiB").into());
     }
-    Ok((report, Reviewed { body, lines }))
+    Ok((report, Reviewed { body, lines, page }))
 }
 
 fn server(s: &App) -> Option<String> {
     let url = s.settings.prefs.reports_url.trim();
     (!url.is_empty()).then(|| url.to_owned())
+}
+
+/// The check to show by the address field: only for the saved address, and only while the field
+/// still says it, so an edit in progress isn't marked by an old answer.
+pub fn shown_health(s: &App) -> Option<Health> {
+    let saved = s.settings.prefs.reports_url.as_str();
+    let typed = s.reports.url_edit.text.trim().trim_end_matches('/');
+    s.reports
+        .check
+        .as_ref()
+        .filter(|c| !saved.is_empty() && c.url == saved && typed == saved)
+        .map(|c| c.health)
+}
+
+/// Asks the server at `url` for `/healthz`: on a thread when there is a window, whose answer
+/// `poll` lands; headless, in place.
+fn check_server(s: &mut App, url: &str) {
+    // Counted apart from `check`, which clearing empties, so an id is never used twice.
+    s.reports.checks_made += 1;
+    let id = s.reports.checks_made;
+    s.reports.check = Some(ServerCheck {
+        id,
+        url: url.to_owned(),
+        health: Health::Checking,
+    });
+    let sender = s.reports.sender.clone();
+    let target = endpoint(url, "healthz");
+    let Some(waker) = s.waker.clone() else {
+        let ok = sender.health(&target);
+        checked(s, id, ok);
+        return;
+    };
+    let tx = s.reports.checks.get_or_insert_with(channel).0.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send((id, sender.health(&target)));
+        waker();
+    });
+}
+
+/// Lands a health reply. One for an older check (a newer address, or the field cleared since)
+/// changes nothing. Whether it did.
+fn checked(s: &mut App, id: u64, ok: bool) -> bool {
+    let Some(check) = s.reports.check.as_mut().filter(|c| c.id == id) else {
+        return false;
+    };
+    check.health = if ok { Health::Answered } else { Health::Failed };
+    true
 }
 
 fn no_server() -> String {
@@ -758,6 +1249,10 @@ fn land(s: &mut App, landed: Landed) -> String {
         let Some(at) = s.reports.store.outbox.iter().position(|q| q.id == id) else {
             continue;
         };
+        let shown = s.reports.receipt.as_ref().is_some_and(|r| r.id == id);
+        if shown {
+            delivered(s, &result);
+        }
         match result {
             Ok(_) => {
                 let queued = s.reports.store.outbox.remove(at);
@@ -767,16 +1262,53 @@ fn land(s: &mut App, landed: Landed) -> String {
                         .iter()
                         .map(|a| (a.package_id.clone(), a.worked))
                         .collect();
+                    let mod_versions: HashMap<String, String> = report
+                        .answers
+                        .iter()
+                        .map(|a| {
+                            (
+                                a.package_id.clone(),
+                                clean_version(a.mod_version.as_deref().unwrap_or(""))
+                                    .unwrap_or_default(),
+                            )
+                        })
+                        .collect();
                     taken += answers.len();
                     s.reports.store.sent.push(Sent {
                         time: now,
                         game: report.game,
                         answers,
+                        mod_versions,
                     });
                 }
             }
             Err(failure) if !failure.retry => {
-                s.reports.store.outbox.remove(at);
+                let queued = s.reports.store.outbox.remove(at);
+                // Not on the server, so not sent: those answers can be sent again.
+                if let Ok(report) = serde_json::from_str::<Report>(&queued.body) {
+                    let refused: Vec<(String, bool)> = report
+                        .answers
+                        .iter()
+                        .map(|a| (a.package_id.clone(), a.worked))
+                        .collect();
+                    s.sessions.unmark_sent(&refused);
+                    // Refused answers can be changed and sent again: put them back as pending
+                    // unless an answer given since is already waiting.
+                    for a in report.answers {
+                        let key = (a.package_id.clone(), report.game.clone());
+                        let existing = s.reports.store.pending_for(&key.0, &key.1).is_some();
+                        if !existing {
+                            s.reports.store.set_pending(PendingAnswer {
+                                package_id: a.package_id,
+                                game: report.game.clone(),
+                                worked: a.worked,
+                                mod_version: a.mod_version.unwrap_or_default(),
+                                workshop_id: a.workshop_id.unwrap_or_default(),
+                                time: now,
+                            });
+                        }
+                    }
+                }
                 dropped.push(failure.why);
             }
             Err(failure) => {
@@ -786,6 +1318,16 @@ fn land(s: &mut App, landed: Landed) -> String {
                 later = Some(failure.why);
             }
         }
+    }
+    // Not reached in this batch: a report before it was told to wait, so it waits too.
+    if let Some(receipt) = s.reports.receipt.as_mut()
+        && receipt.state == Delivery::Sending
+        && s.reports.store.outbox.iter().any(|q| q.id == receipt.id)
+    {
+        receipt.state = Delivery::Waiting(match &later {
+            Some(why) => tr!("Couldn't send them: {}. RimHub tries again later", why),
+            None => tr("They go after the reports waiting before them").into(),
+        });
     }
     s.reports.store.trim();
     remember(s);
@@ -807,6 +1349,21 @@ fn land(s: &mut App, landed: Landed) -> String {
         ));
     }
     said.join(". ")
+}
+
+/// Notes on the receipt what became of its report.
+fn delivered(s: &mut App, result: &Result<u64, Failure>) {
+    let Some(receipt) = s.reports.receipt.as_mut() else {
+        return;
+    };
+    receipt.state = match result {
+        Ok(_) => Delivery::Sent,
+        Err(failure) if !failure.retry => Delivery::Refused(failure.why.clone()),
+        Err(failure) => Delivery::Waiting(tr!(
+            "Couldn't send them: {}. RimHub tries again later",
+            failure.why
+        )),
+    };
 }
 
 /// Starts sending whatever in the outbox is due, if an address is set and nothing is going out.
@@ -863,6 +1420,14 @@ pub fn poll(s: &mut App) -> bool {
             changed = true;
         }
     }
+    while let Some((id, ok)) = s
+        .reports
+        .checks
+        .as_ref()
+        .and_then(|(_, rx)| rx.try_recv().ok())
+    {
+        changed |= checked(s, id, ok);
+    }
     if let Some(landed) = s.reports.sending.as_ref().and_then(|rx| rx.try_recv().ok()) {
         s.reports.sending = None;
         s.notice = land(s, landed);
@@ -912,7 +1477,7 @@ fn forgotten(s: &mut App, new_key: String, result: Result<u64, Failure>) -> Resu
 /// The privacy note (works-on.md section 6), as the paragraphs the confirmation shows.
 pub fn privacy_note() -> Vec<String> {
     let mut lines = vec![
-        tr("If you turn this on, RimHub asks after a game you started from it whether its mods worked. You choose an answer per mod, see exactly what will be sent, and nothing is sent until you press Send. Mods you leave on \"didn't touch / don't know\" aren't sent.").to_owned(),
+        tr("RimHub lets you say whether a mod worked on your RimWorld version: after a game you started from it when Ask after games is on, from a mod's menu or its About tab at any time, or on the answers page. Your answers are kept on this PC until you send or remove them. You choose an answer per mod, see exactly what will be sent, and nothing is sent until you press Send. Mods you leave unmarked aren't sent.").to_owned(),
         tr("What's sent: each answered mod's package ID and Workshop ID, its version number if it has one, your RimWorld version, and your answer. It also carries a random ID made by this copy of RimHub, so your answer counts once per mod.").to_owned(),
         tr("Never sent: your mod list, file paths, saves, logs, Steam name or ID. The server doesn't store your IP address. Answers are only shown added up with other players', and are kept for 4 years.").to_owned(),
         tr("Settings shows your anonymous install ID (a short code), so you can ask for your answers to be deleted: \"Forget my install ID\" can delete them straight away.").to_owned(),
@@ -946,6 +1511,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             if url.is_empty() {
                 s.settings.prefs.reports_url.clear();
                 s.reports.url_edit = rune::TextEdit::new("");
+                s.reports.check = None;
                 s.settings.changed();
                 return Ok(tr("Reports server cleared: nothing will be sent").into());
             }
@@ -968,10 +1534,13 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             s.settings.prefs.reports_url = url.to_owned();
             s.reports.url_edit = rune::TextEdit::new(url);
             s.settings.changed();
+            let url = url.to_owned();
+            check_server(s, &url);
             Ok(tr!("Reports go to {}", url))
         }
         Action::SurveyPreview => {
-            let (_, reviewed) = build(s)?;
+            let page = s.screen == crate::layout::Screen::Answers;
+            let (_, reviewed) = build(s, page)?;
             let n = reviewed.lines.len();
             s.reports.reviewing = Some(reviewed);
             Ok(tr_n!(
@@ -981,6 +1550,11 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             ))
         }
         Action::SurveyBack => {
+            // From what became of a sent report, back to the questions.
+            if s.reports.receipt.take().is_some() {
+                s.sessions.draft.revision += 1;
+                return Ok(tr("Back to the questions").into());
+            }
             if s.reports.reviewing.take().is_none() {
                 return Err(tr("Nothing is being reviewed").into());
             }
@@ -1007,7 +1581,7 @@ fn send(s: &mut App) -> Result<String, String> {
         return Err(tr("See what will be sent before sending").into());
     };
     // What is sent is what was shown: a draft changed since then has to be reviewed again.
-    let (report, now) = build(s)?;
+    let (report, now) = build(s, shown.page)?;
     if now.body != shown.body {
         s.reports.reviewing = None;
         return Err(tr("See what will be sent before sending").into());
@@ -1034,15 +1608,50 @@ fn send(s: &mut App) -> Result<String, String> {
     });
     let dropped = s.reports.store.outbox.len() > OUTBOX_MAX;
     s.reports.store.trim();
+    // These answers are queued now: they are no longer local pending marks. A refusal puts
+    // them back; a server failure keeps them in the outbox.
+    for answer in &report.answers {
+        let version = answer.mod_version.clone().unwrap_or_default();
+        let matches = |p: &PendingAnswer| {
+            p.package_id == answer.package_id
+                && p.game == report.game
+                && p.worked == answer.worked
+                && clean_version(&p.mod_version).unwrap_or_default()
+                    == clean_version(&version).unwrap_or_default()
+        };
+        if let Some(at) = s.reports.store.pending.iter().rposition(matches) {
+            s.reports.store.pending.remove(at);
+        }
+    }
     let threaded = s.waker.is_some();
     s.reports.save(threaded);
     s.reports.reviewing = None;
-    // The survey is done with: the answers are the outbox's now.
-    crate::session::run(s, &Action::SurveyCancel)?;
+    // Kept as sent for this game, so the same answers aren't sent again if the survey is opened
+    // after the game ends.
+    s.sessions
+        .mark_sent(report.answers.iter().map(|a| a.package_id.as_str()));
+    // The survey stays open on what became of the report: the player sees it where they
+    // pressed Send, and goes back to the questions or closes the survey from there.
+    s.reports.receipt = Some(Receipt {
+        id,
+        lines: shown.lines,
+        state: Delivery::Sending,
+    });
+    s.sessions.draft.revision += 1;
     let said = if server(s).is_none() {
-        format!("{}. {}", no_server(), tr("Your answers will go next time"))
+        let why = no_server();
+        if let Some(receipt) = s.reports.receipt.as_mut() {
+            receipt.state = Delivery::Waiting(why.clone());
+        }
+        format!("{}. {}", why, tr("Your answers will go next time"))
     } else {
-        flush(s).unwrap_or_else(|| tr("Your answers will go next time").into())
+        flush(s).unwrap_or_else(|| {
+            if let Some(receipt) = s.reports.receipt.as_mut() {
+                receipt.state =
+                    Delivery::Waiting(tr("They go after the reports waiting before them").into());
+            }
+            tr("Your answers will go next time").into()
+        })
     };
     Ok(match dropped {
         true => tr!("{}. The oldest waiting report was dropped", said),
@@ -1094,14 +1703,20 @@ fn forget(s: &mut App, delete_first: bool) -> Result<String, String> {
 pub fn describe(s: &App) -> serde_json::Value {
     serde_json::json!({
         "reports_url": s.settings.prefs.reports_url,
+        // What the field shows: null when nothing is, as for an edit not yet saved.
+        "server_check": shown_health(s).map(Health::key),
         "install_hash": s.reports.hash(),
         "reviewing": s.reports.reviewing.as_ref().map(|r| serde_json::json!({
             "answers": r.lines.len(), "bytes": r.body.len(),
+        })),
+        "receipt": s.reports.receipt.as_ref().map(|r| serde_json::json!({
+            "answers": r.lines.len(), "state": r.state.key(),
         })),
         "outbox": s.reports.store.outbox.iter().map(|q| serde_json::json!({
             "answers": q.answers, "game": q.game, "tries": q.tries, "next_try": q.next_try,
         })).collect::<Vec<_>>(),
         "sent_answers": s.reports.store.sent.iter().map(|x| x.answers.len()).sum::<usize>(),
+        "pending_answers": pending_count(s),
         "problem": s.reports.problem,
         "busy": s.reports.busy(),
     })
@@ -1162,8 +1777,13 @@ mod tests {
             .iter()
             .map(|&u| rule_key(app.mods.get(u).unwrap()))
             .collect();
+        // Each its own game: answers sent unchanged for one game aren't sent again. Launched
+        // after anything these tests send, as a new game is, so no earlier answer counts for it.
+        static GAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
         app.sessions.prompt = Some(Session {
-            time: 1_000,
+            time: crate::launches::now()
+                + 100_000
+                + GAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             ids,
             ended: 2_000,
             game: "1.6".into(),
@@ -1300,12 +1920,64 @@ mod tests {
         assert_eq!(posted.len(), 1);
         assert_eq!(posted[0].0, "https://reports.example/v1/reports");
         assert_eq!(posted[0].1, shown, "byte for byte");
-        assert!(app.sessions.survey.is_none(), "the survey is done with");
+        // The survey stays open on what became of the report.
+        assert!(app.sessions.survey.is_some());
+        let receipt = app.reports.receipt.as_ref().unwrap();
+        assert_eq!(receipt.state, Delivery::Sent);
+        assert_eq!(receipt.lines.len(), 2);
         assert!(app.reports.store.outbox.is_empty());
         // What was said is remembered, and shows as the hint of the next survey about the game.
         let key = rule_key(app.mods.get(uids[0]).unwrap());
         assert_eq!(app.sessions.said.get(&(key, "1.6".into())), Some(&true));
         assert_eq!(app.reports.store.sent[0].answers.len(), 2);
+    }
+
+    #[test]
+    fn answers_sent_during_the_game_are_not_sent_again_unchanged() {
+        let (mut app, fake, uids) = surveyed();
+        app.apply(&Action::SurveyCancel).unwrap();
+        app.sessions.prompt = None;
+        let ids: Vec<String> = uids
+            .iter()
+            .map(|&u| rule_key(app.mods.get(u).unwrap()))
+            .collect();
+        app.live.running = true;
+        let session = Session {
+            time: 5_000,
+            ids,
+            ..Session::default()
+        };
+        app.sessions
+            .observe_at(true, Some(session), true, 5_000, "");
+        app.apply(&Action::SurveyNow).unwrap();
+        answer(&mut app, uids[0], Answer::Worked);
+        app.apply(&Action::SurveyPreview).unwrap();
+        let first = app.reports.reviewing.as_ref().unwrap().body.clone();
+        let game = app.mods.current_game();
+        assert!(first.contains(&format!("\"game\": \"{game}\"")), "{first}");
+        app.apply(&Action::SurveySend).unwrap();
+        assert_eq!(fake.posted.lock().unwrap().len(), 1);
+        app.apply(&Action::SurveyCancel).unwrap();
+        // The game ends: the banner, with the answer already given.
+        app.live.running = false;
+        app.sessions.observe_at(false, None, true, 6_000, &game);
+        app.apply(&Action::SurveyOpen).unwrap();
+        assert_eq!(app.sessions.draft.answered(), 1);
+        let why = app.apply(&Action::SurveyPreview).unwrap_err();
+        assert!(why.contains("Nothing new to send"), "{why}");
+        // A changed answer and a new one go; the unchanged one doesn't.
+        answer(&mut app, uids[1], Answer::Didnt);
+        app.apply(&Action::SurveyPreview).unwrap();
+        app.apply(&Action::SurveySend).unwrap();
+        let posted = fake.posted.lock().unwrap().clone();
+        assert_eq!(posted.len(), 2);
+        let second: Report = serde_json::from_str(&posted[1].1).unwrap();
+        let sent: Vec<&str> = second
+            .answers
+            .iter()
+            .map(|a| a.package_id.as_str())
+            .collect();
+        assert_eq!(sent, [rule_key(app.mods.get(uids[1]).unwrap())]);
     }
 
     #[test]
@@ -1363,7 +2035,10 @@ mod tests {
         );
         assert!(fake.posted.lock().unwrap().is_empty());
         assert_eq!(app.reports.store.outbox.len(), 1);
-        assert!(app.sessions.survey.is_none());
+        assert!(matches!(
+            app.reports.receipt.as_ref().unwrap().state,
+            Delivery::Waiting(ref why) if why.contains("No reports server is set")
+        ));
         assert!(
             app.apply(&Action::ReportsForgetInstall { delete_first: true })
                 .is_err()
@@ -1486,6 +2161,12 @@ mod tests {
                 "{said}"
             );
             assert!(app.reports.store.outbox.is_empty(), "{status} is final");
+            // The survey says so, and the answer can be sent again.
+            assert!(matches!(
+                app.reports.receipt.as_ref().unwrap().state,
+                Delivery::Refused(ref why) if why.contains("lower case")
+            ));
+            assert_eq!(app.sessions.sent_count(), 0);
         }
         assert!(
             app.sessions.said.is_empty(),
@@ -1515,6 +2196,7 @@ mod tests {
                 time: i,
                 game: "1.6".into(),
                 answers: (0..100).map(|n| (format!("a.m{i}x{n}"), true)).collect(),
+                ..Default::default()
             });
         }
         store.trim();
@@ -1607,6 +2289,7 @@ mod tests {
             time: 5,
             game: "1.6".into(),
             answers: vec![("madeup.roads".into(), true)],
+            ..Default::default()
         });
         for id in 0..(OUTBOX_MAX as u64 + 5) {
             reports.store.outbox.push(Queued {
@@ -1820,6 +2503,126 @@ mod tests {
             .post(&endpoint(&gone, "v1/reports"), report)
             .unwrap_err();
         assert!(failure.retry && failure.status.is_none());
+    }
+
+    /// A window's app (replies land through `poll`) with a `Fake` server.
+    fn windowed() -> (App, Arc<Fake>) {
+        let mut app = App::demo();
+        let fake = Arc::new(Fake::default());
+        app.reports.use_sender(fake.clone());
+        app.waker = Some(Arc::new(|| {}));
+        app.poll();
+        (app, fake)
+    }
+
+    /// Polls until no check is waiting, or a few seconds pass.
+    fn settle(app: &mut App) {
+        for _ in 0..500 {
+            app.poll();
+            if shown_health(app) != Some(Health::Checking) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn setting_the_address_checks_the_server_off_the_window_thread() {
+        let (mut app, fake) = windowed();
+        assert!(
+            fake.checked.lock().unwrap().is_empty(),
+            "never at start or on opening Settings"
+        );
+        assert_eq!(shown_health(&app), None);
+        app.apply(&Action::ReportsUrl {
+            url: "http://up.example/".into(),
+        })
+        .unwrap();
+        settle(&mut app);
+        assert_eq!(shown_health(&app), Some(Health::Answered));
+        assert_eq!(
+            *fake.checked.lock().unwrap(),
+            ["http://up.example/healthz".to_owned()]
+        );
+        assert_eq!(
+            crate::reports::describe(&app)["server_check"],
+            serde_json::json!("answered")
+        );
+        // Typing a different address hides it until that one is saved.
+        app.reports.url_edit = rune::TextEdit::new("http://up.example/v2");
+        assert_eq!(shown_health(&app), None);
+        assert!(describe(&app)["server_check"].is_null());
+        // Cleared: nothing to show, and no request.
+        app.apply(&Action::ReportsUrl { url: String::new() })
+            .unwrap();
+        assert_eq!(shown_health(&app), None);
+        assert_eq!(fake.checked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_server_that_does_not_answer_is_saved_with_a_warning() {
+        let (mut app, fake) = windowed();
+        fake.down
+            .lock()
+            .unwrap()
+            .push("http://down.example/healthz".into());
+        app.apply(&Action::ReportsUrl {
+            url: "http://down.example".into(),
+        })
+        .unwrap();
+        settle(&mut app);
+        assert_eq!(shown_health(&app), Some(Health::Failed));
+        assert_eq!(app.settings.prefs.reports_url, "http://down.example");
+        // Headless checks in place, through the same sender.
+        app.waker = None;
+        app.apply(&Action::ReportsUrl {
+            url: "http://up.example".into(),
+        })
+        .unwrap();
+        assert_eq!(shown_health(&app), Some(Health::Answered));
+    }
+
+    #[test]
+    fn a_stale_reply_does_not_mark_a_newer_address() {
+        let (mut app, _) = windowed();
+        app.apply(&Action::ReportsUrl {
+            url: "http://old.example".into(),
+        })
+        .unwrap();
+        let old = app.reports.check.as_ref().unwrap().id;
+        app.apply(&Action::ReportsUrl {
+            url: "http://new.example".into(),
+        })
+        .unwrap();
+        // The old address's reply arrives late, and says it failed: nothing changes.
+        assert!(!checked(&mut app, old, false));
+        assert_ne!(shown_health(&app), Some(Health::Failed));
+        settle(&mut app);
+        assert_eq!(shown_health(&app), Some(Health::Answered));
+        // Not even after clearing and setting it again: ids aren't reused.
+        app.apply(&Action::ReportsUrl { url: String::new() })
+            .unwrap();
+        assert!(!checked(&mut app, old, true));
+        assert!(app.reports.check.is_none());
+        app.apply(&Action::ReportsUrl {
+            url: "http://old.example".into(),
+        })
+        .unwrap();
+        assert_ne!(app.reports.check.as_ref().unwrap().id, old);
+    }
+
+    #[test]
+    fn the_web_health_check_wants_a_200() {
+        let (url, request) = stub("200 OK", "", "ok");
+        assert!(Web.health(&endpoint(&url, "healthz")));
+        assert!(request.join().unwrap().starts_with("GET /healthz HTTP/1.1"));
+        let (url, _) = stub("503 Service Unavailable", "", "{}");
+        assert!(!Web.health(&endpoint(&url, "healthz")));
+        let gone = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        assert!(!Web.health(&endpoint(&gone, "healthz")));
     }
 
     #[test]

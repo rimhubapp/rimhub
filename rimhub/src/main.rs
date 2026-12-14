@@ -16,6 +16,7 @@
 #![recursion_limit = "1024"]
 
 mod agent;
+mod answers;
 mod app;
 mod assistant;
 mod before_play;
@@ -79,10 +80,13 @@ mod ui;
 mod unsubscribe;
 mod update;
 mod update_actions;
+mod versions;
 mod workbench;
 mod workshop;
 mod yours;
 
+#[cfg(test)]
+mod atlas_tests;
 #[cfg(test)]
 mod design_tests;
 #[cfg(test)]
@@ -129,6 +133,147 @@ fn lists_pair(s: &mut App) {
 
 /// A game that stands in for the installed one, so a scene shows what an installed game does
 /// (nothing reads or writes it).
+/// A game RimHub started is running, with "Ask after games" on.
+fn answer_now_scene(s: &mut App) {
+    stand_in_game(s);
+    let _ = s.apply(&Action::ReportsAsk { on: true });
+    let ids = s.mods.list(model::Side::Active)[..12]
+        .iter()
+        .filter_map(|&u| s.mods.get(u).map(model::rule_key))
+        .collect();
+    s.live.running = true;
+    let time = launches::now();
+    s.sessions.observe_at(
+        true,
+        Some(session::Session {
+            time,
+            ids,
+            ..Default::default()
+        }),
+        true,
+        time,
+        "",
+    );
+}
+
+/// The review of a survey's answers: exactly what would be sent, the privacy note and Send, to a
+/// made-up server address.
+fn survey_review_scene(s: &mut App) {
+    use crate::session::Session;
+    let uids: Vec<u32> = s.mods.list(model::Side::Active)[..8].to_vec();
+    let names = [
+        "Lantern Paths",
+        "Granite Pantries",
+        "Moss Gardens",
+        "Canvas Sheds",
+        "Rooftop Apiaries",
+        "Copper Kilns",
+        "Paper Bridges",
+        "Wooden Signals",
+    ];
+    // Made-up mods have no package IDs of their own, which a report needs.
+    s.mods.learn(|uid, m| {
+        let Some(at) = uids.iter().position(|&u| u == uid) else {
+            return false;
+        };
+        m.id = format!("madeup.mod{at}");
+        m.name = names[at].into();
+        m.version = if at % 2 == 0 { "1.2.3" } else { "" }.into();
+        true
+    });
+    let keys: Vec<String> = uids
+        .iter()
+        .filter_map(|&u| s.mods.get(u).map(model::rule_key))
+        .collect();
+    let _ = s.apply(&Action::ReportsAsk { on: true });
+    let _ = s.apply(&Action::ReportsUrl {
+        url: "https://reports.example".into(),
+    });
+    s.sessions.prompt = Some(Session {
+        time: 1_000,
+        ids: keys,
+        ended: launches::now() - 7_200,
+        game: "1.6".into(),
+        ..Default::default()
+    });
+    let _ = s.apply(&Action::SurveyOpen);
+    for (at, answer) in [
+        (0, session::Answer::Worked),
+        (1, session::Answer::Didnt),
+        (2, session::Answer::Worked),
+        (3, session::Answer::Worked),
+    ] {
+        let _ = s.apply(&Action::SurveyAnswer {
+            target: format!("#{}", uids[at]),
+            answer,
+        });
+    }
+    s.reports.store.key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
+    let _ = s.apply(&Action::SurveyPreview);
+}
+
+/// Made-up active mods marked by hand for the answers scenes, with package IDs so a review can
+/// build a report from them.
+fn answers_scene(s: &mut App, marks: usize, sent: usize, show_answered: bool, open: bool) {
+    let active = s.mods.list(model::Side::Active).to_vec();
+    let picked: Vec<u32> = active
+        .into_iter()
+        .filter(|&u| s.mods.get(u).is_some_and(|m| !model::is_official(m)))
+        .take(marks + sent)
+        .collect();
+    s.mods.learn(|uid, m| {
+        let Some(at) = picked.iter().position(|&u| u == uid) else {
+            return false;
+        };
+        m.id = format!("madeup.answers{at}");
+        m.version = if at % 2 == 0 { "1.2.3" } else { "2.0" }.into();
+        if at == 3 {
+            m.latest_game = "1.4".into();
+        }
+        true
+    });
+    for (at, &uid) in picked.iter().take(marks).enumerate() {
+        let answer = if at % 3 == 1 {
+            crate::session::Answer::Didnt
+        } else {
+            crate::session::Answer::Worked
+        };
+        let _ = s.apply(&Action::ModAnswer {
+            mods: vec![format!("#{uid}")],
+            answer,
+        });
+    }
+    for &uid in picked.iter().skip(marks).take(sent) {
+        if let Some(m) = s.mods.get(uid) {
+            let key = model::rule_key(m);
+            s.reports.store.sent.push(crate::reports::Sent {
+                time: launches::now(),
+                game: s.mods.current_game(),
+                answers: vec![(key.clone(), true)],
+                mod_versions: std::collections::HashMap::from([(
+                    key,
+                    crate::reports::clean_version(&m.version).unwrap_or_default(),
+                )]),
+            });
+        }
+    }
+    if show_answered {
+        let _ = s.apply(&Action::AnswersShowAnswered { on: true });
+    }
+    if open {
+        let _ = s.apply(&Action::AnswersOpen);
+    }
+    s.reports.store.key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
+    let _ = s.apply(&Action::ReportsUrl {
+        url: "https://reports.example".into(),
+    });
+}
+
+fn answers_review_scene(s: &mut App) {
+    answers_scene(s, 3, 0, false, true);
+    let _ = s.apply(&Action::SurveyPreview);
+}
+
 fn stand_in_game(s: &mut App) {
     s.game = Some(game::Game::at(
         std::path::PathBuf::from("ModsConfig.xml"),
@@ -467,6 +612,13 @@ pub const SCENES: &[Scene] = &[
     ("game-running", |s| {
         stand_in_game(s);
         s.live.running = true;
+    }),
+    // A game RimHub started is running with "Ask after games" on: "Answer about mods" by Play.
+    ("answer-now", answer_now_scene),
+    // That button pressed: the survey says the game is still running.
+    ("answer-now-survey", |s| {
+        answer_now_scene(s);
+        let _ = s.apply(&Action::SurveyNow);
     }),
     ("settings-play", |s| act_all(s, &[Action::SettingsOpen])),
     ("sorting", |s| {
@@ -1266,7 +1418,9 @@ pub const SCENES: &[Scene] = &[
             s,
             &[
                 Action::LogsGenerate { lines: 200_000 },
-                Action::LogsSelectGroup { at: 1 },
+                Action::LogsPage {
+                    page: logs::Page::Overview,
+                },
             ],
         )
     }),
@@ -1275,6 +1429,9 @@ pub const SCENES: &[Scene] = &[
             s,
             &[
                 Action::LogsGenerate { lines: 400 },
+                Action::LogsPage {
+                    page: logs::Page::Raw,
+                },
                 Action::LogsSelectRange { from: 3, to: 7 },
             ],
         );
@@ -1287,7 +1444,9 @@ pub const SCENES: &[Scene] = &[
                 Action::LogsFilter {
                     text: "cross-reference".into(),
                 },
-                Action::LogsSelectGroup { at: 0 },
+                Action::LogsPage {
+                    page: logs::Page::Raw,
+                },
             ],
         )
     }),
@@ -1311,6 +1470,12 @@ pub const SCENES: &[Scene] = &[
     }),
     // Blame: the errors counted by the mod they point at.
     ("logs-blame", |s| {
+        act_all(
+            s,
+            &[Action::LogsPage {
+                page: logs::Page::Errors,
+            }],
+        );
         act_all(
             s,
             &[
@@ -1511,6 +1676,20 @@ pub const SCENES: &[Scene] = &[
             }],
         );
         s.stats.saves_expanded = unfolded;
+    }),
+    ("saves-gallery", |s| {
+        act_all(s, &[Action::SavesRead]);
+        s.timelapse.found = Some(timelapse::frames::made_up());
+        timelapse::editor::made_up_pictures(s, 30);
+        let colony = Some(s.timelapse.found.as_ref().unwrap().colonies[0].id.clone());
+        act_all(
+            s,
+            &[Action::SavesGallery {
+                open: true,
+                colony,
+                frame: Some(3),
+            }],
+        );
     }),
     ("saves", |s| {
         act_all(
@@ -2068,60 +2247,17 @@ pub const SCENES: &[Scene] = &[
             });
         }
     }),
-    // The review of a survey's answers: exactly what would be sent, the privacy note and Send,
-    // to a made-up server address.
-    ("survey-review", |s| {
-        use crate::session::Session;
-        let uids: Vec<u32> = s.mods.list(model::Side::Active)[..8].to_vec();
-        let names = [
-            "Lantern Paths",
-            "Granite Pantries",
-            "Moss Gardens",
-            "Canvas Sheds",
-            "Rooftop Apiaries",
-            "Copper Kilns",
-            "Paper Bridges",
-            "Wooden Signals",
-        ];
-        // Made-up mods have no package IDs of their own, which a report needs.
-        s.mods.learn(|uid, m| {
-            let Some(at) = uids.iter().position(|&u| u == uid) else {
-                return false;
-            };
-            m.id = format!("madeup.mod{at}");
-            m.name = names[at].into();
-            m.version = if at % 2 == 0 { "1.2.3" } else { "" }.into();
-            true
-        });
-        let keys: Vec<String> = uids
-            .iter()
-            .filter_map(|&u| s.mods.get(u).map(model::rule_key))
-            .collect();
-        let _ = s.apply(&Action::ReportsAsk { on: true });
-        let _ = s.apply(&Action::ReportsUrl {
-            url: "https://reports.example".into(),
-        });
-        s.sessions.prompt = Some(Session {
-            time: 1_000,
-            ids: keys,
-            ended: launches::now() - 7_200,
-            game: "1.6".into(),
-            ..Default::default()
-        });
-        let _ = s.apply(&Action::SurveyOpen);
-        for (at, answer) in [
-            (0, session::Answer::Worked),
-            (1, session::Answer::Didnt),
-            (2, session::Answer::Worked),
-            (3, session::Answer::Worked),
-        ] {
-            let _ = s.apply(&Action::SurveyAnswer {
-                target: format!("#{}", uids[at]),
-                answer,
-            });
-        }
-        s.reports.store.key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
-        let _ = s.apply(&Action::SurveyPreview);
+    ("survey-review", survey_review_scene),
+    // Send pressed: the survey says what was sent, with the way back to the questions.
+    ("survey-sent", |s| {
+        survey_review_scene(s);
+        let _ = s.apply(&Action::SurveySend);
+    }),
+    // Back at the questions after sending: the sent answers are marked and at the end.
+    ("survey-sent-back", |s| {
+        survey_review_scene(s);
+        let _ = s.apply(&Action::SurveySend);
+        let _ = s.apply(&Action::SurveyBack);
     }),
     // Made-up community data downloaded, the works-on list switched off again.
     ("settings-community", |s| {
@@ -2548,6 +2684,61 @@ pub const SCENES: &[Scene] = &[
     ("settings-workshop-nokey", |s| {
         act_all(s, &[Action::SettingsOpen])
     }),
+    // Local marks, the answers page, its review and its top-bar indicator.
+    ("answers-menu", |s| {
+        let uid = s
+            .mods
+            .list(model::Side::Active)
+            .iter()
+            .copied()
+            .find(|&u| s.mods.get(u).is_some_and(|m| !model::is_official(m)))
+            .unwrap_or(0);
+        act_all(
+            s,
+            &[
+                Action::ModAnswer {
+                    mods: vec![format!("#{uid}")],
+                    answer: session::Answer::Worked,
+                },
+                Action::Select {
+                    name: format!("#{uid}"),
+                },
+                Action::ModMenu {
+                    name: format!("#{uid}"),
+                },
+            ],
+        );
+    }),
+    ("answers-card", |s| {
+        let uid = s
+            .mods
+            .list(model::Side::Active)
+            .iter()
+            .copied()
+            .find(|&u| s.mods.get(u).is_some_and(|m| !model::is_official(m)))
+            .unwrap_or(0);
+        act_all(
+            s,
+            &[
+                Action::ModAnswer {
+                    mods: vec![format!("#{uid}")],
+                    answer: session::Answer::Worked,
+                },
+                Action::Select {
+                    name: format!("#{uid}"),
+                },
+                Action::DetailsTab {
+                    tab: workbench::DetailsTab::About,
+                },
+            ],
+        );
+    }),
+    ("answers-indicator", |s| {
+        answers_scene(s, 3, 0, false, false)
+    }),
+    ("answers-page", |s| answers_scene(s, 3, 1, false, true)),
+    ("answers-answered", |s| answers_scene(s, 3, 1, true, true)),
+    ("answers-review", answers_review_scene),
     ("update-notice", crate::update_actions::demo),
     ("settings-update", |s| {
         crate::update_actions::demo(s);
@@ -2776,13 +2967,15 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
             s.waker = Some(waker);
             live::poll(s);
             first_run::look_soon(s);
+            s.versions.root = crate::mod_updates::remote::data_dir().map(|d| d.join("versions"));
+            crate::versions::refresh(s);
             s.images.run_in_background();
             s.gallery.images.run_in_background();
             // A layout kept on the Saves screen opens there: read them now, off this thread.
             if s.screen == layout::Screen::Stats {
                 stats::wanted(s);
             }
-            if s.screen == layout::Screen::Saves {
+            if matches!(s.screen, layout::Screen::Saves | layout::Screen::Hub) {
                 saves::wanted(s);
             }
             if s.screen == layout::Screen::Textures {

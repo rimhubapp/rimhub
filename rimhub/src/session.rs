@@ -4,15 +4,25 @@
 //! **What a session is.** One launch RimHub recorded (`launches.rs`). The watcher sees the game
 //! start (`Live::running` false → true) and, on a thread, looks for a launch recorded just
 //! before; if there is one the session is *under way*, if not the game was started some other way
-//! and nothing is asked. When the game exits (true → false) an under-way session is *finished*,
+//! and nothing is asked. A game already running when RimHub opens is matched by its process's
+//! start time instead (`resumed`), so closing and reopening RimHub keeps the session. When the
+//! game exits (true → false) an under-way session is *finished*,
 //! and, only if "Ask after games" is on, becomes the prompt. A newer finished session replaces an
 //! unanswered older one; there is at most one prompt.
 //!
 //! **What the prompt leads to.** "Yes" makes the session the survey target (`Sessions::survey`)
 //! and opens the survey panel: one row per mod of the session, each Worked / Didn't work / Didn't
 //! touch it or don't know (the default). The answers live in `Sessions::draft`, in memory only;
-//! reviewing and sending them is a later package. Nothing here sends anything or touches the
+//! reviewing and sending them is `crate::reports`. Nothing here sends anything or touches the
 //! network.
+//!
+//! **Answering while the game runs.** With "Ask after games" on, "Answer about mods" by the Play
+//! button (`SurveyNow`) opens the same survey for the session under way, with the game version
+//! RimHub reads now. It leaves the after-game prompt alone. Closing the survey keeps its answers
+//! for that session (`Sessions::kept`), so reopening it, or saying yes to the banner when the game
+//! ends, starts from them; answers already sent unchanged aren't sent again. A game that ends
+//! while its survey is open turns it into the after-game survey, with no banner. A new session
+//! starts with no answers.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -100,6 +110,22 @@ pub fn started(
         })
 }
 
+/// The session of a game already running when RimHub opened: the newest recorded launch, if the
+/// game's process started at it or within `START_WINDOW_SECS` after. A start time that can't be
+/// read restores nothing, as does a game started before the launch or long after it.
+pub fn resumed(
+    launches: &[Launch],
+    versions: &[(u64, HashMap<String, String>)],
+    began: Option<u64>,
+) -> Option<Session> {
+    let began = began?;
+    // Both times are cut to whole seconds, so a game started right at Play may read as a second
+    // before the record.
+    (launches.last()?.time <= began + 1)
+        .then(|| started(launches, versions, began))
+        .flatten()
+}
+
 #[derive(Debug, Default)]
 pub struct Sessions {
     /// The game is running, as of the last update.
@@ -121,12 +147,26 @@ pub struct Sessions {
     /// What was said before, by mod (folded package ID) and game version: shown as a hint, and
     /// replaced by a new answer. Filled when answers are sent.
     pub said: HashMap<(String, String), bool>,
+    /// The answers given for one session, kept while RimHub runs: a survey closed during the game
+    /// and opened again, or after it ends, starts from them.
+    pub kept: Option<Kept>,
     /// The rows of the open survey, kept until the mods, the session or what was said changes.
     cache: RefCell<Option<(Stamp, Arc<Vec<Row>>)>>,
 }
 
+/// One session's answers, by folded package ID, and those of them already queued to send.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// The session's launch time.
+    pub time: u64,
+    pub answers: HashMap<String, Given>,
+    /// What was sent for this session; an answer sent unchanged isn't sent again. The server
+    /// keeps one answer per install, mod and game version, so a changed one replaces the old.
+    pub sent: HashMap<String, Given>,
+}
+
 /// What the cached rows were built from.
-type Stamp = (u64, u64, u64, usize, usize, usize, usize);
+type Stamp = (u64, u64, u64, usize, usize, usize, usize, (u64, usize));
 
 /// One mod's answer. "Don't know" is the default and is never sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +243,8 @@ pub enum Note {
     /// Doesn't list the game version that ran.
     Unlisted,
     Plain,
+    /// Its answer was sent for this game already.
+    Sent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,6 +286,11 @@ pub fn rows(s: &App) -> Arc<Vec<Row>> {
         session.before.len() + session.before_versions.len(),
         s.sessions.said.len(),
         session.ids.len(),
+        // Answers sent for this game go to the end of the list.
+        s.sessions
+            .kept
+            .as_ref()
+            .map_or((0, 0), |k| (k.time, k.sent.len())),
     );
     if let Some((was, rows)) = &*s.sessions.cache.borrow()
         && *was == stamp
@@ -256,6 +303,12 @@ pub fn rows(s: &App) -> Arc<Vec<Row>> {
 }
 
 fn build(s: &App, session: &Session) -> Vec<Row> {
+    let sent = s
+        .sessions
+        .kept
+        .as_ref()
+        .filter(|k| k.time == session.time)
+        .map(|k| &k.sent);
     let wanted: HashSet<&str> = session.ids.iter().map(String::as_str).collect();
     let before: HashSet<&str> = session.before.iter().map(String::as_str).collect();
     let had_before = session.before_time > 0;
@@ -279,7 +332,11 @@ fn build(s: &App, session: &Session) -> Vec<Row> {
                     .before_versions
                     .get(&key)
                     .is_some_and(|then| *then != m.version);
-            let (rank, note) = if had_before && !before.contains(key.as_str()) {
+            let (rank, note) = if sent.is_some_and(|sent| sent.contains_key(&key)) {
+                // Answered and sent for this game already: out of the way of the rest, but
+                // still there to change.
+                (4, Note::Sent)
+            } else if had_before && !before.contains(key.as_str()) {
                 (0, Note::New)
             } else if steam.is_some() || changed {
                 (1, Note::Updated(steam))
@@ -354,6 +411,12 @@ impl Sessions {
         match started {
             Some(session) if session.time > self.last_used => {
                 self.last_used = session.time;
+                // A new game starts with no answers; those of a game still waiting on the
+                // banner stay for it.
+                let waiting = self.prompt.as_ref().map(|p| p.time);
+                if self.kept.as_ref().is_some_and(|k| Some(k.time) != waiting) {
+                    self.kept = None;
+                }
                 self.under_way = Some(session);
             }
             // A launch already used, or none: a game started some other way.
@@ -363,13 +426,114 @@ impl Sessions {
         if self.was_running && !running {
             let finished = self.under_way.take();
             self.finished += u64::from(finished.is_some());
-            if ask && let Some(mut session) = finished {
+            if let Some(mut session) = finished {
                 session.ended = now;
                 session.game = game.to_owned();
-                self.prompt = Some(session);
+                match self
+                    .survey
+                    .as_mut()
+                    .filter(|open| open.time == session.time)
+                {
+                    // Already answering about it: the open survey is now the after-game one,
+                    // answers and all, and there is no banner to ask again.
+                    Some(open) => {
+                        *open = session;
+                        self.prompt = None;
+                    }
+                    None if ask => self.prompt = Some(session),
+                    None => {}
+                }
             }
         }
         self.was_running = running;
+    }
+
+    /// The RimHub-started game running now, if there is one.
+    pub fn under_way(&self) -> Option<&Session> {
+        self.under_way.as_ref()
+    }
+
+    /// Keeps the open survey's answers for its session, with what was sent for it.
+    fn stash(&mut self) {
+        let Some(session) = &self.survey else { return };
+        let sent = match self.kept.take() {
+            Some(k) if k.time == session.time => k.sent,
+            _ => HashMap::new(),
+        };
+        self.kept = Some(Kept {
+            time: session.time,
+            answers: self.draft.answers.clone(),
+            sent,
+        });
+    }
+
+    /// Notes answers of the open survey as sent, so unchanged they aren't sent again.
+    pub fn mark_sent<'a>(&mut self, keys: impl IntoIterator<Item = &'a str>) {
+        let Some(time) = self.survey.as_ref().map(|x| x.time) else {
+            return;
+        };
+        self.stash();
+        let Some(kept) = self.kept.as_mut().filter(|k| k.time == time) else {
+            return;
+        };
+        for key in keys {
+            if let Some(given) = self.draft.answers.get(key) {
+                kept.sent.insert(key.to_owned(), given.clone());
+            }
+        }
+    }
+
+    /// Whether the open survey's answer for `key` was already sent just as it is.
+    pub fn already_sent(&self, key: &str, given: &Given) -> bool {
+        self.sent_answer(key).is_some_and(|sent| sent == given)
+    }
+
+    /// What was sent for `key` for the open survey's game, if anything.
+    pub fn sent_answer(&self, key: &str) -> Option<&Given> {
+        let time = self.survey.as_ref()?.time;
+        self.kept
+            .as_ref()
+            .filter(|k| k.time == time)
+            .and_then(|k| k.sent.get(key))
+    }
+
+    /// How many answers were sent for the open survey's game.
+    pub fn sent_count(&self) -> usize {
+        let Some(time) = self.survey.as_ref().map(|x| x.time) else {
+            return 0;
+        };
+        self.kept
+            .as_ref()
+            .filter(|k| k.time == time)
+            .map_or(0, |k| k.sent.len())
+    }
+
+    /// How many of the open survey's answers would go if sent now: those not already sent just
+    /// as they are.
+    pub fn to_send(&self) -> usize {
+        self.draft
+            .answers
+            .iter()
+            .filter(|(key, given)| !self.already_sent(key, given))
+            .count()
+    }
+
+    /// Takes back answers marked as sent by a report the server refused: by folded package ID,
+    /// whether it worked. One marked since with another answer stays.
+    pub fn unmark_sent(&mut self, refused: &[(String, bool)]) {
+        let Some(kept) = self.kept.as_mut() else {
+            return;
+        };
+        for (key, worked) in refused {
+            let answer = if *worked {
+                Answer::Worked
+            } else {
+                Answer::Didnt
+            };
+            if kept.sent.get(key).is_some_and(|g| g.answer == answer) {
+                kept.sent.remove(key);
+            }
+        }
     }
 
     /// The session to ask about now: never while a game runs.
@@ -407,6 +571,122 @@ fn survey_row(s: &App, name: &str) -> Result<Row, String> {
         })
 }
 
+/// Makes `session` the open survey, starting from the answers kept for it, and shows the panel.
+/// A survey open for another session keeps its answers for that one. With none kept (RimHub was
+/// restarted since), what `reports.json` says was sent for this game is where it starts.
+fn open(s: &mut App, session: Session) {
+    s.sessions.stash();
+    let time = session.time;
+    let revision = s.sessions.draft.revision + 1;
+    let had = s.sessions.kept.as_ref().is_some_and(|k| k.time == time);
+    let kept_sent = had
+        .then(|| s.sessions.kept.as_ref().map(|k| k.sent.clone()))
+        .flatten();
+    let game = if session.game.is_empty() {
+        s.mods.current_game()
+    } else {
+        session.game.clone()
+    };
+    s.sessions.survey = Some(session);
+    s.sessions.kept = None;
+    let sent_map = match kept_sent {
+        Some(sent) => sent,
+        None => {
+            let sent = crate::reports::sent_for(s, s.sessions.survey.as_ref().unwrap());
+            given_now(s, sent)
+        }
+    };
+    // The shared store starts the survey: local marks and survey answers for this game and
+    // mod version, then what was sent for this game.
+    let mut answers = HashMap::new();
+    for row in rows(s).iter() {
+        let Some(pending) = s.reports.store.pending_for(&row.key, &game) else {
+            continue;
+        };
+        let current = s
+            .mods
+            .get(row.uid)
+            .map(|m| crate::reports::clean_version(&m.version).unwrap_or_default())
+            .unwrap_or_default();
+        if crate::reports::clean_version(&pending.mod_version).unwrap_or_default() != current {
+            continue;
+        }
+        answers.insert(
+            row.key.clone(),
+            Given {
+                answer: if pending.worked {
+                    Answer::Worked
+                } else {
+                    Answer::Didnt
+                },
+                mod_version: pending.mod_version.clone(),
+                workshop_id: pending.workshop_id.clone(),
+            },
+        );
+    }
+    for (key, given) in &sent_map {
+        answers.entry(key.clone()).or_insert_with(|| given.clone());
+    }
+    let sent = sent_map;
+    s.sessions.kept = Some(Kept {
+        time,
+        answers: answers.clone(),
+        sent,
+    });
+    s.sessions.draft = Draft {
+        answers,
+        revision,
+        ..Draft::default()
+    };
+    s.reports.reviewing = None;
+    s.reports.receipt = None;
+    show_survey(s);
+}
+
+/// Answers read back from what was sent, by folded package ID, as the survey would give them
+/// now: with the mod's version and Workshop item, so sending them unchanged is seen as a repeat.
+/// Mods of the game no longer installed are left out.
+fn given_now(s: &App, sent: HashMap<String, bool>) -> HashMap<String, Given> {
+    rows(s)
+        .iter()
+        .filter_map(|row| {
+            let worked = *sent.get(&row.key)?;
+            Some((
+                row.key.clone(),
+                Given {
+                    answer: if worked {
+                        Answer::Worked
+                    } else {
+                        Answer::Didnt
+                    },
+                    mod_version: s
+                        .mods
+                        .get(row.uid)
+                        .map_or_else(String::new, |m| m.version.clone()),
+                    workshop_id: crate::unsubscribe::workshop_id(s, row.uid).unwrap_or_default(),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// A task of its own: it fills the window, with the layout kept for "Restore" and for when it
+/// closes. Only on the tab showing: a copy left in another tab's layout would come back there.
+fn show_survey(s: &mut App) {
+    for kept in s.stashed.values_mut() {
+        kept.remove(&Panel::Survey);
+    }
+    if !s.layout.contains(&Panel::Survey) {
+        s.layout.dock_at_root(Panel::Survey, DockEdge::Right, 0.5);
+    }
+    s.layout.maximize(Panel::Survey);
+}
+
+/// Whether "Answer about mods" shows: a game RimHub started is running and asking is on.
+pub fn can_answer_now(s: &App) -> bool {
+    s.settings.prefs.ask_after_games && s.live.running && s.sessions.under_way().is_some()
+}
+
 pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
     match action {
         Action::ReportsAsk { on } => {
@@ -433,16 +713,30 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .prompt
                 .take()
                 .ok_or_else(|| tr("There is no finished game to answer about").to_owned())?;
-            s.sessions.survey = Some(session);
-            s.sessions.draft = Draft::default();
-            s.reports.reviewing = None;
-            // A task of its own: it fills the window, with the layout kept for "Restore" and
-            // for when it closes.
-            if !s.layout.contains(&Panel::Survey) {
-                s.layout.dock_at_root(Panel::Survey, DockEdge::Right, 0.5);
-            }
-            s.layout.maximize(Panel::Survey);
+            open(s, session);
             Ok(tr("Say which mods worked. Nothing is sent from here").into())
+        }
+        Action::SurveyNow => {
+            if !s.settings.prefs.ask_after_games {
+                return Err(tr("Turn on Ask after games in Settings to answer about mods").into());
+            }
+            let mut session = s
+                .sessions
+                .under_way()
+                .filter(|_| s.live.running)
+                .cloned()
+                .ok_or_else(|| tr("No game started from RimHub is running").to_owned())?;
+            // The version RimHub reads now: the report needs it, and the game hasn't ended to
+            // be noted with it.
+            session.game = s.mods.current_game();
+            if s.sessions.survey.as_ref().map(|x| x.time) == Some(session.time) {
+                // Already open: bring it forward, at the questions.
+                s.reports.receipt = None;
+                show_survey(s);
+            } else {
+                open(s, session);
+            }
+            Ok(tr("Say which mods worked so far. Nothing is sent from here").into())
         }
         Action::SurveyDismiss { never } => {
             if s.sessions.prompt.is_none() {
@@ -457,7 +751,9 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             Ok(tr("Not asking about that game").into())
         }
         Action::SurveyCancel => {
-            // Also what the panel's close button does, so no survey is left behind it.
+            // Also what the panel's close button does, so no survey is left behind it. Its
+            // answers stay for that session.
+            s.sessions.stash();
             let open = s.sessions.survey.take().is_some();
             let shown = s.layout.remove(&Panel::Survey);
             if !open && !shown {
@@ -465,6 +761,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             }
             s.sessions.draft = Draft::default();
             s.reports.reviewing = None;
+            s.reports.receipt = None;
             s.layout_changed();
             Ok(tr("Survey closed").into())
         }
@@ -475,20 +772,46 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 .get(row.uid)
                 .map_or_else(String::new, |m| m.version.clone());
             let workshop_id = crate::unsubscribe::workshop_id(s, row.uid).unwrap_or_default();
-            let draft = &mut s.sessions.draft;
+            let game = s
+                .sessions
+                .survey
+                .as_ref()
+                .map(|x| {
+                    if x.game.is_empty() {
+                        s.mods.current_game()
+                    } else {
+                        x.game.clone()
+                    }
+                })
+                .unwrap_or_else(|| s.mods.current_game());
             s.reports.reviewing = None;
+            s.reports.receipt = None;
             match answer {
-                Answer::Unknown => draft.answers.remove(&row.key),
-                _ => draft.answers.insert(
-                    row.key,
-                    Given {
-                        answer: *answer,
+                Answer::Unknown => {
+                    s.sessions.draft.answers.remove(&row.key);
+                    s.reports.store.remove_pending(&row.key, &game);
+                }
+                _ => {
+                    s.sessions.draft.answers.insert(
+                        row.key.clone(),
+                        Given {
+                            answer: *answer,
+                            mod_version: mod_version.clone(),
+                            workshop_id: workshop_id.clone(),
+                        },
+                    );
+                    s.reports.store.set_pending(crate::reports::PendingAnswer {
+                        package_id: row.key.clone(),
+                        game,
+                        worked: *answer == Answer::Worked,
                         mod_version,
                         workshop_id,
-                    },
-                ),
+                        time: crate::launches::now(),
+                    });
+                }
             };
-            draft.revision += 1;
+            s.sessions.draft.revision += 1;
+            crate::reports::save_now(s);
             Ok(crate::tr!("{}: {}", row.name, tr(answer.label())))
         }
         Action::SurveyShowAll => {
@@ -517,10 +840,15 @@ pub fn describe(s: &App) -> serde_json::Value {
     let one = |session: &Option<Session>| {
         session
             .as_ref()
-            .map(|x| serde_json::json!({"time": x.time, "mods": x.ids.len()}))
+            .map(|x| serde_json::json!({"time": x.time, "mods": x.ids.len(), "game_ended": x.ended != 0}))
     };
     serde_json::json!({
         "ask_after_games": s.settings.prefs.ask_after_games,
+        // "Answer about mods" shows: `survey_now` opens the survey for the running game.
+        "answer_now": can_answer_now(s),
+        "kept": s.sessions.kept.as_ref().map(|k| serde_json::json!({
+            "time": k.time, "answers": k.answers.len(), "sent": k.sent.len(),
+        })),
         "prompt": one(&s.sessions.prompt),
         "prompt_showing": s.sessions.asking(s.live.running).is_some() && s.settings.prefs.ask_after_games,
         "survey": one(&s.sessions.survey),
@@ -1024,6 +1352,211 @@ mod tests {
             })
             .unwrap_err();
         assert!(err.contains("isn't one of the mods in that game"), "{err}");
+    }
+
+    /// A demo app with asking on and a game RimHub started running, on its first `n` mods.
+    fn playing(n: usize, time: u64) -> (App, Vec<u32>) {
+        let mut app = App::demo();
+        app.apply(&Action::ReportsAsk { on: true }).unwrap();
+        let uids: Vec<u32> = app.mods.list(Side::Active)[..n].to_vec();
+        start(&mut app, &uids, time);
+        (app, uids)
+    }
+
+    fn start(app: &mut App, uids: &[u32], time: u64) {
+        let ids = uids.iter().map(|&u| key_of(app, u)).collect();
+        app.live.running = true;
+        let ask = app.settings.prefs.ask_after_games;
+        app.sessions.observe_at(
+            true,
+            Some(Session {
+                time,
+                ids,
+                ..Session::default()
+            }),
+            ask,
+            time,
+            "",
+        );
+    }
+
+    fn end(app: &mut App, now: u64) {
+        app.live.running = false;
+        let ask = app.settings.prefs.ask_after_games;
+        app.sessions.observe_at(false, None, ask, now, "1.6");
+    }
+
+    fn worked(app: &mut App, uid: u32) {
+        app.apply(&Action::SurveyAnswer {
+            target: format!("#{uid}"),
+            answer: Answer::Worked,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn answering_while_the_game_runs_needs_asking_on_and_leaves_the_banner_alone() {
+        let mut app = App::demo();
+        let uids: Vec<u32> = app.mods.list(Side::Active)[..3].to_vec();
+        start(&mut app, &uids, 100);
+        assert!(!can_answer_now(&app), "asking is off");
+        assert!(app.apply(&Action::SurveyNow).is_err());
+        app.apply(&Action::ReportsAsk { on: true }).unwrap();
+        assert!(can_answer_now(&app));
+        assert_eq!(describe(&app)["answer_now"], true);
+        // An older game still waiting on its banner keeps it.
+        app.sessions.prompt = Some(session(50));
+        app.apply(&Action::SurveyNow).unwrap();
+        assert_eq!(app.sessions.prompt, Some(session(50)));
+        let open = app.sessions.survey.clone().unwrap();
+        assert_eq!((open.time, open.ended), (100, 0), "still running");
+        assert_eq!(open.game, app.mods.current_game(), "the report needs it");
+        assert!(!open.game.is_empty());
+        assert!(app.layout.contains(&Panel::Survey));
+        assert_eq!(rows(&app).len(), 3);
+        assert_eq!(describe(&app)["survey"]["game_ended"], false);
+        // A game started some other way has nothing to answer about.
+        let mut app = App::demo();
+        app.apply(&Action::ReportsAsk { on: true }).unwrap();
+        app.live.running = true;
+        app.sessions.observe_at(true, None, true, 0, "");
+        assert!(!can_answer_now(&app));
+        assert!(app.apply(&Action::SurveyNow).is_err());
+    }
+
+    #[test]
+    fn a_game_running_when_rimhub_opens_resumes_its_launch_only_if_it_started_then() {
+        let launches = [launch(10, &["test.old"]), launch(1000, &["test.first"])];
+        // Started a second after Play, or one second "before" it from rounding: this launch.
+        let found = resumed(&launches, &[], Some(1001)).unwrap();
+        assert_eq!((found.time, found.before_time), (1000, 10));
+        assert_eq!(found.ids, ["test.first"]);
+        assert_eq!(
+            resumed(&launches, &[], Some(999)).map(|s| s.time),
+            Some(1000)
+        );
+        assert!(resumed(&launches, &[], Some(1000 + START_WINDOW_SECS)).is_some());
+        // Much later, or well before Play: started some other way.
+        assert_eq!(
+            resumed(&launches, &[], Some(1000 + START_WINDOW_SECS + 1)),
+            None
+        );
+        assert_eq!(resumed(&launches, &[], Some(900)), None);
+        // No record, or a start time that couldn't be read.
+        assert_eq!(resumed(&[], &[], Some(1001)), None);
+        assert_eq!(resumed(&launches, &[], None), None);
+    }
+
+    #[test]
+    fn a_resumed_session_shows_the_button_and_the_banner_after_the_game() {
+        let mut app = App::demo();
+        app.apply(&Action::ReportsAsk { on: true }).unwrap();
+        let ids: Vec<String> = app.mods.list(Side::Active)[..3]
+            .iter()
+            .map(|&u| key_of(&app, u))
+            .collect();
+        let launches = [Launch {
+            time: 1000,
+            ids,
+            errors: None,
+        }];
+        // RimHub opens with the game already running: its first look is "running".
+        app.live.running = true;
+        let session = resumed(&launches, &[], Some(1001));
+        app.sessions.observe_at(true, session, true, 5000, "");
+        assert!(can_answer_now(&app));
+        app.apply(&Action::SurveyNow).unwrap();
+        assert_eq!(rows(&app).len(), 3);
+        app.apply(&Action::SurveyCancel).unwrap();
+        // The game quits: the after-game banner, as for a game seen starting.
+        app.live.running = false;
+        app.sessions.observe_at(false, None, true, 6000, "1.6");
+        let asked = app.sessions.asking(false).unwrap();
+        assert_eq!((asked.time, asked.ended), (1000, 6000));
+        // Not resumed (start time unknown): no button, no banner.
+        let mut app = App::demo();
+        app.apply(&Action::ReportsAsk { on: true }).unwrap();
+        app.live.running = true;
+        let session = resumed(&launches, &[], None);
+        app.sessions.observe_at(true, session, true, 5000, "");
+        assert!(!can_answer_now(&app));
+        app.live.running = false;
+        app.sessions.observe_at(false, None, true, 6000, "1.6");
+        assert!(app.sessions.asking(false).is_none());
+    }
+
+    #[test]
+    fn answers_given_during_the_game_are_kept_and_fill_the_banners_survey() {
+        let (mut app, uids) = playing(3, 100);
+        app.apply(&Action::SurveyNow).unwrap();
+        worked(&mut app, uids[0]);
+        app.apply(&Action::SurveyCancel).unwrap();
+        assert!(app.sessions.prompt.is_none(), "no banner during the game");
+        app.apply(&Action::SurveyNow).unwrap();
+        assert_eq!(
+            app.sessions.draft.answer(&key_of(&app, uids[0])),
+            Answer::Worked
+        );
+        worked(&mut app, uids[1]);
+        app.apply(&Action::SurveyCancel).unwrap();
+        end(&mut app, 500);
+        assert!(!can_answer_now(&app));
+        let asked = app.sessions.prompt.clone().expect("the usual banner");
+        assert_eq!((asked.time, asked.ended), (100, 500));
+        app.apply(&Action::SurveyOpen).unwrap();
+        assert_eq!(app.sessions.draft.answered(), 2, "the earlier answers");
+        assert_eq!(app.sessions.survey.as_ref().unwrap().ended, 500);
+    }
+
+    #[test]
+    fn a_game_that_ends_with_its_survey_open_keeps_the_answers_and_asks_nothing_more() {
+        let (mut app, uids) = playing(3, 100);
+        app.sessions.prompt = Some(session(50));
+        app.apply(&Action::SurveyNow).unwrap();
+        worked(&mut app, uids[2]);
+        end(&mut app, 400);
+        assert!(
+            app.sessions.prompt.is_none(),
+            "no second prompt, nor the older one"
+        );
+        let open = app.sessions.survey.clone().unwrap();
+        assert_eq!(
+            (open.time, open.ended, open.game.as_str()),
+            (100, 400, "1.6")
+        );
+        assert_eq!(
+            app.sessions.draft.answer(&key_of(&app, uids[2])),
+            Answer::Worked
+        );
+    }
+
+    #[test]
+    fn a_new_game_starts_from_the_shared_pending_answers_and_drops_the_last_games_session() {
+        let (mut app, uids) = playing(3, 100);
+        app.apply(&Action::SurveyNow).unwrap();
+        worked(&mut app, uids[0]);
+        app.apply(&Action::SurveyCancel).unwrap();
+        end(&mut app, 200);
+        // The banner for the first game still has its session while the second runs.
+        start(&mut app, &uids, 300);
+        assert_eq!(app.sessions.kept.as_ref().map(|k| k.time), Some(100));
+        app.apply(&Action::SurveyNow).unwrap();
+        assert_eq!(
+            app.sessions.draft.answered(),
+            1,
+            "the answer is still pending in the shared store"
+        );
+        assert_eq!(
+            app.sessions.draft.answer(&key_of(&app, uids[0])),
+            Answer::Worked
+        );
+        app.apply(&Action::SurveyCancel).unwrap();
+        // Once that banner has gone, starting a game drops this run's kept session answers.
+        app.apply(&Action::SurveyDismiss { never: false }).ok();
+        end(&mut app, 400);
+        app.sessions.prompt = None;
+        start(&mut app, &uids, 500);
+        assert!(app.sessions.kept.is_none());
     }
 
     #[test]

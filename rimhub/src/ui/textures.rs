@@ -1,14 +1,16 @@
-//! The Textures screen: its own bar (Conflicts | DDS files, what's read, Stop, Read again), then
-//! one of two halves.
+//! The Textures screen, in Atlas: its header and parts (Conflicts | DDS files), then one of the
+//! two halves.
 //!
 //! - Conflicts: the pairs of active mods that ship the same texture on the left, the picked
-//!   pair's textures under it, and the picked texture from both mods side by side (or their
-//!   difference) on the right, with which one the game uses and a button to use the other.
+//!   pair's textures under it, and the picked texture from both mods on the right. The two
+//!   pictures are inspected in step (one zoom and one pan for both), with their pixels and sizes,
+//!   which mod wins by load order, the conflict path, and the buttons that choose which one the
+//!   game uses.
 //! - DDS files: RimStack's table of every mod's textures (count, PNG and DDS sizes, state), what
 //!   can be done to all of them above it, and the picked mod, or what a check found, beside it.
 //!
 //! The logic is in `crate::textures`; this only builds actions. Every list is `virtual_rows` of
-//! one fixed height.
+//! one fixed height. On a narrow window the two halves stack instead of sitting side by side.
 
 use crate::language::tr;
 use crate::tr;
@@ -16,27 +18,30 @@ use std::borrow::Cow;
 
 use rimstack_core::mods::textures::State;
 use rune::{Drag, El, GrowthSpec, Phase, ScrollSpec, Tx, WheelEvent, col, el, icon, row, text};
-use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, TextInput,
-};
+use rune_kit::{ControlSize, Kit, ScrollBar, Slider, TextInput};
 
-use super::{act, empty, lucide, surfaces};
+use super::atlas::{self, Kind, Tone};
+use super::{act, lucide};
 use crate::app::{Action, App};
 use crate::textures::{
     Ask, DdsRow, FoundKind, FoundLine, Keep, Line, Look, NO_CONVERSION, Pair, Part, Shared,
     bytes_said,
 };
 
-/// A conflicts row: a pair, or one of its textures (two lines each).
-const LINE: f32 = 44.0;
+/// A conflicts row: a pair, or one of its textures.
+const LINE: f32 = 56.0;
 /// A DDS table row.
-const ROW: f32 = 32.0;
-/// A found file's row.
-const FILE: f32 = 28.0;
+const ROW: f32 = 56.0;
+/// A found file's row, and a found group's.
+const FILE: f32 = 40.0;
 /// The DDS table's number columns.
 const COUNT_W: f32 = 72.0;
 const SIZE_W: f32 = 84.0;
 const DDS_W: f32 = 104.0;
+/// The pairs list's height, and the picked mod's, when the window is too narrow for them beside
+/// the picture or the table.
+const STACKED_PAIRS: f32 = 240.0;
+const STACKED_SIDE: f32 = 320.0;
 
 /// The panel header's count (only shown when Textures shares a screen with other panels).
 pub fn count(s: &App) -> Option<String> {
@@ -126,111 +131,98 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn body(s: &App, k: &Kit) -> El {
     let t = &s.textures;
+    let page = atlas::page("textures").child(header(s));
     if t.scan.is_none() {
-        return match t.progress_said() {
-            Some(said) => empty::state("textures-empty", &lucide::IMAGE, &said, None, k)
-                .child(stop_button(k)),
-            None => empty::state(
+        let state = match t.progress_said() {
+            Some(said) => atlas::empty(
+                "textures-empty",
+                &lucide::IMAGE,
+                said,
+                String::new(),
+                Some(stop_button()),
+            ),
+            None => atlas::empty(
                 "textures-empty",
                 &lucide::IMAGE,
                 tr("The textures aren't read yet"),
-                Some(tr("Every mod's textures are counted, and the ones two active mods both ship are found.")),
-                k,
-            )
-            .child(read_button(s, k)),
+                tr(
+                    "Every mod's textures are counted, and the ones two active mods both ship are found.",
+                ),
+                Some(read_button(s, Kind::Primary)),
+            ),
         };
+        return page.child(state.grow(1.0));
     }
+    let narrow = atlas::narrow(s);
     let main = match t.part {
-        Part::Conflicts => conflicts(s, k),
-        Part::Dds => dds(s, k),
+        Part::Conflicts => conflicts(s, k, narrow),
+        Part::Dds => dds(s, k, narrow),
     };
-    col()
-        .key("textures")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .child(header(s, k))
+    page.child(toolbar(s))
         .children(problem(s, k))
         .child(main.grow(1.0).min_h(0.0))
 }
 
-fn read_button(s: &App, k: &Kit) -> El {
-    Button::new(tr("Read again"))
-        .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
-        .disabled(s.textures.is_running())
-        .on_press(|s: &mut App| act(s, Action::TexturesRead))
-        .build(k)
-        .key("textures-read")
-        .help(tr(
-            "Count every mod's textures again, after mods changed outside RimHub",
-        ))
-}
-
-fn stop_button(k: &Kit) -> El {
-    Button::new(tr("Stop"))
-        .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
-        .on_press(|s: &mut App| act(s, Action::TexturesStop))
-        .build(k)
-        .key("textures-stop")
-        .help(tr(
-            "Stops after the current mod; what is already done is kept",
-        ))
-}
-
-/// A segmented control of `(key, label, on)` tabs.
-fn tabs(key: &str, label: &str, items: Vec<(String, String, bool, Action)>, k: &Kit) -> El {
-    let sf = surfaces();
-    items.into_iter().fold(
-        row()
-            .key(key.to_owned())
-            .role("tablist")
-            .label(label.to_owned())
-            .padding(2.0)
-            .gap(2.0)
-            .radius(6.0)
-            .fill(sf.seg)
-            .center_y(),
-        |r, (key, said, on, action)| {
-            let tab = row()
-                .key(key)
-                .role("tab")
-                .label(said.clone())
-                .a11y_selected(on)
-                .focusable(true)
-                .h(22.0)
-                .px(8.0)
-                .radius(4.0)
-                .center_y()
-                .child(text(said).font(k.ty.small_medium).color(if on {
-                    k.c.text_strong
-                } else {
-                    k.c.text_muted
-                }))
-                .on_press(move |s: &mut App| act(s, action.clone()));
-            r.child(match on {
-                true => tab.fill(sf.ctl_hi),
-                false => tab.hover(k.c.hover),
-            })
-        },
+fn header(s: &App) -> El {
+    let actions = match s.textures.scan.is_some() {
+        true => vec![read_button(s, Kind::Secondary)],
+        false => Vec::new(),
+    };
+    atlas::header(
+        s,
+        "textures",
+        tr("Textures"),
+        Some(
+            tr("Where two active mods ship the same texture, and the DDS files each mod has")
+                .into(),
+        ),
+        actions,
     )
 }
 
-/// The screen's bar: which half, what's read, and the job running.
-fn header(s: &App, k: &Kit) -> El {
+fn read_button(s: &App, kind: Kind) -> El {
+    atlas::when(
+        atlas::button(
+            "textures-read",
+            tr("Read again"),
+            kind,
+            Some(&lucide::REFRESH),
+        )
+        .help(tr(
+            "Count every mod's textures again, after mods changed outside RimHub",
+        )),
+        !s.textures.is_running(),
+        |s: &mut App| act(s, Action::TexturesRead),
+    )
+}
+
+fn stop_button() -> El {
+    atlas::button(
+        "textures-stop",
+        tr("Stop"),
+        Kind::Secondary,
+        Some(&lucide::X),
+    )
+    .on_press(|s: &mut App| act(s, Action::TexturesStop))
+    .help(tr(
+        "Stops after the current mod; what is already done is kept",
+    ))
+}
+
+/// The part tabs, the summary of what's on show, and the job running.
+fn toolbar(s: &App) -> El {
     let t = &s.textures;
     let parts = Part::ALL
         .into_iter()
         .map(|part| {
-            (
-                format!("textures-part-{}", part.key()),
-                tr(part.label()).to_string(),
+            atlas::tab(
+                &format!("textures-part-{}", part.key()),
+                tr(part.label()),
                 t.part == part,
-                Action::TexturesPart { part },
             )
+            .on_press(move |s: &mut App| act(s, Action::TexturesPart { part }))
         })
-        .collect();
+        .collect::<Vec<El>>();
     let summary = match t.part {
         Part::Conflicts => {
             let n = t.pairs().len();
@@ -254,47 +246,36 @@ fn header(s: &App, k: &Kit) -> El {
             )
         }
     };
-    let stopped = t.scan.as_ref().is_some_and(|s| s.stopped).then(|| {
-        Badge::new(tr("Stopped early"))
-            .variant(BadgeVariant::Warning)
-            .build(k)
-    });
+    let stopped = t
+        .scan
+        .as_ref()
+        .is_some_and(|scan| scan.stopped)
+        .then(|| atlas::pill("textures-stopped", Tone::Warning, tr("Stopped early")));
     let running = t.progress_said().map(|said| {
         row()
             .gap(8.0)
             .center_y()
-            .child(
-                text(said)
-                    .key("textures-progress")
-                    .role("status")
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_accent)
-                    .truncate(),
-            )
-            .child(stop_button(k))
+            .child(atlas::status("textures-progress", Tone::Accent, said).role("status"))
+            .child(stop_button())
     });
     row()
-        .key("textures-header")
+        .key("textures-toolbar")
         .w_full()
-        .h(40.0)
-        .px(12.0)
+        .px(atlas::gutter(s))
+        .pb(10.0)
         .gap(12.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(tabs("textures-parts", tr("Textures"), parts, k))
+        .flex_wrap()
+        .child(atlas::tabs("textures-parts", tr("Textures"), parts))
         .child(
-            text(summary)
+            atlas::meta(summary)
                 .key("textures-summary")
-                .font(k.ty.small_medium)
-                .color(k.c.text_base)
-                .shrink()
                 .min_w(0.0)
-                .truncate(),
+                .shrink(),
         )
         .children(stopped)
         .child(el().grow(1.0))
         .children(running)
-        .child(read_button(s, k))
 }
 
 /// What the last job said went wrong, or what waits to be confirmed.
@@ -304,22 +285,23 @@ fn problem(s: &App, k: &Kit) -> Option<El> {
         return Some(confirm(s, ask, k));
     }
     let said = t.problem.clone()?;
+    let tokens = atlas::t();
     Some(
         row()
             .key("textures-problem")
             .role("alert")
             .w_full()
-            .px(12.0)
-            .py(8.0)
-            .gap(8.0)
+            .px(atlas::gutter(s))
+            .py(10.0)
+            .gap(10.0)
             .center_y()
-            .fill(k.c.danger.bg)
-            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.danger.border)
-            .child(icon(&lucide::CIRCLE_ALERT, 14.0).color(k.c.danger.fg))
+            .fill(tokens.error.alpha(0.10))
+            .border_sides([0.0, 0.0, 1.0, 0.0], tokens.error.alpha(0.45))
+            .child(icon(&lucide::CIRCLE_ALERT, 16.0).color(tokens.error))
             .child(
                 text(said)
                     .font(k.ty.small_medium)
-                    .color(k.c.danger.fg)
+                    .color(tokens.ink)
                     .wrap()
                     .grow(1.0)
                     .min_w(0.0),
@@ -330,6 +312,7 @@ fn problem(s: &App, k: &Kit) -> Option<El> {
 /// RimStack's confirmation: what will change, the first file, Cancel, and the deed.
 fn confirm(s: &App, ask: Ask, k: &Kit) -> El {
     let t = &s.textures;
+    let tokens = atlas::t();
     let rows = t.rows();
     let (said, first, deed, danger) = match ask {
         Ask::RemoveAll => {
@@ -382,52 +365,51 @@ fn confirm(s: &App, ask: Ask, k: &Kit) -> El {
         }
     };
     let tone = match danger {
-        true => &k.c.danger,
-        false => &k.c.warning,
+        true => tokens.error,
+        false => tokens.warn,
     };
     row()
         .key("textures-confirm")
         .role("alertdialog")
         .label(said.clone())
         .w_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(10.0)
+        .px(atlas::gutter(s))
+        .py(10.0)
+        .gap(12.0)
         .center_y()
-        .fill(tone.bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], tone.border)
+        .flex_wrap()
+        .fill(tone.alpha(0.10))
+        .border_sides([0.0, 0.0, 1.0, 0.0], tone.alpha(0.45))
+        .child(icon(&lucide::ALERT, 16.0).color(tone))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(said).font(k.ty.small_medium).color(tone.fg).wrap())
+                .child(text(said).font(k.ty.small_medium).color(tokens.ink).wrap())
                 .children(first.map(|f| {
                     text(tr!("The first of them: {}", f))
                         .font(k.ty.text_xsmall)
-                        .color(k.c.text_muted)
+                        .color(tokens.sub)
                         .truncate()
                 })),
         )
         .child(
-            Button::new(tr("Cancel"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut App| act(s, Action::TexturesCancelAsk))
-                .build(k)
-                .key("textures-confirm-cancel"),
+            atlas::button("textures-confirm-cancel", tr("Cancel"), Kind::Quiet, None)
+                .on_press(|s: &mut App| act(s, Action::TexturesCancelAsk)),
         )
         .child(
-            Button::new(deed)
-                .variant(if danger {
-                    ButtonVariant::Danger
+            atlas::button(
+                "textures-confirm-do",
+                deed,
+                if danger {
+                    Kind::Danger
                 } else {
-                    ButtonVariant::Warning
-                })
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut App| act(s, Action::TexturesConfirm))
-                .build(k)
-                .key("textures-confirm-do"),
+                    Kind::Secondary
+                },
+                None,
+            )
+            .on_press(|s: &mut App| act(s, Action::TexturesConfirm)),
         )
 }
 
@@ -458,41 +440,54 @@ fn line_key(line: Line) -> String {
     }
 }
 
-fn conflicts(s: &App, k: &Kit) -> El {
+fn conflicts(s: &App, k: &Kit, narrow: bool) -> El {
     let t = &s.textures;
     if t.pairs().is_empty() {
-        return empty::state(
+        return atlas::empty(
             "textures-no-conflicts",
             &lucide::CHECK,
             tr("No two active mods ship the same texture"),
-            Some(tr("When two do, the game uses the one from the mod that loads later. They'd be listed here, side by side.")),
-            k,
+            tr("When two do, the game uses the one from the mod that loads later. They'd be listed here, side by side."),
+            Some(
+                atlas::button(
+                    "textures-to-dds",
+                    tr("Show DDS files"),
+                    Kind::Secondary,
+                    None,
+                )
+                .on_press(|s: &mut App| act(s, Action::TexturesPart { part: Part::Dds })),
+            ),
         )
-        .child(
-            Button::new(tr("Show DDS files"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut App| act(s, Action::TexturesPart { part: Part::Dds }))
-                .build(k)
-                .key("textures-to-dds"),
-        );
+        .grow(1.0);
     }
-    row()
-        .key("textures-conflicts")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .child(pair_list(s, k))
-        .child(compare(s, k))
+    let pairs = pair_list(s, k, narrow);
+    match narrow {
+        true => col()
+            .key("textures-conflicts")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(pairs)
+            .child(compare(s, k, true)),
+        false => row()
+            .key("textures-conflicts")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(pairs)
+            .child(compare(s, k, false)),
+    }
 }
 
-fn pair_list(s: &App, k: &Kit) -> El {
+fn pair_list(s: &App, k: &Kit, narrow: bool) -> El {
     let t = &s.textures;
+    let tokens = atlas::t();
     let mut input = TextInput::new(&t.filter)
         .placeholder(tr("Filter textures and mods"))
         .label(tr("Filter the conflicting textures by name or mod"))
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(None)
+        .height(atlas::control_height())
         .on_edit(|s: &mut App| &mut s.textures.filter)
         .on_change(|s: &mut App, _: &mut Tx| {
             let text = s.textures.filter.text.clone();
@@ -528,7 +523,7 @@ fn pair_list(s: &App, k: &Kit) -> El {
                 )
             },
             move |s: &App, i| match s.textures.lines.get(i) {
-                Some(&Line::Pair(p)) => pair_row(s, p, &kit),
+                Some(&Line::Pair(p)) => pair_row(s, p),
                 Some(&Line::Texture(p, at)) => texture_row(s, p, at, &kit),
                 None => el().h(LINE),
             },
@@ -539,7 +534,7 @@ fn pair_list(s: &App, k: &Kit) -> El {
             .w_full()
             .grow(1.0)
             .center()
-            .gap(10.0)
+            .gap(12.0)
             .padding(16.0)
             .child(
                 text(crate::tr!(
@@ -547,23 +542,24 @@ fn pair_list(s: &App, k: &Kit) -> El {
                     format!("{:?}", t.filter.text)
                 ))
                 .font(k.ty.ui)
-                .color(k.c.text_muted)
+                .color(tokens.sub)
                 .wrap(),
             )
             .child(
-                Button::new(tr("Clear filter"))
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
-                    .on_press(|s: &mut App| {
-                        act(
-                            s,
-                            Action::TexturesFilter {
-                                text: String::new(),
-                            },
-                        )
-                    })
-                    .build(k)
-                    .key("textures-clear-filter"),
+                atlas::button(
+                    "textures-clear-filter",
+                    tr("Clear filter"),
+                    Kind::Secondary,
+                    None,
+                )
+                .on_press(|s: &mut App| {
+                    act(
+                        s,
+                        Action::TexturesFilter {
+                            text: String::new(),
+                        },
+                    )
+                }),
             ),
         _ => col()
             .key("textures-lines")
@@ -576,25 +572,32 @@ fn pair_list(s: &App, k: &Kit) -> El {
             .child(rows)
             .scroll_bar(k),
     };
-    col()
-        .key("textures-pairs-side")
-        .w_frac(0.36)
-        .min_w(260.0)
-        .max_w(420.0)
-        .h_full()
-        .min_h(0.0)
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)
+    let frame = col().key("textures-pairs-side").min_w(0.0).min_h(0.0);
+    let frame = match narrow {
+        true => frame
+            .w_full()
+            .h(STACKED_PAIRS)
+            .border_sides([0.0, 0.0, 1.0, 0.0], tokens.line),
+        false => frame
+            .w_frac(0.36)
+            .min_w(260.0)
+            .max_w(420.0)
+            .h_full()
+            .border_sides([0.0, 1.0, 0.0, 0.0], tokens.line),
+    };
+    frame
         .child(
             row()
                 .w_full()
-                .padding(8.0)
+                .padding(12.0)
                 .child(input.build(k).key("textures-filter").grow(1.0).min_w(0.0)),
         )
         .child(list)
 }
 
-fn pair_row(s: &App, p: usize, k: &Kit) -> El {
+fn pair_row(s: &App, p: usize) -> El {
     let t = &s.textures;
+    let tokens = atlas::t();
     let Some(pair) = t.pairs().get(p) else {
         return el().h(LINE);
     };
@@ -606,24 +609,14 @@ fn pair_row(s: &App, p: usize, k: &Kit) -> El {
     if kept > 0 {
         under += &tr!(" · {} kept from it", kept);
     }
+    let label = format!(
+        "{}, {}",
+        tr!("{} over {}", later, earlier),
+        crate::tr_n!(n, "{} texture", "{} textures")
+    );
     let (first, then) = (format!("#{}", pair.earlier), format!("#{}", pair.later));
-    let mut r = row()
-        .key(format!("textures-pair-{p}"))
-        .role("option")
-        .label(format!(
-            "{}, {}",
-            tr!("{} over {}", later, earlier),
-            crate::tr_n!(n, "{} texture", "{} textures")
-        ))
-        .a11y_selected(open)
-        .expanded(open)
-        .w_full()
-        .h(LINE)
-        .pl(8.0)
-        .pr(12.0)
-        .gap(6.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+    atlas::item(&format!("textures-pair-{p}"), label, open)
+        .py(4.0)
         .child(
             icon(
                 if open {
@@ -633,31 +626,10 @@ fn pair_row(s: &App, p: usize, k: &Kit) -> El {
                 },
                 14.0,
             )
-            .color(k.c.icon_faint),
+            .color(tokens.faint),
         )
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(later)
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong)
-                        .truncate(),
-                )
-                .child(
-                    text(under)
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .truncate(),
-                ),
-        )
-        .child(
-            text(n.to_string())
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted),
-        )
+        .child(atlas::item_text(later, under))
+        .child(atlas::meta(n.to_string()).key(format!("textures-pair-count-{p}")))
         .on_press(move |s: &mut App| {
             act(
                 s,
@@ -666,41 +638,24 @@ fn pair_row(s: &App, p: usize, k: &Kit) -> El {
                     then: then.clone(),
                 },
             )
-        });
-    if !open {
-        r = r.hover(k.c.hover);
-    }
-    r
+        })
 }
 
 fn texture_row(s: &App, p: usize, at: usize, k: &Kit) -> El {
-    let sf = surfaces();
     let t = &s.textures;
+    let tokens = atlas::t();
     let Some(shared) = t.pairs().get(p).and_then(|pair| pair.textures.get(at)) else {
         return el().h(LINE);
     };
     let picked = t.pair == Some(p) && t.texture == Some(at);
-    let badge = shared.keeps_earlier().then(|| {
-        Badge::new(tr("Earlier kept"))
-            .variant(BadgeVariant::Warning)
-            .build(k)
-    });
     let texture = shared.name.clone();
-    let mut r = row()
-        .key(format!("textures-texture-{p}-{at}"))
-        .role("option")
-        .label(match shared.keeps_earlier() {
-            true => tr!("{}, the earlier mod's is kept", shared.name),
-            false => shared.name.clone(),
-        })
-        .a11y_selected(picked)
-        .w_full()
-        .h(LINE)
-        .pl(30.0)
-        .pr(12.0)
-        .gap(8.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+    let label = match shared.keeps_earlier() {
+        true => tr!("{}, the earlier mod's is kept", shared.name),
+        false => shared.name.clone(),
+    };
+    let mut r = atlas::item(&format!("textures-texture-{p}-{at}"), label, picked)
+        .pl(36.0)
+        .py(4.0)
         .child(
             col()
                 .grow(1.0)
@@ -709,39 +664,36 @@ fn texture_row(s: &App, p: usize, at: usize, k: &Kit) -> El {
                 .child(
                     text(shared.file().to_string())
                         .font(k.ty.small_medium)
-                        .color(if picked {
-                            k.c.text_strong
-                        } else {
-                            k.c.text_base
-                        })
+                        .color(if picked { tokens.ink } else { tokens.sub })
                         .truncate(),
                 )
                 .child(
                     text(shared.folder().to_string())
                         .font(k.ty.text_xsmall)
-                        .color(k.c.text_faint)
+                        .color(tokens.faint)
                         .truncate(),
                 ),
+        );
+    if shared.keeps_earlier() {
+        r = r.child(atlas::pill(
+            &format!("textures-kept-{p}-{at}"),
+            Tone::Warning,
+            tr("Earlier kept"),
+        ));
+    }
+    r.on_press(move |s: &mut App| {
+        act(
+            s,
+            Action::TexturesSelect {
+                texture: texture.clone(),
+            },
         )
-        .children(badge)
-        .on_press(move |s: &mut App| {
-            act(
-                s,
-                Action::TexturesSelect {
-                    texture: texture.clone(),
-                },
-            )
-        });
-    r = match picked {
-        true => r.fill(sf.chosen),
-        false => r.hover(k.c.hover),
-    };
-    r
+    })
 }
 
-/// The picked texture from both mods, which is used, and buttons to use the other.
-fn compare(s: &App, k: &Kit) -> El {
-    let sf = surfaces();
+/// The picked texture from both mods: which one the game uses, the conflict path, the views,
+/// and the buttons that use the other.
+fn compare(s: &App, k: &Kit, stacked: bool) -> El {
     let t = &s.textures;
     let side = col()
         .key("textures-compare")
@@ -749,70 +701,129 @@ fn compare(s: &App, k: &Kit) -> El {
         .label(tr("The picked texture from both mods"))
         .grow(1.0)
         .min_w(0.0)
-        .h_full()
-        .min_h(0.0)
-        .fill(sf.panel);
+        .min_h(0.0);
+    let side = match stacked {
+        true => side,
+        false => side.h_full(),
+    };
     let (Some(pair), Some(shared)) = (t.chosen_pair(), t.chosen()) else {
-        return side.child(empty::state(
+        return side.child(atlas::empty(
             "textures-none-picked",
             &lucide::IMAGE,
             tr("Pick a texture"),
-            Some(tr("Both mods' versions show here, side by side.")),
-            k,
+            tr("Both mods' versions show here, side by side."),
+            None,
         ));
     };
     let looks = Look::ALL
         .into_iter()
         .map(|look| {
-            (
-                format!("textures-look-{}", look.key()),
-                tr(look.label()).to_string(),
+            atlas::tab(
+                &format!("textures-look-{}", look.key()),
+                tr(look.label()),
                 t.look == look,
-                Action::TexturesLook { look },
             )
+            .on_press(move |s: &mut App| act(s, Action::TexturesLook { look }))
         })
-        .collect();
+        .collect::<Vec<El>>();
+    let winner = match shared.keeps_earlier() {
+        true => name(s, pair.earlier),
+        false => name(s, pair.later),
+    };
     let top = row()
         .key("textures-compare-bar")
         .w_full()
-        .h(40.0)
-        .px(14.0)
-        .gap(10.0)
+        .px(atlas::gutter(s))
+        .pt(12.0)
+        .gap(12.0)
         .center_y()
+        .flex_wrap()
         .child(
-            text(shared.name.clone())
-                .key("textures-texture-name")
-                .font(k.ty.ui_medium)
-                .color(k.c.text_strong)
-                .shrink()
+            atlas::heading("textures-texture-name", shared.name.clone())
                 .min_w(0.0)
-                .truncate(),
+                .shrink(),
         )
         .child(el().grow(1.0))
-        .child(tabs("textures-looks", tr("Show"), looks, k));
+        .child(atlas::tabs("textures-looks", tr("Show"), looks));
+    let path = row()
+        .w_full()
+        .px(atlas::gutter(s))
+        .gap(8.0)
+        .center_y()
+        .child(
+            atlas::meta(tr!(
+                "Conflict path: Textures/{}.png · {} wins by load order",
+                shared.name,
+                winner
+            ))
+            .key("textures-conflict-path")
+            .min_w(0.0)
+            .shrink(),
+        );
     let middle = match t.look {
-        Look::SideBySide => row()
-            .key("textures-sides")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(12.0)
-            .px(14.0)
-            .pb(10.0)
-            .child(side_card(s, pair, shared, true, k))
-            .child(side_card(s, pair, shared, false, k)),
+        Look::SideBySide => {
+            let cards = [
+                side_card(s, pair, shared, true, k),
+                side_card(s, pair, shared, false, k),
+            ];
+            match stacked {
+                true => col()
+                    .key("textures-sides")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .gap(12.0)
+                    .px(atlas::gutter(s))
+                    .pb(10.0)
+                    .children(cards),
+                false => row()
+                    .key("textures-sides")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .gap(12.0)
+                    .px(atlas::gutter(s))
+                    .pb(10.0)
+                    .children(cards),
+            }
+        }
         Look::Difference => difference(s, pair, k),
         Look::Wipe => wipe(s, pair, shared, k),
     };
+    // A short window (or a large UI scale) can't share its height with the pictures: they keep
+    // a usable size and the column scrolls, so no button lands on another.
+    if atlas::window().1 < 700.0 {
+        return side.child(
+            col()
+                .key("textures-compare-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(top)
+                .child(path)
+                .child(view_bar(s, k))
+                .child(
+                    col()
+                        .w_full()
+                        .h(k.text_size(280.0))
+                        .shrink_by(0.0)
+                        .child(middle),
+                )
+                .child(pair_actions(s, pair)),
+        );
+    }
     side.child(top)
+        .child(path)
         .child(view_bar(s, k))
         .child(middle)
-        .child(pair_actions(s, pair, k))
+        .child(pair_actions(s, pair))
 }
 
-/// One mod's version: where it loads, whether it's used, the picture, its size, and a button
-/// to use it.
+/// One mod's version: where it loads, whether it wins, the picture, its size, and a button to
+/// use it. Both cards read the same zoom and pan, so the two are inspected in step.
 fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> El {
+    let tokens = atlas::t();
     let uid = if earlier { pair.earlier } else { pair.later };
     let used = match earlier {
         true => shared.keeps_earlier(),
@@ -823,19 +834,27 @@ fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> E
     } else {
         shared.later_hidden
     };
+    let which = if earlier { "earlier" } else { "later" };
     let at = place(s, uid).map_or(String::new(), |n| format!(" · #{n}"));
     let order = match earlier {
         true => tr!("Loads first{}", at),
         false => tr!("Loads later{}", at),
     };
     let status = match (used, hidden) {
-        (true, _) => Badge::new(tr("Used")).variant(BadgeVariant::Success),
-        (false, true) => Badge::new(tr("Set aside")).variant(BadgeVariant::Neutral),
-        (false, false) => Badge::new(tr("Not used")).variant(BadgeVariant::Neutral),
+        (true, _) => atlas::pill(&format!("textures-status-{which}"), Tone::Ready, tr("Used")),
+        (false, true) => atlas::pill(
+            &format!("textures-status-{which}"),
+            Tone::Neutral,
+            tr("Set aside"),
+        ),
+        (false, false) => atlas::pill(
+            &format!("textures-status-{which}"),
+            Tone::Neutral,
+            tr("Not used"),
+        ),
     };
     let pixels = source_picture(s, pair, shared, earlier)
         .and_then(|pixels| s.textures.framed(&pixels, None));
-    let which = if earlier { "earlier" } else { "later" };
     let picture = match pixels {
         Some(pixels) => picture_view(
             s,
@@ -862,14 +881,20 @@ fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> E
     }
     let from = if earlier { Keep::Earlier } else { Keep::Later };
     let key_hint = if earlier { "1" } else { "2" };
+    let usable = !used && !s.textures.is_running();
+    let help = match earlier {
+        true => tr(
+            "Use the earlier mod's: the later one's file is renamed (set aside), so it can be put back",
+        ),
+        false => tr("Use the later mod's, as the game does by itself: its file is put back"),
+    };
     col()
         .key(format!("textures-side-{which}"))
         .grow(1.0)
         .w_frac(0.5)
         .min_w(0.0)
-        .h_full()
         .min_h(0.0)
-        .gap(6.0)
+        .gap(8.0)
         .child(
             row()
                 .w_full()
@@ -879,20 +904,16 @@ fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> E
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            text(order)
-                                .font(k.ty.text_xsmall)
-                                .color(k.c.text_muted),
-                        )
+                        .gap(2.0)
+                        .child(atlas::label(order))
                         .child(
                             text(name(s, uid))
-                                .font(k.ty.small_medium)
-                                .color(k.c.text_strong)
+                                .font(k.ty.ui_medium)
+                                .color(tokens.ink)
                                 .truncate(),
                         ),
                 )
-                .child(status.build(k)),
+                .child(status),
         )
         .child(picture)
         .child(
@@ -900,29 +921,26 @@ fn side_card(s: &App, pair: &Pair, shared: &Shared, earlier: bool, k: &Kit) -> E
                 .w_full()
                 .gap(8.0)
                 .center_y()
+                .flex_wrap()
                 .child(
                     text(facts.join(" · "))
                         .font(k.ty.text_xsmall)
-                        .color(k.c.text_faint)
+                        .color(tokens.faint)
                         .grow(1.0)
                         .min_w(0.0)
                         .truncate(),
                 )
-                .child(
-                    Button::new(tr!("Use this ({})", key_hint))
-                        .variant(ButtonVariant::Neutral)
-                        .control_size(ControlSize::Small)
-                        .disabled(used || s.textures.is_running())
-                        .on_press(move |s: &mut App| {
-                            act(s, Action::TexturesKeep { from, all: false })
-                        })
-                        .build(k)
-                        .key(format!("textures-use-{which}"))
-                        .help(match earlier {
-                            true => tr("Use the earlier mod's: the later one's file is renamed (set aside), so it can be put back"),
-                            false => tr("Use the later mod's, as the game does by itself: its file is put back"),
-                        }),
-                ),
+                .child(atlas::when(
+                    atlas::button(
+                        &format!("textures-use-{which}"),
+                        tr!("Use this ({})", key_hint),
+                        Kind::Secondary,
+                        None,
+                    )
+                    .help(help),
+                    usable,
+                    move |s: &mut App| act(s, Action::TexturesKeep { from, all: false }),
+                )),
         )
 }
 
@@ -959,7 +977,7 @@ fn picture_view(
         .min_h(80.0)
         .radius(6.0)
         .clip_rounded(6.0)
-        .fill(surfaces().well)
+        .fill(atlas::t().well)
         .padding(PICTURE_PAD)
         .pixels_fit(pixels, rune::SurfaceFit::Fit)
         .on_wheel(move |s: &mut App, e: WheelEvent, tx: &mut Tx| {
@@ -1051,7 +1069,7 @@ fn wheel_zoom(s: &mut App, e: WheelEvent, tx: &mut Tx, key: String, aspect: f32)
     true
 }
 
-/// Zoom, the slider's divider, a reset, and what the pointer does.
+/// Zoom (shared by both pictures), the slider's divider, a reset, and what the pointer does.
 fn view_bar(s: &App, k: &Kit) -> El {
     let view = s.textures.view;
     let wipe = s.textures.look == Look::Wipe;
@@ -1059,12 +1077,12 @@ fn view_bar(s: &App, k: &Kit) -> El {
         (true, true) => tr("Drag the line to compare, elsewhere to pan · scroll to zoom"),
         (true, false) => tr("Drag across the picture to move the line · scroll to zoom"),
         (false, true) => tr("Drag the picture to pan · scroll to zoom"),
-        (false, false) => tr("Scroll over a picture to zoom in"),
+        (false, false) => tr("Scroll to zoom. Both images stay aligned."),
     };
     row()
         .key("textures-view-bar")
         .w_full()
-        .px(14.0)
+        .px(atlas::gutter(s))
         .pb(8.0)
         .gap(12.0)
         .center_y()
@@ -1076,7 +1094,7 @@ fn view_bar(s: &App, k: &Kit) -> El {
                 .width(110.0)
                 .label(tr("Zoom"))
                 .value_text(format!("{:.2}×", view.zoom))
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_change(|s: &mut App, scale, _| {
                     act(
                         s,
@@ -1093,50 +1111,44 @@ fn view_bar(s: &App, k: &Kit) -> El {
                 .label(tr("Divider"))
                 .value_text(tr!("{}% earlier", format!("{:.0}", view.split * 100.0)))
                 .width(110.0)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_change(|s: &mut App, at, _| act(s, Action::TexturesSplit { at }))
                 .build(k)
         }))
+        .child(atlas::when(
+            atlas::button("textures-reset-view", tr("Reset view"), Kind::Quiet, None).help(tr(
+                "Show the whole picture, with the slider's line in the middle",
+            )),
+            view != crate::textures::TextureView::default(),
+            |s: &mut App| act(s, Action::TexturesResetView),
+        ))
         .child(
-            Button::new(tr("Reset view"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .disabled(view == crate::textures::TextureView::default())
-                .on_press(|s: &mut App| act(s, Action::TexturesResetView))
-                .build(k)
-                .key("textures-reset-view")
-                .help(tr(
-                    "Show the whole picture, with the slider's line in the middle",
-                )),
-        )
-        .child(
-            text(hint)
+            atlas::meta(hint)
                 .key("textures-view-hint")
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_muted)
-                .shrink()
                 .min_w(0.0)
-                .truncate(),
+                .shrink(),
         )
 }
 
 fn missing_picture(key: impl Into<String>, message: &str, k: &Kit) -> El {
+    let tokens = atlas::t();
     col()
         .key(key.into())
         .w_full()
         .grow(1.0)
         .min_h(80.0)
         .radius(6.0)
-        .fill(surfaces().well)
+        .fill(tokens.well)
         .center()
-        .child(text(message).font(k.ty.small).color(k.c.text_faint))
+        .child(text(message).font(k.ty.small).color(tokens.faint))
 }
 
 /// Both versions in one picture, the earlier mod's left of a line that a drag moves.
 fn wipe(s: &App, pair: &Pair, shared: &Shared, k: &Kit) -> El {
+    let tokens = atlas::t();
     let earlier = source_picture(s, pair, shared, true);
     let later = source_picture(s, pair, shared, false);
-    let line = k.c.border_focus;
+    let line = tokens.focus;
     let enc = |c: f32| (rune::color::srgb_encode(c) * 255.0).round() as u8;
     let line = [enc(line.r), enc(line.g), enc(line.b), 255];
     let picture = match (earlier, later) {
@@ -1176,12 +1188,18 @@ fn wipe(s: &App, pair: &Pair, shared: &Shared, k: &Kit) -> El {
                     .shrink()
                     .truncate()
                     .font(k.ty.small)
-                    .color(k.c.text_base),
+                    .color(tokens.ink),
             )
             .children(used.then(|| {
-                Badge::new(tr("Used"))
-                    .variant(BadgeVariant::Success)
-                    .build(k)
+                atlas::pill(
+                    if earlier {
+                        "textures-wipe-used-earlier"
+                    } else {
+                        "textures-wipe-used-later"
+                    },
+                    Tone::Ready,
+                    tr("Used"),
+                )
             }))
     };
     col()
@@ -1189,8 +1207,8 @@ fn wipe(s: &App, pair: &Pair, shared: &Shared, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(6.0)
-        .px(14.0)
+        .gap(8.0)
+        .px(atlas::gutter(s))
         .pb(10.0)
         .child(picture)
         .child(
@@ -1206,8 +1224,8 @@ fn wipe(s: &App, pair: &Pair, shared: &Shared, k: &Kit) -> El {
 }
 
 fn difference(s: &App, pair: &Pair, k: &Kit) -> El {
-    let sf = surfaces();
     let t = &s.textures;
+    let tokens = atlas::t();
     let (picture, said, bad) = match &t.difference {
         Some((_, Ok(d))) => {
             let said = match d.differing {
@@ -1236,7 +1254,7 @@ fn difference(s: &App, pair: &Pair, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .gap(8.0)
-        .px(14.0)
+        .px(atlas::gutter(s))
         .pb(10.0)
         .child(match picture {
             Some(pixels) => picture_view(
@@ -1250,28 +1268,38 @@ fn difference(s: &App, pair: &Pair, k: &Kit) -> El {
                 .grow(1.0)
                 .min_h(80.0)
                 .radius(6.0)
-                .fill(sf.well),
+                .fill(tokens.well),
         })
         .child(
             text(said)
                 .key("textures-difference-said")
                 .font(k.ty.small)
-                .color(if bad { k.c.danger.fg } else { k.c.text_muted })
+                .color(if bad { tokens.error } else { tokens.sub })
                 .wrap(),
         )
 }
 
 /// Every texture of the pair from one side, and the keys.
-fn pair_actions(s: &App, pair: &Pair, k: &Kit) -> El {
+fn pair_actions(s: &App, pair: &Pair) -> El {
+    let tokens = atlas::t();
     let (earlier, later) = (name(s, pair.earlier), name(s, pair.later));
     let kept = pair.kept_earlier();
     let n = pair.textures.len();
     let busy = s.textures.is_running();
-    let all_earlier = Button::new(tr!("Use all {} of the earlier mod's", n))
-        .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
-        .disabled(busy || kept == n)
-        .on_press(|s: &mut App| {
+    let all_earlier = atlas::when(
+        atlas::button(
+            "textures-use-all-earlier",
+            tr!("Use all {} of the earlier mod's", n),
+            Kind::Secondary,
+            None,
+        )
+        .help(tr!(
+            "Sets aside {}'s copies of these textures so {}'s are used; they can be put back",
+            later,
+            earlier
+        )),
+        !busy && kept != n,
+        |s: &mut App| {
             act(
                 s,
                 Action::TexturesKeep {
@@ -1279,20 +1307,22 @@ fn pair_actions(s: &App, pair: &Pair, k: &Kit) -> El {
                     all: true,
                 },
             )
-        })
-        .build(k)
-        .key("textures-use-all-earlier")
-        .help(tr!(
-            "Sets aside {}'s copies of these textures so {}'s are used; they can be put back",
-            later,
-            earlier
-        ));
+        },
+    );
     let put_back = (kept > 0).then(|| {
-        Button::new(tr!("Put back {} of the later mod's", kept))
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .disabled(busy)
-            .on_press(|s: &mut App| {
+        atlas::when(
+            atlas::button(
+                "textures-use-all-later",
+                tr!("Put back {} of the later mod's", kept),
+                Kind::Secondary,
+                None,
+            )
+            .help(tr!(
+                "Puts {}'s textures back under their own names, as the game uses them by itself",
+                later
+            )),
+            !busy,
+            |s: &mut App| {
                 act(
                     s,
                     Action::TexturesKeep {
@@ -1300,32 +1330,23 @@ fn pair_actions(s: &App, pair: &Pair, k: &Kit) -> El {
                         all: true,
                     },
                 )
-            })
-            .build(k)
-            .key("textures-use-all-later")
-            .help(tr!(
-                "Puts {}'s textures back under their own names, as the game uses them by itself",
-                later
-            ))
+            },
+        )
     });
     row()
         .key("textures-pair-actions")
         .w_full()
-        .min_h(40.0)
-        .px(14.0)
+        .min_h(atlas::control_height() + 12.0)
+        .px(atlas::gutter(s))
         .py(6.0)
         .gap(8.0)
         .center_y()
         .flex_wrap()
-        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
+        .border_sides([1.0, 0.0, 0.0, 0.0], tokens.line)
         .child(all_earlier)
         .children(put_back)
         .child(el().grow(1.0))
-        .child(
-            text(tr("↑ ↓ next texture · 1 2 use left or right"))
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_faint),
-        )
+        .child(atlas::meta(tr("↑ ↓ next texture · 1 2 use left or right")).key("textures-keys"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1355,30 +1376,36 @@ fn usual(rows: &[&DdsRow]) -> Option<State> {
         .map(|(s, _)| s)
 }
 
-fn dds(s: &App, k: &Kit) -> El {
+fn dds(s: &App, k: &Kit, narrow: bool) -> El {
     let t = &s.textures;
-    let side = (t.picked_row().is_some() || t.found.is_some()).then(|| dds_side(s, k));
-    row()
-        .key("textures-dds")
-        .w_full()
-        .h_full()
+    let side = (t.picked_row().is_some() || t.found.is_some()).then(|| dds_side(s, k, narrow));
+    let main = col()
+        .key("textures-dds-main")
+        .grow(1.0)
+        .min_w(0.0)
         .min_h(0.0)
-        .child(
-            col()
-                .key("textures-dds-main")
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .min_h(0.0)
-                .child(dds_summary(s, k))
-                .child(table_head(k))
-                .child(dds_rows(s, k)),
-        )
+        .child(dds_summary(s))
+        .child(table_head(k))
+        .child(dds_rows(s, k));
+    let main = match narrow {
+        true => main,
+        false => main.h_full(),
+    };
+    let base = match narrow {
+        true => col(),
+        false => row(),
+    };
+    base.key("textures-dds")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(main)
         .children(side)
 }
 
-fn dds_summary(s: &App, k: &Kit) -> El {
+fn dds_summary(s: &App) -> El {
     let t = &s.textures;
+    let tokens = atlas::t();
     let rows = t.rows();
     let converts = t.converts();
     let busy = t.is_running();
@@ -1395,111 +1422,108 @@ fn dds_summary(s: &App, k: &Kit) -> El {
     let made = rows.iter().filter(|r| r.made() > 0).count();
     let mut chips = Vec::new();
     if png > 0 {
-        chips.push(
-            Badge::new(tr!("{} PNG → {} DDS", bytes_said(png), bytes_said(dds)))
-                .variant(BadgeVariant::Neutral)
-                .build(k)
-                .key("textures-sizes"),
-        );
+        chips.push(atlas::pill(
+            "textures-sizes",
+            Tone::Neutral,
+            tr!("{} PNG → {} DDS", bytes_said(png), bytes_said(dds)),
+        ));
     }
     if waiting > 0 {
-        chips.push(
-            Badge::new(crate::tr_n!(
-                waiting,
-                "{} mod to convert",
-                "{} mods to convert"
-            ))
-            .variant(BadgeVariant::Warning)
-            .build(k),
-        );
+        chips.push(atlas::pill(
+            "textures-waiting",
+            Tone::Warning,
+            crate::tr_n!(waiting, "{} mod to convert", "{} mods to convert"),
+        ));
     }
     if stale > 0 && converts {
-        chips.push(
-            Badge::new(tr!("{} out of date", thousands(stale)))
-                .variant(BadgeVariant::Warning)
-                .build(k),
-        );
+        chips.push(atlas::pill(
+            "textures-stale",
+            Tone::Warning,
+            tr!("{} out of date", thousands(stale)),
+        ));
     }
-    let mods_tabs = [(false, tr("Active mods")), (true, tr("All mods"))]
-        .into_iter()
-        .map(|(on, said)| {
-            (
-                format!("textures-mods-{}", if on { "all" } else { "active" }),
-                said.to_string(),
-                t.all_mods == on,
-                Action::TexturesAllMods { on },
-            )
-        })
-        .collect();
     let mut actions = row().w_full().gap(8.0).center_y().flex_wrap();
     if converts {
         actions = actions
-            .child(
-                Button::new(tr("Convert remaining"))
-                    .variant(if waiting > 0 {
-                        ButtonVariant::Submit
-                    } else {
-                        ButtonVariant::Neutral
-                    })
-                    .control_size(ControlSize::Small)
-                    .disabled(busy || waiting == 0)
-                    .on_press(|s: &mut App| act(s, Action::TexturesConvert { name: None }))
-                    .build(k)
-                    .key("textures-convert-all")
-                    .help(tr("Writes a .dds beside each .png that has none, inside each mod's own folder. The .png files are not changed.")),
-            )
-            .child(
-                Button::new(tr("Rebuild out of date"))
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
-                    .disabled(busy || stale == 0)
-                    .on_press(|s: &mut App| act(s, Action::TexturesRebuild))
-                    .build(k)
-                    .key("textures-rebuild")
-                    .help(tr("Converts again where the .png changed after its .dds was made.")),
-            );
+            .child(atlas::when(
+                atlas::button(
+                    "textures-convert-all",
+                    tr("Convert remaining"),
+                    match waiting {
+                        0 => Kind::Secondary,
+                        _ => Kind::Primary,
+                    },
+                    None,
+                )
+                .help(tr("Writes a .dds beside each .png that has none, inside each mod's own folder. The .png files are not changed.")),
+                !busy && waiting > 0,
+                |s: &mut App| act(s, Action::TexturesConvert { name: None }),
+            ))
+            .child(atlas::when(
+                atlas::button(
+                    "textures-rebuild",
+                    tr("Rebuild out of date"),
+                    Kind::Secondary,
+                    None,
+                )
+                .help(tr("Converts again where the .png changed after its .dds was made.")),
+                !busy && stale > 0,
+                |s: &mut App| act(s, Action::TexturesRebuild),
+            ));
     } else {
-        actions = actions.child(
-            Button::new(tr("Find spare DDS files"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .disabled(busy)
-                .on_press(|s: &mut App| act(s, Action::TexturesFindSpare))
-                .build(k)
-                .key("textures-find-spare")
-                .help(tr("Decodes each DDS beside a PNG in the Workshop mods and finds those that show the same picture. From 1.7 the game makes its own from the PNG, so these only take room.")),
-        );
+        actions = actions.child(atlas::when(
+            atlas::button(
+                "textures-find-spare",
+                tr("Find spare DDS files"),
+                Kind::Secondary,
+                None,
+            )
+            .help(tr("Decodes each DDS beside a PNG in the Workshop mods and finds those that show the same picture. From 1.7 the game makes its own from the PNG, so these only take room.")),
+            !busy,
+            |s: &mut App| act(s, Action::TexturesFindSpare),
+        ));
     }
-    actions = actions
-        .child(
-            Button::new(tr("Check all mods"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .disabled(busy)
-                .on_press(|s: &mut App| act(s, Action::TexturesAudit))
-                .build(k)
-                .key("textures-audit")
-                .help(tr("Reads the header of every DDS file in the installed mods and finds those the game can't read. From 1.7 it also finds those that hide a texture the mod packed in Assets.zip.")),
+    actions = actions.child(atlas::when(
+        atlas::button(
+            "textures-audit",
+            tr("Check all mods"),
+            Kind::Secondary,
+            None,
         )
-        .children((made > 0).then(|| {
-            Button::new(tr("Remove all converted…"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .disabled(busy)
-                .on_press(|s: &mut App| {
-                    act(
-                        s,
-                        Action::TexturesAsk {
-                            ask: Ask::RemoveAll,
-                        },
-                    )
-                })
-                .build(k)
-                .key("textures-remove-all")
-                .help(tr("Deletes the .dds files RimHub or RimStack made, inside the mods' folders. Files they didn't make are not touched."))
-        }))
-        .child(el().grow(1.0))
-        .child(tabs("textures-mods", tr("Mods"), mods_tabs, k));
+        .help(tr("Reads the header of every DDS file in the installed mods and finds those the game can't read. From 1.7 it also finds those that hide a texture the mod packed in Assets.zip.")),
+        !busy,
+        |s: &mut App| act(s, Action::TexturesAudit),
+    ));
+    if made > 0 {
+        actions = actions.child(atlas::when(
+            atlas::button(
+                "textures-remove-all",
+                tr("Remove all converted…"),
+                Kind::Danger,
+                None,
+            )
+            .help(tr("Deletes the .dds files RimHub or RimStack made, inside the mods' folders. Files they didn't make are not touched.")),
+            !busy,
+            |s: &mut App| {
+                act(
+                    s,
+                    Action::TexturesAsk {
+                        ask: Ask::RemoveAll,
+                    },
+                )
+            },
+        ));
+    }
+    actions = actions.child(el().grow(1.0)).child(atlas::tabs(
+        "textures-mods",
+        tr("Mods"),
+        vec![
+            atlas::tab("textures-mods-active", tr("Active mods"), !t.all_mods)
+                .on_press(|s: &mut App| act(s, Action::TexturesAllMods { on: false })),
+            atlas::tab("textures-mods-all", tr("All mods"), t.all_mods)
+                .on_press(|s: &mut App| act(s, Action::TexturesAllMods { on: true })),
+        ],
+    ));
     let progress =
         converts.then(|| {
             let part = if total > 0 {
@@ -1514,64 +1538,61 @@ fn dds_summary(s: &App, k: &Kit) -> El {
                 .w_full()
                 .h(6.0)
                 .radius(3.0)
-                .fill(k.c.layer_02)
+                .fill(tokens.ctl)
                 .child(el().w_frac(part.clamp(0.0, 1.0)).h_full().radius(3.0).fill(
                     if have == total {
-                        k.c.success.fg
+                        tokens.ready
                     } else {
-                        k.c.bg_accent
+                        tokens.accent
                     },
                 ))
         });
     col()
         .key("textures-dds-summary")
         .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+        .px(atlas::gutter(s))
+        .pt(12.0)
+        .pb(10.0)
+        .gap(10.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], tokens.line)
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(10.0)
                 .center_y()
                 .flex_wrap()
-                .child(
-                    text(tr!("{} of {}", thousands(have), thousands(total)))
-                        .font(k.ty.body_medium)
-                        .color(k.c.text_strong),
-                )
-                .child(
-                    text(tr("textures have a DDS"))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted),
-                )
+                .child(atlas::heading(
+                    "textures-dds-count",
+                    tr!(
+                        "{} of {} textures have a DDS",
+                        thousands(have),
+                        thousands(total)
+                    ),
+                ))
                 .children(chips),
         )
         .children((!converts).then(|| {
-            text(NO_CONVERSION)
+            atlas::meta(NO_CONVERSION)
                 .key("textures-no-conversion")
-                .font(k.ty.small)
-                .color(k.c.text_muted)
+                .w_full()
                 .wrap()
         }))
         .children(progress)
         .child(actions)
         .children(converts.then(|| {
-            text(tr("BC7 with transparency, DXT1 without; with mipmaps"))
+            atlas::meta(tr("BC7 with transparency, DXT1 without; with mipmaps"))
                 .key("textures-quality")
                 .help(tr("A .dds file is written beside each .png and the game loads it instead: quicker, and less memory. The .png is not changed. Steam may delete the .dds files when it updates a mod; they then show as not converted."))
-                .font(k.ty.small)
-                .color(k.c.text_faint)
                 .w_full()
                 .wrap()
         }))
 }
 
-fn cell(t: &str, w: f32, k: &Kit) -> El {
+fn cell(said: &str, w: f32, k: &Kit) -> El {
     row().w(w).child(el().grow(1.0)).child(
-        text(t.to_owned())
+        text(said.to_owned())
             .font(k.ty.text_xsmall_medium)
-            .color(k.c.text_faint),
+            .color(atlas::t().faint),
     )
 }
 
@@ -1579,15 +1600,15 @@ fn table_head(k: &Kit) -> El {
     row()
         .key("textures-table-head")
         .w_full()
-        .h(24.0)
-        .px(12.0)
+        .h(28.0)
+        .px(16.0)
         .gap(12.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+        .border_sides([0.0, 0.0, 1.0, 0.0], atlas::t().line)
         .child(
             text(tr("Mod"))
                 .font(k.ty.text_xsmall_medium)
-                .color(k.c.text_faint)
+                .color(atlas::t().faint)
                 .grow(1.0)
                 .min_w(0.0),
         )
@@ -1600,24 +1621,25 @@ fn dds_rows(s: &App, k: &Kit) -> El {
     let t = &s.textures;
     let rows = t.rows();
     if rows.is_empty() {
-        return empty::state(
+        return atlas::empty(
             "textures-no-rows",
             &lucide::IMAGE,
             match t.all_mods {
                 true => tr("No mod has textures"),
                 false => tr("No active mod has textures"),
             },
-            None,
-            k,
-        )
-        .children((!t.all_mods).then(|| {
-            Button::new(tr("Show every mod"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+            String::new(),
+            (!t.all_mods).then(|| {
+                atlas::button(
+                    "textures-show-all-mods",
+                    tr("Show every mod"),
+                    Kind::Secondary,
+                    None,
+                )
                 .on_press(|s: &mut App| act(s, Action::TexturesAllMods { on: true }))
-                .build(k)
-                .key("textures-show-all-mods")
-        }));
+            }),
+        )
+        .grow(1.0);
     }
     let n = rows.len();
     let kit = k.clone();
@@ -1661,25 +1683,25 @@ fn dds_rows(s: &App, k: &Kit) -> El {
 }
 
 fn dds_row(s: &App, r: &DdsRow, usual: Option<State>, k: &Kit) -> El {
-    let sf = surfaces();
     let t = &s.textures;
+    let tokens = atlas::t();
     let converts = t.converts();
     let picked = t.picked == Some(r.uid);
     let quiet = r.settled() && !picked;
     let (ink, soft) = match quiet {
-        true => (k.c.text_muted, k.c.text_faint),
-        false => (k.c.text_base, k.c.text_muted),
+        true => (tokens.sub, tokens.faint),
+        false => (tokens.ink, tokens.sub),
     };
     let state = r.state();
-    // "Not converted" is what the DDS column already says.
     let badge = (Some(state) != usual && state != State::NotConverted).then(|| {
-        let variant = match state {
-            State::Converted => BadgeVariant::Success,
-            State::OutOfDate => BadgeVariant::Warning,
-            _ => BadgeVariant::Neutral,
+        let tone = match state {
+            State::Converted => Tone::Ready,
+            State::OutOfDate => Tone::Warning,
+            _ => Tone::Neutral,
         };
-        Badge::new(state.label()).variant(variant).build(k)
+        atlas::pill(&format!("textures-state-{}", r.uid), tone, state.label())
     });
+    // "Not converted" is what the DDS column already says.
     let dds = match (r.sum.dds_bytes > 0, converts) {
         (true, _) => megabytes(r.sum.dds_bytes),
         (false, true) => tr("Not converted").into(),
@@ -1689,95 +1711,87 @@ fn dds_row(s: &App, r: &DdsRow, usual: Option<State>, k: &Kit) -> El {
     let number = |said: String, w: f32| {
         row()
             .w(w)
-            .child(el().grow(1.0))
+            .justify_end()
             .child(text(said).font(k.ty.small).color(soft))
     };
-    let mut line = row()
-        .key(format!("textures-row-{uid}"))
-        .role("option")
-        .label(format!(
+    atlas::item(
+        &format!("textures-row-{uid}"),
+        format!(
             "{}, {}, {}",
             r.name,
             crate::tr_n!(r.sum.textures, "{} texture", "{} textures"),
             state.label()
-        ))
-        .a11y_selected(picked)
-        .w_full()
-        .h(ROW)
-        .px(12.0)
-        .gap(12.0)
-        .center_y()
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(r.name.clone())
-                        .font(k.ty.ui)
-                        .color(if picked { k.c.text_strong } else { ink })
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .children(badge),
-        )
-        .child(number(thousands(r.sum.textures), COUNT_W))
-        .child(number(megabytes(r.sum.png_bytes), SIZE_W))
-        .child(number(dds, DDS_W))
-        .on_press(move |s: &mut App| {
-            let picked = s.textures.picked == Some(uid);
-            act(
-                s,
-                Action::TexturesPick {
-                    name: (!picked).then(|| format!("#{uid}")),
-                },
+        ),
+        picked,
+    )
+    .py(4.0)
+    .child(
+        row()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(r.name.clone())
+                    .font(k.ty.ui)
+                    .color(if picked { tokens.ink } else { ink })
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
             )
-        });
-    line = match picked {
-        true => line.fill(sf.chosen),
-        false => line.hover(k.c.hover),
-    };
-    line
+            .children(badge),
+    )
+    .child(number(thousands(r.sum.textures), COUNT_W))
+    .child(number(megabytes(r.sum.png_bytes), SIZE_W))
+    .child(number(dds, DDS_W))
+    .on_press(move |s: &mut App| {
+        let picked = s.textures.picked == Some(uid);
+        act(
+            s,
+            Action::TexturesPick {
+                name: (!picked).then(|| format!("#{uid}")),
+            },
+        )
+    })
 }
 
 /// The picked mod's facts and actions, then what a check or a search for spare files found.
-fn dds_side(s: &App, k: &Kit) -> El {
-    let sf = surfaces();
+fn dds_side(s: &App, k: &Kit, narrow: bool) -> El {
     let t = &s.textures;
-    let mut side = col()
+    let tokens = atlas::t();
+    let side = col()
         .key("textures-dds-side")
         .role("region")
         .label(tr("The picked mod's textures"))
-        .w_frac(0.32)
-        .min_w(260.0)
-        .max_w(360.0)
-        .h_full()
         .min_h(0.0)
-        .padding(14.0)
-        .gap(6.0)
-        .fill(sf.panel)
-        .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_weak);
-    if let Some(r) = t.picked_row() {
-        side = side.child(picked_mod(s, r, k));
+        .gap(12.0)
+        .padding(16.0)
+        .fill(tokens.raised);
+    let side = match narrow {
+        true => side
+            .w_full()
+            .h(STACKED_SIDE)
+            .border_sides([0.0, 0.0, 1.0, 0.0], tokens.line),
+        false => side
+            .w_frac(0.32)
+            .min_w(260.0)
+            .max_w(360.0)
+            .h_full()
+            .border_sides([0.0, 0.0, 0.0, 1.0], tokens.line),
+    };
+    let side = match t.picked_row() {
+        Some(r) => side.child(picked_mod(s, r, k)),
+        None => side,
+    };
+    match t.found.is_some() {
+        true => side.child(found(s, k).grow(1.0).min_h(0.0)),
+        false => side,
     }
-    if t.found.is_some() {
-        side = side.child(found(s, k).grow(1.0).min_h(0.0));
-    }
-    side
-}
-
-fn heading(t: &str, k: &Kit) -> El {
-    text(t.to_owned())
-        .font(k.ty.text_xsmall_medium)
-        .color(k.c.text_muted)
-        .pt(6.0)
-        .wrap()
 }
 
 fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
     let t = &s.textures;
+    let tokens = atlas::t();
     let converts = t.converts();
     let busy = t.is_running();
     let files = |n: usize| crate::tr_n!(n, "{} file", "{} files");
@@ -1805,57 +1819,53 @@ fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
     }
     let uid = r.uid;
     let skipped = r.skipped;
-    let mut buttons = row().w_full().gap(6.0).pt(6.0).flex_wrap();
+    let mut buttons = row().w_full().gap(8.0).pt(4.0).flex_wrap();
     if converts {
-        buttons = buttons.child(
-            Button::new(if r.sum.out_of_date > 0 {
-                tr("Rebuild")
-            } else {
-                tr("Convert")
-            })
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .disabled(busy || r.sum.not_converted() + r.sum.out_of_date == 0)
-            .on_press(move |s: &mut App| {
+        let said = match r.sum.out_of_date > 0 {
+            true => tr("Rebuild"),
+            false => tr("Convert"),
+        };
+        buttons = buttons.child(atlas::when(
+            atlas::button("textures-picked-convert", said, Kind::Secondary, None),
+            !busy && r.sum.not_converted() + r.sum.out_of_date > 0,
+            move |s: &mut App| {
                 act(
                     s,
                     Action::TexturesConvert {
                         name: Some(format!("#{uid}")),
                     },
                 )
-            })
-            .build(k)
-            .key("textures-picked-convert"),
-        );
+            },
+        ));
     }
-    buttons = buttons.child(
-        Button::new(tr("Remove converted"))
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .disabled(busy || r.made() == 0)
-            .on_press(move |s: &mut App| {
-                act(
-                    s,
-                    Action::TexturesRemove {
-                        name: format!("#{uid}"),
-                    },
-                )
-            })
-            .build(k)
-            .key("textures-picked-remove")
-            .help(tr("Deletes only the .dds files RimHub or RimStack made that haven't changed since; they can be converted again")),
-    );
+    buttons = buttons.child(atlas::when(
+        atlas::button(
+            "textures-picked-remove",
+            tr("Remove converted"),
+            Kind::Secondary,
+            None,
+        )
+        .help(tr("Deletes only the .dds files RimHub or RimStack made that haven't changed since; they can be converted again")),
+        !busy && r.made() > 0,
+        move |s: &mut App| {
+            act(
+                s,
+                Action::TexturesRemove {
+                    name: format!("#{uid}"),
+                },
+            )
+        },
+    ));
     if converts {
-        buttons = buttons.child(
-            Button::new(if skipped {
-                tr("Stop skipping")
-            } else {
-                tr("Skip this mod")
-            })
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .disabled(busy)
-            .on_press(move |s: &mut App| {
+        let said = match skipped {
+            true => tr("Stop skipping"),
+            false => tr("Skip this mod"),
+        };
+        buttons = buttons.child(atlas::when(
+            atlas::button("textures-picked-skip", said, Kind::Secondary, None)
+                .help(tr("Leaves this mod out of Convert remaining")),
+            !busy,
+            move |s: &mut App| {
                 act(
                     s,
                     Action::TexturesSkip {
@@ -1863,11 +1873,8 @@ fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
                         on: !skipped,
                     },
                 )
-            })
-            .build(k)
-            .key("textures-picked-skip")
-            .help(tr("Leaves this mod out of Convert remaining")),
-        );
+            },
+        ));
     }
     let facts = facts.into_iter().fold(
         col().key("textures-picked-facts").w_full().gap(2.0),
@@ -1875,34 +1882,32 @@ fn picked_mod(s: &App, r: &DdsRow, k: &Kit) -> El {
             c.child(
                 row()
                     .w_full()
-                    .h(22.0)
+                    .h(24.0)
                     .gap(8.0)
                     .center_y()
                     .child(
                         text(label)
                             .font(k.ty.small)
-                            .color(if warn { k.c.warning.fg } else { k.c.text_base })
+                            .color(if warn { tokens.warn } else { tokens.sub })
                             .grow(1.0)
                             .min_w(0.0)
                             .truncate(),
                     )
-                    .child(text(value).font(k.ty.small).color(k.c.text_muted)),
+                    .child(text(value).font(k.ty.small).color(tokens.sub)),
             )
         },
     );
     col()
         .key("textures-picked")
         .w_full()
-        .gap(4.0)
+        .gap(6.0)
         .child(
-            text(r.name.clone())
-                .key("textures-picked-name")
-                .font(k.ty.body_medium)
-                .color(k.c.text_strong)
-                .wrap(),
+            atlas::heading("textures-picked-name", r.name.clone())
+                .min_w(0.0)
+                .shrink(),
         )
-        .child(text(about).font(k.ty.small).color(k.c.text_muted).wrap())
-        .child(heading(tr("CONVERTED FILES"), k))
+        .child(atlas::meta(about).min_w(0.0))
+        .child(row().pt(8.0).child(atlas::label(tr("Converted files"))))
         .child(facts)
         .child(buttons)
 }
@@ -1916,32 +1921,38 @@ fn found(s: &App, k: &Kit) -> El {
     let busy = t.is_running();
     let (title, deed) = match f.kind {
         FoundKind::Refused => (
-            tr("ALL MODS: DDS FILES TO SET ASIDE"),
-            Button::new(tr("Set all aside…"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .disabled(busy)
-                .on_press(|s: &mut App| act(s, Action::TexturesAsk { ask: Ask::SetAside }))
-                .build(k)
-                .key("textures-set-aside")
+            tr("All mods: DDS files to set aside"),
+            atlas::when(
+                atlas::button(
+                    "textures-set-aside",
+                    tr("Set all aside…"),
+                    Kind::Secondary,
+                    None,
+                )
                 .help(tr("Renames each to .dds.rimstack-bad, so the game loads the mod's own texture instead.")),
+                !busy,
+                |s: &mut App| act(s, Action::TexturesAsk { ask: Ask::SetAside }),
+            ),
         ),
         FoundKind::Spare => (
-            tr("WORKSHOP MODS: DDS FILES THAT REPEAT THEIR PNG"),
-            Button::new(tr("Delete them…"))
-                .variant(ButtonVariant::Danger)
-                .control_size(ControlSize::Small)
-                .disabled(busy)
-                .on_press(|s: &mut App| {
+            tr("Workshop mods: DDS files that repeat their PNG"),
+            atlas::when(
+                atlas::button(
+                    "textures-delete-spare",
+                    tr("Delete them…"),
+                    Kind::Danger,
+                    None,
+                ),
+                !busy,
+                |s: &mut App| {
                     act(
                         s,
                         Action::TexturesAsk {
                             ask: Ask::DeleteSpare,
                         },
                     )
-                })
-                .build(k)
-                .key("textures-delete-spare"),
+                },
+            ),
         ),
     };
     let n = f.files();
@@ -1954,8 +1965,7 @@ fn found(s: &App, k: &Kit) -> El {
         ),
         (n, FoundKind::Refused) => crate::tr_n!(n, "{} file", "{} files"),
     };
-    let lines = f.lines();
-    let count = lines.len();
+    let count = f.lines().len();
     let kit = k.clone();
     let list = col()
         .key("textures-found-rows")
@@ -2003,35 +2013,31 @@ fn found(s: &App, k: &Kit) -> El {
     col()
         .key("textures-found")
         .w_full()
-        .gap(6.0)
-        .child(heading(title, k))
+        .gap(8.0)
+        .child(row().pt(8.0).child(atlas::label(title)))
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(8.0)
                 .center_y()
+                .flex_wrap()
                 .child(
-                    text(said)
+                    atlas::meta(said)
                         .key("textures-found-said")
-                        .font(k.ty.small_medium)
-                        .color(k.c.text_base)
                         .grow(1.0)
                         .min_w(0.0),
                 )
                 .children((n > 0).then_some(deed))
                 .child(
-                    Button::new(tr("Close"))
-                        .variant(ButtonVariant::Neutral)
-                        .control_size(ControlSize::Small)
-                        .on_press(|s: &mut App| act(s, Action::TexturesCloseFound))
-                        .build(k)
-                        .key("textures-found-close"),
+                    atlas::button("textures-found-close", tr("Close"), Kind::Quiet, None)
+                        .on_press(|s: &mut App| act(s, Action::TexturesCloseFound)),
                 ),
         )
         .child(list)
 }
 
 fn found_line(s: &App, line: FoundLine, k: &Kit) -> El {
+    let tokens = atlas::t();
     let Some(f) = &s.textures.found else {
         return el().h(FILE);
     };
@@ -2044,39 +2050,35 @@ fn found_line(s: &App, line: FoundLine, k: &Kit) -> El {
             if let Some(bytes) = group.bytes {
                 counted += &format!(", {}", bytes_said(bytes));
             }
-            row()
-                .key(format!("textures-found-{g}"))
-                .role("treeitem")
-                .label(tr!("{}, {}", group.name, counted))
-                .expanded(open)
-                .w_full()
-                .h(FILE)
-                .px(4.0)
-                .gap(6.0)
-                .radius(4.0)
-                .center_y()
-                .hover(k.c.hover)
-                .child(
-                    icon(
-                        if open {
-                            &lucide::CHEVRON_UP
-                        } else {
-                            &lucide::FOLDER
-                        },
-                        13.0,
-                    )
-                    .color(k.c.icon_faint),
+            atlas::item(
+                &format!("textures-found-{g}"),
+                tr!("{}, {}", group.name, counted),
+                open,
+            )
+            .min_h(FILE)
+            .px(8.0)
+            .gap(8.0)
+            .child(
+                icon(
+                    if open {
+                        &lucide::CHEVRON_UP
+                    } else {
+                        &lucide::FOLDER
+                    },
+                    14.0,
                 )
-                .child(
-                    text(group.name.clone())
-                        .font(k.ty.small_medium)
-                        .color(k.c.text_base)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(text(counted).font(k.ty.text_xsmall).color(k.c.text_muted))
-                .on_press(move |s: &mut App| act(s, Action::TexturesFold { group: g }))
+                .color(tokens.faint),
+            )
+            .child(
+                text(group.name.clone())
+                    .font(k.ty.small_medium)
+                    .color(tokens.ink)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(atlas::meta(counted))
+            .on_press(move |s: &mut App| act(s, Action::TexturesFold { group: g }))
         }
         FoundLine::Item(g, i) => {
             let item = &f.groups[g].items[i];
@@ -2086,8 +2088,8 @@ fn found_line(s: &App, line: FoundLine, k: &Kit) -> El {
                 .label(format!("{}, {}", item.shown, item.note))
                 .w_full()
                 .h(FILE)
-                .pl(24.0)
-                .pr(4.0)
+                .pl(28.0)
+                .pr(8.0)
                 .gap(8.0)
                 .center_y()
                 .child(
@@ -2100,7 +2102,7 @@ fn found_line(s: &App, line: FoundLine, k: &Kit) -> El {
                             .to_string(),
                     )
                     .font(k.ty.small)
-                    .color(k.c.text_base)
+                    .color(tokens.ink)
                     .grow(1.0)
                     .min_w(110.0)
                     .truncate(),
@@ -2108,7 +2110,7 @@ fn found_line(s: &App, line: FoundLine, k: &Kit) -> El {
                 .child(
                     text(item.note.clone())
                         .font(k.ty.text_xsmall)
-                        .color(k.c.text_faint)
+                        .color(tokens.faint)
                         .shrink()
                         .min_w(0.0)
                         .max_w(190.0)

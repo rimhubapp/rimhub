@@ -1,7 +1,9 @@
-//! The Downloads panel: three sections (the queue and the paste box, mod updates, and
-//! replacements), each with the whole height and a scroll bar of its own.
+//! The Downloads screen (Atlas view 2, the queue half): three sections (the queue and the paste
+//! box, mod updates, and replacements), each with the whole height and a scroll bar of its own.
 //!
-//! A row has one line of what it is, a chip for how it stands, at most one button of its own and
+//! The queue is grouped: what is moving, what waits, what failed, and what finished. A row says
+//! what it is, where it comes from, how far it has got in bytes where Steam said how big it is
+//! (unknown stays unknown), and in words why it failed. It has at most one button of its own and
 //! a ⋯ menu (`mod_menu`) for the rest.
 
 use crate::language::tr;
@@ -15,6 +17,7 @@ use rune_kit::{
     Progress, ScrollBar as _, ScrollBarStyle, SegmentedControl, TextArea,
 };
 
+use super::atlas;
 use super::{act, lucide, surfaces};
 use crate::app::{Action, App};
 use crate::downloads::{Entry, Kind, Pasted, Section, Standing, State};
@@ -22,7 +25,8 @@ use crate::layout::Screen;
 use crate::mod_menu::Wanted;
 use crate::model::Side;
 
-const ROW: f32 = 60.0;
+const ROW: f32 = 64.0;
+const BAND: f32 = 32.0;
 const REPLACEMENT_ROW: f32 = 48.0;
 /// As wide as a section gets: past this a row's name and its button drift apart.
 const WIDE: f32 = 1320.0;
@@ -54,14 +58,16 @@ pub fn body(s: &App, k: &Kit) -> El {
         .items_start()
         .fill(surfaces().win)
         .child(
-            row()
+            col()
                 .key("downloads-head")
                 .w_full()
                 .max_w(WIDE)
                 .px(16.0)
-                .pt(14.0)
+                .pt(if atlas::window().1 < 700.0 { 8.0 } else { 20.0 })
                 .pb(4.0)
-                .child(sections(s, k)),
+                .gap(if atlas::window().1 < 700.0 { 6.0 } else { 12.0 })
+                .child(atlas::display("downloads-title", tr("Downloads")))
+                .child(row().child(sections(s, k))),
         )
         .child(content)
 }
@@ -130,29 +136,16 @@ fn framed(k: &Kit) -> El {
         .border(1.0, k.c.border_weak)
 }
 
-/// A section's only words when there's nothing in it, and the one thing to do about it.
-pub(super) fn empty(key: &str, said: String, action: Option<El>, k: &Kit) -> El {
-    col()
-        .w_full()
-        .grow(1.0)
-        .center()
-        .gap(12.0)
-        .padding(24.0)
-        .child(
-            text(said)
-                .key(key.to_owned())
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .max_w(440.0)
-                .wrap(),
-        )
-        .children(action)
+/// A section's only words when there's nothing in it, what it is, and the one thing to do about
+/// it.
+pub(super) fn empty(key: &str, glyph: &'static rune::Icon, said: String, action: Option<El>) -> El {
+    atlas::empty(key, glyph, said, "", action)
 }
 
 /// The app's pill, as the rest of the screens use it.
 pub(super) fn pill(key: impl Into<String>, label: &str, action: Action, k: &Kit) -> El {
     Button::new(label.to_owned())
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .variant(ButtonVariant::Neutral)
         .on_press(move |s: &mut App| act(s, action.clone()))
         .build(k)
@@ -164,7 +157,7 @@ pub(super) fn more(key: String, name: &str, wanted: Wanted, k: &Kit) -> El {
     let said = tr!("More actions for {}", name);
     IconButton::new(&lucide::ELLIPSIS)
         .variant(IconButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         .label(said.clone())
         .help(said)
         .build(k)
@@ -186,14 +179,10 @@ fn queue_section(s: &App, k: &Kit) -> El {
         .child(
             col()
                 .gap(4.0)
-                .child(
-                    text(tr("Add mods"))
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_base),
-                )
+                .child(atlas::heading("downloads-add-title", tr("Add mods")))
                 .child(
                     text(tr("Workshop links, IDs, collections, or Git URLs"))
-                        .font(k.ty.small)
+                        .font(k.ty.text_small)
                         .color(k.c.text_faint)
                         .w_full()
                         .wrap(),
@@ -239,7 +228,7 @@ fn steamcmd_card(s: &App, k: &Kit) -> El {
         buttons = buttons
             .child(
                 Button::new(tr("Install"))
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Large)
                     .variant(ButtonVariant::Submit)
                     .on_press(|s: &mut App| act(s, Action::SteamCmdInstall))
                     .build(k)
@@ -283,12 +272,12 @@ fn steamcmd_card(s: &App, k: &Kit) -> El {
         .border(1.0, k.c.border_weak)
         .child(
             text("SteamCMD")
-                .font(k.ty.small_medium)
+                .font(k.ty.text_small_medium)
                 .color(k.c.text_muted),
         )
         .child(
             text(says)
-                .font(k.ty.small)
+                .font(k.ty.text_small)
                 .color(k.c.text_faint)
                 .w_full()
                 .wrap(),
@@ -376,9 +365,9 @@ fn replacements_section(s: &App, k: &Kit) -> El {
         };
         return region.child(empty(
             "downloads-replacements-empty",
+            &lucide::CHECK,
             said.to_owned(),
             Some(action),
-            k,
         ));
     }
     let head = row()
@@ -641,7 +630,7 @@ pub fn update_settings(s: &App, k: &Kit) -> El {
                 .child(
                     Button::new(tr("Check now"))
                         .variant(ButtonVariant::Neutral)
-                        .control_size(ControlSize::Small)
+                        .control_size(ControlSize::Large)
                         .disabled(s.mod_updates.remote.checking())
                         .on_press(|s: &mut App| act(s, Action::ModUpdatesCheck))
                         .build(k)
@@ -820,12 +809,83 @@ fn start_row(s: &App, k: &Kit) -> El {
         .child(
             Button::new(label)
                 .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .disabled(new == 0 && (waiting == 0 || d.is_busy()))
                 .on_press(|s: &mut App| act(s, Action::DownloadsStart))
                 .build(k)
                 .key("downloads-start"),
         )
+}
+
+/// The queue's bands, in the order they read: what is moving, what waits, what failed, what
+/// finished.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Band {
+    Moving,
+    Waiting,
+    Failed,
+    Finished,
+}
+
+const BANDS: [Band; 4] = [Band::Moving, Band::Waiting, Band::Failed, Band::Finished];
+
+impl Band {
+    fn of(state: &State) -> Band {
+        match state {
+            State::Failed { .. } => Band::Failed,
+            State::Done | State::Cancelled => Band::Finished,
+            State::Queued => Band::Waiting,
+            _ => Band::Moving,
+        }
+    }
+
+    fn title(self) -> String {
+        match self {
+            Band::Moving => tr("In progress").into(),
+            Band::Waiting => tr("Waiting").into(),
+            Band::Failed => tr("Failed").into(),
+            Band::Finished => tr("Finished").into(),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Band::Moving => "in-progress",
+            Band::Waiting => "waiting",
+            Band::Failed => "failed",
+            Band::Finished => "finished",
+        }
+    }
+}
+
+/// One line of the grouped queue: a band's heading with how many it holds, or an entry by its
+/// place in the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueueLine {
+    Head(Band, usize),
+    Entry(usize),
+}
+
+/// The queue read into its bands, each heading, then its entries in queue order. Bands with
+/// nothing in them have no heading.
+fn queue_lines(s: &App) -> Vec<QueueLine> {
+    let mut out = Vec::new();
+    for band in BANDS {
+        let picks: Vec<usize> = s
+            .downloads
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| Band::of(&e.state) == band)
+            .map(|(i, _)| i)
+            .collect();
+        if picks.is_empty() {
+            continue;
+        }
+        out.push(QueueLine::Head(band, picks.len()));
+        out.extend(picks.into_iter().map(QueueLine::Entry));
+    }
+    out
 }
 
 fn queue(s: &App, k: &Kit) -> El {
@@ -839,7 +899,7 @@ fn queue(s: &App, k: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(text(tr("Queue")).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(atlas::heading("downloads-queue-title", tr("Queue")))
         .child(
             text(d.entries.len().to_string())
                 .font(k.ty.small)
@@ -849,51 +909,72 @@ fn queue(s: &App, k: &Kit) -> El {
         .child(
             Button::new(tr("Clear finished"))
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .disabled(finished == 0)
                 .on_press(|s: &mut App| act(s, Action::DownloadsClearFinished))
                 .build(k)
                 .key("downloads-clear"),
         );
     if d.entries.is_empty() {
-        let browse = pill(
+        let browse = atlas::button(
             "downloads-browse",
             tr("Browse the Workshop"),
-            Action::Screen {
-                screen: Screen::Workshop,
-            },
-            k,
-        );
+            atlas::Kind::Secondary,
+            Some(&lucide::SEARCH),
+        )
+        .on_press(|s: &mut App| {
+            act(
+                s,
+                Action::Screen {
+                    screen: Screen::Workshop,
+                },
+            )
+        });
         return col()
             .key("downloads-queue")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .child(heading)
-            .child(empty(
+            .child(atlas::empty(
                 "downloads-empty",
-                tr("Downloads show here, with how far each one is").to_owned(),
+                &lucide::DOWNLOAD,
+                tr("No downloads yet"),
+                tr("Downloads show here, with how far each one is"),
                 Some(browse),
-                k,
             ));
     }
     let kit = k.clone();
+    let version = (d.revision, s.settings.prefs.language.as_deref());
     let rows = col()
         .key("downloads-rows")
         .w_full()
         .growth(GrowthSpec::default())
-        .virtual_rows_version((d.revision, s.settings.prefs.language.as_deref()))
+        .virtual_rows_version(version)
+        .virtual_row_heights(|s: &App, i| match queue_lines(s).get(i) {
+            Some(QueueLine::Head(..)) => BAND,
+            _ => ROW,
+        })
+        .virtual_row_heights_version(version)
         .virtual_rows(
-            d.entries.len(),
+            queue_lines(s).len(),
             ROW,
             |s: &App, i| {
-                Cow::Owned(match s.downloads.entries.get(i) {
-                    Some(e) => format!("download-{}", e.id),
+                Cow::Owned(match queue_lines(s).get(i) {
+                    Some(QueueLine::Head(band, _)) => format!("downloads-band-{}", band.key()),
+                    Some(&QueueLine::Entry(at)) => match s.downloads.entries.get(at) {
+                        Some(e) => format!("download-{}", e.id),
+                        None => format!("download-gone-{i}"),
+                    },
                     None => format!("download-gone-{i}"),
                 })
             },
-            move |s: &App, i| match s.downloads.entries.get(i) {
-                Some(e) => entry_row(s, e, &kit),
+            move |s: &App, i| match queue_lines(s).get(i) {
+                Some(&QueueLine::Head(band, n)) => band_head(band, n, &kit),
+                Some(&QueueLine::Entry(at)) => match s.downloads.entries.get(at) {
+                    Some(e) => entry_row(s, e, &kit),
+                    None => el().h(ROW),
+                },
                 None => el().h(ROW),
             },
         );
@@ -913,6 +994,39 @@ fn queue(s: &App, k: &Kit) -> El {
         .child(scrolling(list, k))
 }
 
+/// A band's heading in the queue: its name in small capitals and how many it holds.
+fn band_head(band: Band, n: usize, k: &Kit) -> El {
+    row()
+        .key(format!("downloads-band-{}", band.key()))
+        .role("heading")
+        .label(band.title())
+        .w_full()
+        .h(BAND)
+        .px(14.0)
+        .gap(8.0)
+        .items_end()
+        .pb(6.0)
+        .child(atlas::label(band.title()))
+        .child(
+            text(n.to_string())
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_faint),
+        )
+}
+
+/// What a download has moved, in bytes, where Steam said how big it is. Unknown stays unknown:
+/// with no size it says so, rather than a guess.
+fn transfer(e: &Entry, progress: Option<f32>) -> String {
+    match (e.size, progress) {
+        (Some(total), Some(p)) => {
+            let done = (total as f64 * f64::from(p.clamp(0.0, 1.0))) as u64;
+            tr!("{} of {}", megabytes(done), megabytes(total))
+        }
+        (Some(total), None) => tr!("Size {}", megabytes(total)),
+        (None, _) => tr("Size unknown").into(),
+    }
+}
+
 fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
     let id = e.id;
     let (tone, line) = match &e.state {
@@ -930,7 +1044,7 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
         _ => (
             k.c.text_faint,
             if e.note.is_empty() {
-                source_line(e)
+                waiting_line(e)
             } else {
                 e.note.clone()
             },
@@ -952,12 +1066,15 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
     // that can be activated goes behind the ⋯.
     let mut menu = None;
     let primary = match (&e.state, installed) {
-        (State::Failed { .. } | State::Cancelled, _) => Some(pill(
-            format!("download-{id}-retry"),
-            tr("Try again"),
-            Action::DownloadsRetry { id },
-            k,
-        )),
+        (State::Failed { .. } | State::Cancelled, _) => Some(
+            atlas::button(
+                &format!("download-{id}-retry"),
+                tr("Try again"),
+                atlas::Kind::Secondary,
+                None,
+            )
+            .on_press(move |s: &mut App| act(s, Action::DownloadsRetry { id })),
+        ),
         (_, Some((Side::Inactive, name))) => {
             menu = Some(more(
                 format!("download-{id}-more"),
@@ -975,7 +1092,7 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
         (_, Some((Side::Active, name))) => Some(
             Button::new(tr("Show"))
                 .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+                .control_size(ControlSize::Large)
                 .on_press(move |s: &mut App| {
                     act(s, Action::Select { name: name.clone() });
                     act(
@@ -992,20 +1109,27 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
     };
     let status: El = match &e.state {
         State::Downloading { progress } => col()
-            .w(120.0)
+            .w(132.0)
             .gap(3.0)
             .child(
                 text(match progress {
                     Some(p) => tr!("Downloading {}%", format!("{:.0}", p * 100.0)),
                     None => tr("Downloading").into(),
                 })
-                .font(k.ty.text_xsmall)
+                .font(k.ty.text_xsmall_medium)
                 .color(k.c.text_accent),
             )
             .child(
                 Progress::new(*progress)
                     .build(k)
                     .label(tr("Download progress")),
+            )
+            .child(
+                text(transfer(e, *progress))
+                    .key(format!("download-{id}-bytes"))
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_muted)
+                    .truncate(),
             ),
         st => Badge::new(tr(st.label()))
             .variant(match st {
@@ -1025,7 +1149,7 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
     };
     let cancel = Button::new(cancel_label)
         .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+        .control_size(ControlSize::Large)
         // Steam can't be stopped once asked.
         .disabled(e.kind == Kind::Unsubscribe && e.state.running())
         .on_press(move |s: &mut App| act(s, Action::DownloadsCancel { id }))
@@ -1049,15 +1173,29 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
         .children(queue_chip(e, k).map(|chip| row().w(92.0).child(chip)))
         .child(
             col()
-                .gap(3.0)
+                .gap(2.0)
                 .grow(1.0)
                 .min_w(0.0)
                 .child(
-                    text(e.title.clone())
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_base)
+                    row()
                         .w_full()
-                        .truncate(),
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            text(e.title.clone())
+                                .font(k.ty.ui_medium)
+                                .color(k.c.text_base)
+                                .shrink()
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            text(source_of(e))
+                                .key(format!("download-{id}-source"))
+                                .font(k.ty.small)
+                                .color(k.c.text_faint)
+                                .truncate(),
+                        ),
                 )
                 .child(
                     text(line.clone())
@@ -1076,7 +1214,23 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
         .child(cancel)
 }
 
-/// What a queue row does, as a small muted chip.
+/// Where a download comes from, in words: the Workshop id, or the Git link.
+fn source_of(e: &Entry) -> String {
+    match e.kind {
+        Kind::Git => e.source.clone(),
+        _ => tr!("Workshop #{}", e.source),
+    }
+}
+
+/// What a download still to start says: nothing yet, or its place in the wait.
+fn waiting_line(e: &Entry) -> String {
+    match e.state {
+        State::Queued => tr("Queued").into(),
+        _ => tr("In progress").into(),
+    }
+}
+
+/// What a row does, as a small muted chip.
 fn queue_chip(e: &Entry, k: &Kit) -> Option<El> {
     let said = match (e.kind, e.update) {
         (Kind::Unsubscribe, _) => Kind::Unsubscribe.label(),
@@ -1090,14 +1244,6 @@ fn queue_chip(e: &Entry, k: &Kit) -> Option<El> {
             .build(k)
             .key(format!("download-{}-kind", e.id)),
     )
-}
-
-fn source_line(e: &Entry) -> String {
-    let size = e.size.map(|b| format!(" · {}", megabytes(b)));
-    match e.kind {
-        Kind::Git => e.source.clone(),
-        _ => tr!("Workshop #{}{}", e.source, size.unwrap_or_default()),
-    }
 }
 
 fn megabytes(bytes: u64) -> String {

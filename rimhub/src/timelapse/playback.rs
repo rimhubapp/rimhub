@@ -22,8 +22,8 @@ pub const MOST_BYTES: usize = 256 << 20;
 pub const AHEAD: usize = 24;
 pub const BEHIND: usize = 4;
 const WORKERS: usize = 2;
-/// The widest a preview is composed.
-pub const PREVIEW_WIDTH: u32 = 960;
+/// Limit the longer side so portrait maps have the same preview budget.
+pub const PREVIEW_EDGE: u32 = 960;
 
 /// Where the playhead is and whether it moves.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -161,9 +161,9 @@ pub struct Spec {
     pub out: (u32, u32),
 }
 
-/// The size to compose previews at for a video of `out` pixels: at most 960 wide, even.
+/// The size to compose previews at for a video of `out` pixels: at most 960 on either side, even.
 pub fn preview_size(out: (u32, u32)) -> (u32, u32) {
-    let scale = (PREVIEW_WIDTH as f32 / out.0.max(1) as f32).min(1.0);
+    let scale = (PREVIEW_EDGE as f32 / out.0.max(out.1).max(1) as f32).min(1.0);
     let even = |v: f32| ((v.round() as u32).max(2) / 2) * 2;
     (even(out.0 as f32 * scale), even(out.1 as f32 * scale))
 }
@@ -585,6 +585,7 @@ mod tests {
     #[test]
     fn previews_are_at_most_960_wide_and_even() {
         assert_eq!(preview_size((1920, 1080)), (960, 540));
+        assert_eq!(preview_size((1080, 1920)), (540, 960));
         assert_eq!(preview_size((3840, 2160)), (960, 540));
         assert_eq!(preview_size((640, 480)), (640, 480));
         assert_eq!(preview_size((1001, 999)), (960, 958));

@@ -2,8 +2,10 @@
 //! panels (each with its own controls in its header), and a status bar. Every interactive element has a stable key and an accessible name, so
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
+mod answers;
 mod assistant;
 mod assistant_settings;
+pub mod atlas;
 mod bubble;
 mod cards;
 mod chrome;
@@ -176,7 +178,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if prefs.reduce_motion {
         cx.reduced_motion(true);
     }
+    atlas::note_window(cx.window_size());
+    // Mods keeps the workbench's colours and dense type; every other page is Atlas.
+    crate::theme::use_atlas(s.screen != Screen::Mods || s.first_run.is_some());
     let k = kit();
+    let ak = crate::theme::atlas_kit();
     workshop::note_width(cx.window_size().0);
     timelapse_editor::note_height(cx.window_size().1);
     // The first run's steps take the whole window until Start.
@@ -203,17 +209,17 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         }
     }
     // Under the modal layers, so a dialog, the palette or the tour covers it.
-    bubble::overlay(s, &k, cx.window_size(), &mut overlays);
-    palette::overlay(s, &k, &mut overlays);
-    gallery::overlay(s, &k, &mut overlays);
-    selection::recycle_question(s, &k, &mut overlays);
-    confirm::overlay(s, &k, &mut overlays);
-    modpack::overlay(s, &k, &mut overlays);
-    play::overlay(s, &k, &mut overlays);
-    hub::sources_overlay(s, &k, &mut overlays);
-    shortcuts::overlay(s, &k, &mut overlays);
-    shell::overlay(s, &k, &mut overlays);
-    marks::group_overlay(s, &k, &mut overlays);
+    bubble::overlay(s, &ak, cx.window_size(), &mut overlays);
+    palette::overlay(s, &ak, &mut overlays);
+    gallery::overlay(s, &ak, &mut overlays);
+    selection::recycle_question(s, &ak, &mut overlays);
+    confirm::overlay(s, &ak, &mut overlays);
+    modpack::overlay(s, &ak, &mut overlays);
+    play::overlay(s, &ak, &mut overlays);
+    hub::sources_overlay(s, &ak, &mut overlays);
+    shortcuts::overlay(s, &ak, &mut overlays);
+    shell::overlay(s, &ak, &mut overlays);
+    marks::group_overlay(s, &ak, &mut overlays);
     let work = col()
         .key("workspace")
         .grow(1.0)
@@ -228,22 +234,22 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .min_h(0.0)
         .children(
             (s.settings.prefs.nav == Nav::Rail)
-                .then(|| tour::mark(s, chrome::rail(s, &k, cx.window_size().1), "rail")),
+                .then(|| tour::mark(s, chrome::rail(s, &ak, cx.window_size().1), "rail")),
         )
         .child(work);
     let window = col()
         .key("window")
         .w_full()
         .h_full()
-        .fill(k.c.bg_deep)
-        .child(chrome::top_bar(s, &k))
-        .children(update::notice(s, &k))
-        .children(play::reset_offer(s, &k))
-        .children(play::session_prompt(s, &k))
+        .fill(ak.c.bg_deep)
+        .child(chrome::top_bar(s, &ak))
+        .children(update::notice(s, &ak))
+        .children(play::reset_offer(s, &ak))
+        .children(play::session_prompt(s, &ak))
         .child(middle)
-        .child(chrome::status_bar(s, &k));
+        .child(chrome::status_bar(s, &ak));
     // After the tree, so the anchors it drew are known.
-    tour::overlay(s, cx.window_size(), &k, &mut overlays);
+    tour::overlay(s, cx.window_size(), &ak, &mut overlays);
     rune_kit::root(window, overlays)
 }
 
@@ -277,7 +283,37 @@ pub fn reveal_pending(s: &mut App, tx: &mut Tx) -> bool {
     false
 }
 
+/// Whether the modpack editor is up: it takes the Lists screen's whole width, whatever is docked
+/// beside Lists, and gives it back when it closes.
+fn exporting(s: &App) -> bool {
+    s.screen == Screen::Lists
+        && !s.is_customizing()
+        && s.modpack
+            .export
+            .as_ref()
+            .is_some_and(|d| d.profile.is_none())
+}
+
 fn dock(s: &App, k: &Kit) -> El {
+    if exporting(s) {
+        return col()
+            .key("dock-frame")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .min_w(0.0)
+            .fill(surfaces().win)
+            .child(
+                col()
+                    .key("panel-lists-card")
+                    .role("region")
+                    .label(tr("Modpack editor"))
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .child(lists::body(s, k).grow(1.0).min_h(0.0)),
+            );
+    }
     let editing = s.is_customizing();
     let dock = Dock::new(&s.layout, |p: &Panel| panels::panel(s, *p, k))
         .key("dock")
@@ -749,7 +785,7 @@ fn language_picker(s: &App, prefix: &str, k: &Kit) -> El {
                     } else {
                         ButtonVariant::Neutral
                     })
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::ExtraLarge)
                     .on_press(move |s: &mut App| {
                         act(
                             s,
