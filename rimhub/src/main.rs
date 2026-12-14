@@ -2005,6 +2005,53 @@ pub const SCENES: &[Scene] = &[
             ],
         )
     }),
+    // From 1.7: active mods' textures that replace the game's, grouped by mod and folder.
+    ("textures-replaces", |s| {
+        s.mods.set_game("1.7");
+        act_all(
+            s,
+            &[Action::TexturesPart {
+                part: textures::Part::Replaces,
+            }],
+        );
+    }),
+    // The same faint replacement shown at full strength, and the difference view.
+    ("textures-replaces-boost", |s| {
+        s.mods.set_game("1.7");
+        act_all(
+            s,
+            &[
+                Action::TexturesPart {
+                    part: textures::Part::Replaces,
+                },
+                Action::TexturesBoost { on: true },
+            ],
+        );
+    }),
+    ("textures-replaces-difference", |s| {
+        s.mods.set_game("1.7");
+        act_all(
+            s,
+            &[
+                Action::TexturesPart {
+                    part: textures::Part::Replaces,
+                },
+                Action::TexturesLook {
+                    look: textures::Look::Difference,
+                },
+            ],
+        );
+    }),
+    // Before 1.7 the section says it needs RimWorld 1.7.
+    ("textures-replaces-1-6", |s| {
+        s.mods.set_game("1.6");
+        act_all(
+            s,
+            &[Action::TexturesPart {
+                part: textures::Part::Replaces,
+            }],
+        );
+    }),
     // From 1.7 (made-up mods are on 1.6): nothing is converted; spare DDS files found.
     ("textures-dds", |s| {
         s.mods.set_game("1.7");

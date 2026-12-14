@@ -1,10 +1,15 @@
-//! The Textures screen's state, in two parts, as RimStack has them:
+//! The Textures screen's state, in three parts, as RimStack has them:
 //!
 //! - **Conflicts**: pairs of active mods that ship the same texture. The game keeps the one from
 //!   the mod that loads later; the screen shows both side by side (or their difference) and lets
 //!   the player keep the earlier one instead. Keeping the earlier one renames the later mod's
 //!   file (core's `hidden`, recorded so it can be put back); keeping the later one puts it back.
 //!   RimStack shows this from a mod's Details ("compare textures"); RimHub lists every pair.
+//! - **Replaces the game's**: from 1.7, each active mod's textures that replace one of the game's
+//!   own in `Assets.zip`, grouped by mod and folder. The game's picture is unpacked from its pack
+//!   and compared side by side or by difference with the mod's; keeping the game's renames the
+//!   mod's file to `.rimstack-hidden` (same record and undo as Conflicts), and keeping the mod's
+//!   puts it back. Faint textures can be shown at full strength without changing their files.
 //! - **DDS files**: every mod's textures counted (`textures::summarize`): how many have a `.dds`
 //!   beside their `.png`, which RimStack or RimHub made, and which are out of date. Up to 1.6 a
 //!   DDS loads faster, so they can be converted, rebuilt and removed again. From 1.7 the game
@@ -16,36 +21,42 @@
 //! every change to them, is one job on a thread at a time; it sends its progress and its result
 //! and wakes the window, and `App::poll` lands them. The flag every mod checks stops it (what is
 //! done stays done). Headless runs (no waker) run the job in place, so tests and `--snap` stay
-//! synchronous, as saves and searches do.
+//! synchronous, as saves and searches do. The game's packed texture list is read once per scan
+//! and kept while the pack files' sizes and mtimes are unchanged.
 //!
 //! **What is written, and how it comes back.** Converting writes `.dds` files beside the
 //! `.png`s, and only after the manifest naming them (`<data>/RimHub/textures.json`) is on disk;
 //! "remove converted" deletes only the ones the manifest names that are still byte for byte as
-//! written. Keeping an earlier mod's texture renames the later one's to `.rimstack-hidden`,
-//! recorded in `<data>/RimHub/hidden.json`; keeping the later one renames it back. Setting a bad
-//! DDS aside renames it to `.dds.rimstack-bad`. Only deleting spare DDS files deletes something
-//! nobody made here, and only after the player confirms it, as in RimStack: Steam brings a
-//! Workshop mod's own files back when it checks the mod. Until RimHub has its own manifest and
-//! record, RimStack's (`<data>/RimStack`) are read so what RimStack made or hid is known;
-//! RimHub writes only its own copies.
+//! written. Keeping an earlier mod's texture (or keeping the game's) renames the later mod's (or
+//! the mod's) to `.rimstack-hidden`, recorded in `<data>/RimHub/hidden.json`; keeping the later
+//! one (or keeping the mod's) renames it back. Setting a bad DDS aside renames it to
+//! `.dds.rimstack-bad`. Only deleting spare DDS files deletes something nobody made here, and
+//! only after the player confirms it, as in RimStack: Steam brings a Workshop mod's own files back
+//! when it checks the mod. Until RimHub has its own manifest and record, RimStack's
+//! (`<data>/RimStack`) are read so what RimStack made or hid is known; RimHub writes only its own
+//! copies. The game's unpacked and raised pictures are in `<data>/RimHub/cache`.
 //!
 //! Made-up mods have no folders, so they get made-up textures and pictures drawn in memory; every
 //! action works on those without touching the disk.
 
+use rimstack_core::base::atomic_file;
 use rimstack_core::base::translate::named;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use image::RgbaImage;
 use rimstack_core::mods::hidden::{self, Hidden};
 use rimstack_core::mods::list::Category;
 use rimstack_core::mods::textures::{self as core, Manifest, State, Summary};
-use rimstack_core::mods::{conflicts, ddsaudit, spare, texdiff};
+use rimstack_core::mods::{conflicts, ddsaudit, opacity, spare, texdiff};
 use rimstack_core::rimworld::engine::Engine;
+use rimstack_core::rimworld::gametextures::{self, Packed};
 use rimstack_core::rimworld::loadfolders;
 use rimstack_core::rimworld::paths::Source;
 use rune::{Pixels, TextEdit, Waker};
@@ -62,23 +73,26 @@ const MOST_PICTURES: usize = 96;
 /// A conflicting picture is decoded to fit this, at 2x of the largest box it is shown in.
 pub const PICTURE: crate::images::Want = crate::images::Want::Fit(512, 512);
 
-/// Which half of the screen shows.
+/// Which part of the screen shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Part {
     /// Textures two active mods both ship, and which one the game uses.
     #[default]
     Conflicts,
+    /// Active mods' textures that replace the game's own, from 1.7.
+    Replaces,
     /// Each mod's DDS files: converting, cleaning up, checking.
     Dds,
 }
 
 impl Part {
-    pub const ALL: [Part; 2] = [Part::Conflicts, Part::Dds];
+    pub const ALL: [Part; 3] = [Part::Conflicts, Part::Replaces, Part::Dds];
 
     pub fn label(self) -> &'static str {
         match self {
             Part::Conflicts => named("Conflicts"),
+            Part::Replaces => named("Replaces the game's"),
             Part::Dds => named("DDS files"),
         }
     }
@@ -86,6 +100,7 @@ impl Part {
     pub fn key(self) -> &'static str {
         match self {
             Part::Conflicts => "conflicts",
+            Part::Replaces => "replaces",
             Part::Dds => "dds",
         }
     }
@@ -122,13 +137,13 @@ impl Look {
     }
 }
 
-/// Which of a pair's two textures the game should use.
+/// Which of a pair's two textures the game should use. On Replaces the earlier side is the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Keep {
-    /// The mod that loads first: the later one's file is set aside.
+    /// The mod that loads first (or the game): the later one's (or mod's) file is set aside.
     Earlier,
-    /// The mod that loads last, as the game does by itself: its file is put back.
+    /// The mod that loads last (or the mod): its file is put back.
     Later,
 }
 
@@ -223,6 +238,99 @@ impl Pair {
     }
 }
 
+/// A game texture an active mod replaces with its own `.png`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replaced {
+    /// The mod whose texture replaces the game's.
+    pub uid: u32,
+    /// As the game names it: its path under `Textures`, lower case, without `.png`.
+    pub name: String,
+    /// The `.png` under its own name; where it is on disk follows `hidden`.
+    pub file: PathBuf,
+    /// The mod's file is set aside, so the game's texture is used.
+    pub hidden: bool,
+    pub bytes: u64,
+    pub size: Option<(u32, u32)>,
+    /// Where the game's picture is in its own pack; `None` for made-up mods.
+    pub packed: Option<Packed>,
+    /// The game's texture in its pack, in bytes.
+    pub game_bytes: u64,
+    pub game_size: Option<(u32, u32)>,
+}
+
+impl Replaced {
+    pub fn file(&self) -> &str {
+        self.name.rsplit('/').next().unwrap_or(&self.name)
+    }
+
+    pub fn folder(&self) -> &str {
+        self.name.rsplit_once('/').map_or("", |(dir, _)| dir)
+    }
+
+    /// Where the mod's file is on disk: under its set-aside name when it's set aside.
+    pub fn on_disk(&self) -> PathBuf {
+        match self.hidden {
+            true => set_aside_name(&self.file),
+            false => self.file.clone(),
+        }
+    }
+
+    pub fn key(&self) -> String {
+        format!("{}|{}|{}", self.uid, self.name, self.on_disk().display())
+    }
+}
+
+/// A row of the Replaces the game's list: a mod heading, a folder, or one of its textures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplaceLine {
+    Mod {
+        uid: u32,
+        textures: usize,
+    },
+    Folder {
+        uid: u32,
+        path: String,
+        name: String,
+        depth: usize,
+        textures: usize,
+        open: bool,
+    },
+    /// `at` is its place among the replacements in the scan.
+    Texture {
+        at: usize,
+        depth: usize,
+    },
+}
+
+/// One side's opacity: its peak in percent, and the copy with opacity raised when faint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Faint {
+    pub peak: u8,
+    /// Where the raised copy is; empty for made-up textures, which are drawn raised.
+    pub raised: Option<PathBuf>,
+}
+
+/// A made-up picture's cache key: mod, texture name and opacity.
+type MadeUpPictureKey = (u32, String, u8);
+/// A made-up drawn picture and its pixels.
+type MadeUpPicture = (Pixels, RgbaImage);
+
+/// What showing one replacement needs: the game's unpacked picture and both sides' opacity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prepared {
+    pub game_file: Option<PathBuf>,
+    pub game_size: Option<(u32, u32)>,
+    pub game_opacity: Option<Faint>,
+    pub mod_opacity: Option<Faint>,
+}
+
+/// The game's packed texture list and a stamp of the files it was read from.
+#[derive(Default)]
+struct PackedCache {
+    stamp: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
+    packed: BTreeMap<String, Packed>,
+}
+
 /// One mod's textures, counted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DdsRow {
@@ -262,6 +370,8 @@ pub struct Scan {
     pub rows: Vec<DdsRow>,
     /// In load order of the earlier mod, then the later.
     pub pairs: Vec<Pair>,
+    /// Active mods' textures that replace the game's, by mod in load order then name.
+    pub replaces: Vec<Replaced>,
     /// The game is one a DDS loads faster in (up to 1.6).
     pub converts: bool,
     pub made_up: bool,
@@ -535,6 +645,8 @@ struct Input {
     mods: Vec<ModIn>,
     game_version: String,
     files: Files,
+    game_dir: Option<PathBuf>,
+    packed: Arc<Mutex<PackedCache>>,
 }
 
 impl Input {
@@ -577,6 +689,21 @@ pub struct Textures {
     pub filter: TextEdit,
     /// The conflicts list's rows: each pair, and the textures of the one picked.
     pub lines: Vec<Line>,
+    /// The replacements list's rows: mods, folders and textures.
+    pub replace_lines: Vec<ReplaceLine>,
+    /// Folders closed in the replacements list, by `uid|path`.
+    pub replace_closed: HashSet<String>,
+    /// Index into `scan.replaces`.
+    pub replace_picked: Option<usize>,
+    /// Folders closed while a filter is on, kept apart so clearing it restores the others.
+    replace_closed_found: HashSet<String>,
+    /// Shows faint textures at full strength without changing their files.
+    pub boost: bool,
+    /// The picked replacement's prepared game picture and opacity, by `Replaced::key`.
+    prepared: Option<(String, Result<Prepared, String>)>,
+    preparing: Option<(String, Receiver<Result<Prepared, String>>)>,
+    /// The game's packed textures, kept across scans while the pack files don't change.
+    packed: Arc<Mutex<PackedCache>>,
     /// Index into `scan.pairs`.
     pub pair: Option<usize>,
     /// Index into the picked pair's `textures`.
@@ -611,8 +738,8 @@ pub struct Textures {
     progress: Option<(usize, usize)>,
     /// A reading is wanted once the job running ends.
     stale: bool,
-    /// Made-up pictures, drawn once.
-    pictures: RefCell<HashMap<(u32, String), (Pixels, RgbaImage)>>,
+    /// Made-up pictures, drawn once, by mod, name and opacity.
+    pictures: RefCell<HashMap<MadeUpPictureKey, MadeUpPicture>>,
     /// Made-up: the bad DDS files were set aside.
     made_up_aside: bool,
 }
@@ -625,6 +752,14 @@ impl Default for Textures {
             revision: 0,
             filter: TextEdit::new(""),
             lines: Vec::new(),
+            replace_lines: Vec::new(),
+            replace_closed: HashSet::new(),
+            replace_picked: None,
+            replace_closed_found: HashSet::new(),
+            boost: false,
+            prepared: None,
+            preparing: None,
+            packed: Arc::default(),
             pair: None,
             texture: None,
             look: Look::SideBySide,
@@ -688,6 +823,88 @@ impl Textures {
         self.chosen_pair()?.textures.get(self.texture?)
     }
 
+    pub fn replacements(&self) -> &[Replaced] {
+        self.scan.as_ref().map_or(&[], |s| &s.replaces)
+    }
+
+    pub fn picked_replacement(&self) -> Option<&Replaced> {
+        self.replacements().get(self.replace_picked?)
+    }
+
+    /// The mod whose copy of `name` the game uses: the last-loading active mod whose file isn't
+    /// set aside. `None` when the game's own texture is used.
+    pub fn replacement_winner(&self, name: &str) -> Option<&Replaced> {
+        self.replacements()
+            .iter()
+            .rev()
+            .find(|r| r.name == name && !r.hidden)
+    }
+
+    /// The later-loading mod whose copy beats `repl`'s when its own file isn't set aside,
+    /// whether or not `repl`'s file is set aside itself.
+    pub fn loses_to(&self, repl: &Replaced) -> Option<&Replaced> {
+        let list = self.replacements();
+        let me = list
+            .iter()
+            .position(|r| r.uid == repl.uid && r.name == repl.name)?;
+        list.iter()
+            .skip(me + 1)
+            .rev()
+            .find(|r| r.name == repl.name && !r.hidden)
+    }
+
+    /// Why "keep the mod's" can't make `repl`'s copy the one used: another mod's copy is in use,
+    /// either one loading later or an earlier one kept in Conflicts. Putting `repl`'s file back
+    /// then would undo that choice without saying so.
+    pub fn kept_instead(&self, repl: &Replaced, name_of: &dyn Fn(u32) -> String) -> Option<String> {
+        let winner = self
+            .replacement_winner(&repl.name)
+            .filter(|w| w.uid != repl.uid)?;
+        Some(match self.loses_to(repl).is_some() {
+            true => crate::tr!("{} ({} loads later)", repl.name, name_of(winner.uid)),
+            false => crate::tr!(
+                "{} ({}'s is kept in Conflicts)",
+                repl.name,
+                name_of(winner.uid)
+            ),
+        })
+    }
+
+    /// Whether `repl`'s mod is the one whose copy the game uses for its texture.
+    pub fn replacement_used(&self, repl: &Replaced) -> bool {
+        self.replacement_winner(&repl.name)
+            .is_some_and(|winner| winner.uid == repl.uid)
+    }
+
+    /// The game's own texture is used for `repl`'s name only when no active mod's copy is in use.
+    pub fn game_used(&self, repl: &Replaced) -> bool {
+        self.replacement_winner(&repl.name).is_none()
+    }
+
+    pub fn prepared_for(&self, repl: &Replaced) -> Option<&Prepared> {
+        let (key, result) = self.prepared.as_ref()?;
+        (*key == repl.key())
+            .then_some(result.as_ref().ok())
+            .flatten()
+    }
+
+    pub fn preparing(&self, repl: &Replaced) -> bool {
+        self.preparing
+            .as_ref()
+            .is_some_and(|(key, _)| *key == repl.key())
+    }
+
+    /// Visible replacements under the filter, in list order.
+    pub fn shown_replaces(&self) -> Vec<usize> {
+        self.replace_lines
+            .iter()
+            .filter_map(|line| match line {
+                ReplaceLine::Texture { at, .. } => Some(*at),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The DDS rows on show: the active mods', or every mod's.
     pub fn rows(&self) -> Vec<&DdsRow> {
         self.scan.as_ref().map_or(Vec::new(), |s| {
@@ -732,7 +949,84 @@ impl Textures {
             }
         }
         self.lines = lines;
+        self.rebuild_replace_lines(names);
         self.revision += 1;
+    }
+
+    fn replace_shows(&self, repl: &Replaced, names: &dyn Fn(u32) -> String, filter: &str) -> bool {
+        filter.is_empty()
+            || repl.name.contains(filter)
+            || names(repl.uid).to_lowercase().contains(filter)
+    }
+
+    /// Rebuilds the replacements rows: each mod, then its folders (which close), then textures.
+    fn rebuild_replace_lines(&mut self, names: &dyn Fn(u32) -> String) {
+        let filter = self.filter_text();
+        let closed = match filter.is_empty() {
+            true => &self.replace_closed,
+            false => &self.replace_closed_found,
+        };
+        let mut shown: Vec<usize> = (0..self.replacements().len())
+            .filter(|&at| self.replace_shows(&self.replacements()[at], names, &filter))
+            .collect();
+        shown.sort_by(|&a, &b| {
+            let (a, b) = (&self.replacements()[a], &self.replacements()[b]);
+            a.uid
+                .cmp(&b.uid)
+                .then_with(|| replace_order(&a.name, &b.name))
+        });
+        let mut counts: HashMap<(u32, &str), usize> = HashMap::new();
+        for &at in &shown {
+            let repl = &self.replacements()[at];
+            for folder in folders_of(&repl.name) {
+                *counts.entry((repl.uid, folder)).or_default() += 1;
+            }
+        }
+        let mut lines = Vec::new();
+        let mut previous: Option<(u32, &str)> = None;
+        let mut at = 0;
+        while at < shown.len() {
+            let first = &self.replacements()[shown[at]];
+            let uid = first.uid;
+            let mut end = at;
+            while end < shown.len() && self.replacements()[shown[end]].uid == uid {
+                end += 1;
+            }
+            lines.push(ReplaceLine::Mod {
+                uid,
+                textures: end - at,
+            });
+            let mut before = "";
+            for &index in &shown[at..end] {
+                let repl = &self.replacements()[index];
+                let mut depth = 0;
+                let mut hidden = false;
+                for path in folders_of(&repl.name) {
+                    let key = format!("{uid}|{path}");
+                    let open = !closed.contains(&key);
+                    let same_mod = previous.is_some_and(|(u, _)| u == uid);
+                    if !hidden && !(same_mod && is_in(before, path)) {
+                        lines.push(ReplaceLine::Folder {
+                            uid,
+                            path: path.to_string(),
+                            name: path.rsplit('/').next().unwrap_or(path).to_string(),
+                            depth,
+                            textures: counts.get(&(uid, path)).copied().unwrap_or(0),
+                            open,
+                        });
+                    }
+                    hidden |= !open;
+                    depth += 1;
+                }
+                if !hidden {
+                    lines.push(ReplaceLine::Texture { at: index, depth });
+                }
+                before = &repl.name;
+                previous = Some((uid, before));
+            }
+            at = end;
+        }
+        self.replace_lines = lines;
     }
 
     /// The textures of the picked pair that show under the filter.
@@ -755,7 +1049,11 @@ impl Textures {
     }
 
     fn made_up_drawn(&self, uid: u32, name: &str) -> (Pixels, RgbaImage) {
-        let key = (uid, name.to_string());
+        self.made_up_drawn_alpha(uid, name, 255)
+    }
+
+    fn made_up_drawn_alpha(&self, uid: u32, name: &str, alpha: u8) -> (Pixels, RgbaImage) {
+        let key = (uid, name.to_string(), alpha);
         let mut kept = self.pictures.borrow_mut();
         if let Some(found) = kept.get(&key) {
             return found.clone();
@@ -763,12 +1061,47 @@ impl Textures {
         if kept.len() >= MOST_PICTURES {
             kept.clear();
         }
-        let picture = draw(uid, name);
+        let picture = draw_alpha(uid, name, alpha);
         let pixels = Pixels::new();
         pixels.set(picture.width(), picture.height(), picture.as_raw().clone());
         kept.insert(key, (pixels.clone(), picture.clone()));
         (pixels, picture)
     }
+
+    /// A made-up replacement's picture: the game's, or the mod's at its own strength.
+    pub fn made_up_replaced_picture(&self, repl: &Replaced, earlier: bool, boost: bool) -> Pixels {
+        match earlier {
+            true => self.made_up_drawn_alpha(GAME_UID, &repl.name, 255).0,
+            false => {
+                let alpha = match made_up_faint(repl) && !boost {
+                    true => 60,
+                    false => 255,
+                };
+                self.made_up_drawn_alpha(repl.uid, &repl.name, alpha).0
+            }
+        }
+    }
+}
+
+/// The folders a texture is in, the outermost first.
+fn folders_of(name: &str) -> impl Iterator<Item = &str> {
+    name.match_indices('/').map(|(at, _)| &name[..at])
+}
+
+fn is_in(name: &str, folder: &str) -> bool {
+    name.strip_prefix(folder)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// A folder's own textures, then those of each folder in it, as the list groups them.
+fn folder_parts(name: &str) -> (&str, &str) {
+    name.rsplit_once('/').unwrap_or(("", name))
+}
+
+fn replace_order(one: &str, other: &str) -> std::cmp::Ordering {
+    let ((one, file), (other, other_file)) = (folder_parts(one), folder_parts(other));
+    let folders = one.split('/').cmp(other.split('/'));
+    folders.then_with(|| file.cmp(other_file))
 }
 
 fn name_of(app: &App) -> impl Fn(u32) -> String + '_ {
@@ -813,6 +1146,8 @@ fn input(app: &App) -> Option<Input> {
         mods,
         game_version: library.game_version.clone(),
         files,
+        game_dir: game.game_dir.clone(),
+        packed: app.textures.packed.clone(),
     })
 }
 
@@ -905,10 +1240,14 @@ fn landed_scan(app: &mut App, scan: Scan) -> String {
     let was = t
         .chosen_pair()
         .map(|p| (p.earlier, p.later, t.chosen().map(|s| s.name.clone())));
+    let was_replace = t.picked_replacement().map(|r| (r.uid, r.name.clone()));
     let (pairs, mods, stopped) = (scan.pairs.len(), scan.rows.len(), scan.stopped);
     t.scan = Some(scan);
     t.pair = None;
     t.texture = None;
+    t.replace_picked = None;
+    t.prepared = None;
+    t.preparing = None;
     if let Some((earlier, later, texture)) = was
         && let Some(p) = t
             .pairs()
@@ -929,7 +1268,19 @@ fn landed_scan(app: &mut App, scan: Scan) -> String {
     }
     t.difference = None;
     relines(app);
+    let visible = app.textures.shown_replaces();
+    let picked = was_replace.and_then(|(uid, name)| {
+        app.textures
+            .replacements()
+            .iter()
+            .position(|r| r.uid == uid && r.name == name)
+            .filter(|at| visible.contains(at))
+    });
+    app.textures.replace_picked = picked.or_else(|| visible.first().copied());
     want_difference(app);
+    if app.textures.part == Part::Replaces {
+        want_prepared(app);
+    }
     let pairs_said = match pairs {
         0 => crate::language::tr("no textures shared by two active mods").to_string(),
         1 => crate::language::tr("1 pair of mods sharing textures").to_string(),
@@ -960,26 +1311,30 @@ fn landed_work(app: &mut App, worked: Worked) -> String {
     if let Some(id) = worked.took_back {
         app.history.took_back(id);
     }
-    let t = &mut app.textures;
-    t.running = None;
-    t.progress = None;
-    if worked.close_found {
-        t.found = None;
+    let hidden = !worked.hidden.is_empty();
+    {
+        let t = &mut app.textures;
+        t.running = None;
+        t.progress = None;
+        if worked.close_found {
+            t.found = None;
+        }
+        if let Some(found) = worked.found {
+            t.found = Some(found);
+        }
+        if hidden {
+            apply_hidden(t, &worked.hidden);
+            t.prepared = None;
+        }
+        if worked.rescan {
+            t.stale = true;
+        }
+        if worked.problem {
+            t.problem = Some(worked.said.clone());
+        }
     }
-    if let Some(found) = worked.found {
-        t.found = Some(found);
-    }
-    if !worked.hidden.is_empty() {
-        apply_hidden(t, &worked.hidden);
-        t.difference = None;
-        relines(app);
-        want_difference(app);
-    }
-    if worked.rescan {
-        app.textures.stale = true;
-    }
-    if worked.problem {
-        app.textures.problem = Some(worked.said.clone());
+    if hidden {
+        after_hidden(app);
     }
     worked.said
 }
@@ -996,6 +1351,11 @@ fn apply_hidden(t: &mut Textures, changed: &[(PathBuf, bool)]) {
             if let Some(&h) = changed.get(shared.later.as_path()) {
                 shared.later_hidden = h;
             }
+        }
+    }
+    for repl in &mut scan.replaces {
+        if let Some(&h) = changed.get(repl.file.as_path()) {
+            repl.hidden = h;
         }
     }
 }
@@ -1040,6 +1400,13 @@ pub fn made_up_set_aside_changed(app: &mut App, uid: u32, changed: &[(String, bo
             }
         }
     }
+    for repl in &mut scan.replaces {
+        if repl.uid == uid
+            && let Some(&h) = named.get(&repl.name)
+        {
+            repl.hidden = h;
+        }
+    }
     after_hidden(app);
 }
 
@@ -1052,11 +1419,23 @@ fn game_name(inside_mod: &str) -> Option<String> {
 
 fn after_hidden(app: &mut App) {
     app.textures.difference = None;
+    app.textures.prepared = None;
     relines(app);
     want_difference(app);
+    if app.textures.part == Part::Replaces {
+        want_prepared(app);
+    }
 }
 
-/// Lands what the job running sent, and a difference being made; true when the screen changed.
+fn chosen_diff_key(t: &Textures, part: Part) -> Option<String> {
+    match part {
+        Part::Replaces => t.picked_replacement().map(Replaced::key),
+        _ => t.chosen().map(Shared::key),
+    }
+}
+
+/// Lands what the job running sent, a difference and the game's unpacked picture; true when
+/// the screen changed.
 pub fn poll(app: &mut App) -> bool {
     let mut changed = false;
     if app.textures.running.is_some() {
@@ -1072,10 +1451,32 @@ pub fn poll(app: &mut App) -> bool {
     {
         let key = key.clone();
         app.textures.differing = None;
-        if app.textures.chosen().map(Shared::key) == Some(key.clone()) {
+        if chosen_diff_key(&app.textures, app.textures.part).as_deref() == Some(key.as_str()) {
             app.textures.difference = Some((key, made));
         }
         changed = true;
+    }
+    let landed_prepared = match &app.textures.preparing {
+        Some((key, rx)) => match rx.try_recv() {
+            Ok(result) => Some((key.clone(), result)),
+            Err(TryRecvError::Disconnected) => Some((
+                key.clone(),
+                Err(
+                    crate::language::tr("The texture stopped loading before it was ready")
+                        .to_string(),
+                ),
+            )),
+            Err(TryRecvError::Empty) => None,
+        },
+        None => None,
+    };
+    if let Some((key, result)) = landed_prepared {
+        app.textures.preparing = None;
+        app.textures.prepared = Some((key, result));
+        changed = true;
+        if app.textures.part == Part::Replaces {
+            want_prepared(app);
+        }
     }
     changed
 }
@@ -1106,14 +1507,61 @@ fn read(app: &mut App) -> Result<String, String> {
     })
 }
 
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn packed_stamp(game: &Path) -> Vec<(PathBuf, Option<(SystemTime, u64)>)> {
+    let mut stamp = Vec::new();
+    let root = game.join("Assets.zip");
+    stamp.push((root.clone(), file_stamp(&root)));
+    let mut expansions: Vec<PathBuf> = std::fs::read_dir(game.join("Data"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    expansions.sort();
+    for folder in expansions {
+        let pack = folder.join("Assets.zip");
+        stamp.push((pack.clone(), file_stamp(&pack)));
+    }
+    stamp
+}
+
+/// The game's packed textures, read again only when the pack files changed.
+fn game_packed(input: &Input) -> BTreeMap<String, Packed> {
+    let Some(game) = &input.game_dir else {
+        return BTreeMap::new();
+    };
+    let stamp = packed_stamp(game);
+    if let Ok(cache) = input.packed.lock()
+        && cache.stamp == stamp
+    {
+        return cache.packed.clone();
+    }
+    let found = gametextures::packed(game);
+    if let Ok(mut cache) = input.packed.lock() {
+        cache.stamp = stamp;
+        cache.packed = found.clone();
+    }
+    found
+}
+
 fn scan(input: &Input, tell: &Tell, stop: &AtomicBool) -> Scan {
     let manifest = input.files.manifest();
     let skip = input.files.skipped();
     let converts = input.engine().dds_loads_faster();
     let active = input.active_keys();
+    let packed = match converts {
+        true => BTreeMap::new(),
+        false => game_packed(input),
+    };
     let total = input.mods.len();
     let mut rows = Vec::new();
     let mut provided = Vec::new();
+    let mut replaces = Vec::new();
     let mut stopped = false;
     for (at, m) in input.mods.iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
@@ -1134,6 +1582,33 @@ fn scan(input: &Input, tell: &Tell, stop: &AtomicBool) -> Scan {
         }
         if m.active {
             let files = conflicts::files_with_hidden(&input.loaded(m, &active));
+            if !converts {
+                for (name, (file, hidden)) in &files {
+                    let Some(pack) = packed.get(name) else {
+                        continue;
+                    };
+                    let on_disk = match hidden {
+                        true => set_aside_name(file),
+                        false => file.clone(),
+                    };
+                    let bytes = std::fs::metadata(&on_disk).map_or(0, |m| m.len());
+                    let size = image::ImageReader::open(&on_disk)
+                        .ok()
+                        .and_then(|r| r.with_guessed_format().ok())
+                        .and_then(|r| r.into_dimensions().ok());
+                    replaces.push(Replaced {
+                        uid: m.uid,
+                        name: name.clone(),
+                        file: file.clone(),
+                        hidden: *hidden,
+                        bytes,
+                        size,
+                        packed: Some(pack.clone()),
+                        game_bytes: pack.entry.length,
+                        game_size: None,
+                    });
+                }
+            }
             if !files.is_empty() {
                 provided.push((m.uid, files));
             }
@@ -1146,6 +1621,7 @@ fn scan(input: &Input, tell: &Tell, stop: &AtomicBool) -> Scan {
     Scan {
         rows,
         pairs: pairs_of(&provided, true),
+        replaces,
         converts,
         made_up: false,
         stopped,
@@ -1346,12 +1822,351 @@ fn step(app: &mut App, by: isize) -> Result<String, String> {
     Ok(texture_said(app))
 }
 
+fn replaced_said(app: &App) -> String {
+    let Some(repl) = app.textures.picked_replacement() else {
+        return String::new();
+    };
+    let names = name_of(app);
+    match app.textures.replacement_winner(&repl.name) {
+        None => crate::tr!("{}: the game's texture is used", repl.name),
+        Some(winner) => crate::tr!("{}: {}'s is used", repl.name, names(winner.uid)),
+    }
+}
+
+fn pick_replacement_at(app: &mut App, at: usize) {
+    app.textures.replace_picked = Some(at);
+    app.textures.difference = None;
+    app.textures.prepared = None;
+    app.textures.reveal = true;
+    want_difference(app);
+    if app.textures.part == Part::Replaces {
+        want_prepared(app);
+    }
+}
+
+fn select_replacement(
+    app: &mut App,
+    texture: &str,
+    mod_name: Option<&str>,
+) -> Result<String, String> {
+    let uid = match mod_name {
+        Some(name) => Some(
+            app.find(name)
+                .ok_or_else(|| crate::tr!("no mod is named {}", format!("{name:?}")))?,
+        ),
+        None => None,
+    };
+    let wanted = texture.trim().to_lowercase();
+    let wanted = wanted.strip_suffix(".png").unwrap_or(&wanted);
+    let at = app
+        .textures
+        .replacements()
+        .iter()
+        .position(|r| {
+            (uid.is_none() || Some(r.uid) == uid) && (r.name == wanted || r.file() == wanted)
+        })
+        .ok_or_else(|| {
+            crate::tr!(
+                "No active mod replaces the game's texture {}",
+                format!("{texture:?}")
+            )
+        })?;
+    pick_replacement_at(app, at);
+    Ok(replaced_said(app))
+}
+
+fn step_replaced(app: &mut App, by: isize) -> Result<String, String> {
+    let order = app.textures.shown_replaces();
+    if order.is_empty() {
+        return Err(crate::language::tr("No replaced texture shows under the filter").into());
+    }
+    let now = app
+        .textures
+        .replace_picked
+        .and_then(|at| order.iter().position(|&x| x == at));
+    let to = match now {
+        Some(at) => (at as isize + by).clamp(0, order.len() as isize - 1) as usize,
+        None => 0,
+    };
+    pick_replacement_at(app, order[to]);
+    Ok(replaced_said(app))
+}
+
+fn ensure_replacement_shown(app: &mut App) {
+    let visible = app.textures.shown_replaces();
+    let stays = app
+        .textures
+        .replace_picked
+        .is_some_and(|at| visible.contains(&at));
+    if stays {
+        return;
+    }
+    app.textures.replace_picked = visible.first().copied();
+    app.textures.difference = None;
+    app.textures.prepared = None;
+    want_difference(app);
+    if app.textures.part == Part::Replaces {
+        want_prepared(app);
+    }
+}
+
+fn fold_replacement(app: &mut App, mod_name: &str, folder: &str) -> Result<String, String> {
+    let uid = app
+        .find(mod_name)
+        .ok_or_else(|| crate::tr!("no mod is named {}", format!("{mod_name:?}")))?;
+    let known = app
+        .textures
+        .replacements()
+        .iter()
+        .any(|r| r.uid == uid && folders_of(&r.name).any(|path| path == folder));
+    if !known {
+        return Err(crate::tr!(
+            "No such folder in this mod's replaced textures: {}",
+            folder
+        ));
+    }
+    let key = format!("{uid}|{folder}");
+    let closed = match app.textures.filter_text().is_empty() {
+        true => &mut app.textures.replace_closed,
+        false => &mut app.textures.replace_closed_found,
+    };
+    let open = closed.remove(&key);
+    if !open {
+        closed.insert(key);
+    }
+    relines(app);
+    ensure_replacement_shown(app);
+    Ok(folder.to_string())
+}
+
+/// Keeps the game's texture (setting every active mod's copy of that name aside) or keeps the
+/// mod's (putting its file back).
+fn keep_replacement(app: &mut App, from: Keep, all: bool) -> Result<String, String> {
+    let picked = app
+        .textures
+        .picked_replacement()
+        .cloned()
+        .ok_or(crate::language::tr("Pick a texture first"))?;
+    let game_wins = from == Keep::Earlier;
+    let mod_name = name_of(app)(picked.uid);
+
+    let mut skipped: Vec<String> = Vec::new();
+    let targets: Vec<Replaced> = match (from, all) {
+        (Keep::Earlier, true) => {
+            let wanted: HashSet<&str> = app
+                .textures
+                .replacements()
+                .iter()
+                .filter(|r| r.uid == picked.uid)
+                .map(|r| r.name.as_str())
+                .collect();
+            app.textures
+                .replacements()
+                .iter()
+                .filter(|r| wanted.contains(r.name.as_str()))
+                .cloned()
+                .collect()
+        }
+        (Keep::Earlier, false) => app
+            .textures
+            .replacements()
+            .iter()
+            .filter(|r| r.name == picked.name)
+            .cloned()
+            .collect(),
+        (Keep::Later, false) => {
+            if let Some(why) = app.textures.kept_instead(&picked, &name_of(app)) {
+                return Err(crate::tr!("Nothing changed: {}", why));
+            }
+            vec![picked.clone()]
+        }
+        (Keep::Later, true) => {
+            let mut kept = Vec::new();
+            for repl in app
+                .textures
+                .replacements()
+                .iter()
+                .filter(|r| r.uid == picked.uid)
+            {
+                match app.textures.kept_instead(repl, &name_of(app)) {
+                    Some(why) => skipped.push(why),
+                    None => kept.push(repl.clone()),
+                }
+            }
+            if kept.is_empty() && !skipped.is_empty() {
+                return Err(crate::tr!("Nothing changed: {}", skipped.join(", ")));
+            }
+            kept
+        }
+    };
+    let own_changed = targets
+        .iter()
+        .filter(|r| r.uid == picked.uid && r.hidden != game_wins)
+        .count();
+    let any_changed = targets.iter().any(|r| r.hidden != game_wins);
+    let others_changed = targets
+        .iter()
+        .filter(|r| r.uid != picked.uid && r.hidden != game_wins)
+        .count();
+    let said = match (from, all) {
+        (Keep::Earlier, true) if own_changed > 0 => {
+            let own = crate::tr_n!(
+                own_changed,
+                "Set aside {} texture of {}: the game's is used (Keep the mod's to put it back)",
+                "Set aside {} textures of {}: the game's are used (Keep the mod's to put them back)",
+                mod_name
+            );
+            match others_changed {
+                0 => own,
+                n => format!(
+                    "{own}. {}",
+                    crate::tr_n!(
+                        n,
+                        "{} copy from another mod was set aside too",
+                        "{} copies from other mods were set aside too"
+                    )
+                ),
+            }
+        }
+        (Keep::Earlier, true) if any_changed => crate::tr!(
+            "Set aside the other mods' copies of {}'s textures: the game's are used (Keep the mod's to put them back)",
+            mod_name
+        ),
+        (Keep::Earlier, true) => crate::tr!(
+            "{}'s textures are already set aside: the game's are used",
+            mod_name
+        ),
+        (Keep::Later, true) if skipped.is_empty() => {
+            crate::tr!(
+                "{}'s textures are used, as the game does by itself",
+                mod_name
+            )
+        }
+        (Keep::Later, true) => {
+            crate::tr!(
+                "{}'s textures are used, except {}",
+                mod_name,
+                skipped.join(", ")
+            )
+        }
+        (Keep::Earlier, false) => crate::tr!(
+            "{}: the game's texture is used; {}'s is set aside",
+            picked.name,
+            mod_name
+        ),
+        (Keep::Later, false) => crate::tr!("{}: {}'s is used", picked.name, mod_name),
+    };
+    let Some(files) = app
+        .textures
+        .files
+        .clone()
+        .filter(|_| !app.textures.made_up())
+    else {
+        // Made-up replacements: set aside in memory.
+        let mut changes = Vec::new();
+        if let Some(scan) = app.textures.scan.as_mut() {
+            for repl in &mut scan.replaces {
+                if !targets
+                    .iter()
+                    .any(|t| t.uid == repl.uid && t.name == repl.name)
+                {
+                    continue;
+                }
+                let was = repl.hidden;
+                repl.hidden = game_wins;
+                if was != game_wins {
+                    changes.push(MadeUpReplaced {
+                        uid: repl.uid,
+                        name: repl.name.clone(),
+                        was,
+                        now: game_wins,
+                    });
+                }
+            }
+        }
+        if !changes.is_empty() {
+            let undo = serde_json::json!({ "made_up_replaced": {
+                "changes": changes,
+            }});
+            app.history.note(JOURNAL, "image", said.clone(), undo);
+        }
+        app.textures.difference = None;
+        app.textures.prepared = None;
+        relines(app);
+        want_difference(app);
+        want_prepared(app);
+        return Ok(said);
+    };
+    start(app, Work::Keeping, move |tell, _| {
+        tell.send(Heard::Worked(kept_replaced(
+            &files, &targets, game_wins, said,
+        )));
+    })
+}
+
+/// Hides or puts back each picked mod file, in the same record and journal as Conflicts.
+fn kept_replaced(files: &Files, chosen: &[Replaced], game_wins: bool, said: String) -> Worked {
+    let mut record = files.hidden();
+    let was: Vec<(PathBuf, bool)> = chosen
+        .iter()
+        .map(|repl| (repl.file.clone(), recorded(&record, &repl.file)))
+        .collect();
+    let mut hidden = Vec::new();
+    let done = chosen.iter().try_for_each(|repl| {
+        record.unhide(&repl.file)?;
+        if game_wins {
+            record.hide(&repl.file)?;
+        }
+        hidden.push((repl.file.clone(), game_wins));
+        Ok::<(), rimstack_core::base::error::Error>(())
+    });
+    let written = std::fs::create_dir_all(&files.own)
+        .map_err(|e| e.to_string())
+        .and_then(|_| {
+            record
+                .write(&files.hidden_file())
+                .map_err(|e| e.to_string())
+        });
+    let written_ok = written.is_ok();
+    let problem = done.is_err() || !written_ok;
+    let told = match (done, written) {
+        (Ok(()), Ok(())) => said.clone(),
+        (Err(e), _) => crate::tr!("Not every texture was kept: {}", e),
+        (_, Err(e)) => crate::tr!("Not recorded, so it can't be put back from here: {}", e),
+    };
+    let journal = written_ok.then(|| {
+        let now: HashMap<&Path, bool> = hidden.iter().map(|(p, h)| (p.as_path(), *h)).collect();
+        let mut seen = HashSet::new();
+        let changed: Vec<(PathBuf, bool)> = was
+            .iter()
+            .filter_map(|(png, before)| {
+                let &after = now.get(png.as_path())?;
+                (after != *before && seen.insert(png.clone())).then(|| (png.clone(), after))
+            })
+            .collect();
+        journalled(&changed)
+    });
+    let journal = journal.flatten().map(|undo| Box::new((said.clone(), undo)));
+    let record = written_ok.then_some(record);
+    Worked {
+        said: told,
+        problem,
+        hidden,
+        record,
+        journal,
+        ..Worked::default()
+    }
+}
+
 /// Takes the picked texture (or every texture of the pair) from one side.
 fn keep(app: &mut App, from: Keep, all: bool) -> Result<String, String> {
     busy(app)?;
     // Details' Files tab writes the same set-aside record from its own thread: one at a time.
     if app.hidden.busy() {
         return Err(crate::language::tr("Wait for the texture being set aside or put back").into());
+    }
+    if app.textures.part == Part::Replaces {
+        return keep_replacement(app, from, all);
     }
     let pair = app
         .textures
@@ -1590,6 +2405,15 @@ struct MadeUpChange {
     now: (bool, bool),
 }
 
+/// A made-up replacement's change: whether the mod's file was set aside before and after.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct MadeUpReplaced {
+    uid: u32,
+    name: String,
+    was: bool,
+    now: bool,
+}
+
 fn set_aside_name(png: &Path) -> PathBuf {
     let mut name = png.as_os_str().to_os_string();
     name.push(hidden::SUFFIX);
@@ -1608,6 +2432,10 @@ pub fn take_back(app: &mut App, entry: &crate::history::Entry) -> Result<String,
     let unreadable = || crate::language::tr("This change can't be read, so it can't be taken back");
     if let Some(made_up) = entry.undo.get("made_up") {
         return take_back_made_up(app, entry, made_up)
+            .unwrap_or_else(|| Err(unreadable().to_string()));
+    }
+    if let Some(made_up) = entry.undo.get("made_up_replaced") {
+        return take_back_made_up_replaced(app, entry, made_up)
             .unwrap_or_else(|| Err(unreadable().to_string()));
     }
     if let Some(made_up) = entry.undo.get("made_up_files") {
@@ -1747,9 +2575,318 @@ fn take_back_made_up(
     Some(Ok(crate::tr!("Took back: {}", entry.what)))
 }
 
+/// A faint texture peaks lower than this: 3% of the game's textures do, and raising one that
+/// does not hardly shows.
+const FAINT: u8 = 191;
+/// The made-up game's place in the pictures cache.
+const GAME_UID: u32 = u32::MAX;
+/// The made-up replacement drawn faint so scenes show the Boost opacity toggle.
+const MADE_UP_FAINT: &str = "terrain/surfaces/carpet";
+
+fn made_up_faint(repl: &Replaced) -> bool {
+    repl.name == MADE_UP_FAINT
+}
+
+fn read_picture(path: &Path) -> Result<RgbaImage, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    image::load_from_memory(&bytes)
+        .map(|p| p.to_rgba8())
+        .map_err(|e| crate::tr!("{} can't be read: {}", path.display(), e))
+}
+
+/// How many unpacked game and raised texture pictures stay in `<data>/RimHub/cache`, and how
+/// many bytes in total. A texture picture is usually a few hundred KB, so these keep a generous
+/// handful of recent ones (about 200 MB at most) without letting the cache grow without bound.
+const CACHE_FILES: usize = 500;
+const CACHE_BYTES: u64 = 200 * 1024 * 1024;
+
+fn unpacked_file(cache: &Path, packed: &Packed) -> PathBuf {
+    let written = std::fs::metadata(&packed.pack).and_then(|m| m.modified());
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (&packed.pack, &packed.entry.name, written.ok()).hash(&mut hasher);
+    cache.join(format!("game-texture-{:016x}.png", hasher.finish()))
+}
+
+/// Where the raised copy of a texture goes. The key is the mod's own file path, not its
+/// set-aside name, plus the mtime and size of the file read, so setting it aside and putting it
+/// back reuses the same copy.
+fn raised_file(cache: &Path, key: &Path, read: &Path) -> PathBuf {
+    let stamp = std::fs::metadata(read)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (key, stamp).hash(&mut hasher);
+    cache.join(format!("raised-texture-{:016x}.png", hasher.finish()))
+}
+
+fn measure_opacity(file: &Path, key: &Path, cache: &Path) -> Result<Faint, String> {
+    let to = raised_file(cache, key, file);
+    let peak = opacity::read(file, FAINT, &to).map_err(|e| e.to_string())?;
+    let percent = ((f32::from(peak) / 2.55).round() as u8).max(peak.min(1));
+    Ok(Faint {
+        peak: percent,
+        raised: (1..FAINT).contains(&peak).then_some(to),
+    })
+}
+
+/// Removes the oldest `game-texture-*` and `raised-texture-*` files in `cache` while it holds
+/// more than `CACHE_FILES` files or `CACHE_BYTES` bytes. Files in `keep` are never removed.
+fn prune_cache(cache: &Path, keep: &[&Path]) {
+    let Ok(read) = std::fs::read_dir(cache) else {
+        return;
+    };
+    let mut entries: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !(name.starts_with("game-texture-") || name.starts_with("raised-texture-")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let written = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        entries.push((written, meta.len(), entry.path()));
+    }
+    let mut files = entries.len();
+    let mut bytes: u64 = entries.iter().map(|(_, len, _)| *len).sum();
+    if files <= CACHE_FILES && bytes <= CACHE_BYTES {
+        return;
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    for (_, len, path) in entries {
+        if files <= CACHE_FILES && bytes <= CACHE_BYTES {
+            break;
+        }
+        if keep.iter().any(|k| *k == path) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            files -= 1;
+            bytes = bytes.saturating_sub(len);
+        }
+    }
+}
+
+fn prepare_replacement(files: &Files, repl: &Replaced) -> Result<Prepared, String> {
+    let cache = files.own.join("cache");
+    let packed = repl
+        .packed
+        .as_ref()
+        .ok_or_else(|| crate::language::tr("The game's texture isn't packed").to_string())?;
+    let game_file = unpacked_file(&cache, packed);
+    if !game_file.is_file() {
+        let picture = gametextures::picture(packed).map_err(|e| e.to_string())?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        picture
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|e| format!("{}: {e}", packed.entry.name))?;
+        atomic_file::write(&game_file, png.into_inner()).map_err(|e| e.to_string())?;
+    }
+    let game_size = image::ImageReader::open(&game_file)
+        .ok()
+        .and_then(|r| r.with_guessed_format().ok())
+        .and_then(|r| r.into_dimensions().ok());
+    let game_opacity = measure_opacity(&game_file, &game_file, &cache)?;
+    let mod_opacity = measure_opacity(&repl.on_disk(), &repl.file, &cache)?;
+    let mut keep = vec![game_file.as_path()];
+    if let Some(path) = game_opacity.raised.as_deref() {
+        keep.push(path);
+    }
+    if let Some(path) = mod_opacity.raised.as_deref() {
+        keep.push(path);
+    }
+    prune_cache(&cache, &keep);
+    Ok(Prepared {
+        game_file: Some(game_file),
+        game_size,
+        game_opacity: Some(game_opacity),
+        mod_opacity: Some(mod_opacity),
+    })
+}
+
+fn made_up_prepared(repl: &Replaced) -> Prepared {
+    let faint = made_up_faint(repl);
+    Prepared {
+        game_file: None,
+        game_size: repl.game_size,
+        game_opacity: Some(Faint {
+            peak: 100,
+            raised: None,
+        }),
+        mod_opacity: Some(Faint {
+            peak: match faint {
+                true => 24,
+                false => 100,
+            },
+            raised: faint.then(PathBuf::new),
+        }),
+    }
+}
+
+/// Unpacks the picked replacement's game picture and measures both sides' opacity when the
+/// screen needs them, off the window's thread with a window and in place without.
+fn want_prepared(app: &mut App) {
+    let Some(repl) = app.textures.picked_replacement().cloned() else {
+        return;
+    };
+    if app.textures.part != Part::Replaces {
+        return;
+    }
+    let key = repl.key();
+    if app
+        .textures
+        .prepared
+        .as_ref()
+        .is_some_and(|(k, _)| *k == key)
+        || app
+            .textures
+            .preparing
+            .as_ref()
+            .is_some_and(|(k, _)| *k == key)
+    {
+        return;
+    }
+    if app.textures.made_up() {
+        app.textures.prepared = Some((key, Ok(made_up_prepared(&repl))));
+        return;
+    }
+    let Some(files) = app.textures.files.clone() else {
+        return;
+    };
+    match &app.waker {
+        Some(waker) => {
+            if app.textures.preparing.is_some() {
+                return;
+            }
+            let (tx, rx) = channel();
+            let waker = waker.clone();
+            let locale = crate::language::current_locale();
+            app.textures.preparing = Some((key, rx));
+            std::thread::spawn(move || {
+                crate::language::install(Some(locale));
+                let _ = tx.send(prepare_replacement(&files, &repl));
+                waker();
+            });
+        }
+        None => {
+            let made = prepare_replacement(&files, &repl);
+            app.textures.prepared = Some((key, made));
+        }
+    }
+}
+
+fn spawn_diff(
+    app: &mut App,
+    key: String,
+    make: impl FnOnce() -> Result<Diff, String> + Send + 'static,
+) {
+    match &app.waker {
+        Some(waker) => {
+            let (tx, rx) = channel();
+            let waker = waker.clone();
+            let locale = crate::language::current_locale();
+            std::thread::spawn(move || {
+                crate::language::install(Some(locale));
+                let _ = tx.send(make());
+                waker();
+            });
+            app.textures.differing = Some((key, rx));
+        }
+        None => app.textures.difference = Some((key, make())),
+    }
+}
+
+/// Made-up replacements live in memory: taken back there, while they're as the change left them.
+fn take_back_made_up_replaced(
+    app: &mut App,
+    entry: &crate::history::Entry,
+    made_up: &serde_json::Value,
+) -> Option<Result<String, String>> {
+    let changes: Vec<MadeUpReplaced> =
+        serde_json::from_value(made_up.get("changes")?.clone()).ok()?;
+    if changes.is_empty() {
+        return None;
+    }
+    if let Err(busy) = busy(app) {
+        return Some(Err(busy));
+    }
+    if app.textures.scan.is_none() {
+        let _ = read(app);
+    }
+    {
+        let scan = app.textures.scan.as_mut()?;
+        let as_left = changes.iter().all(|c| {
+            scan.replaces
+                .iter()
+                .any(|r| r.uid == c.uid && r.name == c.name && r.hidden == c.now)
+        });
+        if !as_left {
+            return Some(Err(crate::language::tr(
+                "These textures changed since, so the change isn't taken back",
+            )
+            .into()));
+        }
+        for repl in &mut scan.replaces {
+            if let Some(c) = changes
+                .iter()
+                .find(|c| c.uid == repl.uid && c.name == repl.name)
+            {
+                repl.hidden = c.was;
+            }
+        }
+    }
+    app.history.took_back(entry.id);
+    after_hidden(app);
+    Some(Ok(crate::tr!("Took back: {}", entry.what)))
+}
+
 /// Makes the difference of the texture on show, when the difference is what's shown.
 fn want_difference(app: &mut App) {
     if app.textures.look != Look::Difference {
+        return;
+    }
+    if app.textures.part == Part::Replaces {
+        let Some(repl) = app.textures.picked_replacement().cloned() else {
+            return;
+        };
+        let key = repl.key();
+        let t = &app.textures;
+        if t.difference.as_ref().is_some_and(|(k, _)| *k == key)
+            || t.differing.as_ref().is_some_and(|(k, _)| *k == key)
+        {
+            return;
+        }
+        if t.made_up() {
+            let alpha = match made_up_faint(&repl) {
+                true => 60,
+                false => 255,
+            };
+            let one = draw_alpha(GAME_UID, &repl.name, 255);
+            let other = draw_alpha(repl.uid, &repl.name, alpha);
+            let made = Ok(diff_of(&one, &other, texdiff::SAME_WITHIN));
+            app.textures.difference = Some((key, made));
+            return;
+        }
+        let prepared_game = t.prepared_for(&repl).and_then(|p| p.game_file.clone());
+        let packed = repl.packed.clone();
+        let other = repl.on_disk();
+        let make = move || -> Result<Diff, String> {
+            let unpacked = || -> Result<RgbaImage, String> {
+                match &packed {
+                    Some(packed) => gametextures::picture(packed).map_err(|e| e.to_string()),
+                    None => Err(crate::language::tr("The game's texture isn't packed").into()),
+                }
+            };
+            let earlier = match prepared_game.as_deref() {
+                Some(path) => read_picture(path).or_else(|_| unpacked())?,
+                None => unpacked()?,
+            };
+            let later = read_picture(&other)?;
+            Ok(diff_of(&earlier, &later, texdiff::SAME_WITHIN_COMPRESSED))
+        };
+        spawn_diff(app, key, make);
         return;
     }
     let Some(shared) = app.textures.chosen().cloned() else {
@@ -1770,37 +2907,16 @@ fn want_difference(app: &mut App) {
         });
         let (_, one) = t.made_up_drawn(pair.earlier, &shared.name);
         let (_, other) = t.made_up_drawn(pair.later, &shared.name);
-        let made = Ok(diff_of(&one, &other));
+        let made = Ok(diff_of(&one, &other, texdiff::SAME_WITHIN));
         app.textures.difference = Some((key, made));
         return;
     }
     let (one, other) = (shared.on_disk(true), shared.on_disk(false));
     let make = move || -> Result<Diff, String> {
-        let read = |path: &Path| -> Result<RgbaImage, String> {
-            image::ImageReader::open(path)
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .with_guessed_format()
-                .map_err(|e| e.to_string())?
-                .decode()
-                .map(|p| p.to_rgba8())
-                .map_err(|e| crate::tr!("{} can't be read: {}", path.display(), e))
-        };
-        Ok(diff_of(&read(&one)?, &read(&other)?))
+        let read = |path: &Path| -> Result<RgbaImage, String> { read_picture(path) };
+        Ok(diff_of(&read(&one)?, &read(&other)?, texdiff::SAME_WITHIN))
     };
-    match &app.waker {
-        Some(waker) => {
-            let (tx, rx) = channel();
-            let waker = waker.clone();
-            let locale = crate::language::current_locale();
-            std::thread::spawn(move || {
-                crate::language::install(Some(locale));
-                let _ = tx.send(make());
-                waker();
-            });
-            app.textures.differing = Some((key, rx));
-        }
-        None => app.textures.difference = Some((key, make())),
-    }
+    spawn_diff(app, key, make);
 }
 
 /// How the comparison is looked at, the same in every look so switching between them keeps
@@ -1953,8 +3069,8 @@ impl Textures {
     }
 }
 
-fn diff_of(earlier: &RgbaImage, later: &RgbaImage) -> Diff {
-    let found = texdiff::of(earlier, later, texdiff::SAME_WITHIN);
+fn diff_of(earlier: &RgbaImage, later: &RgbaImage, within: u8) -> Diff {
+    let found = texdiff::of(earlier, later, within);
     let pixels = Pixels::new();
     let (w, h) = found.picture.dimensions();
     pixels.set(w, h, found.picture.into_raw());
@@ -2604,6 +3720,11 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.show(Screen::Textures);
             app.textures.part = *part;
             app.textures.ask = None;
+            if *part == Part::Replaces {
+                ensure_replacement_shown(app);
+                want_difference(app);
+                want_prepared(app);
+            }
             crate::tr!("Textures: {}", part.label())
         }
         Action::TexturesFilter { text } => {
@@ -2620,6 +3741,15 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 app.textures.texture = shown.first().copied();
                 app.textures.difference = None;
                 want_difference(app);
+            }
+            if app.textures.part == Part::Replaces {
+                ensure_replacement_shown(app);
+                let n = app.textures.shown_replaces().len();
+                return Ok(crate::tr_n!(
+                    n,
+                    "{} replaced texture shown",
+                    "{} replaced textures shown"
+                ));
             }
             let pairs = app
                 .textures
@@ -2639,7 +3769,29 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.textures.part = Part::Conflicts;
             return select_texture(app, texture);
         }
-        Action::TexturesStep { by } => return step(app, *by),
+        Action::TexturesReplacePick { texture, name } => {
+            app.show(Screen::Textures);
+            app.textures.part = Part::Replaces;
+            return select_replacement(app, texture, name.as_deref());
+        }
+        Action::TexturesReplaceFold { name, folder } => {
+            app.show(Screen::Textures);
+            app.textures.part = Part::Replaces;
+            return fold_replacement(app, name, folder);
+        }
+        Action::TexturesBoost { on } => {
+            app.textures.boost = *on;
+            match on {
+                true => crate::language::tr("Faint textures shown at full strength").into(),
+                false => crate::language::tr("Textures shown as they are").into(),
+            }
+        }
+        Action::TexturesStep { by } => {
+            if app.textures.part == Part::Replaces {
+                return step_replaced(app, *by);
+            }
+            return step(app, *by);
+        }
         Action::TexturesLook { look } => {
             app.textures.look = *look;
             want_difference(app);
@@ -2905,11 +4057,60 @@ fn made_up_rows(app: &App, converts: bool) -> Vec<DdsRow> {
     rows
 }
 
+/// A couple of made-up game textures the active mods replace, on 1.7, so scenes show the
+/// section; one is already kept from the game and one mod's texture is drawn faint.
+fn made_up_replaces(app: &App) -> Vec<Replaced> {
+    let active = app.mods.list(Side::Active);
+    let mut takers: Vec<u32> = active
+        .iter()
+        .copied()
+        .filter(|&u| {
+            app.mods
+                .get(u)
+                .is_some_and(|m| matches!(m.category, Category::Textures | Category::Interface))
+        })
+        .take(2)
+        .collect();
+    if takers.len() < 2 {
+        takers = active.iter().copied().take(2).collect();
+    }
+    let sets: [&[&str]; 2] = [
+        &[
+            "things/building/furniture/table/table2x2",
+            "things/item/resource/steel",
+            "terrain/surfaces/carpet",
+        ],
+        &["things/item/resource/steel", "things/plant/tree_oak"],
+    ];
+    let mut found = Vec::new();
+    for (i, &uid) in takers.iter().enumerate() {
+        for (k, name) in sets[i].iter().enumerate() {
+            let side = (64u64 << (hash(uid, name) % 3)) as u32;
+            found.push(Replaced {
+                uid,
+                name: (*name).to_string(),
+                file: PathBuf::new(),
+                hidden: i == 1 && k == 1,
+                bytes: u64::from(side * side) * 3 / 4,
+                size: Some((side, side)),
+                packed: None,
+                game_bytes: u64::from(side * side) * 4 / 5,
+                game_size: Some((side, side)),
+            });
+        }
+    }
+    found
+}
+
 fn made_up_scan(app: &App) -> Scan {
     let converts = Engine::of(&app.mods.current_game()).dds_loads_faster();
     Scan {
         rows: made_up_rows(app, converts),
         pairs: made_up_pairs(app),
+        replaces: match converts {
+            true => Vec::new(),
+            false => made_up_replaces(app),
+        },
         converts,
         made_up: true,
         stopped: false,
@@ -2983,8 +4184,8 @@ fn made_up_spare(app: &App) -> Found {
 }
 
 /// A made-up texture: a shape in a colour, both from the mod and the name, on a clear ground,
-/// so two mods' versions of one texture look alike but differ.
-fn draw(uid: u32, name: &str) -> RgbaImage {
+/// so two mods' versions of one texture look alike but differ. `alpha` is its peak opacity.
+fn draw_alpha(uid: u32, name: &str, alpha: u8) -> RgbaImage {
     let shape = hash(0, name);
     let tint = hash(uid, name);
     let side = 64u32;
@@ -3005,8 +4206,8 @@ fn draw(uid: u32, name: &str) -> RgbaImage {
         }
         let stripe = ((x + y + (tint % 7) as u32) / 6).is_multiple_of(2);
         match stripe {
-            true => image::Rgba([r, g, b, 255]),
-            false => image::Rgba([r2, g2, b2, 255]),
+            true => image::Rgba([r, g, b, alpha]),
+            false => image::Rgba([r2, g2, b2, alpha]),
         }
     })
 }
@@ -3074,6 +4275,16 @@ pub fn describe(app: &App) -> serde_json::Value {
             "mods": f.groups.iter().map(|g| g.name.clone()).collect::<Vec<_>>(),
         })
     });
+    let replace_json = |r: &Replaced| {
+        json!({
+            "mod": names(r.uid), "name": r.name, "hidden": r.hidden,
+            "game_used": t.game_used(r),
+            "used": t.replacement_used(r),
+            "loses_to": t.loses_to(r).map(|w| names(w.uid)),
+        })
+    };
+    let replaces: Vec<_> = t.replacements().iter().take(40).map(replace_json).collect();
+    let replace_picked = t.picked_replacement().map(replace_json);
     json!({
         "read": true,
         "made_up": scan.made_up,
@@ -3086,6 +4297,10 @@ pub fn describe(app: &App) -> serde_json::Value {
         "filter": t.filter.text,
         "pair": pair,
         "texture": texture,
+        "replace_count": scan.replaces.len(),
+        "replaces": replaces,
+        "replace_picked": replace_picked,
+        "boost": t.boost,
         "look": t.look,
         "view": { "split": t.view.split, "zoom": t.view.zoom, "pan": t.view.pan() },
         "difference": difference,

@@ -529,6 +529,9 @@ pub fn class(action: &Action) -> Class {
         | A::TexturesAsk { .. }
         | A::TexturesConfirm
         | A::TexturesCancelAsk
+        | A::TexturesReplacePick { .. }
+        | A::TexturesReplaceFold { .. }
+        | A::TexturesBoost { .. }
         | A::GalleryOpen { .. }
         | A::GalleryStep { .. }
         | A::GalleryGo { .. }
