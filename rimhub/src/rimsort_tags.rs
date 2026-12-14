@@ -131,10 +131,11 @@ fn apply(
     tags: BTreeMap<String, Vec<String>>,
     missing: usize,
 ) -> Result<String, String> {
-    let mods = tags.len();
+    let mut mods = 0;
     let before = s.notes.kept.clone();
     for (key, tags) in tags {
         let mut note = s.notes.kept.get(&key).cloned().unwrap_or_default();
+        let had = note.tags.len();
         for tag in tags {
             let tag = tag.trim();
             if tag.is_empty() {
@@ -142,11 +143,16 @@ fn apply(
             }
             // Add RimSort's tag alongside the player's: an existing tag keeps its place (the
             // first one is the mod's group), and one already there in any case is skipped.
-            if !note.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+            // Players type tags in any language, so case is folded beyond ASCII.
+            let folded = tag.to_lowercase();
+            if !note.tags.iter().any(|t| t.to_lowercase() == folded) {
                 note.tags.push(tag.to_string());
             }
         }
-        s.notes.kept.set(&key, note);
+        if note.tags.len() > had {
+            mods += 1;
+            s.notes.kept.set(&key, note);
+        }
     }
     if s.notes.kept != before {
         crate::notes::attach(s);
@@ -154,7 +160,10 @@ fn apply(
         // Sort groups by a mod's first tag, so a preview on show was worked out without these.
         s.sort = None;
     }
-    let imported = crate::tr_n!(mods, "Tags added to {} mod.", "Tags added to {} mods.");
+    let imported = match mods {
+        0 => tr("RimSort's tags are already in your notes.").to_string(),
+        _ => crate::tr_n!(mods, "Tags added to {} mod.", "Tags added to {} mods."),
+    };
     let missing = crate::tr_n!(
         missing,
         "{} RimSort tagged mod was not found.",
@@ -350,11 +359,11 @@ mod tests {
         );
         assert_eq!(std::fs::read(&database).unwrap(), before_database);
 
-        // Importing again adds no duplicate tags.
+        // Importing again adds no duplicate tags, and says so.
         app.apply(&Action::RimSortTagsImport).unwrap();
         assert_eq!(
             app.notice,
-            "Tags added to 2 mods. 1 RimSort tagged mod was not found."
+            "RimSort's tags are already in your notes. 1 RimSort tagged mod was not found."
         );
         assert_eq!(
             app.notes.kept.get(&roads_key).unwrap().tags,
