@@ -159,8 +159,8 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::AnswersOpen => {
             if s.screen != Screen::Answers {
                 s.reports.reviewing = None;
-                s.reports.receipt = None;
             }
+            s.reports.queue_open = false;
             s.show(Screen::Answers);
             if !s.layout.contains(&Panel::Answers) {
                 s.layout = Screen::Answers.default_layout();
@@ -321,7 +321,6 @@ fn mark(s: &mut App, mods: &[String], answer: Answer) -> Result<String, String> 
         }
     }
     s.reports.reviewing = None;
-    s.reports.receipt = None;
     s.answers.revision += 1;
     crate::reports::save_now(s);
     if removed > 0 && marked == 0 {
@@ -575,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn the_indicator_counts_pending_answers_and_opens_the_page() {
+    fn the_indicator_counts_pending_answers_and_its_queue_opens_the_page() {
         let app = App::demo();
         let uids = active(&app, 3);
         let mut rt = Runtime::new(app, crate::ui::view, (1440.0, 880.0), Env::new(true, 1.0));
@@ -602,7 +601,11 @@ mod tests {
             .find(|e| !e.exiting && e.key.as_deref() == Some("answers-indicator"))
             .expect("indicator shows");
         assert_eq!(badge.label.as_deref(), Some("3 answers to send"));
+        // The indicator opens the send queue; from there, the page.
         rt.click("answers-indicator");
+        step(&mut rt);
+        assert!(rt.state.reports.queue_open);
+        rt.click("answers-queue-page");
         step(&mut rt);
         assert_eq!(rt.state.screen, Screen::Answers);
         assert!(rt.find("answers-title").is_some());
@@ -698,7 +701,7 @@ mod tests {
         assert_eq!(app.reports.store.sent.len(), 1);
         assert_eq!(crate::reports::pending_count(&app), 0);
         assert!(matches!(
-            app.reports.receipt.as_ref().unwrap().state,
+            app.reports.sends.last().unwrap().state,
             crate::reports::Delivery::Sent
         ));
     }

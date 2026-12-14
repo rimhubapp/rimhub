@@ -639,7 +639,6 @@ fn open(s: &mut App, session: Session) {
         ..Draft::default()
     };
     s.reports.reviewing = None;
-    s.reports.receipt = None;
     show_survey(s);
 }
 
@@ -730,8 +729,7 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             // be noted with it.
             session.game = s.mods.current_game();
             if s.sessions.survey.as_ref().map(|x| x.time) == Some(session.time) {
-                // Already open: bring it forward, at the questions.
-                s.reports.receipt = None;
+                // Already open: bring it forward.
                 show_survey(s);
             } else {
                 open(s, session);
@@ -761,7 +759,6 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             }
             s.sessions.draft = Draft::default();
             s.reports.reviewing = None;
-            s.reports.receipt = None;
             s.layout_changed();
             Ok(tr("Survey closed").into())
         }
@@ -785,7 +782,6 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
                 })
                 .unwrap_or_else(|| s.mods.current_game());
             s.reports.reviewing = None;
-            s.reports.receipt = None;
             match answer {
                 Answer::Unknown => {
                     s.sessions.draft.answers.remove(&row.key);

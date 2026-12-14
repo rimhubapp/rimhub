@@ -369,8 +369,8 @@ mod published_tests {
             app.published_id(&folder)
         };
         assert_eq!(
-            with("a", Some("\u{feff}3841978359\r\n")).as_deref(),
-            Some("3841978359")
+            with("a", Some("\u{feff}9000000001\r\n")).as_deref(),
+            Some("9000000001")
         );
         assert_eq!(with("b", Some("not a number")), None);
         assert_eq!(with("c", Some("0")), None);

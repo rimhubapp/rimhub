@@ -1,12 +1,16 @@
 //! The answers page: active mods with search, a filter and an order, marks shown pending or sent,
-//! and the shared review/receipt views (`crate::reports`' flow, `crate::ui::survey`'s
-//! keys). Marked answers are kept locally until the player reviews and presses Send.
+//! and the review (`crate::reports`' flow, `crate::ui::survey`'s keys). Marked answers are kept
+//! locally until the player reviews and presses Send. Also the top bar's indicator and its send
+//! queue: what is still to send, and what became of this run's sends.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use rune::{Cursor, El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, SegmentedControl, TextInput};
+use rune::{Color, Cursor, El, GrowthSpec, Icon, ScrollSpec, Tx, col, el, icon, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Kit, Placement, Popover, ScrollBar, SegmentedControl,
+    TextInput,
+};
 
 use super::atlas::{self, Kind};
 use super::{act, lucide};
@@ -21,41 +25,341 @@ const ROW: f32 = 58.0;
 const PLAIN: f32 = 22.0;
 const LINE: f32 = 16.0;
 
-/// "3 answers to send" at the top right, while there is a local mark not sent yet.
+/// What the indicator says, with its glyph and tone, or nothing when there is nothing to send
+/// and no send to report. A send on its way comes first, then one the server refused, then
+/// answers not sent yet, then reports waiting, then the last send that went.
+fn indicator_state(s: &App) -> Option<(String, &'static Icon, Color)> {
+    let t = atlas::t();
+    let last = s.reports.sends.last();
+    if s.reports.sends.iter().any(|r| r.state == Delivery::Sending) {
+        return Some((tr("Sending…").to_owned(), &lucide::UPLOAD, t.accent_ink));
+    }
+    if let Some(Receipt {
+        state: Delivery::Refused(_),
+        ..
+    }) = last
+    {
+        return Some((tr("Not taken").to_owned(), &lucide::CIRCLE_ALERT, t.error));
+    }
+    let pending = crate::reports::pending_count(s);
+    if pending > 0 {
+        return Some((
+            tr_n!(pending, "{} answer to send", "{} answers to send"),
+            &lucide::CHECK,
+            t.accent_ink,
+        ));
+    }
+    let waiting = crate::reports::waiting_count(s);
+    if waiting > 0 {
+        return Some((tr!("{} waiting", waiting), &lucide::CLOCK, t.warn));
+    }
+    match last {
+        Some(r) if r.state == Delivery::Sent => Some((
+            tr_n!(r.lines.len(), "Sent {} answer", "Sent {} answers"),
+            &lucide::CHECK,
+            t.ready,
+        )),
+        _ => None,
+    }
+}
+
+/// The top bar's indicator: "3 answers to send", "Sending…", "Sent 3 answers"… while there is
+/// something to send or a send to report. Pressed, it opens the send queue under it.
 pub fn indicator(s: &App, k: &Kit) -> Option<El> {
-    let n = crate::reports::pending_count(s);
-    if n == 0 {
-        return None;
+    let (said, glyph, tone) = indicator_state(s)?;
+    let t = atlas::t();
+    let open = s.reports.queue_open;
+    let button = row()
+        .key("answers-indicator")
+        .role("button")
+        .label(said.clone())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .h(32.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(999.0)
+        .fill(if open { t.ctl_hi } else { t.accent_soft })
+        .border(1.0, tone.alpha(0.55))
+        .hover_fill(t.ctl_hi)
+        .press_fill(t.pressed)
+        .focus_ring(2.0, 0.0, t.focus)
+        .child(icon(glyph, 13.0).color(tone))
+        .child(
+            text(said)
+                .key("answers-indicator-state")
+                .role("status")
+                .font(k.ty.text_small_medium)
+                .color(t.ink)
+                .truncate(),
+        )
+        .on_press(move |s: &mut App| act(s, Action::AnswersQueue { open: !open }))
+        .help(tr("Answers to send and this session's sends"));
+    Some(
+        Popover::new("answers-queue")
+            .trigger(button)
+            .build_trigger(k),
+    )
+}
+
+/// One line of the queue's sends: key, glyph, tone, headline, reason, and the mods it carried.
+type QueueLine = (String, &'static Icon, Color, String, Option<String>, String);
+
+/// How one send went, for its line in the queue: glyph, tone, headline and the reason if any.
+fn send_line(r: &Receipt) -> (&'static Icon, Color, String, Option<String>) {
+    let t = atlas::t();
+    let n = r.lines.len();
+    match &r.state {
+        Delivery::Sending => (
+            &lucide::UPLOAD,
+            t.sub,
+            tr_n!(n, "Sending {} answer…", "Sending {} answers…"),
+            None,
+        ),
+        Delivery::Sent => (
+            &lucide::CHECK,
+            t.ready,
+            tr_n!(n, "Sent {} answer", "Sent {} answers"),
+            None,
+        ),
+        Delivery::Waiting(why) => (
+            &lucide::CLOCK,
+            t.warn,
+            tr_n!(
+                n,
+                "{} answer is waiting to be sent",
+                "{} answers are waiting to be sent"
+            ),
+            Some(why.clone()),
+        ),
+        Delivery::Refused(why) => (
+            &lucide::CIRCLE_ALERT,
+            t.error,
+            tr("The server didn't take your answers").to_owned(),
+            Some(why.clone()),
+        ),
+    }
+}
+
+/// The send queue, open under the indicator: answers not sent yet (each removable), Review and
+/// send, this run's sends with what became of them, and the way to the answers page. Esc or a
+/// press outside closes it.
+pub fn queue_overlay(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    if !s.reports.queue_open || indicator_state(s).is_none() {
+        return;
     }
     let t = atlas::t();
-    let said = tr_n!(n, "{} answer to send", "{} answers to send");
-    Some(
-        row()
-            .key("answers-indicator")
-            .role("button")
-            .label(said.clone())
-            .focusable(true)
-            .cursor(Cursor::Pointer)
-            .h(32.0)
-            .px(10.0)
-            .gap(6.0)
-            .center_y()
-            .radius(999.0)
-            .fill(t.accent_soft)
-            .border(1.0, t.accent.alpha(0.55))
-            .hover_fill(t.ctl_hi)
-            .press_fill(t.pressed)
-            .focus_ring(2.0, 0.0, t.focus)
-            .child(icon(&lucide::CHECK, 13.0).color(t.accent_ink))
-            .child(
-                text(said)
-                    .font(k.ty.text_small_medium)
-                    .color(t.accent_ink)
-                    .truncate(),
-            )
-            .on_press(|s: &mut App| act(s, Action::AnswersOpen))
-            .help(tr("Review and send your answers")),
+    let pending = crate::reports::pending_mods(s);
+    let worded = |worked: bool| match worked {
+        true => tr("worked"),
+        false => tr("didn't work"),
+    };
+
+    let mut to_send = col()
+        .key("answers-queue-pending")
+        .role("list")
+        .label(tr("Not sent yet"))
+        .w_full()
+        .gap(2.0);
+    if pending.is_empty() {
+        to_send = to_send.child(
+            text(tr("Nothing to send yet"))
+                .key("answers-queue-none")
+                .font(k.ty.text_small)
+                .color(t.sub),
+        );
+    }
+    for &(uid, worked) in &pending {
+        let name = s.mods.get(uid).map_or_else(String::new, |m| m.name.clone());
+        to_send = to_send.child(
+            row()
+                .key(format!("answers-queue-row-{uid}"))
+                .w_full()
+                .h(30.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(name.clone())
+                        .font(k.ty.ui)
+                        .color(t.ink)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(worded(worked))
+                        .font(k.ty.text_small_medium)
+                        .color(if worked { t.ready } else { t.error }),
+                )
+                .child(
+                    atlas::icon_button(
+                        &format!("answers-queue-remove-{uid}"),
+                        &lucide::X,
+                        tr!("Remove the answer for {}", name),
+                    )
+                    .size(28.0, 28.0)
+                    .on_press(move |s: &mut App| {
+                        act(
+                            s,
+                            Action::ModAnswer {
+                                mods: vec![format!("#{uid}")],
+                                answer: crate::session::Answer::Unknown,
+                            },
+                        )
+                    }),
+                ),
+        );
+    }
+    // Long lists scroll inside the popover rather than growing past the window.
+    let to_send = col()
+        .w_full()
+        .max_h(6.0 * 32.0)
+        .scroll(ScrollSpec::default())
+        .child(to_send)
+        .scroll_bar(k);
+
+    let review = atlas::when(
+        atlas::button(
+            "answers-queue-review",
+            tr("Review and send"),
+            Kind::Primary,
+            None,
+        ),
+        !pending.is_empty(),
+        |s: &mut App| {
+            act(s, Action::AnswersQueue { open: false });
+            act(s, Action::AnswersOpen);
+            act(s, Action::SurveyPreview);
+        },
     )
+    .help(tr(
+        "You'll see exactly what would be sent, and nothing goes until you press Send",
+    ));
+
+    let mut body = col()
+        .w_full()
+        .gap(10.0)
+        .child(atlas::label(tr("Not sent yet")))
+        .child(to_send)
+        .child(row().w_full().child(review));
+
+    // Reports from an earlier run still in the outbox: this run has no line for them.
+    let mine: usize = s
+        .reports
+        .sends
+        .iter()
+        .filter(|r| matches!(r.state, Delivery::Sending | Delivery::Waiting(_)))
+        .map(|r| r.lines.len())
+        .sum();
+    let earlier = crate::reports::waiting_count(s).saturating_sub(mine);
+    if !s.reports.sends.is_empty() || earlier > 0 {
+        let finished = s
+            .reports
+            .sends
+            .iter()
+            .any(|r| matches!(r.state, Delivery::Sent | Delivery::Refused(_)));
+        let mut sends = col()
+            .key("answers-queue-sends")
+            .role("list")
+            .label(tr("Sent this session"))
+            .w_full()
+            .gap(8.0);
+        let mut lines: Vec<QueueLine> = s
+            .reports
+            .sends
+            .iter()
+            .rev()
+            .map(|r| {
+                let (glyph, tone, head, why) = send_line(r);
+                let names = r
+                    .lines
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    format!("answers-queue-send-{}", r.id),
+                    glyph,
+                    tone,
+                    head,
+                    why,
+                    names,
+                )
+            })
+            .collect();
+        if earlier > 0 {
+            lines.push((
+                "answers-queue-earlier".into(),
+                &lucide::CLOCK,
+                t.warn,
+                tr_n!(
+                    earlier,
+                    "{} answer is waiting to be sent",
+                    "{} answers are waiting to be sent"
+                ),
+                s.reports.problem.clone(),
+                String::new(),
+            ));
+        }
+        for (key, glyph, tone, head, why, names) in lines {
+            sends = sends.child(
+                row()
+                    .key(key)
+                    .w_full()
+                    .gap(8.0)
+                    .child(icon(glyph, 14.0).color(tone).mt(2.0))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text(head).font(k.ty.text_small_medium).color(t.ink).wrap())
+                            .children(
+                                (!names.is_empty()).then(|| {
+                                    text(names).font(k.ty.text_small).color(t.sub).truncate()
+                                }),
+                            )
+                            .children(
+                                why.map(|why| text(why).font(k.ty.text_small).color(tone).wrap()),
+                            ),
+                    ),
+            );
+        }
+        let clear = finished.then(|| {
+            atlas::button("answers-queue-clear", tr("Clear"), Kind::Quiet, None)
+                .h(28.0)
+                .on_press(|s: &mut App| act(s, Action::AnswersQueueClear))
+                .help(tr("Remove the sent and refused lines"))
+        });
+        body = body.child(atlas::divider()).child(
+            row()
+                .w_full()
+                .center_y()
+                .child(atlas::label(tr("Sent this session")).grow(1.0).min_w(0.0))
+                .children(clear),
+        );
+        body = body.child(sends);
+    }
+
+    body = body.child(atlas::divider()).child(
+        atlas::button(
+            "answers-queue-page",
+            tr("All mod answers"),
+            Kind::Secondary,
+            None,
+        )
+        .on_press(|s: &mut App| act(s, Action::AnswersOpen)),
+    );
+
+    Popover::new("answers-queue")
+        .title(tr("Mod answers"))
+        .open(true)
+        .placement(Placement::BottomEnd)
+        .width(340.0)
+        .child(body)
+        .on_close(|s: &mut App| act(s, Action::AnswersQueue { open: false }))
+        .build_overlay(k, layer);
 }
 
 /// Puts the list back at the top once it shows something else.
@@ -67,9 +371,6 @@ pub fn reset_scroll(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 pub fn body(s: &App, k: &Kit) -> El {
-    if let Some(receipt) = &s.reports.receipt {
-        return receipt_view(s, receipt, k);
-    }
     if let Some(reviewed) = &s.reports.reviewing {
         return review_view(s, reviewed, k);
     }
@@ -602,154 +903,5 @@ fn review_view(s: &App, r: &Reviewed, k: &Kit) -> El {
         .child(plain)
         .child(code)
         .child(note)
-        .child(footer)
-}
-
-fn receipt_view(s: &App, r: &Receipt, k: &Kit) -> El {
-    let t = atlas::t();
-    let gutter = atlas::gutter(s);
-    let n = r.lines.len();
-    let (glyph, tone, head, why) = match &r.state {
-        Delivery::Sending => (
-            &lucide::UPLOAD,
-            t.sub,
-            tr_n!(n, "Sending {} answer…", "Sending {} answers…"),
-            None,
-        ),
-        Delivery::Sent => (
-            &lucide::CHECK,
-            t.ready,
-            tr_n!(n, "Sent {} answer", "Sent {} answers"),
-            Some(
-                tr("The server has them. You can still change an answer and send the change.")
-                    .to_owned(),
-            ),
-        ),
-        Delivery::Waiting(why) => (
-            &lucide::CLOCK,
-            t.warn,
-            tr_n!(
-                n,
-                "{} answer is waiting to be sent",
-                "{} answers are waiting to be sent"
-            ),
-            Some(why.clone()),
-        ),
-        Delivery::Refused(why) => (
-            &lucide::CIRCLE_ALERT,
-            t.error,
-            tr("The server didn't take your answers").to_owned(),
-            Some(why.clone()),
-        ),
-    };
-    let title = col()
-        .key("receipt-title")
-        .w_full()
-        .px(gutter)
-        .pt(if atlas::narrow(s) { 16.0 } else { 24.0 })
-        .pb(8.0)
-        .gap(4.0)
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(icon(glyph, 16.0).color(tone))
-                .child(
-                    text(head)
-                        .key("receipt-state")
-                        .role("status")
-                        .font(atlas::heading_style())
-                        .color(t.ink)
-                        .wrap(),
-                ),
-        )
-        .children(why.map(|why| text(why).font(k.ty.text_small).color(t.sub).wrap()));
-    let lines = Arc::new(r.lines.clone());
-    let list =
-        {
-            let drawn = lines.clone();
-            let kit = k.clone();
-            col()
-                .key("receipt-list")
-                .role("list")
-                .label(tr("The answers in this report"))
-                .w_full()
-                .px(gutter)
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(
-                    col()
-                        .key("receipt-answers")
-                        .w_full()
-                        .growth(GrowthSpec::default())
-                        .virtual_rows_version(lines.len())
-                        .virtual_rows(
-                            lines.len(),
-                            PLAIN,
-                            move |_: &App, i| Cow::Owned(format!("receipt-answer-{i}")),
-                            move |_: &App, i| match drawn.get(i) {
-                                Some((name, worked)) => row()
-                                    .key(format!("receipt-answer-{i}"))
-                                    .w_full()
-                                    .h(PLAIN)
-                                    .gap(8.0)
-                                    .center_y()
-                                    .child(
-                                        text(name.clone())
-                                            .font(kit.ty.ui)
-                                            .color(t.ink)
-                                            .grow(1.0)
-                                            .min_w(0.0)
-                                            .truncate(),
-                                    )
-                                    .child(
-                                        text(match worked {
-                                            true => tr("worked"),
-                                            false => tr("didn't work"),
-                                        })
-                                        .font(kit.ty.text_small_medium)
-                                        .color(if *worked { t.ready } else { t.error }),
-                                    ),
-                                None => el().h(PLAIN),
-                            },
-                        ),
-                )
-                .scroll_bar(k)
-        };
-    let footer = row()
-        .key("receipt-footer")
-        .w_full()
-        .px(gutter)
-        .py(8.0)
-        .gap(10.0)
-        .center_y()
-        .flex_wrap()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .child(
-            Button::new(tr("Back"))
-                .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Large)
-                .on_press(|s: &mut App| act(s, Action::SurveyBack))
-                .build(k)
-                .key("receipt-back"),
-        )
-        .child(
-            Button::new(tr("Close"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Large)
-                .on_press(|s: &mut App| act(s, Action::SurveyCancel))
-                .build(k)
-                .key("receipt-close"),
-        );
-    col()
-        .key("receipt")
-        .w_full()
-        .h_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .fill(t.canvas)
-        .child(title)
-        .child(list)
         .child(footer)
 }

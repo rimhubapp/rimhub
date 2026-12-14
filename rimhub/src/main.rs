@@ -271,6 +271,26 @@ fn answers_scene(s: &mut App, marks: usize, sent: usize, show_answered: bool, op
     });
 }
 
+/// Marks `n` more unanswered made-up mods worked, after a scene's first answers went.
+fn answers_mark_more(s: &mut App, n: usize) {
+    let more: Vec<String> = s
+        .mods
+        .list(model::Side::Active)
+        .iter()
+        .copied()
+        .filter(|&u| {
+            s.mods.get(u).is_some_and(|m| !model::is_official(m))
+                && crate::reports::mark_state(s, u).is_none()
+        })
+        .take(n)
+        .map(|u| format!("#{u}"))
+        .collect();
+    let _ = s.apply(&Action::ModAnswer {
+        mods: more,
+        answer: crate::session::Answer::Worked,
+    });
+}
+
 fn answers_review_scene(s: &mut App) {
     answers_scene(s, 3, 0, false, true);
     let _ = s.apply(&Action::SurveyPreview);
@@ -2250,16 +2270,11 @@ pub const SCENES: &[Scene] = &[
         }
     }),
     ("survey-review", survey_review_scene),
-    // Send pressed: the survey says what was sent, with the way back to the questions.
+    // Send pressed: back at the questions, the sent answers marked and at the end, and the
+    // top bar's indicator saying the send went.
     ("survey-sent", |s| {
         survey_review_scene(s);
         let _ = s.apply(&Action::SurveySend);
-    }),
-    // Back at the questions after sending: the sent answers are marked and at the end.
-    ("survey-sent-back", |s| {
-        survey_review_scene(s);
-        let _ = s.apply(&Action::SurveySend);
-        let _ = s.apply(&Action::SurveyBack);
     }),
     // Made-up community data downloaded, the works-on list switched off again.
     ("settings-community", |s| {
@@ -2741,6 +2756,26 @@ pub const SCENES: &[Scene] = &[
     ("answers-page", |s| answers_scene(s, 3, 1, false, true)),
     ("answers-answered", |s| answers_scene(s, 3, 1, true, true)),
     ("answers-review", answers_review_scene),
+    // Send pressed on the answers page: still the list, the sent mods marked sent.
+    ("answers-sent", |s| {
+        answers_review_scene(s);
+        let _ = s.apply(&Action::SurveySend);
+    }),
+    // The send queue open under the indicator: two answers not sent yet and a send that went.
+    ("answers-queue", |s| {
+        answers_review_scene(s);
+        let _ = s.apply(&Action::SurveySend);
+        answers_mark_more(s, 2);
+        let _ = s.apply(&Action::AnswersQueue { open: true });
+    }),
+    // A send with no reports server set: kept waiting, and why.
+    ("answers-queue-waiting", |s| {
+        answers_review_scene(s);
+        let _ = s.apply(&Action::ReportsUrl { url: String::new() });
+        let _ = s.apply(&Action::SurveyPreview);
+        let _ = s.apply(&Action::SurveySend);
+        let _ = s.apply(&Action::AnswersQueue { open: true });
+    }),
     ("update-notice", crate::update_actions::demo),
     ("settings-update", |s| {
         crate::update_actions::demo(s);

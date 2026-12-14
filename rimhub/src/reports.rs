@@ -37,6 +37,8 @@ use crate::{tr, tr_n};
 pub const SCHEMA: u32 = 1;
 /// Reports kept to be sent again.
 pub const OUTBOX_MAX: usize = 50;
+/// This run's sends the send queue lists.
+pub const SENDS_MAX: usize = 8;
 /// Answers remembered as sent; the oldest go first.
 pub const SENT_MAX: usize = 2_000;
 /// Local answers waiting to be reviewed and sent; the oldest go first.
@@ -642,7 +644,7 @@ pub struct Reviewed {
     pub page: bool,
 }
 
-/// What became of the report just sent, shown in the survey's panel in place of the review.
+/// A report sent this run, as the send queue under the top bar's indicator lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
     /// The report's `Queued::id`.
@@ -719,9 +721,11 @@ pub struct Reports {
     pub store: Store,
     /// The review on show: the survey's panel shows it instead of the list.
     pub reviewing: Option<Reviewed>,
-    /// What became of the report just sent: the survey's panel shows it until the player goes
-    /// back to the questions or closes the survey.
-    pub receipt: Option<Receipt>,
+    /// This run's sends, oldest first, for the send queue. Sent and refused ones stay until the
+    /// player clears them; at most `SENDS_MAX`.
+    pub sends: Vec<Receipt>,
+    /// The send queue's popover under the top bar's indicator is open.
+    pub queue_open: bool,
     /// Why the last send didn't go through, until one does.
     pub problem: Option<String>,
     /// The address being typed in Settings.
@@ -752,7 +756,8 @@ impl Reports {
             sender,
             store: Store::default(),
             reviewing: None,
-            receipt: None,
+            sends: Vec::new(),
+            queue_open: false,
             problem: None,
             url_edit: rune::TextEdit::new(""),
             search: rune::TextEdit::new(""),
@@ -819,7 +824,7 @@ impl Reports {
         self.store.key = key;
         self.store.outbox.clear();
         self.reviewing = None;
-        self.receipt = None;
+        self.sends.clear();
         self.problem = None;
     }
 }
@@ -944,27 +949,38 @@ pub fn mark_state(s: &App, uid: u32) -> Option<MarkState> {
 /// How many local answers for the current RimWorld version are waiting to be reviewed and sent:
 /// what the top bar's indicator counts.
 pub fn pending_count(s: &App) -> usize {
+    pending_mods(s).len()
+}
+
+/// The local answers `pending_count` counts, as the mod each is for and whether it worked, in
+/// the order they were given.
+pub fn pending_mods(s: &App) -> Vec<(u32, bool)> {
     let game = s.mods.current_game();
     s.reports
         .store
         .pending
         .iter()
-        .filter(|p| {
-            if p.game != game {
-                return false;
-            }
+        .filter(|p| p.game == game)
+        .filter_map(|p| {
             let version = clean_version(&p.mod_version).unwrap_or_default();
             [crate::model::Side::Active, crate::model::Side::Inactive]
                 .into_iter()
                 .flat_map(|side| s.mods.list(side).iter().copied())
-                .any(|uid| {
+                .find(|&uid| {
                     s.mods.get(uid).is_some_and(|m| {
                         crate::model::rule_key(m) == p.package_id
                             && clean_version(&m.version).unwrap_or_default() == version
                     })
                 })
+                .map(|uid| (uid, p.worked))
         })
-        .count()
+        .collect()
+}
+
+/// Answers in reports still waiting in the outbox: kept from a send that couldn't go yet, this
+/// run or an earlier one.
+pub fn waiting_count(s: &App) -> usize {
+    s.reports.store.outbox.iter().map(|q| q.answers).sum()
 }
 
 /// Writes `reports.json` after a local change (a mark or a survey answer).
@@ -1258,10 +1274,7 @@ fn land(s: &mut App, landed: Landed) -> String {
         let Some(at) = s.reports.store.outbox.iter().position(|q| q.id == id) else {
             continue;
         };
-        let shown = s.reports.receipt.as_ref().is_some_and(|r| r.id == id);
-        if shown {
-            delivered(s, &result);
-        }
+        delivered(s, id, &result);
         match result {
             Ok(_) => {
                 let queued = s.reports.store.outbox.remove(at);
@@ -1329,9 +1342,12 @@ fn land(s: &mut App, landed: Landed) -> String {
         }
     }
     // Not reached in this batch: a report before it was told to wait, so it waits too.
-    if let Some(receipt) = s.reports.receipt.as_mut()
-        && receipt.state == Delivery::Sending
-        && s.reports.store.outbox.iter().any(|q| q.id == receipt.id)
+    let outbox = &s.reports.store.outbox;
+    for receipt in s
+        .reports
+        .sends
+        .iter_mut()
+        .filter(|r| r.state == Delivery::Sending && outbox.iter().any(|q| q.id == r.id))
     {
         receipt.state = Delivery::Waiting(match &later {
             Some(why) => tr!("Couldn't send them: {}. RimHub tries again later", why),
@@ -1360,9 +1376,9 @@ fn land(s: &mut App, landed: Landed) -> String {
     said.join(". ")
 }
 
-/// Notes on the receipt what became of its report.
-fn delivered(s: &mut App, result: &Result<u64, Failure>) {
-    let Some(receipt) = s.reports.receipt.as_mut() else {
+/// Notes in the send queue what became of report `id`.
+fn delivered(s: &mut App, id: u64, result: &Result<u64, Failure>) {
+    let Some(receipt) = s.reports.sends.iter_mut().find(|r| r.id == id) else {
         return;
     };
     receipt.state = match result {
@@ -1559,17 +1575,26 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
             ))
         }
         Action::SurveyBack => {
-            // From what became of a sent report, back to the questions.
-            if s.reports.receipt.take().is_some() {
-                s.sessions.draft.revision += 1;
-                return Ok(tr("Back to the questions").into());
-            }
             if s.reports.reviewing.take().is_none() {
                 return Err(tr("Nothing is being reviewed").into());
             }
             Ok(tr("Back to the questions").into())
         }
         Action::SurveySend => send(s),
+        Action::AnswersQueue { open } => {
+            s.reports.queue_open = *open;
+            Ok(String::new())
+        }
+        Action::AnswersQueueClear => {
+            let before = s.reports.sends.len();
+            s.reports
+                .sends
+                .retain(|r| matches!(r.state, Delivery::Sending | Delivery::Waiting(_)));
+            if s.reports.sends.len() == before {
+                return Err(tr("No finished sends to clear").into());
+            }
+            Ok(tr("Cleared the finished sends").into())
+        }
         Action::ReportsForgetInstall { delete_first } => forget(s, *delete_first),
         Action::ReportsInstallHash { copy } => {
             let hash = s.reports.hash().ok_or_else(|| {
@@ -1598,12 +1623,14 @@ fn send(s: &mut App) -> Result<String, String> {
     if s.reports.busy() {
         return Err(tr("Already sending").into());
     }
+    // New to the outbox and to this run's sends, so the queue's line follows only this report.
     let id = s
         .reports
         .store
         .outbox
         .iter()
         .map(|q| q.id)
+        .chain(s.reports.sends.iter().map(|r| r.id))
         .max()
         .map_or(1, |m| m + 1);
     s.reports.store.outbox.push(Queued {
@@ -1639,23 +1666,34 @@ fn send(s: &mut App) -> Result<String, String> {
     // after the game ends.
     s.sessions
         .mark_sent(report.answers.iter().map(|a| a.package_id.as_str()));
-    // The survey stays open on what became of the report: the player sees it where they
-    // pressed Send, and goes back to the questions or closes the survey from there.
-    s.reports.receipt = Some(Receipt {
+    // The player stays where they pressed Send, back on the list or the questions; the send
+    // queue under the top bar's indicator follows the report from here.
+    s.reports.sends.push(Receipt {
         id,
         lines: shown.lines,
         state: Delivery::Sending,
     });
+    // The oldest finished sends go first; ones still on their way are kept if they can be.
+    while s.reports.sends.len() > SENDS_MAX {
+        let at = s
+            .reports
+            .sends
+            .iter()
+            .position(|r| matches!(r.state, Delivery::Sent | Delivery::Refused(_)))
+            .unwrap_or(0);
+        s.reports.sends.remove(at);
+    }
     s.sessions.draft.revision += 1;
+    s.answers.revision += 1;
     let said = if server(s).is_none() {
         let why = no_server();
-        if let Some(receipt) = s.reports.receipt.as_mut() {
+        if let Some(receipt) = s.reports.sends.last_mut() {
             receipt.state = Delivery::Waiting(why.clone());
         }
         format!("{}. {}", why, tr("Your answers will go next time"))
     } else {
         flush(s).unwrap_or_else(|| {
-            if let Some(receipt) = s.reports.receipt.as_mut() {
+            if let Some(receipt) = s.reports.sends.last_mut() {
                 receipt.state =
                     Delivery::Waiting(tr("They go after the reports waiting before them").into());
             }
@@ -1718,9 +1756,15 @@ pub fn describe(s: &App) -> serde_json::Value {
         "reviewing": s.reports.reviewing.as_ref().map(|r| serde_json::json!({
             "answers": r.lines.len(), "bytes": r.body.len(),
         })),
-        "receipt": s.reports.receipt.as_ref().map(|r| serde_json::json!({
-            "answers": r.lines.len(), "state": r.state.key(),
-        })),
+        "queue_open": s.reports.queue_open,
+        "sends": s.reports.sends.iter().map(|r| serde_json::json!({
+            "answers": r.lines.len(),
+            "state": r.state.key(),
+            "why": match &r.state {
+                Delivery::Waiting(why) | Delivery::Refused(why) => Some(why.as_str()),
+                Delivery::Sending | Delivery::Sent => None,
+            },
+        })).collect::<Vec<_>>(),
         "outbox": s.reports.store.outbox.iter().map(|q| serde_json::json!({
             "answers": q.answers, "game": q.game, "tries": q.tries, "next_try": q.next_try,
         })).collect::<Vec<_>>(),
@@ -1931,7 +1975,7 @@ mod tests {
         assert_eq!(posted[0].1, shown, "byte for byte");
         // The survey stays open on what became of the report.
         assert!(app.sessions.survey.is_some());
-        let receipt = app.reports.receipt.as_ref().unwrap();
+        let receipt = app.reports.sends.last().unwrap();
         assert_eq!(receipt.state, Delivery::Sent);
         assert_eq!(receipt.lines.len(), 2);
         assert!(app.reports.store.outbox.is_empty());
@@ -2045,7 +2089,7 @@ mod tests {
         assert!(fake.posted.lock().unwrap().is_empty());
         assert_eq!(app.reports.store.outbox.len(), 1);
         assert!(matches!(
-            app.reports.receipt.as_ref().unwrap().state,
+            app.reports.sends.last().unwrap().state,
             Delivery::Waiting(ref why) if why.contains("No reports server is set")
         ));
         assert!(
@@ -2172,7 +2216,7 @@ mod tests {
             assert!(app.reports.store.outbox.is_empty(), "{status} is final");
             // The survey says so, and the answer can be sent again.
             assert!(matches!(
-                app.reports.receipt.as_ref().unwrap().state,
+                app.reports.sends.last().unwrap().state,
                 Delivery::Refused(ref why) if why.contains("lower case")
             ));
             assert_eq!(app.sessions.sent_count(), 0);

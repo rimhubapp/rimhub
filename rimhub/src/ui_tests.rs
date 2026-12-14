@@ -2788,35 +2788,25 @@ fn answer_and_send(rt: &mut Runtime<App>, uids: &[u32]) {
 }
 
 #[test]
-fn after_send_the_survey_says_what_was_sent_and_answer_about_mods_works_again() {
+fn after_send_the_survey_stays_at_the_questions_and_answer_about_mods_works_again() {
     let (app, uids, fake) = game_under_way(20);
     let mut rt = runtime(app);
     answer_and_send(&mut rt, &uids);
     assert_eq!(fake.posted.lock().unwrap().len(), 1);
-    // Where Send was pressed: what became of it, the answers, and the ways back.
+    // No page about the send: the questions again, and the indicator says it went.
     assert!(shown(&rt, "panel-survey"), "the survey stays in view");
-    let receipt = rt.state.reports.receipt.clone().expect("a receipt");
-    assert_eq!(receipt.state, crate::reports::Delivery::Sent);
-    assert_eq!(receipt.lines.len(), 3);
-    for key in [
-        "receipt-state",
-        "receipt-answer-2",
-        "receipt-back",
-        "receipt-close",
-    ] {
-        assert!(shown(&rt, key), "{key}");
-    }
-    assert!(!shown(&rt, "review-send"));
+    assert!(shown(&rt, "survey-review") && !shown(&rt, "review-send"));
+    let sent = rt.state.reports.sends.last().cloned().expect("a send");
+    assert_eq!(sent.state, crate::reports::Delivery::Sent);
+    assert_eq!(sent.lines.len(), 3);
+    assert!(shown(&rt, "answers-indicator"));
     assert!(
         !shown(&rt, "assistant-bubble"),
         "it would cover the survey's buttons"
     );
 
-    // Back to the survey: the three sent answers are marked and at the end, Review has nothing
-    // new to send, and a changed one can be sent.
-    rt.click("receipt-back");
-    step(&mut rt);
-    assert!(rt.state.reports.receipt.is_none());
+    // The three sent answers are marked and at the end, Review has nothing new to send, and a
+    // changed one can be sent.
     let rows = crate::session::rows(&rt.state);
     let sent: Vec<u32> = rows
         .iter()
@@ -2852,7 +2842,7 @@ fn after_send_the_survey_says_what_was_sent_and_answer_about_mods_works_again() 
     assert_eq!(second["answers"][0]["worked"], false);
 
     // Closed, then Answer about mods: the survey again, at the questions, answers kept.
-    rt.click("receipt-close");
+    rt.click("survey-cancel");
     step(&mut rt);
     assert!(!shown(&rt, "panel-survey"));
     assert!(rt.state.sessions.survey.is_none());
@@ -2882,31 +2872,198 @@ fn after_send_the_survey_says_what_was_sent_and_answer_about_mods_works_again() 
 }
 
 #[test]
-fn in_the_window_the_receipt_shows_sending_then_sent() {
+fn in_the_window_the_indicator_says_sending_then_sent() {
     let (mut app, uids, _) = game_under_way(20);
     app.waker = Some(std::sync::Arc::new(|| {}));
     let mut rt = runtime(app);
     answer_and_send(&mut rt, &uids);
-    assert!(shown(&rt, "receipt-state"));
+    assert!(shown(&rt, "survey-review"), "still at the questions");
+    assert_eq!(indicator_says(&rt), "Sending…");
     let mut landed = false;
     for _ in 0..400 {
         rt.state.poll();
-        if rt.state.reports.receipt.as_ref().map(|r| &r.state)
-            == Some(&crate::reports::Delivery::Sent)
+        if rt.state.reports.sends.last().map(|r| &r.state) == Some(&crate::reports::Delivery::Sent)
         {
             landed = true;
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(landed, "{:?}", rt.state.reports.receipt);
+    assert!(landed, "{:?}", rt.state.reports.sends);
     step(&mut rt);
-    assert!(shown(&rt, "receipt-state") && shown(&rt, "panel-survey"));
-    // Answer about mods from the receipt goes back to the questions.
-    rt.click("play-answer");
+    assert_eq!(indicator_says(&rt), "Sent 3 answers");
+    assert!(shown(&rt, "panel-survey") && shown(&rt, "survey-review"));
+}
+
+/// What the top bar's indicator says, from its accessible label.
+fn indicator_says(rt: &Runtime<App>) -> String {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("answers-indicator"))
+        .and_then(|e| e.label.clone())
+        .unwrap_or_default()
+}
+
+/// The answers page as a player uses it: mark, review, Send. The page stays on the list, and
+/// the indicator's queue lists what is left and what went; every way out of it does something.
+#[test]
+fn the_send_queue_opens_from_the_indicator_and_every_way_out_works() {
+    let mut app = app();
+    app.reports.store.key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
+    app.apply(&Action::ReportsUrl {
+        url: "https://reports.example".into(),
+    })
+    .unwrap();
+    let uids: Vec<u32> = app
+        .mods
+        .list(Side::Active)
+        .iter()
+        .copied()
+        .filter(|&u| {
+            app.mods
+                .get(u)
+                .is_some_and(|m| !crate::model::is_official(m))
+        })
+        .take(5)
+        .collect();
+    // Package IDs and versions a report can carry, as the answers scenes give them.
+    app.mods.learn(|uid, m| {
+        let Some(at) = uids.iter().position(|&u| u == uid) else {
+            return false;
+        };
+        m.id = format!("madeup.queue{at}");
+        m.version = "1.2.3".into();
+        true
+    });
+    let mut rt = runtime(app);
+    rt.on_key = Some(ui::on_key);
+    rt.state.apply(&Action::AnswersOpen).unwrap();
     step(&mut rt);
-    assert!(rt.state.reports.receipt.is_none());
-    assert!(shown(&rt, "survey-review"));
+    for &u in &uids[..3] {
+        rt.click(&format!("answers-row-{u}-worked"));
+        step(&mut rt);
+    }
+    assert_eq!(indicator_says(&rt), "3 answers to send");
+
+    // Review, then Back: the list again.
+    rt.click("answers-review");
+    step(&mut rt);
+    assert!(shown(&rt, "review-send"));
+    rt.click("review-back");
+    step(&mut rt);
+    assert!(shown(&rt, "answers-rows") && !shown(&rt, "review-send"));
+
+    // Review, then Send: still the list, the three marked sent, no page about the send.
+    rt.click("answers-review");
+    step(&mut rt);
+    rt.click("review-send");
+    step(&mut rt);
+    assert!(shown(&rt, "answers-rows"), "{}", rt.state.notice);
+    assert!(!shown(&rt, "review-send"));
+    for &u in &uids[..3] {
+        assert!(matches!(
+            crate::reports::mark_state(&rt.state, u),
+            Some(crate::reports::MarkState::Sent { .. })
+        ));
+    }
+    assert_eq!(indicator_says(&rt), "Sent 3 answers");
+
+    // Two more marks, then the queue from the indicator.
+    for &u in &uids[3..5] {
+        rt.click(&format!("answers-row-{u}-worked"));
+        step(&mut rt);
+    }
+    assert_eq!(indicator_says(&rt), "2 answers to send");
+    let open = |rt: &mut Runtime<App>| {
+        rt.click("answers-indicator");
+        step(rt);
+        assert!(rt.state.reports.queue_open);
+        assert!(shown(rt, "answers-queue-review"));
+    };
+    open(&mut rt);
+    for key in [
+        format!("answers-queue-row-{}", uids[3]),
+        format!("answers-queue-row-{}", uids[4]),
+        "answers-queue-send-1".into(),
+        "answers-queue-clear".into(),
+        "answers-queue-page".into(),
+    ] {
+        assert!(shown(&rt, &key), "{key}");
+    }
+    // The indicator again closes it.
+    rt.click("answers-indicator");
+    step(&mut rt);
+    assert!(!rt.state.reports.queue_open && !shown(&rt, "answers-queue-review"));
+    // Escape closes it.
+    open(&mut rt);
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: Default::default(),
+    });
+    step(&mut rt);
+    assert!(!rt.state.reports.queue_open && !shown(&rt, "answers-queue-review"));
+    // A press outside closes it.
+    open(&mut rt);
+    rt.pointer_down(500.0, 600.0);
+    rt.pointer_up(500.0, 600.0);
+    step(&mut rt);
+    assert!(!rt.state.reports.queue_open && !shown(&rt, "answers-queue-review"));
+    // Its own close button closes it.
+    open(&mut rt);
+    rt.click("close");
+    step(&mut rt);
+    assert!(!rt.state.reports.queue_open && !shown(&rt, "answers-queue-review"));
+
+    // Remove takes the answer out of what is to send.
+    open(&mut rt);
+    rt.click(&format!("answers-queue-remove-{}", uids[4]));
+    step(&mut rt);
+    assert_eq!(crate::reports::pending_count(&rt.state), 1);
+    assert!(!shown(&rt, &format!("answers-queue-row-{}", uids[4])));
+    assert!(shown(&rt, &format!("answers-queue-row-{}", uids[3])));
+
+    // Clear takes the finished send away; the queue stays open on what is left.
+    rt.click("answers-queue-clear");
+    step(&mut rt);
+    assert!(rt.state.reports.sends.is_empty());
+    assert!(!shown(&rt, "answers-queue-send-1") && !shown(&rt, "answers-queue-clear"));
+
+    // All mod answers goes to the page and closes the queue.
+    rt.state
+        .apply(&Action::Screen {
+            screen: layout::Screen::Mods,
+        })
+        .unwrap();
+    step(&mut rt);
+    open(&mut rt);
+    rt.click("answers-queue-page");
+    step(&mut rt);
+    assert_eq!(rt.state.screen, layout::Screen::Answers);
+    assert!(!rt.state.reports.queue_open && shown(&rt, "answers-rows"));
+
+    // Review and send opens the review of what is left, from anywhere.
+    rt.state
+        .apply(&Action::Screen {
+            screen: layout::Screen::Mods,
+        })
+        .unwrap();
+    step(&mut rt);
+    open(&mut rt);
+    rt.click("answers-queue-review");
+    step(&mut rt);
+    assert_eq!(rt.state.screen, layout::Screen::Answers);
+    assert!(shown(&rt, "review-send") && !rt.state.reports.queue_open);
+    assert_eq!(rt.state.reports.reviewing.as_ref().unwrap().lines.len(), 1);
+    rt.click("review-send");
+    step(&mut rt);
+    assert_eq!(indicator_says(&rt), "Sent 1 answer");
+
+    // Once that is cleared too, nothing is left to show: the indicator goes.
+    open(&mut rt);
+    rt.click("answers-queue-clear");
+    step(&mut rt);
+    assert!(!shown(&rt, "answers-indicator"));
+    assert!(!shown(&rt, "answers-queue-review"));
 }
 
 #[test]

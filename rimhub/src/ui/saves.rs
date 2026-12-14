@@ -1086,6 +1086,12 @@ fn compared(s: &App, k: &Kit) -> El {
         )
     })
     .help(tr("Browse recordings and capture settings"));
+    let map = crate::saves::map_picture(s, save).map(|_| {
+        let file = save.file.clone();
+        atlas::button("saves-full-map", tr("Open full map"), Kind::Secondary, None)
+            .on_press(move |s: &mut App| act(s, Action::SavesOpenMap { name: file.clone() }))
+            .help(tr("The newest recorded picture of the whole map"))
+    });
     let actions = row()
         .key("saves-compare-actions")
         .w_full()
@@ -1094,7 +1100,8 @@ fn compared(s: &App, k: &Kit) -> El {
         .center_y()
         .child(use_list)
         .children(resume)
-        .child(gallery);
+        .child(gallery)
+        .children(map);
     let mut consequences = col().w_full().gap(4.0).child(atlas::meta(tr(
         "Use this list changes only the load order. Save writes it to the game. Undo restores the previous order.",
     )));
@@ -1111,11 +1118,11 @@ fn compared(s: &App, k: &Kit) -> El {
         .map(|pixels| {
             el().key("saves-preview")
                 .w_full()
-                .h(180.0)
+                .h(360.0)
                 .radius(8.0)
                 .clip_rounded(8.0)
                 .fill(t.well)
-                .pixels_fit(&pixels, rune::SurfaceFit::Fill)
+                .pixels_fit(&pixels, rune::SurfaceFit::Fit)
         });
     // A readable column: on a wide window, "not installed" stays near the name it's about.
     let mut content = col()

@@ -876,6 +876,10 @@ pub enum Action {
     HuntOpenBackups,
     /// Reads the installed game's saves again (made-up mods get made-up saves).
     SavesRead,
+    /// Opens the newest recorded picture of a save's whole map in the system's viewer.
+    SavesOpenMap {
+        name: String,
+    },
     SavesGallery {
         open: bool,
         #[serde(default)]
@@ -1351,6 +1355,13 @@ pub enum Action {
     },
     /// Opens the answers page at any time, without a game having run.
     AnswersOpen,
+    /// Opens or closes the send queue under the top bar's indicator: answers not sent yet and
+    /// this run's sends.
+    AnswersQueue {
+        open: bool,
+    },
+    /// Clears the sent and refused sends from the send queue; ones still waiting stay.
+    AnswersQueueClear,
     /// Marks one or more mods worked or didn't work for the current RimWorld version, or
     /// (`unknown`) removes a local mark. Kept locally until reviewed and sent.
     ModAnswer {
@@ -2828,6 +2839,7 @@ impl App {
             }
             Action::Screen { screen } => {
                 self.hub.view.sources_open = false;
+                self.reports.queue_open = false;
                 self.show(*screen);
                 if *screen == Screen::Saves {
                     crate::saves::wanted(self);
@@ -3303,6 +3315,7 @@ impl App {
             | Action::UpdateInstall
             | Action::UpdateDismiss => return crate::update_actions::run(self, action),
             Action::SavesGallery { .. }
+            | Action::SavesOpenMap { .. }
             | Action::SavesRead
             | Action::SavesSelect { .. }
             | Action::SavesFilter { .. }
@@ -3415,6 +3428,8 @@ impl App {
             | Action::SurveyPreview
             | Action::SurveyBack
             | Action::SurveySend
+            | Action::AnswersQueue { .. }
+            | Action::AnswersQueueClear
             | Action::ReportsForgetInstall { .. }
             | Action::ReportsInstallHash { .. } => return crate::reports::run(self, action),
             Action::AnswersOpen

@@ -549,6 +549,7 @@ pub fn describe(app: &App) -> Value {
                 {"do": "reports_forget_install", "delete_first": true},
                 {"do": "reports_install_hash", "copy": false},
                 {"do": "answers_open"},
+                {"do": "answers_queue", "open": true}, {"do": "answers_queue_clear"},
                 {"do": "mod_answer", "mods": [active], "answer": "worked"},
                 {"do": "mod_answer", "mods": [active], "answer": "didnt"},
                 {"do": "mod_answer", "mods": [active], "answer": "unknown"},

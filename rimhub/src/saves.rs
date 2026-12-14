@@ -18,6 +18,7 @@ use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{LazyLock, Mutex};
 
 use rimstack_core::rimworld::saves::{self as core, Compared, Header, Verdict};
 use rimstack_core::rimworld::{id, rimsaves};
@@ -65,13 +66,40 @@ fn identity(facts: &crate::stats::read::Facts) -> Option<ColonyKey> {
     })
 }
 
-/// Read only a bounded prefix of the decompressed XML on the existing saves worker.
-/// An unsupported or very large header leaves the file independently selectable.
-fn colony(path: &Path) -> Option<(ColonyKey, Option<String>)> {
+/// The most of a save read for its colony. The world sits after the game's own lists, several
+/// megabytes into a save with many mods; the parser stops where the maps start, so this only
+/// bounds a file that isn't laid out as the game writes it.
+const COLONY_MOST: u64 = 64 * 1024 * 1024;
+
+type Found = Option<(ColonyKey, Option<String>)>;
+/// A save as it was when read: its path, time and size.
+type SaveAsRead = (PathBuf, u64, u64);
+
+/// Which colony the save at `path` is, kept by its time and size so that an autosave doesn't
+/// make every other save be read again.
+fn colony(path: &Path, modified: u64, bytes: u64) -> Found {
+    static KEPT: LazyLock<Mutex<HashMap<SaveAsRead, Found>>> = LazyLock::new(Default::default);
+    let key = (path.to_owned(), modified, bytes);
+    if let Some(found) = KEPT.lock().ok()?.get(&key) {
+        return found.clone();
+    }
+    let found = read_colony(path);
+    KEPT.lock().ok()?.insert(key, found.clone());
+    found
+}
+
+/// Reads the save up to its maps, on the saves worker. An unsupported or cut-off file stays
+/// selectable on its own.
+fn read_colony(path: &Path) -> Found {
     use crate::stats::read::{Limits, parse};
     use std::io::{BufReader, Read as _};
-    let file = core::opened(path).ok()?.take(512 * 1024);
-    let facts = parse(BufReader::new(file), Limits { maps: 0 }).ok()?.facts;
+    let file = core::opened(path).ok()?.take(COLONY_MOST);
+    let facts = parse(
+        BufReader::with_capacity(256 * 1024, file),
+        Limits { maps: 0 },
+    )
+    .ok()?
+    .facts;
     let key = identity(&facts)?;
     Some((
         key,
@@ -154,7 +182,7 @@ impl Read {
                     .header
                     .as_ref()
                     .ok()
-                    .and_then(|_| colony(&save.path))
+                    .and_then(|_| colony(&save.path, save.modified, save.bytes))
                     .map(|(key, name)| {
                         if let Some(name) = name
                             && !facts.iter().any(|(k, _)| *k == "Colony")
@@ -337,6 +365,14 @@ pub fn recordings<'a>(
         .iter()
         .flat_map(|found| &found.colonies)
         .filter(move |c| seed.as_deref().is_none_or(|seed| c.seed == seed))
+}
+
+/// The newest recorded picture of the whole map of this save's world. A save that names no
+/// world has none: another colony's map is never shown as its own.
+pub fn map_picture(app: &App, save: &Save) -> Option<PathBuf> {
+    save.seed()?;
+    let keep = app.timelapse.keep_reloaded;
+    recordings(app, save).find_map(|c| c.shown(keep).last().map(|f| c.folder.join(&f.file)))
 }
 
 fn gallery(
@@ -678,6 +714,18 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             colony,
             frame,
         } => return gallery(app, *open, colony.as_deref(), *frame),
+        Action::SavesOpenMap { name } => {
+            let save = app
+                .saves
+                .read
+                .as_ref()
+                .and_then(|r| r.saves.iter().find(|s| s.file == *name))
+                .ok_or_else(|| crate::tr!("There is no save named {}", name))?;
+            let picture = map_picture(app, save)
+                .ok_or_else(|| tr("There is no recorded picture of this map").to_owned())?;
+            app.opening.push(crate::info::Opening::Folder(picture));
+            tr("Opened the map picture").into()
+        }
         Action::SavesRead => {
             app.show(Screen::Saves);
             return read(app);

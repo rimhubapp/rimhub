@@ -311,6 +311,7 @@ pub fn class(action: &Action) -> Class {
         | A::SavesUseList { .. }
         | A::SavesKeepList { .. }
         | A::SavesOpenFolder
+        | A::SavesOpenMap { .. }
         | A::StatsRead
         | A::StatsStop
         | A::StatsSelect { .. }
@@ -436,6 +437,8 @@ pub fn class(action: &Action) -> Class {
         | A::SurveyShowAll
         | A::SurveySearch { .. }
         | A::AnswersOpen
+        | A::AnswersQueue { .. }
+        | A::AnswersQueueClear
         | A::ModAnswer { .. }
         | A::AnswersSearch { .. }
         | A::AnswersFilter { .. }

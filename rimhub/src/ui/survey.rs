@@ -15,7 +15,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextInput};
 use super::{act, empty, lucide};
 use crate::app::{Action, App};
 use crate::language::tr;
-use crate::reports::{Delivery, Receipt, Reviewed};
+use crate::reports::Reviewed;
 use crate::session::{Answer, Note, Row};
 use crate::{tr, tr_n};
 
@@ -59,9 +59,6 @@ pub fn body(s: &App, k: &Kit) -> El {
             k,
         );
     };
-    if let Some(receipt) = &s.reports.receipt {
-        return receipt_view(receipt, k);
-    }
     if let Some(reviewed) = &s.reports.reviewing {
         return review(s, reviewed, k);
     }
@@ -502,155 +499,6 @@ fn review(s: &App, r: &Reviewed, k: &Kit) -> El {
         .child(plain)
         .child(code)
         .child(note)
-        .child(footer)
-}
-
-/// What became of the report just sent, where Send was pressed: sent, going, waiting or refused,
-/// the answers it carried, and the ways back.
-fn receipt_view(r: &Receipt, k: &Kit) -> El {
-    let n = r.lines.len();
-    let (glyph, tone, head, why) = match &r.state {
-        Delivery::Sending => (
-            &lucide::UPLOAD,
-            k.c.text_muted,
-            tr_n!(n, "Sending {} answer…", "Sending {} answers…"),
-            None,
-        ),
-        Delivery::Sent => (
-            &lucide::CHECK,
-            k.c.success.fg,
-            tr_n!(n, "Sent {} answer", "Sent {} answers"),
-            Some(
-                tr("The server has them. You can still change an answer and send the change.")
-                    .to_owned(),
-            ),
-        ),
-        Delivery::Waiting(why) => (
-            &lucide::CLOCK,
-            k.c.warning.fg,
-            tr_n!(
-                n,
-                "{} answer is waiting to be sent",
-                "{} answers are waiting to be sent"
-            ),
-            Some(why.clone()),
-        ),
-        Delivery::Refused(why) => (
-            &lucide::CIRCLE_ALERT,
-            k.c.danger.fg,
-            tr("The server didn't take your answers").to_owned(),
-            Some(why.clone()),
-        ),
-    };
-    let title = col()
-        .key("receipt-title")
-        .w_full()
-        .px(14.0)
-        .pt(12.0)
-        .pb(8.0)
-        .gap(4.0)
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(icon(glyph, 16.0).color(tone))
-                .child(
-                    text(head)
-                        .key("receipt-state")
-                        .role("status")
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong)
-                        .wrap(),
-                ),
-        )
-        .children(why.map(|why| text(why).font(k.ty.small).color(k.c.text_muted).wrap()));
-    let lines = Arc::new(r.lines.clone());
-    let list = {
-        let drawn = lines.clone();
-        let kit = k.clone();
-        col()
-            .key("receipt-list")
-            .role("list")
-            .label(tr("The answers in this report"))
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(
-                col()
-                    .key("receipt-answers")
-                    .w_full()
-                    .growth(GrowthSpec::default())
-                    .virtual_rows_version(lines.len())
-                    .virtual_rows(
-                        lines.len(),
-                        PLAIN,
-                        move |_: &App, i| Cow::Owned(format!("receipt-answer-{i}")),
-                        move |_: &App, i| match drawn.get(i) {
-                            Some((name, worked)) => row()
-                                .key(format!("receipt-answer-{i}"))
-                                .w_full()
-                                .h(PLAIN)
-                                .px(14.0)
-                                .gap(8.0)
-                                .center_y()
-                                .child(
-                                    text(name.clone())
-                                        .font(kit.ty.ui)
-                                        .color(kit.c.text_base)
-                                        .grow(1.0)
-                                        .min_w(0.0)
-                                        .truncate(),
-                                )
-                                .child(
-                                    text(match worked {
-                                        true => tr("worked"),
-                                        false => tr("didn't work"),
-                                    })
-                                    .font(kit.ty.small_medium)
-                                    .color(match worked {
-                                        true => kit.c.success.fg,
-                                        false => kit.c.danger.fg,
-                                    }),
-                                ),
-                            None => el().h(PLAIN),
-                        },
-                    ),
-            )
-            .scroll_bar(k)
-    };
-    let footer = row()
-        .key("receipt-footer")
-        .w_full()
-        .px(14.0)
-        .py(8.0)
-        .gap(10.0)
-        .center_y()
-        .flex_wrap()
-        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
-        .child(
-            Button::new(tr("Back to the survey"))
-                .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Large)
-                .on_press(|s: &mut App| act(s, Action::SurveyBack))
-                .build(k)
-                .key("receipt-back"),
-        )
-        .child(
-            Button::new(tr("Close survey"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Large)
-                .on_press(|s: &mut App| act(s, Action::SurveyCancel))
-                .build(k)
-                .key("receipt-close"),
-        );
-    col()
-        .key("receipt")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .child(title)
-        .child(list)
         .child(footer)
 }
 

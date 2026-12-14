@@ -217,6 +217,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     modpack::overlay(s, &ak, &mut overlays);
     play::overlay(s, &ak, &mut overlays);
     hub::sources_overlay(s, &ak, &mut overlays);
+    answers::queue_overlay(s, &ak, &mut overlays);
     shortcuts::overlay(s, &ak, &mut overlays);
     shell::overlay(s, &ak, &mut overlays);
     marks::group_overlay(s, &ak, &mut overlays);
@@ -483,6 +484,11 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.shell.open {
             act(s, Action::NoticesClose);
+            return true;
+        }
+        // The send queue closes with Escape wherever the focus is, as its popover would.
+        if s.reports.queue_open {
+            act(s, Action::AnswersQueue { open: false });
             return true;
         }
         if s.menu.take().is_some() {
