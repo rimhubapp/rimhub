@@ -1,11 +1,10 @@
 //! The Stats screen, the Atlas "Colony history" view (`design/Atlas.md`, view 4): totals across the
 //! worlds the saves make up, the worlds (newest save of each is the truth), the selected world's
-//! facts, its play time per save where the saves record it, and its saves; then the mods the saves
+//! facts and its saves; then the mods the saves
 //! used most and the installed ones no save has used. Read-only: the one thing it changes is what
 //! counts, kept in `stats.json`, and "Show in list" takes you to a mod on the Mods screen.
 //!
-//! What a save doesn't record is shown as unknown, never as zero, and a trend is drawn only from
-//! saves that record a play time (two or more).
+//! What a save doesn't record is shown as unknown, never as zero.
 //!
 //! The logic is in `crate::stats`; this only builds actions. Worlds are a short list, so it is a
 //! plain column inside one scroll rather than a virtual list.
@@ -46,7 +45,7 @@ fn size(bytes: u64) -> String {
 pub fn count(s: &App) -> Option<String> {
     s.stats.read.as_ref()?;
     let n = s.stats.totals(&s.mods).counted;
-    Some(tr_n!(n, "{} world", "{} worlds"))
+    Some(tr_n!(n, "{} colony", "{} colonies"))
 }
 
 pub fn body(s: &App, k: &Kit) -> El {
@@ -107,8 +106,8 @@ pub fn body(s: &App, k: &Kit) -> El {
             .child(atlas::empty(
                 "stats-empty",
                 &lucide::BAR_CHART,
-                tr("All worlds and saves are excluded"),
-                tr("Show excluded worlds and saves to include them again."),
+                tr("All colonies and saves are excluded"),
+                tr("Show excluded colonies and saves to include them again."),
                 Some(
                     Button::new(tr("Show excluded"))
                         .variant(ButtonVariant::Neutral)
@@ -212,7 +211,7 @@ fn header(s: &App, t: &Totals, k: &Kit) -> El {
             .child(stop_button(k))
     });
     let left_out = t.excluded_worlds + t.excluded_saves;
-    let mut summary = tr_n!(t.counted, "{} world", "{} worlds");
+    let mut summary = tr_n!(t.counted, "{} colony", "{} colonies");
     summary += &format!(
         " · {}",
         tr_n!(s.stats.entries().len(), "{} save", "{} saves")
@@ -288,14 +287,14 @@ fn playtime(s: &App, t: &Totals) -> (String, String) {
         hours_said(t.hours)
     };
     let note = if counted.is_empty() {
-        tr("No world counts yet").to_owned()
+        tr("No colony counts yet").to_owned()
     } else if unrecorded == 0 {
-        tr("Newest save of each world").to_owned()
+        tr("Newest save of each colony").to_owned()
     } else {
         tr_n!(
             unrecorded,
-            "{} world has no recorded play time",
-            "{} worlds have no recorded play time"
+            "{} colony has no recorded play time",
+            "{} colonies have no recorded play time"
         )
     };
     (value, note)
@@ -331,9 +330,9 @@ fn cards(s: &App, t: &Totals, k: &Kit) -> El {
         .child(card(
             "stats-worlds-count",
             t.counted.to_string(),
-            tr("Worlds").to_owned(),
+            tr("Colonies").to_owned(),
             tr!(
-                "{} of {} readable saves across worlds",
+                "{} of {} readable saves across colonies",
                 counted_saves,
                 n - t.unreadable.len()
             ),
@@ -378,7 +377,7 @@ fn worlds(s: &App, t: &Totals, k: &Kit) -> El {
     let mut list = col()
         .key("stats-list")
         .role("listbox")
-        .label(tr("Worlds"))
+        .label(tr("Colonies"))
         .w_full();
     for (at, w) in &shown {
         list = list.child(world_row(s, *at, w, k));
@@ -388,8 +387,8 @@ fn worlds(s: &App, t: &Totals, k: &Kit) -> El {
         .min_w(380.0)
         .child(section(
             "stats-worlds",
-            tr("Worlds").to_owned(),
-            Some(tr("Each world counts once, using its newest save.").to_owned()),
+            tr("Colonies").to_owned(),
+            Some(tr("Each colony counts once, using its newest save.").to_owned()),
             k,
         ))
         .child(list)
@@ -451,9 +450,9 @@ fn world_row(s: &App, at: usize, w: &World, k: &Kit) -> El {
     .build(k)
     .key(format!("stats-world-{at}-exclude"))
     .help(if excluded {
-        tr("Count this world again")
+        tr("Count this colony again")
     } else {
-        tr("Leave this world out of Stats")
+        tr("Leave this colony out of Stats")
     });
     let mut r = row()
         .key(format!("stats-world-{at}"))
@@ -539,75 +538,6 @@ fn fact(label: String, value: String, k: &Kit) -> El {
         )
 }
 
-/// The play time at each save of a world, oldest first, as bars. Drawn only from the saves that
-/// record a play time: with fewer than two, it says there's no trend to show.
-fn trend(s: &App, w: &World, k: &Kit) -> El {
-    let t = atlas::t();
-    let entries = s.stats.entries();
-    let mut samples: Vec<(u64, f64, String)> = w
-        .saves
-        .iter()
-        .filter_map(|&at| {
-            let e = entries.get(at)?;
-            let sec = e.facts.as_ref().ok()?.play_seconds?;
-            Some((e.modified, sec / 3600.0, e.name().to_owned()))
-        })
-        .collect();
-    samples.sort_by_key(|sample| sample.0);
-    let mut out = col()
-        .key("stats-trend")
-        .w_full()
-        .gap(4.0)
-        .pt(8.0)
-        .child(atlas::label(tr("Play time per save")));
-    if samples.len() < 2 {
-        return out.child(atlas::meta(tr(
-            "Not enough saves record a play time to show a trend.",
-        )));
-    }
-    let most = samples
-        .iter()
-        .map(|sample| sample.1)
-        .fold(0.0_f64, f64::max)
-        .max(f64::MIN_POSITIVE);
-    for (name, hours) in samples.iter().map(|sample| (&sample.2, sample.1)) {
-        out = out.child(
-            row()
-                .w_full()
-                .h(LINE)
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(name.clone())
-                        .font(k.ty.small)
-                        .color(t.sub)
-                        .w(110.0)
-                        .truncate(),
-                )
-                .child(
-                    el().grow(1.0)
-                        .min_w(0.0)
-                        .h(8.0)
-                        .radius(4.0)
-                        .fill(t.well)
-                        .child(
-                            el().w_frac((hours / most) as f32)
-                                .h_full()
-                                .radius(4.0)
-                                .fill(t.accent),
-                        ),
-                )
-                .child(
-                    text(hours_said(hours))
-                        .font(k.ty.small)
-                        .color(t.ink)
-                        .min_w(64.0),
-                ),
-        );
-    }
-    out
-}
-
 fn detail(s: &App, t: &Totals, k: &Kit) -> Option<El> {
     let w = t
         .worlds
@@ -676,7 +606,6 @@ fn detail(s: &App, t: &Totals, k: &Kit) -> Option<El> {
             ))
             .child(fact(tr("Last played").to_owned(), when(entry.modified), k));
     }
-    card = card.child(trend(s, w, k));
     if let Some(changes) = mod_changes(s.stats.entries(), &w.saves, &s.stats.excluded_saves) {
         let said = if changes.added.is_empty() && changes.removed.is_empty() {
             tr("No change").to_owned()
@@ -716,8 +645,8 @@ fn detail(s: &App, t: &Totals, k: &Kit) -> Option<El> {
     card = card.child(
         text(tr_n!(
             w.saves.len(),
-            "{} save of this world",
-            "{} saves of this world"
+            "{} save of this colony",
+            "{} saves of this colony"
         ))
         .font(k.ty.text_xsmall_medium)
         .color(atlas::t().sub)
@@ -831,7 +760,7 @@ fn top_mods(t: &Totals, k: &Kit) -> El {
     let mut card = panel("stats-top-mods", k).child(section(
         "stats-top-mods",
         tr("Most used mods").to_owned(),
-        Some(tr("Ranked by world count").to_owned()),
+        Some(tr("Ranked by colony count").to_owned()),
         k,
     ));
     if t.top.is_empty() {
@@ -855,7 +784,7 @@ fn top_mods(t: &Totals, k: &Kit) -> El {
                 )
                 .child(el().grow(1.0))
                 .child(
-                    text(tr!("{} of {} worlds", m.worlds, t.counted))
+                    text(tr!("{} of {} colonies", m.worlds, t.counted))
                         .font(k.ty.small)
                         .color(atlas::t().sub),
                 )

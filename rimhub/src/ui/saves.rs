@@ -84,7 +84,7 @@ fn colonies(s: &App) -> Vec<(String, Vec<usize>)> {
     out
 }
 
-/// A colony's saves on show, oldest first.
+/// A colony's saves on show, newest first.
 fn members_of(s: &App, key: &str) -> Vec<usize> {
     let Some(read) = &s.saves.read else {
         return Vec::new();
@@ -96,22 +96,24 @@ fn members_of(s: &App, key: &str) -> Vec<usize> {
         .copied()
         .filter(|&at| read.saves.get(at).is_some_and(|save| save.group() == key))
         .collect();
-    members.sort_by_key(|&at| read.saves.get(at).map_or(0, |save| save.modified));
+    members
+        .sort_by_key(|&at| std::cmp::Reverse(read.saves.get(at).map_or(0, |save| save.modified)));
     members
 }
 
-/// The open colony's saves, oldest first, when it has any on show.
+/// The open colony's saves, newest first, when it has any on show.
 fn open_colony(s: &App) -> Option<Vec<usize>> {
     let key = s.saves.colony.as_deref()?;
     Some(members_of(s, key)).filter(|members| !members.is_empty())
 }
 
-/// A save's place among its colony's saves on show: its one-based position and their count.
+/// A save's place among its colony's saves on show, counted from the oldest: its one-based
+/// position and their count.
 fn place(s: &App, at: usize) -> Option<(usize, usize)> {
     let key = s.saves.read.as_ref()?.saves.get(at)?.group();
     let members = members_of(s, &key);
     let i = members.iter().position(|&m| m == at)?;
-    Some((i + 1, members.len()))
+    Some((members.len() - i, members.len()))
 }
 
 /// The colony's name as the save's facts give it, else the save's own.
@@ -470,13 +472,13 @@ fn cover_path(s: &App, save: &Save) -> Option<std::path::PathBuf> {
     recorded.flatten().or_else(|| save.preview.clone())
 }
 
-/// The open colony: its name, its saves oldest first (each a fixed-height row), and a way back.
+/// The open colony: its name, its saves newest first (each a fixed-height row), and a way back.
 fn colony_view(s: &App, k: &Kit, members: Vec<usize>) -> El {
     let Some(read) = &s.saves.read else {
         return el();
     };
     let title = members
-        .last()
+        .first()
         .and_then(|&at| read.saves.get(at))
         .map(colony_name)
         .unwrap_or_default();
@@ -499,8 +501,8 @@ fn colony_view(s: &App, k: &Kit, members: Vec<usize>) -> El {
         .child(atlas::heading("saves-colony-title", title))
         .child(atlas::meta(tr_n!(
             n,
-            "{} save, oldest first",
-            "{} saves, oldest first"
+            "{} save, newest first",
+            "{} saves, newest first"
         )));
     let keys = members.clone();
     let kit = k.clone();
@@ -517,7 +519,7 @@ fn colony_view(s: &App, k: &Kit, members: Vec<usize>) -> El {
                 Cow::Owned(format!("saves-item-{at}"))
             },
             move |s: &App, i| match members.get(i) {
-                Some(&at) => save_row(s, at, (i + 1, n), &kit),
+                Some(&at) => save_row(s, at, (n - i, n), &kit),
                 None => el().h(ROW),
             },
         );
