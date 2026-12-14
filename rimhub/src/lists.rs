@@ -485,7 +485,10 @@ impl Lists {
         if path.extension().is_none() {
             path.set_extension("xml");
         }
-        if game_config.is_some_and(|config| same_path(&path, config)) {
+        // The game's file and RimHub's backup of it are written only through game::Saving.
+        if game_config.is_some_and(|config| {
+            same_path(&path, config) || same_path(&path, &crate::game::backup_of(config))
+        }) {
             return Err(crate::language::tr("Use Save to write the game's load order").into());
         }
         let shown_path = path.display().to_string();
@@ -757,6 +760,15 @@ pub fn resolve_installed_entries(app: &mut App, waker: Option<&Waker>) {
 
 /// A mod finished installing from Workshop item `source`: adds it to the load order when it is
 /// one a list add was waiting on, and resolves `steam:<id>` list entries to its package ID.
+/// The pending add while the load order is still the one it produced; after a reorder, a sort or
+/// an undo its mods would no longer join it.
+pub fn live_pending(app: &App) -> Option<&PendingAdd> {
+    app.lists
+        .pending_add
+        .as_ref()
+        .filter(|p| app.mods.list(Side::Active) == p.order.as_slice())
+}
+
 pub fn landed(app: &mut App, uid: u32, source: &str) -> bool {
     let package = app.mods.get(uid).map(id_of).unwrap_or_default();
     let mut add = false;
@@ -793,11 +805,17 @@ pub fn landed(app: &mut App, uid: u32, source: &str) -> bool {
                 let mut undo_base = pending.undo_base;
                 if !order.contains(&uid) {
                     order.push(uid);
-                    let base = undo_base.unwrap_or_else(|| app.mods.undo_len());
+                    let before = app.mods.undo_len();
                     if app.mods.replace_active(order) {
-                        // All mods landing for one list add share a single undo step.
-                        app.mods.squash_undo_since(base);
-                        undo_base = Some(base);
+                        // Mods landing for one list add share a single undo step, but only
+                        // while nothing else was pushed between them: otherwise (or with the
+                        // undo stack full) this landing starts a step of its own.
+                        match undo_base {
+                            Some(base) if app.mods.undo_len() == base + 2 => {
+                                app.mods.squash_undo_since(base)
+                            }
+                            _ => undo_base = Some(before),
+                        }
                         app.dep_prompt = None;
                         app.sort = None;
                         add = true;
@@ -1142,7 +1160,8 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             said
         }
         Action::ListQueueMissing => {
-            let Some(pending) = app.lists.pending_add.clone() else {
+            let Some(pending) = live_pending(app).cloned() else {
+                app.lists.pending_add = None;
                 return Err(crate::language::tr("No list add is waiting on mods").into());
             };
             let mut known: Vec<(String, String)> = Vec::new();

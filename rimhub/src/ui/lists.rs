@@ -243,7 +243,7 @@ fn missing(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let list = s.lists.chosen.clone().unwrap_or_default();
-    let pending = s.lists.pending_add.is_some();
+    let pending = crate::lists::live_pending(s).is_some();
     let t = atlas::t();
     let intro = match pending {
         true => crate::tr_count!(
