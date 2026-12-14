@@ -127,6 +127,8 @@ pub struct Save {
     pub header: Result<Header, String>,
     pub facts: Vec<(&'static str, String)>,
     pub preview: Option<PathBuf>,
+    /// The versions UI Rethemed - Saves kept when this save was saved over.
+    pub backups: Option<savemods::Backups>,
 }
 
 impl Save {
@@ -197,6 +199,7 @@ impl Read {
                     name: name.to_string(),
                     facts,
                     preview: savemods::preview(settings, &save.name),
+                    backups: savemods::backups(settings, &save.name),
                     header: save.header.map_err(|e| e.to_string()),
                     path: Some(save.path),
                     modified: save.modified,
@@ -842,6 +845,20 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.opening.push(crate::info::Opening::Folder(dir));
             tr("Opened the save backups folder").into()
         }
+        Action::SavesOpenVersions { name } => {
+            if app.saves.read.as_ref().is_none_or(|r| r.dir.is_none()) {
+                return Err(tr("Made-up saves have no earlier versions folder").into());
+            }
+            let at = app.saves.find(Some(name.as_str()))?;
+            let folder = app
+                .saves
+                .get(at)
+                .and_then(|save| save.backups.as_ref())
+                .map(|kept| PathBuf::from(&kept.folder))
+                .ok_or_else(|| tr!("This save has no earlier versions"))?;
+            app.opening.push(crate::info::Opening::Folder(folder));
+            tr("Opened the earlier versions folder").into()
+        }
         _ => return Err(tr("Not a saves action").into()),
     })
 }
@@ -1000,7 +1017,13 @@ fn made_up(app: &App) -> Read {
     let fact = |pairs: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
         pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
     };
-    let save = |name: &str, at: u64, bytes: u64, header, facts| Save {
+    let kept = |name: &str, saved: &[&str]| {
+        Some(savemods::Backups {
+            folder: format!("UIRethemedSaves/Backups/{name}"),
+            saved: saved.iter().map(|s| (*s).to_string()).collect(),
+        })
+    };
+    let save = |name: &str, at: u64, bytes: u64, header, facts, backups| Save {
         colony: None,
         file: name.to_string(),
         folder: savemods::DEFAULT_FOLDER.to_string(),
@@ -1011,6 +1034,7 @@ fn made_up(app: &App) -> Read {
         header,
         facts,
         preview: None,
+        backups,
     };
     let saves = vec![
         save(
@@ -1025,6 +1049,7 @@ fn made_up(app: &App) -> Read {
                 ("Difficulty", "Strive to survive"),
                 ("Scenario", "Crashlanded"),
             ]),
+            kept("Hollow Creek", &["2026-12-12 09:14", "2026-12-10 18:02"]),
         ),
         save(
             "Iron Valley",
@@ -1036,6 +1061,10 @@ fn made_up(app: &App) -> Read {
                 ("Colonists", "12"),
                 ("Storyteller", "Randy Random"),
             ]),
+            kept(
+                "Iron Valley",
+                &["2026-12-11 21:40", "2026-12-08 03:17", "2026-12-04 19:55"],
+            ),
         ),
         save(
             "Ashfall Outpost",
@@ -1043,6 +1072,7 @@ fn made_up(app: &App) -> Read {
             31_876_710,
             header(&ashfall, &game),
             Vec::new(),
+            kept("Ashfall Outpost", &["2026-12-13 06:28"]),
         ),
         save(
             "Tundra Run",
@@ -1050,6 +1080,7 @@ fn made_up(app: &App) -> Read {
             15_938_355,
             header(&tundra, &game),
             Vec::new(),
+            None,
         ),
         save(
             "Old Homestead",
@@ -1057,6 +1088,7 @@ fn made_up(app: &App) -> Read {
             41_418_752,
             header(&homestead, &older),
             Vec::new(),
+            None,
         ),
         save(
             "Autosave-3",
@@ -1064,6 +1096,7 @@ fn made_up(app: &App) -> Read {
             2_097_152,
             Err("no mod list at the start of the file".into()),
             Vec::new(),
+            None,
         ),
     ];
     Read {
@@ -1102,6 +1135,7 @@ pub fn describe(app: &App) -> serde_json::Value {
                 "added": said.added, "reordered": said.reordered, "other_game": said.other_game,
                 "usable": said.usable(),
                 "problem": s.header.as_ref().err(),
+                "earlier_versions": s.backups.as_ref().map(|b| b.saved.clone()),
             }))
         })
         .collect();
@@ -1462,5 +1496,79 @@ mod tests {
         a.opening.clear();
         a.apply(&Action::SavesOpenBackups).unwrap();
         assert_eq!(a.opening, [crate::info::Opening::Folder(backups)]);
+    }
+
+    #[test]
+    fn ui_rethemed_saves_folders_facts_previews_and_earlier_versions_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path();
+        let put = |file: &str, text: &str| {
+            let file = config.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        put("Saves/Run#§#Base.rws", SAVE);
+        put(
+            "Config/Mod_123_UIRethemedSavesMod.xml",
+            "\u{feff}<SettingsBlock><ModSettings><folders><li>Default</li><li>Run</li></folders>\
+             <folder>Run</folder></ModSettings></SettingsBlock>",
+        );
+        put(
+            "UIRethemedSaves/Notes/Run#§#Base.dat",
+            "faction:New%20Hope,uirBiome:Desert,uirWealth:16643",
+        );
+        put("UIRethemedSaves/Previews/Run#§#Base.dat", "picture");
+        let backups_of = "UIRethemedSaves/Backups/Run#§#Base";
+        put(&format!("{backups_of}/2026-12-09 01.42.16.rws"), "");
+        put(&format!("{backups_of}/2026-12-12 01.31.35.rws"), "");
+        put(&format!("{backups_of}/2026-12-12 01.31.35.notes"), "");
+
+        let mut a = App::with(Mods::new(Vec::new(), Vec::new()), "test");
+        a.game = Some(Game::at(
+            config.join("Config/ModsConfig.xml"),
+            Library::default(),
+        ));
+        a.apply(&Action::SavesRead).unwrap();
+        let read = a.saves.read.as_ref().unwrap();
+        assert!(read.rimsaves);
+        assert_eq!(read.folders, ["Default", "Run"]);
+        assert_eq!(read.current_folder.as_deref(), Some("Run"));
+        let save = &read.saves[0];
+        assert_eq!(save.folder, "Run");
+        assert_eq!(save.name, "Base");
+        assert_eq!(
+            save.facts,
+            [
+                ("Colony", "New Hope".to_string()),
+                ("Biome", "Desert".to_string()),
+                ("Wealth", "16643".to_string()),
+            ]
+        );
+        assert_eq!(
+            save.preview.as_ref(),
+            Some(&config.join("UIRethemedSaves/Previews/Run#§#Base.dat"))
+        );
+        let kept = save.backups.as_ref().unwrap();
+        assert_eq!(kept.saved, ["2026-12-12 01:31", "2026-12-09 01:42"]);
+        assert_eq!(Path::new(&kept.folder), config.join(backups_of));
+
+        a.opening.clear();
+        a.apply(&Action::SavesOpenVersions {
+            name: "Base".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            a.opening,
+            [crate::info::Opening::Folder(config.join(backups_of))]
+        );
+
+        let mut made_up = app();
+        made_up.apply(&Action::SavesRead).unwrap();
+        let open = made_up
+            .apply(&Action::SavesOpenVersions {
+                name: "Ashfall Outpost".into(),
+            })
+            .unwrap_err();
+        assert!(open.contains("Made-up"), "{open}");
     }
 }

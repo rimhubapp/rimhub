@@ -1174,6 +1174,11 @@ fn compared(s: &App, k: &Kit) -> El {
                 },
             ));
     }
+    if let Some(backups) = &save.backups {
+        content = content
+            .child(atlas::divider())
+            .child(earlier_versions(save, backups, k));
+    }
     if c.is_some() {
         content = content
             .child(atlas::divider())
@@ -1192,6 +1197,47 @@ fn compared(s: &App, k: &Kit) -> El {
             .child(content)
             .scroll_bar(k),
     )
+}
+
+/// The versions UI Rethemed - Saves kept when this save was saved over, newest first.
+fn earlier_versions(
+    save: &Save,
+    backups: &rimstack_core::rimworld::savemods::Backups,
+    k: &Kit,
+) -> El {
+    let t = atlas::t();
+    let file = save.file.clone();
+    let open = atlas::button(
+        "saves-open-versions",
+        tr("Open folder"),
+        Kind::Secondary,
+        None,
+    )
+    .on_press(move |s: &mut App| act(s, Action::SavesOpenVersions { name: file.clone() }))
+    .help(tr("The saves RimWorld kept when this save was saved over"));
+    col()
+        .key("saves-versions")
+        .role("region")
+        .label(tr("Earlier versions"))
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .flex_wrap()
+                .gap(12.0)
+                .child(atlas::label(tr("Earlier versions")))
+                .child(open),
+        )
+        .child(
+            col().key("saves-versions-list").w_full().gap(2.0).children(
+                backups
+                    .saved
+                    .iter()
+                    .map(|time| text(time.clone()).font(k.ty.small).color(t.sub)),
+            ),
+        )
 }
 
 /// The glyph a verdict's tone shows, so the colour is never alone.
