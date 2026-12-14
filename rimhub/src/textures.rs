@@ -853,6 +853,23 @@ impl Textures {
             .find(|r| r.name == repl.name && !r.hidden)
     }
 
+    /// Why "keep the mod's" can't make `repl`'s copy the one used: another mod's copy is in use,
+    /// either one loading later or an earlier one kept in Conflicts. Putting `repl`'s file back
+    /// then would undo that choice without saying so.
+    pub fn kept_instead(&self, repl: &Replaced, name_of: &dyn Fn(u32) -> String) -> Option<String> {
+        let winner = self
+            .replacement_winner(&repl.name)
+            .filter(|w| w.uid != repl.uid)?;
+        Some(match self.loses_to(repl).is_some() {
+            true => crate::tr!("{} ({} loads later)", repl.name, name_of(winner.uid)),
+            false => crate::tr!(
+                "{} ({}'s is kept in Conflicts)",
+                repl.name,
+                name_of(winner.uid)
+            ),
+        })
+    }
+
     /// Whether `repl`'s mod is the one whose copy the game uses for its texture.
     pub fn replacement_used(&self, repl: &Replaced) -> bool {
         self.replacement_winner(&repl.name)
@@ -1933,7 +1950,7 @@ fn keep_replacement(app: &mut App, from: Keep, all: bool) -> Result<String, Stri
     let game_wins = from == Keep::Earlier;
     let mod_name = name_of(app)(picked.uid);
 
-    let mut skipped: Vec<(String, String)> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
     let targets: Vec<Replaced> = match (from, all) {
         (Keep::Earlier, true) => {
             let wanted: HashSet<&str> = app
@@ -1958,14 +1975,8 @@ fn keep_replacement(app: &mut App, from: Keep, all: bool) -> Result<String, Stri
             .cloned()
             .collect(),
         (Keep::Later, false) => {
-            if let Some(later) = app.textures.loses_to(&picked) {
-                let later = name_of(app)(later.uid);
-                return Err(crate::tr!(
-                    "{}: {} loads later, so {}'s texture is used; nothing changed",
-                    picked.name,
-                    later,
-                    later
-                ));
+            if let Some(why) = app.textures.kept_instead(&picked, &name_of(app)) {
+                return Err(crate::tr!("Nothing changed: {}", why));
             }
             vec![picked.clone()]
         }
@@ -1977,21 +1988,13 @@ fn keep_replacement(app: &mut App, from: Keep, all: bool) -> Result<String, Stri
                 .iter()
                 .filter(|r| r.uid == picked.uid)
             {
-                match app.textures.loses_to(repl) {
-                    Some(later) => {
-                        skipped.push((repl.name.clone(), name_of(app)(later.uid)));
-                    }
+                match app.textures.kept_instead(repl, &name_of(app)) {
+                    Some(why) => skipped.push(why),
                     None => kept.push(repl.clone()),
                 }
             }
             if kept.is_empty() && !skipped.is_empty() {
-                let (texture, later) = &skipped[0];
-                return Err(crate::tr!(
-                    "{}: {} loads later, so {}'s texture is used; nothing changed",
-                    texture,
-                    later,
-                    later
-                ));
+                return Err(crate::tr!("Nothing changed: {}", skipped.join(", ")));
             }
             kept
         }
@@ -2001,13 +2004,30 @@ fn keep_replacement(app: &mut App, from: Keep, all: bool) -> Result<String, Stri
         .filter(|r| r.uid == picked.uid && r.hidden != game_wins)
         .count();
     let any_changed = targets.iter().any(|r| r.hidden != game_wins);
+    let others_changed = targets
+        .iter()
+        .filter(|r| r.uid != picked.uid && r.hidden != game_wins)
+        .count();
     let said = match (from, all) {
-        (Keep::Earlier, true) if own_changed > 0 => crate::tr_n!(
-            own_changed,
-            "Set aside {} texture of {}: the game's is used (Keep the mod's to put it back)",
-            "Set aside {} textures of {}: the game's are used (Keep the mod's to put them back)",
-            mod_name
-        ),
+        (Keep::Earlier, true) if own_changed > 0 => {
+            let own = crate::tr_n!(
+                own_changed,
+                "Set aside {} texture of {}: the game's is used (Keep the mod's to put it back)",
+                "Set aside {} textures of {}: the game's are used (Keep the mod's to put them back)",
+                mod_name
+            );
+            match others_changed {
+                0 => own,
+                n => format!(
+                    "{own}. {}",
+                    crate::tr_n!(
+                        n,
+                        "{} copy from another mod was set aside too",
+                        "{} copies from other mods were set aside too"
+                    )
+                ),
+            }
+        }
         (Keep::Earlier, true) if any_changed => crate::tr!(
             "Set aside the other mods' copies of {}'s textures: the game's are used (Keep the mod's to put them back)",
             mod_name
@@ -2023,14 +2043,10 @@ fn keep_replacement(app: &mut App, from: Keep, all: bool) -> Result<String, Stri
             )
         }
         (Keep::Later, true) => {
-            let list: Vec<String> = skipped
-                .iter()
-                .map(|(texture, later)| crate::tr!("{} ({} loads later)", texture, later))
-                .collect();
             crate::tr!(
                 "{}'s textures are used, except {}",
                 mod_name,
-                list.join(", ")
+                skipped.join(", ")
             )
         }
         (Keep::Earlier, false) => crate::tr!(

@@ -1249,7 +1249,7 @@ fn keeping_the_game_s_for_all_counts_only_what_changes_and_uses_put_it_back_once
     assert_eq!(
         said,
         format!(
-            "Set aside 1 texture of {mod_name}: the game's is used (Keep the mod's to put it back)"
+            "Set aside 1 texture of {mod_name}: the game's is used (Keep the mod's to put it back). 1 copy from another mod was set aside too"
         )
     );
     let mod_textures: Vec<Replaced> = a
@@ -1642,4 +1642,62 @@ fn selecting_a_texture_always_goes_to_conflicts() {
     let said = on(&mut a, Action::TexturesSelect { texture: name });
     assert_eq!(a.textures.part, Part::Conflicts);
     assert!(said.contains("is used"), "{said}");
+}
+
+#[test]
+fn keep_the_mod_s_never_undoes_an_earlier_mod_kept_in_conflicts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = installed(tmp.path(), "1.7.5005 rev1082");
+    for (folder, shade) in [("a", 30u8), ("b", 210u8)] {
+        png(
+            &tmp.path()
+                .join(format!("Mods/{folder}/Textures/Things/steel.png")),
+            shade,
+        );
+    }
+    // Conflicts kept the earlier mod: the later one's copy is set aside.
+    let later_file = tmp.path().join("Mods/b/Textures/Things/steel.png");
+    std::fs::rename(&later_file, set_aside_name(&later_file)).unwrap();
+    let game = tmp.path().join("game");
+    std::fs::create_dir_all(&game).unwrap();
+    let packed_steel = packed_square(16, [120, 130, 140, 255]);
+    pack(
+        &game.join("Assets.zip"),
+        &[("Resources/Textures/Things/steel.psd.dds", &packed_steel)],
+    );
+    a.game.as_mut().unwrap().game_dir = Some(game);
+    on(
+        &mut a,
+        Action::TexturesPart {
+            part: Part::Replaces,
+        },
+    );
+    let steel: Vec<Replaced> = a
+        .textures
+        .replacements()
+        .iter()
+        .filter(|r| r.name == "things/steel")
+        .cloned()
+        .collect();
+    assert_eq!(steel.len(), 2);
+    let (earlier, later) = (steel[0].clone(), steel[1].clone());
+    assert!(later.hidden && a.textures.replacement_used(&earlier));
+
+    on(
+        &mut a,
+        Action::TexturesReplacePick {
+            texture: later.name.clone(),
+            name: Some(format!("#{}", later.uid)),
+        },
+    );
+    for all in [false, true] {
+        let err = a
+            .apply(&Action::TexturesKeep {
+                from: Keep::Later,
+                all,
+            })
+            .unwrap_err();
+        assert!(err.contains("kept in Conflicts"), "{err}");
+        assert!(!later_file.exists() && set_aside_name(&later_file).is_file());
+    }
 }

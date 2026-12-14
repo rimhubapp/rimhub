@@ -1713,11 +1713,12 @@ fn replace_row(s: &App, line: &ReplaceLine, k: &Kit) -> El {
                     Tone::Warning,
                     tr("Game's kept"),
                 ));
-            } else if let Some(winner) = &losing {
+            } else if losing.is_some() {
+                // Short, so the row keeps its path; the card says which mod wins.
                 row = row.child(atlas::pill(
                     &format!("textures-replace-loser-{at}"),
                     Tone::Neutral,
-                    crate::tr!("Not used ({} loads later)", name(s, winner.uid)),
+                    tr("Not used"),
                 ));
             } else if repl.hidden {
                 row = row.child(atlas::pill(
