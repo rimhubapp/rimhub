@@ -84,7 +84,7 @@ impl Notes {
         self.writer = Some((tx, heard));
     }
 
-    fn changed(&mut self) -> Result<(), String> {
+    pub(crate) fn changed(&mut self) -> Result<(), String> {
         self.from_rimstack = false;
         let Some(path) = &self.path else {
             return Ok(());

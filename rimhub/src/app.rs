@@ -1480,6 +1480,10 @@ pub enum Action {
     },
     /// Adds RimSort's own rules (`<data>/RimSort/dbs/userRules.json`) to yours, as RimStack does.
     UserRulesImport,
+    /// Adds RimSort's tags for the instance in use to the notes' tags, keeping the tags you set.
+    /// RimSort's files are only read.
+    #[serde(rename = "rimsort_tags_import")]
+    RimSortTagsImport,
     /// Opens the Workshop page of the mod suggested to replace `name`.
     ReplacementOpen {
         name: String,
@@ -2022,6 +2026,8 @@ pub struct App {
     pub yours: crate::yours::Yours,
     /// Your notes on mods.
     pub notes: crate::notes::Notes,
+    /// Importing RimSort's tags into those notes.
+    pub rimsort_tags: crate::rimsort_tags::State,
     /// What Details read off the selected mod's files.
     pub facts: crate::facts::Facts,
     /// The load order's columns: what was measured for them.
@@ -2114,6 +2120,8 @@ impl App {
         app.yours.rimsort = Some(crate::yours::RimSortRules::MadeUp(
             crate::yours::made_up_rimsort(&app.mods),
         ));
+        // Made-up RimSort tags to import, for the first-run and Settings scenes.
+        app.rimsort_tags.source = Some(crate::rimsort_tags::made_up(&app.mods));
         app
     }
 
@@ -2125,6 +2133,7 @@ impl App {
             yours: Default::default(),
             hunt_keeper: Default::default(),
             notes: Default::default(),
+            rimsort_tags: Default::default(),
             facts: Default::default(),
             columns: Default::default(),
             unread: None,
@@ -3448,6 +3457,7 @@ impl App {
             | Action::UserRulePick { .. }
             | Action::UserRuleFix { .. }
             | Action::UserRulesImport => return crate::yours::run(self, action),
+            Action::RimSortTagsImport => return crate::rimsort_tags::run(self),
             Action::LatestFetch { .. } => return crate::latest::run(self, action),
             Action::DetailsFiling { open } => {
                 self.facts.filing = *open;
@@ -3813,6 +3823,7 @@ impl App {
         let changed = changed | crate::find::poll(self);
         let changed = changed | crate::textures::poll(self);
         let changed = changed | crate::community::poll(self);
+        let changed = changed | crate::rimsort_tags::poll(self);
         let changed = changed | crate::reports::poll(self);
         let changed = changed | crate::hunt::poll(self);
         let changed = changed | crate::hidden::poll(self);

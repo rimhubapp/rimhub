@@ -62,6 +62,7 @@ mod prefs;
 mod reference;
 mod rentry;
 mod reports;
+mod rimsort_tags;
 mod saves;
 mod selection;
 mod session;

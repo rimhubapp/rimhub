@@ -3596,6 +3596,7 @@ dependencies = [
  "roxmltree",
  "rune",
  "rune-kit",
+ "rusqlite",
  "semver",
  "serde",
  "serde_json",

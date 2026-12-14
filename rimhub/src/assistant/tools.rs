@@ -470,6 +470,7 @@ pub fn class(action: &Action) -> Class {
         | A::AskBefore { .. }
         | A::UserRuleFix { .. }
         | A::UserRulesImport
+        | A::RimSortTagsImport
         | A::ReplacementOpen { .. }
         | A::ReplacementIgnore { .. }
         | A::WorkshopBookmark
