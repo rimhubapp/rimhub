@@ -152,6 +152,27 @@ pub fn settings(s: &App, k: &Kit) -> El {
             k,
         )
     });
+    // RimSort's tags, offered only when its instance database was found.
+    let import_tags = s.rimsort_tags.source.as_ref().map(|_| {
+        let importing = s.rimsort_tags.is_importing();
+        setting_row(
+            tr("RimSort tags").into(),
+            tr("Add RimSort's mod tags to your notes. Existing tags are kept."),
+            Button::new(if importing {
+                tr("Importing…")
+            } else {
+                tr("Import tags from RimSort")
+            })
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Large)
+            .disabled(importing)
+            .on_press(|s: &mut App| act(s, Action::RimSortTagsImport))
+            .build(k)
+            .key("settings-rimsort-tags-import")
+            .label(tr("Import tags from RimSort")),
+            k,
+        )
+    });
     let ignored = s.settings.prefs.replacements_ignored.len();
     let unignore = (ignored > 0).then(|| {
         setting_row(
@@ -188,6 +209,7 @@ pub fn settings(s: &App, k: &Kit) -> El {
         .children(unignore)
         .child(hint(yours, k))
         .children(import)
+        .children(import_tags)
 }
 
 /// Where answers go, and the anonymous install ID they carry.

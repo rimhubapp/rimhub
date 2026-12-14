@@ -344,6 +344,47 @@ fn found(s: &App, f: &FirstRun, k: &Kit) -> Vec<El> {
         block(tr("Current mod list"), vec![mods], k),
         block(tr("Programs"), vec![git, steamcmd], k),
     ];
+    if s.rimsort_tags.source.is_some() {
+        let importing = s.rimsort_tags.is_importing();
+        let offer = row()
+            .key("first-rimsort-tags")
+            .role("group")
+            .label(tr("RimSort tags found"))
+            .w_full()
+            .min_h(38.0)
+            .px(12.0)
+            .py(6.0)
+            .gap(10.0)
+            .center_y()
+            .child(mark(Mark::Found, k))
+            .child(
+                text(tr("RimSort tags found"))
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            )
+            .child(
+                Button::new(if importing {
+                    tr("Importing…")
+                } else {
+                    tr("Import tags from RimSort")
+                })
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Large)
+                .disabled(importing)
+                .on_press(|s: &mut App| act(s, Action::RimSortTagsImport))
+                .build(k)
+                .key("first-rimsort-tags-import")
+                .label(tr("Import tags from RimSort"))
+                .help(tr(
+                    "Add RimSort's mod tags to your notes. Existing tags are kept.",
+                )),
+            );
+        // Near the top, so it's visible without scrolling past the rest of what was found.
+        blocks.insert(1, block(tr("RimSort"), vec![offer], k));
+    }
     if f.is_looking() {
         blocks.insert(
             0,
