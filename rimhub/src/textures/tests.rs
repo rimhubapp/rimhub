@@ -798,3 +798,224 @@ fn the_slider_shows_the_earlier_left_of_the_line_and_zoom_samples_both_alike() {
         "unzoomed shows the texture itself"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Replaces the game's.
+
+/// A zip holding the files as they are.
+fn pack(at: &Path, files: &[(&str, &[u8])]) {
+    let (mut bytes, mut listed) = (Vec::new(), Vec::new());
+    for (name, held) in files {
+        let start = bytes.len() as u32;
+        let length = (held.len() as u32).to_le_bytes();
+        let named = (name.len() as u16).to_le_bytes();
+        bytes.extend(0x0403_4b50u32.to_le_bytes());
+        bytes.extend([0u8; 14]);
+        bytes.extend([&length[..], &length, &named, &[0; 2]].concat());
+        bytes.extend(name.as_bytes());
+        bytes.extend(*held);
+        listed.extend(0x0201_4b50u32.to_le_bytes());
+        listed.extend([0u8; 16]);
+        listed.extend([&length[..], &length, &named, &[0; 12]].concat());
+        listed.extend(start.to_le_bytes());
+        listed.extend(name.as_bytes());
+    }
+    let start = bytes.len() as u32;
+    bytes.extend(&listed);
+    bytes.extend(0x0605_4b50u32.to_le_bytes());
+    bytes.extend([0u8; 8]);
+    bytes.extend((listed.len() as u32).to_le_bytes());
+    bytes.extend(start.to_le_bytes());
+    bytes.extend([0u8; 2]);
+    std::fs::write(at, bytes).unwrap();
+}
+
+/// A texture of one colour as the game packs it.
+fn packed_square(side: u32, colour: [u8; 4]) -> Vec<u8> {
+    let mut dds = vec![0u8; 148];
+    dds[..4].copy_from_slice(b"DDS ");
+    dds[12..16].copy_from_slice(&side.to_le_bytes());
+    dds[16..20].copy_from_slice(&side.to_le_bytes());
+    dds[84..88].copy_from_slice(b"DX10");
+    dds[128] = 28;
+    dds.extend(colour.repeat((side * side) as usize));
+    dds
+}
+
+fn solid_png(at: &Path, colour: [u8; 4]) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    RgbaImage::from_pixel(16, 16, image::Rgba(colour))
+        .save(at)
+        .unwrap();
+}
+
+#[test]
+fn a_made_up_replacements_list_shows_boost_and_undo() {
+    let mut a = made_up();
+    a.mods.set_game("1.7");
+    on(
+        &mut a,
+        Action::TexturesPart {
+            part: Part::Replaces,
+        },
+    );
+    assert!(!a.textures.replacements().is_empty());
+    let first = a.textures.picked_replacement().unwrap().clone();
+    assert_eq!(first.name, MADE_UP_FAINT);
+    let prepared = a.textures.prepared_for(&first).unwrap();
+    assert!(prepared.mod_opacity.as_ref().unwrap().raised.is_some());
+    on(&mut a, Action::TexturesBoost { on: true });
+    assert!(a.textures.boost);
+    on(
+        &mut a,
+        Action::TexturesKeep {
+            from: Keep::Earlier,
+            all: false,
+        },
+    );
+    assert!(a.textures.picked_replacement().unwrap().hidden);
+    let entry = a.history.kept.journal.last().unwrap().clone();
+    assert_eq!(entry.kind, JOURNAL);
+    on(&mut a, Action::HistoryTakeBack { id: entry.id });
+    assert!(!a.textures.picked_replacement().unwrap().hidden);
+
+    on(
+        &mut a,
+        Action::TexturesKeep {
+            from: Keep::Earlier,
+            all: true,
+        },
+    );
+    assert!(
+        a.textures
+            .replacements()
+            .iter()
+            .filter(|r| r.uid == first.uid)
+            .all(|r| r.hidden)
+    );
+    on(
+        &mut a,
+        Action::TexturesKeep {
+            from: Keep::Later,
+            all: true,
+        },
+    );
+    assert!(
+        a.textures
+            .replacements()
+            .iter()
+            .filter(|r| r.uid == first.uid)
+            .all(|r| !r.hidden)
+    );
+
+    let mut old = made_up();
+    old.mods.set_game("1.6");
+    on(
+        &mut old,
+        Action::TexturesPart {
+            part: Part::Replaces,
+        },
+    );
+    assert!(old.textures.replacements().is_empty());
+}
+
+#[test]
+fn from_1_7_a_mod_texture_matching_the_game_s_pack_is_listed_and_kept_either_way() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = installed(tmp.path(), "1.7.5005 rev1082");
+    let game = tmp.path().join("game");
+    let wall = tmp.path().join("Mods/a/Textures/Things/Wall.png");
+    solid_png(&wall, [200, 90, 40, 255]);
+    let packed_wall = packed_square(16, [196, 90, 40, 255]);
+    std::fs::create_dir_all(&game).unwrap();
+    pack(
+        &game.join("Assets.zip"),
+        &[("Resources/Textures/Things/Wall.psd.dds", &packed_wall)],
+    );
+    a.game.as_mut().unwrap().game_dir = Some(game);
+
+    on(
+        &mut a,
+        Action::TexturesPart {
+            part: Part::Replaces,
+        },
+    );
+    assert_eq!(a.textures.replacements().len(), 1);
+    let repl = a.textures.picked_replacement().unwrap().clone();
+    assert_eq!(repl.name, "things/wall");
+    assert!(repl.packed.is_some());
+    assert_eq!(repl.size, Some((16, 16)));
+
+    // The game's compression moves pixels a little: still the same within compressed tolerance.
+    on(
+        &mut a,
+        Action::TexturesLook {
+            look: Look::Difference,
+        },
+    );
+    let (_, diff) = a.textures.difference.as_ref().unwrap();
+    assert_eq!(diff.as_ref().unwrap().differing, 0);
+
+    let hidden_file = tmp.path().join("data/RimHub/hidden.json");
+    let hidden_wall = set_aside_name(&wall);
+    on(
+        &mut a,
+        Action::TexturesKeep {
+            from: Keep::Earlier,
+            all: false,
+        },
+    );
+    assert!(!wall.exists());
+    assert!(hidden_wall.is_file());
+    assert!(hidden_file.is_file());
+    assert!(a.textures.picked_replacement().unwrap().game_used());
+    let record = Hidden::read(&hidden_file);
+    assert_eq!(record.in_mod(&tmp.path().join("Mods/a")), [wall.as_path()]);
+
+    // The change is in the journal and taking it back puts the mod's file back.
+    let entry = a.history.kept.journal.last().unwrap().clone();
+    assert_eq!(entry.kind, JOURNAL);
+    on(&mut a, Action::HistoryTakeBack { id: entry.id });
+    assert!(wall.is_file());
+    assert!(!hidden_wall.exists());
+    assert!(!a.textures.picked_replacement().unwrap().game_used());
+
+    // Keep the game's again, read again (hidden ones still listed), then keep the mod's.
+    on(
+        &mut a,
+        Action::TexturesKeep {
+            from: Keep::Earlier,
+            all: false,
+        },
+    );
+    assert!(hidden_wall.is_file());
+    on(&mut a, Action::TexturesRead);
+    assert_eq!(a.textures.replacements().len(), 1);
+    assert!(a.textures.replacements()[0].game_used());
+    on(
+        &mut a,
+        Action::TexturesKeep {
+            from: Keep::Later,
+            all: false,
+        },
+    );
+    assert!(wall.is_file());
+    assert!(!hidden_wall.exists());
+    assert!(!a.textures.replacements()[0].game_used());
+    assert!(
+        Hidden::read(&hidden_file)
+            .in_mod(&tmp.path().join("Mods/a"))
+            .is_empty()
+    );
+
+    // Before 1.7 the same packed texture is not listed.
+    let mut old = installed(tmp.path(), "1.6.4633 rev1260");
+    old.game.as_mut().unwrap().game_dir = Some(tmp.path().join("game"));
+    on(
+        &mut old,
+        Action::TexturesPart {
+            part: Part::Replaces,
+        },
+    );
+    assert!(old.textures.replacements().is_empty());
+}

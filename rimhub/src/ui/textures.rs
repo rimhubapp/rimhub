@@ -1,11 +1,14 @@
-//! The Textures screen, in Atlas: its header and parts (Conflicts | DDS files), then one of the
-//! two halves.
+//! The Textures screen, in Atlas: its header and parts (Conflicts | Replaces the game's | DDS
+//! files), then the chosen part.
 //!
 //! - Conflicts: the pairs of active mods that ship the same texture on the left, the picked
 //!   pair's textures under it, and the picked texture from both mods on the right. The two
 //!   pictures are inspected in step (one zoom and one pan for both), with their pixels and sizes,
 //!   which mod wins by load order, the conflict path, and the buttons that choose which one the
 //!   game uses.
+//! - Replaces the game's: each active mod's textures that replace one of the game's own, grouped
+//!   by mod and folder, beside the game's picture and the mod's in the same looks, with buttons to
+//!   keep either and a Boost opacity toggle for faint ones. Before 1.7 it says it needs 1.7.
 //! - DDS files: RimStack's table of every mod's textures (count, PNG and DDS sizes, state), what
 //!   can be done to all of them above it, and the picked mod, or what a check found, beside it.
 //!
@@ -24,8 +27,8 @@ use super::atlas::{self, Kind, Tone};
 use super::{act, lucide};
 use crate::app::{Action, App};
 use crate::textures::{
-    Ask, DdsRow, FoundKind, FoundLine, Keep, Line, Look, NO_CONVERSION, Pair, Part, Shared,
-    bytes_said,
+    Ask, DdsRow, FoundKind, FoundLine, Keep, Line, Look, NO_CONVERSION, Pair, Part, ReplaceLine,
+    Replaced, Shared, bytes_said,
 };
 
 /// A conflicts row: a pair, or one of its textures.
@@ -45,8 +48,22 @@ const STACKED_SIDE: f32 = 320.0;
 
 /// The panel header's count (only shown when Textures shares a screen with other panels).
 pub fn count(s: &App) -> Option<String> {
-    let n = s.textures.scan.as_ref()?.pairs.len();
-    Some(crate::tr_n!(n, "{} pair", "{} pairs"))
+    let t = &s.textures;
+    let scan = t.scan.as_ref()?;
+    Some(match t.part {
+        Part::Conflicts => {
+            let n = scan.pairs.len();
+            crate::tr_n!(n, "{} pair", "{} pairs")
+        }
+        Part::Replaces => {
+            let n = scan.replaces.len();
+            crate::tr_n!(n, "{} texture", "{} textures")
+        }
+        Part::Dds => {
+            let n = scan.rows.len();
+            crate::tr_n!(n, "{} mod", "{} mods")
+        }
+    })
 }
 
 /// Brings the picked conflict or DDS row into view after the selection moved.
@@ -66,6 +83,23 @@ pub fn reveal(s: &mut App, tx: &mut Tx) -> bool {
                 tx.scroll_center_unless_visible_in_instant("textures-lines", line_key(line));
             }
         }
+        Part::Replaces => {
+            let t = &s.textures;
+            let Some(at) = t.replace_picked else {
+                return false;
+            };
+            let Some(line) = t
+                .replace_lines
+                .iter()
+                .find(|line| matches!(line, ReplaceLine::Texture { at: a, .. } if *a == at))
+            else {
+                return false;
+            };
+            tx.scroll_center_unless_visible_in_instant(
+                "textures-replace-lines",
+                replace_line_key(line),
+            );
+        }
         Part::Dds => {
             if let Some(uid) = s.textures.picked {
                 tx.scroll_center_unless_visible_in_instant(
@@ -78,12 +112,12 @@ pub fn reveal(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-/// Keys on the Textures screen. Conflicts: Up/Down step through the textures (into the next
-/// pair at the end), 1 and 2 use the left or the right one, Ctrl+F filters. DDS: Up/Down pick a
-/// mod. Text fields keep their own keys.
+/// Keys on the Textures screen. Conflicts and Replaces: Up/Down step through the textures, 1
+/// and 2 use the left or the right one (the game's or the mod's), Ctrl+F filters. DDS: Up/Down
+/// pick a mod. Text fields keep their own keys.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     use rune::Key;
-    if ev.is_command('f') && s.textures.part == Part::Conflicts {
+    if ev.is_command('f') && matches!(s.textures.part, Part::Conflicts | Part::Replaces) {
         tx.focus("textures-filter", true);
         return true;
     }
@@ -96,7 +130,10 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         // Further than any list is long: both ways of stepping stop at the ends.
         Key::Home => i32::MIN as isize,
         Key::End => i32::MAX as isize,
-        Key::Text(ref t) if s.textures.part == Part::Conflicts && (t == "1" || t == "2") => {
+        Key::Text(ref t)
+            if matches!(s.textures.part, Part::Conflicts | Part::Replaces)
+                && (t == "1" || t == "2") =>
+        {
             let from = if t == "1" { Keep::Earlier } else { Keep::Later };
             act(s, Action::TexturesKeep { from, all: false });
             return true;
@@ -104,7 +141,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     };
     match s.textures.part {
-        Part::Conflicts => act(s, Action::TexturesStep { by }),
+        Part::Conflicts | Part::Replaces => act(s, Action::TexturesStep { by }),
         Part::Dds => {
             let rows: Vec<u32> = s.textures.rows().iter().map(|r| r.uid).collect();
             if rows.is_empty() {
@@ -156,6 +193,7 @@ pub fn body(s: &App, k: &Kit) -> El {
     let narrow = atlas::narrow(s);
     let main = match t.part {
         Part::Conflicts => conflicts(s, k, narrow),
+        Part::Replaces => replaces(s, k, narrow),
         Part::Dds => dds(s, k, narrow),
     };
     page.child(toolbar(s))
@@ -173,7 +211,7 @@ fn header(s: &App) -> El {
         "textures",
         tr("Textures"),
         Some(
-            tr("Where two active mods ship the same texture, and the DDS files each mod has")
+            tr("Where two active mods ship the same texture, the game's textures mods replace, and the DDS files each mod has")
                 .into(),
         ),
         actions,
@@ -233,6 +271,21 @@ fn toolbar(s: &App) -> El {
                     "{} pair of active mods share textures; the later one's is used",
                     "{} pairs of active mods share textures; the later one's is used"
                 ),
+            }
+        }
+        Part::Replaces => {
+            if t.converts() {
+                tr("Needs RimWorld 1.7 to compare the game's textures").to_string()
+            } else {
+                let n = t.replacements().len();
+                match n {
+                    0 => tr("No active mod replaces a game texture").to_string(),
+                    n => crate::tr_n!(
+                        n,
+                        "{} texture replaces the game's",
+                        "{} textures replace the game's"
+                    ),
+                }
             }
         }
         Part::Dds => {
@@ -1347,6 +1400,815 @@ fn pair_actions(s: &App, pair: &Pair) -> El {
         .children(put_back)
         .child(el().grow(1.0))
         .child(atlas::meta(tr("↑ ↓ next texture · 1 2 use left or right")).key("textures-keys"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Replaces the game's.
+
+fn replace_line_key(line: &ReplaceLine) -> String {
+    match line {
+        ReplaceLine::Mod { uid, .. } => format!("textures-replace-mod-{uid}"),
+        ReplaceLine::Folder { uid, path, .. } => {
+            format!("textures-replace-folder-{uid}-{}", path.replace('/', "-"))
+        }
+        ReplaceLine::Texture { at, .. } => format!("textures-replace-texture-{at}"),
+    }
+}
+
+fn replaces(s: &App, k: &Kit, narrow: bool) -> El {
+    let t = &s.textures;
+    if t.converts() {
+        return atlas::empty(
+            "textures-replaces-needs-1-7",
+            &lucide::IMAGE,
+            tr("This needs RimWorld 1.7"),
+            tr("Before 1.7 the game keeps its textures in its own files, so RimHub can't compare them with a mod's."),
+            None,
+        )
+        .grow(1.0);
+    }
+    if t.replacements().is_empty() {
+        return atlas::empty(
+            "textures-replaces-empty",
+            &lucide::CHECK,
+            tr("No active mod replaces a game texture"),
+            tr("When a mod ships its own version of a texture the game has, it's listed here beside the game's."),
+            None,
+        )
+        .grow(1.0);
+    }
+    let list = replace_list(s, k, narrow);
+    let compare = replace_compare(s, k, narrow);
+    match narrow {
+        true => col()
+            .key("textures-replaces")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(list)
+            .child(compare),
+        false => row()
+            .key("textures-replaces")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(list)
+            .child(compare),
+    }
+}
+
+fn replace_list(s: &App, k: &Kit, narrow: bool) -> El {
+    let t = &s.textures;
+    let tokens = atlas::t();
+    let mut input = TextInput::new(&t.filter)
+        .placeholder(tr("Filter textures and mods"))
+        .label(tr("Filter the game's replaced textures by name or mod"))
+        .leading_icon(&rune_kit::glyphs::SEARCH)
+        .width(None)
+        .height(atlas::control_height())
+        .on_edit(|s: &mut App| &mut s.textures.filter)
+        .on_change(|s: &mut App, _: &mut Tx| {
+            let text = s.textures.filter.text.clone();
+            act(s, Action::TexturesFilter { text });
+        });
+    if !t.filter.text.is_empty() {
+        input = input.clear_button().on_action(|s: &mut App, _: &mut Tx| {
+            act(
+                s,
+                Action::TexturesFilter {
+                    text: String::new(),
+                },
+            )
+        });
+    }
+    let n = t.replace_lines.len();
+    let kit = k.clone();
+    let rows = col()
+        .key("textures-replace-line-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version((t.revision, s.settings.prefs.language.as_deref()))
+        .virtual_rows(
+            n,
+            LINE,
+            |s: &App, i| {
+                Cow::Owned(
+                    s.textures
+                        .replace_lines
+                        .get(i)
+                        .map_or_else(|| format!("textures-replace-none-{i}"), replace_line_key),
+                )
+            },
+            move |s: &App, i| match s.textures.replace_lines.get(i) {
+                Some(line) => replace_row(s, line, &kit),
+                None => el().h(LINE),
+            },
+        );
+    let list = match n {
+        0 => col()
+            .key("textures-replace-filtered-out")
+            .w_full()
+            .grow(1.0)
+            .center()
+            .gap(12.0)
+            .padding(16.0)
+            .child(
+                text(crate::tr!(
+                    "No texture or mod's name holds {}",
+                    format!("{:?}", t.filter.text)
+                ))
+                .font(k.ty.ui)
+                .color(tokens.sub)
+                .wrap(),
+            )
+            .child(
+                atlas::button(
+                    "textures-replace-clear-filter",
+                    tr("Clear filter"),
+                    Kind::Secondary,
+                    None,
+                )
+                .on_press(|s: &mut App| {
+                    act(
+                        s,
+                        Action::TexturesFilter {
+                            text: String::new(),
+                        },
+                    )
+                }),
+            ),
+        _ => col()
+            .key("textures-replace-lines")
+            .role("listbox")
+            .label(tr("The game's textures replaced by mods"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(rows)
+            .scroll_bar(k),
+    };
+    let frame = col().key("textures-replace-side").min_w(0.0).min_h(0.0);
+    let frame = match narrow {
+        true => frame
+            .w_full()
+            .h(STACKED_PAIRS)
+            .border_sides([0.0, 0.0, 1.0, 0.0], tokens.line),
+        false => frame
+            .w_frac(0.36)
+            .min_w(260.0)
+            .max_w(420.0)
+            .h_full()
+            .border_sides([0.0, 1.0, 0.0, 0.0], tokens.line),
+    };
+    frame
+        .child(
+            row()
+                .w_full()
+                .padding(12.0)
+                .child(input.build(k).key("textures-filter").grow(1.0).min_w(0.0)),
+        )
+        .child(list)
+}
+
+fn replace_row(s: &App, line: &ReplaceLine, k: &Kit) -> El {
+    let t = &s.textures;
+    let tokens = atlas::t();
+    match line {
+        ReplaceLine::Mod { uid, textures } => {
+            let count = crate::tr_n!(*textures, "{} texture", "{} textures");
+            row()
+                .key(replace_line_key(line))
+                .role("heading")
+                .label(format!("{}, {}", name(s, *uid), count))
+                .w_full()
+                .h(LINE)
+                .px(12.0)
+                .gap(8.0)
+                .center_y()
+                .child(icon(&lucide::LAYERS, 14.0).color(tokens.faint))
+                .child(
+                    text(name(s, *uid))
+                        .font(k.ty.small_medium)
+                        .color(tokens.ink)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(atlas::meta(count))
+        }
+        ReplaceLine::Folder {
+            uid,
+            path,
+            name: folder,
+            depth,
+            textures,
+            open,
+        } => {
+            let count = crate::tr_n!(*textures, "{} texture", "{} textures");
+            let mod_id = format!("#{uid}");
+            let folder_path = path.clone();
+            atlas::item(&replace_line_key(line), format!("{folder}, {count}"), false)
+                .pl(12.0 + *depth as f32 * 14.0)
+                .py(4.0)
+                .child(
+                    icon(
+                        if *open {
+                            &lucide::CHEVRON_DOWN
+                        } else {
+                            &lucide::CHEVRON_RIGHT
+                        },
+                        14.0,
+                    )
+                    .color(tokens.faint),
+                )
+                .child(icon(&lucide::FOLDER, 14.0).color(tokens.faint))
+                .child(
+                    text(folder.clone())
+                        .font(k.ty.small_medium)
+                        .color(tokens.sub)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(atlas::meta(count))
+                .on_press(move |s: &mut App| {
+                    act(
+                        s,
+                        Action::TexturesReplaceFold {
+                            name: mod_id.clone(),
+                            folder: folder_path.clone(),
+                        },
+                    )
+                })
+        }
+        ReplaceLine::Texture { at, depth } => {
+            let Some(repl) = t.replacements().get(*at) else {
+                return el().h(LINE);
+            };
+            let picked = t.replace_picked == Some(*at);
+            let mod_name = name(s, repl.uid);
+            let label = match repl.game_used() {
+                true => tr!("{}, the game's is kept", repl.name),
+                false => tr!("{}, replaced by {}", repl.name, mod_name),
+            };
+            let texture = repl.name.clone();
+            let uid = repl.uid;
+            let mut row = atlas::item(&replace_line_key(line), label, picked)
+                .pl(12.0 + *depth as f32 * 14.0)
+                .py(4.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(repl.file().to_string())
+                                .font(k.ty.small_medium)
+                                .color(if picked { tokens.ink } else { tokens.sub })
+                                .truncate(),
+                        )
+                        .child(
+                            text(repl.folder().to_string())
+                                .font(k.ty.text_xsmall)
+                                .color(tokens.faint)
+                                .truncate(),
+                        ),
+                );
+            if repl.game_used() {
+                row = row.child(atlas::pill(
+                    &format!("textures-replace-kept-{at}"),
+                    Tone::Warning,
+                    tr("Game's kept"),
+                ));
+            }
+            row.on_press(move |s: &mut App| {
+                act(
+                    s,
+                    Action::TexturesReplacePick {
+                        texture: texture.clone(),
+                        name: Some(format!("#{uid}")),
+                    },
+                )
+            })
+        }
+    }
+}
+
+fn replace_compare(s: &App, k: &Kit, stacked: bool) -> El {
+    let t = &s.textures;
+    let side = col()
+        .key("textures-replace-compare")
+        .role("region")
+        .label(tr("The picked texture from the game and the mod"))
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0);
+    let side = match stacked {
+        true => side,
+        false => side.h_full(),
+    };
+    let Some(repl) = t.picked_replacement() else {
+        return side.child(atlas::empty(
+            "textures-replace-none-picked",
+            &lucide::IMAGE,
+            tr("Pick a texture"),
+            tr("The game's version and the mod's show here, side by side."),
+            None,
+        ));
+    };
+    let looks = Look::ALL
+        .into_iter()
+        .map(|look| {
+            atlas::tab(
+                &format!("textures-look-{}", look.key()),
+                tr(look.label()),
+                t.look == look,
+            )
+            .on_press(move |s: &mut App| act(s, Action::TexturesLook { look }))
+        })
+        .collect::<Vec<El>>();
+    let top = row()
+        .key("textures-replace-bar")
+        .w_full()
+        .px(atlas::gutter(s))
+        .pt(12.0)
+        .gap(12.0)
+        .center_y()
+        .flex_wrap()
+        .child(
+            atlas::heading("textures-replace-name", repl.name.clone())
+                .min_w(0.0)
+                .shrink(),
+        )
+        .child(el().grow(1.0))
+        .child(atlas::tabs("textures-looks", tr("Show"), looks));
+    let path = row()
+        .w_full()
+        .px(atlas::gutter(s))
+        .gap(8.0)
+        .center_y()
+        .child(
+            atlas::meta(tr!(
+                "{} replaces the game's Textures/{}.png",
+                name(s, repl.uid),
+                repl.name
+            ))
+            .key("textures-replace-path")
+            .min_w(0.0)
+            .shrink(),
+        );
+    let middle = match t.look {
+        Look::SideBySide => {
+            let cards = [
+                replace_card(s, repl, true, k),
+                replace_card(s, repl, false, k),
+            ];
+            match stacked {
+                true => col()
+                    .key("textures-replace-sides")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .gap(12.0)
+                    .px(atlas::gutter(s))
+                    .pb(10.0)
+                    .children(cards),
+                false => row()
+                    .key("textures-replace-sides")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .gap(12.0)
+                    .px(atlas::gutter(s))
+                    .pb(10.0)
+                    .children(cards),
+            }
+        }
+        Look::Difference => replace_difference(s, repl, k),
+        Look::Wipe => replace_wipe(s, repl, k),
+    };
+    if atlas::window().1 < 700.0 {
+        return side.child(
+            col()
+                .key("textures-replace-compare-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(top)
+                .child(path)
+                .child(view_bar(s, k))
+                .child(
+                    col()
+                        .w_full()
+                        .h(k.text_size(280.0))
+                        .shrink_by(0.0)
+                        .child(middle),
+                )
+                .child(replace_actions(s, repl)),
+        );
+    }
+    side.child(top)
+        .child(path)
+        .child(view_bar(s, k))
+        .child(middle)
+        .child(replace_actions(s, repl))
+}
+
+fn replace_source_picture(s: &App, repl: &Replaced, earlier: bool) -> Option<rune::Pixels> {
+    if s.textures.made_up() {
+        return Some(
+            s.textures
+                .made_up_replaced_picture(repl, earlier, s.textures.boost),
+        );
+    }
+    let prepared = s.textures.prepared_for(repl);
+    let opacity = prepared.and_then(|p| match earlier {
+        true => p.game_opacity.as_ref(),
+        false => p.mod_opacity.as_ref(),
+    });
+    let raised = match (s.textures.boost, opacity.and_then(|o| o.raised.as_ref())) {
+        (true, Some(path)) if !path.as_os_str().is_empty() => Some(path.clone()),
+        _ => None,
+    };
+    let path = match (raised, earlier) {
+        (Some(path), _) => path,
+        (None, true) => prepared?.game_file.clone()?,
+        (None, false) => repl.on_disk(),
+    };
+    s.textures
+        .preview_images
+        .get(&path, crate::textures::PICTURE)
+}
+
+fn replace_card(s: &App, repl: &Replaced, earlier: bool, k: &Kit) -> El {
+    let tokens = atlas::t();
+    let used = match earlier {
+        true => repl.game_used(),
+        false => !repl.game_used(),
+    };
+    let hidden = !earlier && repl.game_used();
+    let which = if earlier { "game" } else { "mod" };
+    let order = match earlier {
+        true => tr("The game's own").to_string(),
+        false => match place(s, repl.uid) {
+            Some(n) => tr!("Loads at #{}", n),
+            None => tr("Replaces it").to_string(),
+        },
+    };
+    let status = match (used, hidden) {
+        (true, _) => atlas::pill(
+            &format!("textures-replace-status-{which}"),
+            Tone::Ready,
+            tr("Used"),
+        ),
+        (false, true) => atlas::pill(
+            &format!("textures-replace-status-{which}"),
+            Tone::Neutral,
+            tr("Set aside"),
+        ),
+        (false, false) => atlas::pill(
+            &format!("textures-replace-status-{which}"),
+            Tone::Neutral,
+            tr("Not used"),
+        ),
+    };
+    let pixels = replace_source_picture(s, repl, earlier)
+        .and_then(|pixels| s.textures.framed(&pixels, None));
+    let picture = match pixels {
+        Some(pixels) => picture_view(
+            s,
+            format!("textures-replace-picture-{which}"),
+            match earlier {
+                true => tr!("{} from the game", repl.name),
+                false => tr!("{} from {}", repl.name, name(s, repl.uid)),
+            },
+            &pixels,
+        ),
+        None => missing_picture(
+            format!("textures-replace-picture-{which}"),
+            match earlier && s.textures.preparing(repl) {
+                true => tr("Loading the game's texture."),
+                false => tr("Preview unavailable"),
+            },
+            k,
+        ),
+    };
+    let prepared = s.textures.prepared_for(repl);
+    let (bytes, size) = match earlier {
+        true => (
+            repl.game_bytes,
+            prepared.and_then(|p| p.game_size).or(repl.game_size),
+        ),
+        false => (repl.bytes, repl.size),
+    };
+    let mut facts = Vec::new();
+    if let Some((w, h)) = size {
+        facts.push(format!("{w}x{h}"));
+    }
+    if bytes > 0 {
+        facts.push(bytes_said(bytes));
+    }
+    let from = if earlier { Keep::Earlier } else { Keep::Later };
+    let usable = match earlier {
+        true => !used && !s.textures.is_running(),
+        false => used && !s.textures.is_running(),
+    };
+    let (label, help, button_key) = match earlier {
+        true => (
+            tr("Keep the game's"),
+            tr(
+                "Uses the game's texture (1): the mod's file is renamed (set aside), so it can be put back",
+            ),
+            "textures-replace-keep-game",
+        ),
+        false => (
+            tr("Keep the mod's"),
+            tr("Uses the mod's texture (2): its file is put back under its own name"),
+            "textures-replace-keep-mod",
+        ),
+    };
+    let display = match earlier {
+        true => tr("The game's texture").to_string(),
+        false => name(s, repl.uid),
+    };
+    col()
+        .key(format!("textures-replace-side-{which}"))
+        .grow(1.0)
+        .w_frac(0.5)
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(atlas::label(order))
+                        .child(
+                            text(display)
+                                .font(k.ty.ui_medium)
+                                .color(tokens.ink)
+                                .truncate(),
+                        ),
+                )
+                .child(status),
+        )
+        .child(picture)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(
+                    text(facts.join(" - "))
+                        .font(k.ty.text_xsmall)
+                        .color(tokens.faint)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(atlas::when(
+                    atlas::button(button_key, label, Kind::Secondary, None).help(help),
+                    usable,
+                    move |s: &mut App| act(s, Action::TexturesKeep { from, all: false }),
+                )),
+        )
+}
+
+fn replace_wipe(s: &App, repl: &Replaced, k: &Kit) -> El {
+    let tokens = atlas::t();
+    let earlier = replace_source_picture(s, repl, true);
+    let later = replace_source_picture(s, repl, false);
+    let line = tokens.focus;
+    let enc = |c: f32| (rune::color::srgb_encode(c) * 255.0).round() as u8;
+    let line = [enc(line.r), enc(line.g), enc(line.b), 255];
+    let picture = match (earlier, later) {
+        (Some(first), Some(last)) => match s.textures.framed(&last, Some((&first, line))) {
+            Some(pixels) => picture_view(
+                s,
+                WIPE_PICTURE,
+                crate::tr!(
+                    "{} from the game left of the line, {} right of it",
+                    repl.name,
+                    name(s, repl.uid)
+                ),
+                &pixels,
+            ),
+            None => missing_picture(WIPE_PICTURE, tr("Loading previews."), k),
+        },
+        _ => missing_picture(WIPE_PICTURE, tr("Preview unavailable"), k),
+    };
+    let side = |said: String, used: bool, key: &str| {
+        row()
+            .gap(6.0)
+            .center_y()
+            .min_w(0.0)
+            .shrink()
+            .child(
+                text(said)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(k.ty.small)
+                    .color(tokens.ink),
+            )
+            .children(used.then(|| atlas::pill(key, Tone::Ready, tr("Used"))))
+    };
+    col()
+        .key("textures-replace-wipe")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .px(atlas::gutter(s))
+        .pb(10.0)
+        .child(picture)
+        .child(
+            row()
+                .key("textures-replace-wipe-names")
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(side(
+                    format!("? {}", tr("The game")),
+                    repl.game_used(),
+                    "textures-replace-wipe-used-game",
+                ))
+                .child(el().grow(1.0))
+                .child(side(
+                    format!("{} ?", name(s, repl.uid)),
+                    !repl.game_used(),
+                    "textures-replace-wipe-used-mod",
+                )),
+        )
+}
+
+fn replace_difference(s: &App, repl: &Replaced, k: &Kit) -> El {
+    let t = &s.textures;
+    let tokens = atlas::t();
+    let (picture, said, bad) = match &t.difference {
+        Some((_, Ok(d))) => {
+            let said = match d.differing {
+                0 => tr("The two pictures are the same").to_string(),
+                n => crate::tr!(
+                    "{} of {} pixels differ ({}%), shown as in {}{}",
+                    thousands(n as usize),
+                    thousands(d.total as usize),
+                    format!("{:.1}", 100.0 * n as f64 / d.total.max(1) as f64),
+                    name(s, repl.uid),
+                    if d.stretched {
+                        tr("; the two are different sizes, so the first was stretched")
+                    } else {
+                        ""
+                    }
+                ),
+            };
+            (t.framed(&d.pixels, None), said, false)
+        }
+        Some((_, Err(why))) => (None, why.clone(), true),
+        None => (None, tr("Working out the difference.").to_string(), false),
+    };
+    col()
+        .key("textures-replace-difference")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .px(atlas::gutter(s))
+        .pb(10.0)
+        .child(match picture {
+            Some(pixels) => picture_view(
+                s,
+                "textures-replace-difference-picture",
+                tr("The pixels that differ"),
+                &pixels,
+            ),
+            None => el()
+                .w_full()
+                .grow(1.0)
+                .min_h(80.0)
+                .radius(6.0)
+                .fill(tokens.well),
+        })
+        .child(
+            text(said)
+                .key("textures-replace-difference-said")
+                .font(k.ty.small)
+                .color(if bad { tokens.error } else { tokens.sub })
+                .wrap(),
+        )
+}
+
+fn replace_actions(s: &App, repl: &Replaced) -> El {
+    let tokens = atlas::t();
+    let busy = s.textures.is_running();
+    let all: Vec<&Replaced> = s
+        .textures
+        .replacements()
+        .iter()
+        .filter(|r| r.uid == repl.uid)
+        .collect();
+    let n = all.len();
+    let kept = all.iter().filter(|r| r.game_used()).count();
+    let faint = s.textures.look != Look::Difference
+        && s.textures.prepared_for(repl).is_some_and(|p| {
+            p.game_opacity.as_ref().is_some_and(|o| o.raised.is_some())
+                || p.mod_opacity.as_ref().is_some_and(|o| o.raised.is_some())
+        });
+    let all_game = atlas::when(
+        atlas::button(
+            "textures-replace-keep-all-game",
+            tr("Keep the game's for all"),
+            Kind::Secondary,
+            None,
+        )
+        .help(tr!(
+            "Sets aside all {} of {}'s copies of these textures; they can be put back",
+            n,
+            name(s, repl.uid)
+        )),
+        !busy && kept != n,
+        |s: &mut App| {
+            act(
+                s,
+                Action::TexturesKeep {
+                    from: Keep::Earlier,
+                    all: true,
+                },
+            )
+        },
+    );
+    let put_back = (kept > 0).then(|| {
+        atlas::when(
+            atlas::button(
+                "textures-replace-keep-all-mod",
+                tr("Keep the mod's for all"),
+                Kind::Secondary,
+                None,
+            )
+            .help(tr!(
+                "Puts {}'s textures back under their own names",
+                name(s, repl.uid)
+            )),
+            !busy,
+            |s: &mut App| {
+                act(
+                    s,
+                    Action::TexturesKeep {
+                        from: Keep::Later,
+                        all: true,
+                    },
+                )
+            },
+        )
+    });
+    let boost = faint.then(|| {
+        atlas::button(
+            "textures-replace-boost",
+            tr("Boost opacity"),
+            match s.textures.boost {
+                true => Kind::Primary,
+                false => Kind::Secondary,
+            },
+            None,
+        )
+        .help(tr(
+            "Shows faint textures at full strength. The files are not changed.",
+        ))
+        .on_press(|s: &mut App| {
+            act(
+                s,
+                Action::TexturesBoost {
+                    on: !s.textures.boost,
+                },
+            )
+        })
+    });
+    row()
+        .key("textures-replace-actions")
+        .w_full()
+        .min_h(atlas::control_height() + 12.0)
+        .px(atlas::gutter(s))
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .border_sides([1.0, 0.0, 0.0, 0.0], tokens.line)
+        .child(all_game)
+        .children(put_back)
+        .child(el().grow(1.0))
+        .child(atlas::meta(tr!(
+            "Up and Down next texture - 1 2 keep the game's or the mod's"
+        )))
+        .children(boost)
 }
 
 // ---------------------------------------------------------------------------------------------

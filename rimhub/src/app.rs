@@ -1597,7 +1597,7 @@ pub enum Action {
     },
     /// Stops the textures job running; what it already did stays done.
     TexturesStop,
-    /// Which half of the Textures screen shows: `conflicts` or `dds`.
+    /// Which part of the Textures screen shows: `conflicts`, `replaces` or `dds`.
     TexturesPart {
         part: crate::textures::Part,
     },
@@ -1613,6 +1613,21 @@ pub enum Action {
     /// Picks one of the pair's textures by its name (`things/item/steel`) or file name.
     TexturesSelect {
         texture: String,
+    },
+    /// Picks a replacement on Replaces the game's by its texture name and, optionally, its mod.
+    TexturesReplacePick {
+        texture: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Folds or unfolds a folder in a mod's replaced textures.
+    TexturesReplaceFold {
+        name: String,
+        folder: String,
+    },
+    /// Shows faint textures at full strength on Replaces the game's; their files aren't changed.
+    TexturesBoost {
+        on: bool,
     },
     /// The next (`by` 1) or previous (-1) conflicting texture, into the next pair at the end.
     TexturesStep {
@@ -3577,6 +3592,9 @@ impl App {
             | Action::TexturesFilter { .. }
             | Action::TexturesPair { .. }
             | Action::TexturesSelect { .. }
+            | Action::TexturesReplacePick { .. }
+            | Action::TexturesReplaceFold { .. }
+            | Action::TexturesBoost { .. }
             | Action::TexturesStep { .. }
             | Action::TexturesLook { .. }
             | Action::TexturesSplit { .. }
