@@ -33,6 +33,8 @@ use crate::textures::{
 
 /// A conflicts row: a pair, or one of its textures.
 const LINE: f32 = 56.0;
+/// A folder row in the Replaces tree: one line, so it stays compact beside the texture rows.
+const REPLACE_FOLDER: f32 = 30.0;
 /// A DDS table row.
 const ROW: f32 = 56.0;
 /// A found file's row, and a found group's.
@@ -1136,6 +1138,7 @@ fn view_bar(s: &App, k: &Kit) -> El {
         .key("textures-view-bar")
         .w_full()
         .px(atlas::gutter(s))
+        .pt(8.0)
         .pb(8.0)
         .gap(12.0)
         .center_y()
@@ -1483,11 +1486,17 @@ fn replace_list(s: &App, k: &Kit, narrow: bool) -> El {
     }
     let n = t.replace_lines.len();
     let kit = k.clone();
+    let version = (t.revision, s.settings.prefs.language.as_deref());
     let rows = col()
         .key("textures-replace-line-rows")
         .w_full()
         .growth(GrowthSpec::default())
-        .virtual_rows_version((t.revision, s.settings.prefs.language.as_deref()))
+        .virtual_rows_version(version)
+        .virtual_row_heights(|s: &App, i| match s.textures.replace_lines.get(i) {
+            Some(ReplaceLine::Folder { .. }) => REPLACE_FOLDER,
+            _ => LINE,
+        })
+        .virtual_row_heights_version(version)
         .virtual_rows(
             n,
             LINE,
@@ -1608,9 +1617,23 @@ fn replace_row(s: &App, line: &ReplaceLine, k: &Kit) -> El {
             let count = crate::tr_n!(*textures, "{} texture", "{} textures");
             let mod_id = format!("#{uid}");
             let folder_path = path.clone();
-            atlas::item(&replace_line_key(line), format!("{folder}, {count}"), false)
+            row()
+                .key(replace_line_key(line))
+                .role("button")
+                .label(format!("{folder}, {count}"))
+                .w_full()
+                .h(REPLACE_FOLDER)
                 .pl(12.0 + *depth as f32 * 14.0)
-                .py(4.0)
+                .pr(12.0)
+                .gap(8.0)
+                .center_y()
+                .radius(k.radius.lg)
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .press_scale(0.98)
+                .focus_ring(2.0, 2.0, tokens.focus)
+                .hover_fill(tokens.hover)
+                .press_fill(tokens.pressed)
                 .child(
                     icon(
                         if *open {
@@ -1648,9 +1671,18 @@ fn replace_row(s: &App, line: &ReplaceLine, k: &Kit) -> El {
             };
             let picked = t.replace_picked == Some(*at);
             let mod_name = name(s, repl.uid);
-            let label = match repl.game_used() {
-                true => tr!("{}, the game's is kept", repl.name),
-                false => tr!("{}, replaced by {}", repl.name, mod_name),
+            let game_used = t.game_used(repl);
+            let losing = t.loses_to(repl);
+            let label = match (game_used, repl.hidden, &losing) {
+                (true, _, _) => tr!("{}, the game's is kept", repl.name),
+                (false, true, _) => crate::tr!("{}, {}'s copy is set aside", repl.name, mod_name),
+                (false, false, Some(winner)) => crate::tr!(
+                    "{}, replaced by {} ({} loads later)",
+                    repl.name,
+                    mod_name,
+                    name(s, winner.uid)
+                ),
+                (false, false, None) => tr!("{}, replaced by {}", repl.name, mod_name),
             };
             let texture = repl.name.clone();
             let uid = repl.uid;
@@ -1675,11 +1707,23 @@ fn replace_row(s: &App, line: &ReplaceLine, k: &Kit) -> El {
                                 .truncate(),
                         ),
                 );
-            if repl.game_used() {
+            if game_used {
                 row = row.child(atlas::pill(
                     &format!("textures-replace-kept-{at}"),
                     Tone::Warning,
                     tr("Game's kept"),
+                ));
+            } else if let Some(winner) = &losing {
+                row = row.child(atlas::pill(
+                    &format!("textures-replace-loser-{at}"),
+                    Tone::Neutral,
+                    crate::tr!("Not used ({} loads later)", name(s, winner.uid)),
+                ));
+            } else if repl.hidden {
+                row = row.child(atlas::pill(
+                    &format!("textures-replace-aside-{at}"),
+                    Tone::Neutral,
+                    tr("Set aside"),
                 ));
             }
             row.on_press(move |s: &mut App| {
@@ -1844,11 +1888,16 @@ fn replace_source_picture(s: &App, repl: &Replaced, earlier: bool) -> Option<run
 
 fn replace_card(s: &App, repl: &Replaced, earlier: bool, k: &Kit) -> El {
     let tokens = atlas::t();
+    let game_used = s.textures.game_used(repl);
     let used = match earlier {
-        true => repl.game_used(),
-        false => !repl.game_used(),
+        true => game_used,
+        false => s.textures.replacement_used(repl),
     };
-    let hidden = !earlier && repl.game_used();
+    let losing = match earlier {
+        true => None,
+        false if !used => s.textures.loses_to(repl),
+        false => None,
+    };
     let which = if earlier { "game" } else { "mod" };
     let order = match earlier {
         true => tr("The game's own").to_string(),
@@ -1857,18 +1906,23 @@ fn replace_card(s: &App, repl: &Replaced, earlier: bool, k: &Kit) -> El {
             None => tr("Replaces it").to_string(),
         },
     };
-    let status = match (used, hidden) {
-        (true, _) => atlas::pill(
+    let status = match (used, repl.hidden, losing) {
+        (true, _, _) => atlas::pill(
             &format!("textures-replace-status-{which}"),
             Tone::Ready,
             tr("Used"),
         ),
-        (false, true) => atlas::pill(
+        (false, _, Some(winner)) => atlas::pill(
+            &format!("textures-replace-status-{which}"),
+            Tone::Neutral,
+            crate::tr!("Not used ({} loads later)", name(s, winner.uid)),
+        ),
+        (false, true, None) if !earlier => atlas::pill(
             &format!("textures-replace-status-{which}"),
             Tone::Neutral,
             tr("Set aside"),
         ),
-        (false, false) => atlas::pill(
+        (false, _, None) => atlas::pill(
             &format!("textures-replace-status-{which}"),
             Tone::Neutral,
             tr("Not used"),
@@ -1911,10 +1965,7 @@ fn replace_card(s: &App, repl: &Replaced, earlier: bool, k: &Kit) -> El {
         facts.push(bytes_said(bytes));
     }
     let from = if earlier { Keep::Earlier } else { Keep::Later };
-    let usable = match earlier {
-        true => !used && !s.textures.is_running(),
-        false => used && !s.textures.is_running(),
-    };
+    let usable = !used && !s.textures.is_running();
     let (label, help, button_key) = match earlier {
         true => (
             tr("Keep the game's"),
@@ -2022,6 +2073,8 @@ fn replace_wipe(s: &App, repl: &Replaced, k: &Kit) -> El {
             )
             .children(used.then(|| atlas::pill(key, Tone::Ready, tr("Used"))))
     };
+    let game_used = s.textures.game_used(repl);
+    let mod_used = s.textures.replacement_used(repl);
     col()
         .key("textures-replace-wipe")
         .w_full()
@@ -2039,13 +2092,13 @@ fn replace_wipe(s: &App, repl: &Replaced, k: &Kit) -> El {
                 .center_y()
                 .child(side(
                     format!("? {}", tr("The game")),
-                    repl.game_used(),
+                    game_used,
                     "textures-replace-wipe-used-game",
                 ))
                 .child(el().grow(1.0))
                 .child(side(
                     format!("{} ?", name(s, repl.uid)),
-                    !repl.game_used(),
+                    mod_used,
                     "textures-replace-wipe-used-mod",
                 )),
         )
@@ -2117,7 +2170,7 @@ fn replace_actions(s: &App, repl: &Replaced) -> El {
         .filter(|r| r.uid == repl.uid)
         .collect();
     let n = all.len();
-    let kept = all.iter().filter(|r| r.game_used()).count();
+    let kept = all.iter().filter(|r| s.textures.game_used(r)).count();
     let faint = s.textures.look != Look::Difference
         && s.textures.prepared_for(repl).is_some_and(|p| {
             p.game_opacity.as_ref().is_some_and(|o| o.raised.is_some())
