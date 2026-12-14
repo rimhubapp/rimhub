@@ -311,6 +311,7 @@ pub fn class(action: &Action) -> Class {
         | A::SavesUseList { .. }
         | A::SavesKeepList { .. }
         | A::SavesOpenFolder
+        | A::SavesOpenVersions { .. }
         | A::SavesOpenMap { .. }
         | A::StatsRead
         | A::StatsStop

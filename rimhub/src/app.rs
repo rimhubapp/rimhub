@@ -919,6 +919,11 @@ pub enum Action {
     },
     /// Opens the game's saves folder (a window only; headless runs queue it).
     SavesOpenFolder,
+    /// Opens the folder holding the earlier versions UI Rethemed - Saves kept when a save was
+    /// saved over (a window only; headless runs queue it).
+    SavesOpenVersions {
+        name: String,
+    },
     /// Reads the saves for the Stats screen again (unchanged saves come from the cache) and
     /// shows it.
     StatsRead,
@@ -3325,6 +3330,7 @@ impl App {
             | Action::SavesUseList { .. }
             | Action::SavesKeepList { .. }
             | Action::SavesOpenFolder
+            | Action::SavesOpenVersions { .. }
             | Action::SavesOpenBackups => return crate::saves::run(self, action),
             Action::StatsRead
             | Action::StatsStop
