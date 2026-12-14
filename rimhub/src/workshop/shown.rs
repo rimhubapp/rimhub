@@ -92,6 +92,8 @@ pub struct Shown {
     pub(crate) votes: Option<(u64, u64)>,
     pub banned: bool,
     pub collection: bool,
+    /// A collection's Workshop item ids, in its order.
+    pub items: Vec<String>,
     pub preview_url: String,
     /// Only with the key.
     pub screenshot_urls: Vec<String>,
@@ -207,6 +209,7 @@ impl Shown {
                 .map(|v| (v.up + v.down, ((v.score * 100.0).round() as u64).min(100))),
             banned: details.is_some_and(|d| d.banned),
             collection: details.is_some_and(|d| d.collection),
+            items: details.map_or_else(Vec::new, |d| d.children.clone()),
             preview_url: details.map_or_else(String::new, |d| d.preview_url.clone()),
             screenshot_urls: details.map_or_else(Vec::new, |d| d.screenshots.clone()),
             stars: stars_of(details.and_then(|d| d.votes)),

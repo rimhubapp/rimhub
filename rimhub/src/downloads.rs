@@ -1090,27 +1090,45 @@ fn land(s: &mut App, msg: Msg) {
                 }
                 Err(why) => Err(why),
             };
-            let d = &mut s.downloads;
-            let Some(e) = d.entry_mut(id) else { return };
-            match landed {
-                Ok((uid, landed)) => {
-                    e.state = State::Done;
-                    e.uid = Some(uid);
-                    e.package_id = landed.m.id.clone();
-                    e.note = landed.note;
-                    let title = e.title.clone();
-                    s.notice = crate::tr!("Downloaded {}: it's among the inactive mods", title);
-                }
-                Err(_) if stopped => {
-                    e.state = State::Cancelled;
-                    e.note.clear();
-                }
-                Err(why) => {
-                    e.state = State::Failed { why };
-                    e.note.clear();
-                }
+            let source = s
+                .downloads
+                .entry(id)
+                .map(|e| e.source.clone())
+                .unwrap_or_default();
+            let finished = {
+                let d = &mut s.downloads;
+                let Some(e) = d.entry_mut(id) else { return };
+                let finished = match landed {
+                    Ok((uid, landed)) => {
+                        e.state = State::Done;
+                        e.uid = Some(uid);
+                        e.package_id = landed.m.id.clone();
+                        e.note = landed.note;
+                        Some((uid, e.title.clone()))
+                    }
+                    Err(_) if stopped => {
+                        e.state = State::Cancelled;
+                        e.note.clear();
+                        None
+                    }
+                    Err(why) => {
+                        e.state = State::Failed { why };
+                        e.note.clear();
+                        None
+                    }
+                };
+                d.changed(true);
+                finished
+            };
+            if let Some((uid, title)) = finished {
+                let added = crate::lists::landed(s, uid, &source);
+                s.notice = match added {
+                    true => crate::tr!("Downloaded {}: added to the load order", title),
+                    false => {
+                        crate::tr!("Downloaded {}: it's among the inactive mods", title)
+                    }
+                };
             }
-            s.downloads.changed(true);
         }
     }
 }

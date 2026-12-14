@@ -1644,6 +1644,22 @@ fn about(s: &App, shown: &Shown, inner: f32, k: &Kit) -> El {
             );
         }
     }
+    if shown.collection {
+        next = next.child(
+            act_button(
+                "workshop-save-list",
+                tr("Save as list"),
+                Kind::Secondary,
+                Some(&lucide::LIST),
+                Action::WorkshopSaveList {
+                    id: Some(id.clone()),
+                },
+            )
+            .help(tr(
+                "Keep this collection's mods as a list in Lists; installed ones use their package IDs, the rest their Workshop IDs until installed",
+            )),
+        );
+    }
     if let Some(entry) = s.downloads.entries.iter().find(|e| {
         e.source == id
             && e.state == crate::downloads::State::Queued

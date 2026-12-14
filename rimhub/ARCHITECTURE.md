@@ -170,6 +170,14 @@ with Activate all (`new_activate`, one undo step) and Mark as seen (`new_seen`; 
   `~/Library/Application Support`). RimStack's `<data>/RimStack/lists` is read and shown with a
   badge, never renamed or deleted; saving under its name makes RimHub's own copy, which wins.
   Loading a list is one undo step (`Mods::replace_active`) and reaches the game only on Save.
+  "Add to load order" appends the list's mods that aren't active in one undo step, keeping the
+  current order in place; missing mods are offered for queueing on Downloads (`ListQueueMissing`)
+  and join the load order when their download lands. List files are read into a list named after
+  the file (core's `mods::list_file::read`: `ModsConfig.xml`, RimSort lists, `.rml`, saves,
+  RimStack JSON and text), and the load order can be saved as `ModsConfig.xml`, both off the UI
+  thread. A Workshop collection becomes a list whose not-yet-installed items are stored as
+  `steam:<workshop id>` entries (JSON `{"name","ids"}` stays the same format; old list files are
+  unchanged) and become package IDs once installed.
   Only a real window with an installed game reads or writes lists; headless and made-up runs keep
   them in memory, and tests point `Lists::at` at a temp dir.
 - **The palette is built from `Action`s.** Each entry carries the `Action` it runs (or a `uid` to

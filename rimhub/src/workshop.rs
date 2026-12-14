@@ -220,7 +220,7 @@ enum Msg {
     },
     Details {
         generation: u64,
-        answer: Result<Option<Shown>, String>,
+        answer: Box<Result<Option<Shown>, String>>,
     },
     Hero {
         id: String,
@@ -1170,7 +1170,10 @@ fn select(s: &mut App, id: String) -> Result<String, String> {
             })
         });
         let answer = Ok(entry.map(|e| Shown::of(&e, &*source, details.as_ref(), problem, now())));
-        let _ = tx.send(Msg::Details { generation, answer });
+        let _ = tx.send(Msg::Details {
+            generation,
+            answer: Box::new(answer),
+        });
     });
     Ok(match &s.workshop.shown {
         Some(sh) if !s.workshop.opening => sh.title.clone(),
@@ -1423,6 +1426,51 @@ fn add(s: &mut App, id: String, with_requirements: bool) -> Result<String, Strin
         );
     }
     Ok(said)
+}
+
+/// Keeps the opened collection as a list named after it: installed mods by package ID, the rest
+/// by Workshop ID until installed.
+fn save_collection_list(s: &mut App, id: &str) -> Result<String, String> {
+    let shown = s
+        .workshop
+        .shown
+        .as_ref()
+        .filter(|sh| sh.id == id && sh.collection)
+        .cloned()
+        .ok_or_else(|| crate::language::tr("Open a collection first").to_string())?;
+    if shown.items.is_empty() {
+        return Err(crate::language::tr("This collection has no items to save").into());
+    }
+    let base = shown.title.trim();
+    let base = if base.is_empty() {
+        crate::language::tr("Workshop collection").to_string()
+    } else {
+        base.to_string()
+    };
+    let ids = crate::lists::collection_ids(s, &shown.items);
+    let n = ids.len();
+    let waker = s.waker.clone();
+    let chosen = s.lists.chosen.clone();
+    let from_same = s
+        .lists
+        .kept
+        .iter()
+        .find(|k| k.from == crate::lists::Origin::RimHub && k.collection.as_deref() == Some(id))
+        .map(|k| k.name.clone());
+    let name = match from_same {
+        Some(name) => name,
+        None => s.lists.free_name(&base),
+    };
+    s.lists
+        .keep_as(&name, ids, Some(id.to_string()), waker.as_ref())?;
+    s.lists.chosen = chosen;
+    Ok(crate::tr_count!(
+        n,
+        "Saved {} as a list ({} mod)",
+        "Saved {} as a list ({} mods)",
+        format!("{:?}", name),
+        n
+    ))
 }
 
 /// Downloads RimSort's Steam Workshop Database into RimHub's folder (a big file: a few minutes
@@ -1714,7 +1762,7 @@ fn land(s: &mut App, msg: Msg) {
                 return;
             }
             s.workshop.opening = false;
-            match answer {
+            match *answer {
                 Ok(Some(shown)) => {
                     fetch_hero(s, &shown);
                     s.workshop.preview.get_mut().take();
@@ -2127,6 +2175,10 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         } => {
             let id = chosen(s, id)?;
             add(s, id, *with_requirements)
+        }
+        Action::WorkshopSaveList { id } => {
+            let id = chosen(s, id)?;
+            save_collection_list(s, &id)
         }
         Action::WorkshopWatch { id } => {
             let id = chosen(s, id)?;

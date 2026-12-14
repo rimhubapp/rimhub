@@ -418,6 +418,7 @@ pub fn run(app: &mut App, action: &crate::app::Action) -> Result<String, String>
                 .earlier(*id)
                 .cloned()
                 .ok_or(tr("That earlier load order is no longer kept"))?;
+            app.lists.pending_add = None;
             if !crate::lists::use_ids(app, &earlier.ids) {
                 return Ok(tr("That is the load order already").into());
             }

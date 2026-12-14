@@ -751,6 +751,50 @@ pub const SCENES: &[Scene] = &[
         );
         s.lists.chosen = Some("From a friend".into());
     }),
+    // A list added to the load order with one mod installed (added at the end) and one missing
+    // (offered for queueing on Downloads).
+    ("lists-add-order", |s| {
+        let active = s.mods.list(model::Side::Active)[0];
+        let inactive = s.mods.list(model::Side::Inactive)[0];
+        let (active_id, inactive_id) = (
+            lists::id_of(s.mods.get(active).unwrap()),
+            lists::id_of(s.mods.get(inactive).unwrap()),
+        );
+        let text = format!(
+            "Active [{}][No url specified]\nInactive [{}][No url specified]\nMissing [madeup.missing][No url specified]\n",
+            active_id, inactive_id
+        );
+        act_all(
+            s,
+            &[
+                Action::ListImport {
+                    name: "With friends".into(),
+                    text,
+                },
+                Action::ListAddToOrder {
+                    name: "With friends".into(),
+                },
+                Action::Screen {
+                    screen: layout::Screen::Lists,
+                },
+            ],
+        );
+        s.lists.chosen = Some("With friends".into());
+    }),
+    // The Lists screen's transfer section: the load order text, file saving, modpacks and import.
+    ("lists-transfer", |s| {
+        act_all(
+            s,
+            &[
+                Action::Screen {
+                    screen: layout::Screen::Lists,
+                },
+                Action::ListsSection {
+                    section: lists::Section::Transfer,
+                },
+            ],
+        );
+    }),
     // Lists' Earlier load orders and the journal: a list used twice, textures kept and one taken
     // back, a sort kept.
     ("lists-history", |s| {
@@ -2658,6 +2702,16 @@ pub const SCENES: &[Scene] = &[
     ("workshop-collections", |s| workshop_collections(s, false)),
     ("workshop-collections-light", |s| {
         workshop_collections(s, true)
+    }),
+    // One made-up collection opened: its items and "Save as list".
+    ("workshop-collection", |s| {
+        workshop_collections(s, false);
+        act_all(
+            s,
+            &[Action::WorkshopSelect {
+                id: Some("3000000001".into()),
+            }],
+        );
     }),
     // Cards still loading their pictures beside ones that have theirs.
     ("workshop-loading", |s| {
