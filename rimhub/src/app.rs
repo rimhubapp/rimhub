@@ -521,8 +521,11 @@ pub enum Action {
         path: String,
     },
     /// Writes the current load order as `ModsConfig.xml` to `path`, off the window's thread.
+    /// Headless/agent runs refuse to replace an existing file unless `overwrite` is set.
     ListSaveFile {
         path: String,
+        #[serde(default)]
+        overwrite: bool,
     },
     /// Adds the mods of the list `name` that aren't active to the end of the load order, keeping
     /// the mods already there in place, as one undo step.
@@ -2790,6 +2793,7 @@ impl App {
                 if !self.mods.undo() {
                     return Err(tr("Nothing to undo").into());
                 }
+                self.lists.pending_add = None;
                 self.dep_prompt = None;
                 tr("Undone").into()
             }

@@ -71,12 +71,25 @@ fn load_order_ids(app: &App) -> Vec<String> {
         .collect()
 }
 
+/// List entries resolved to package IDs: a `steam:<id>` entry whose Workshop item is installed
+/// becomes that mod's package ID, so it compares equal to the load order.
+fn resolved_ids(app: &App, ids: &[String]) -> Vec<String> {
+    ids.iter()
+        .map(|id| match crate::lists::steam_id(id) {
+            Some(wid) => crate::lists::installed_by_workshop(app, wid)
+                .and_then(|uid| app.mods.get(uid).map(crate::lists::id_of))
+                .unwrap_or_else(|| id.clone()),
+            None => id.clone(),
+        })
+        .collect()
+}
+
 /// The two sides' names and IDs, or why they can't be had.
 fn sides(app: &App, name: &str, with: Option<&str>) -> Result<[(String, Vec<String>); 2], String> {
     let list = |name: &str| {
         app.lists
             .find(name)
-            .map(|k| (k.name.clone(), k.ids.clone()))
+            .map(|k| (k.name.clone(), resolved_ids(app, &k.ids)))
             .ok_or_else(|| tr!("No list is named {}", format!("{name:?}")))
     };
     let right = match with {
@@ -110,12 +123,15 @@ fn work_out(app: &App, left: (String, Vec<String>), right: (String, Vec<String>)
                 installed: true,
             },
             None => Line {
-                name: app
-                    .mods
-                    .workshop_name(given)
-                    .map(|item| item.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or(key),
+                name: match crate::lists::steam_id(given) {
+                    Some(_) => crate::lists::missing_name(app, given),
+                    None => app
+                        .mods
+                        .workshop_name(given)
+                        .map(|item| item.name.clone())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or(key),
+                },
                 installed: false,
             },
         }
@@ -197,7 +213,13 @@ pub fn compared(app: &App) -> Option<Compared> {
     let (name, with) = app.reference.compare.clone()?;
     let [left, right] = sides(app, &name, with.as_deref()).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (&left, &right, app.mods.workshop_names_len()).hash(&mut hasher);
+    (
+        &left,
+        &right,
+        app.mods.workshop_names_len(),
+        app.mods.revision(),
+    )
+        .hash(&mut hasher);
     let key = hasher.finish();
     if let Some((k, c)) = &*app.reference.cache.borrow()
         && *k == key
@@ -347,6 +369,34 @@ mod tests {
                 with: Some("Old".into())
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_steam_entry_compares_as_its_installed_mod() {
+        let mut all = demo::generate(5);
+        for (i, m) in all.iter_mut().enumerate() {
+            m.id = format!("Test.Mod{i}");
+            m.name = format!("Mod {i}");
+        }
+        all[1].workshop = true;
+        let inactive = all.split_off(3);
+        let mut a = App::with(Mods::new(all, inactive), "test");
+        let wid = crate::unsubscribe::made_up_id(1);
+        a.lists
+            .keep("From Steam", vec![format!("steam:{wid}")], None)
+            .unwrap();
+        a.apply(&Action::ListCompare {
+            name: "From Steam".into(),
+            with: None,
+        })
+        .unwrap();
+        let c = compared(&a).unwrap();
+        assert_eq!(c.both, 1);
+        assert!(
+            c.only_left.is_empty(),
+            "not shown missing: {:?}",
+            c.only_left
         );
     }
 

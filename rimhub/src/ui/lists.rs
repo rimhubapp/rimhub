@@ -809,6 +809,7 @@ fn save_file_dialog(_: &mut App, tx: &mut Tx) {
                 s,
                 Action::ListSaveFile {
                     path: path.display().to_string(),
+                    overwrite: false,
                 },
             );
         }

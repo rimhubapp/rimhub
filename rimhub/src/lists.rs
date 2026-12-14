@@ -40,6 +40,10 @@ pub struct Kept {
     pub name: String,
     pub ids: Vec<String>,
     pub from: Origin,
+    /// The Workshop collection this list was saved from, so saving that collection again
+    /// replaces it while another collection of the same name gets a numbered list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
 }
 
 /// Mods a list add is waiting on: the list and the entries that weren't installed when it ran.
@@ -47,6 +51,12 @@ pub struct Kept {
 pub struct PendingAdd {
     pub list: String,
     pub missing: Vec<String>,
+    /// The active order the add produced: mods land only while it is still the load order.
+    #[serde(skip)]
+    pub order: Vec<u32>,
+    /// Undo length before the first mod landed, so landings from one add undo together.
+    #[serde(skip)]
+    pub undo_base: Option<usize>,
 }
 
 /// A change for the disk, done in the order asked.
@@ -54,6 +64,7 @@ enum Job {
     Save {
         name: String,
         ids: Vec<String>,
+        collection: Option<String>,
     },
     Delete {
         name: String,
@@ -62,6 +73,7 @@ enum Job {
         from: String,
         to: String,
         ids: Vec<String>,
+        collection: Option<String>,
     },
 }
 
@@ -165,6 +177,49 @@ fn saved_said(path: &str) -> String {
     crate::tr!("Saved the load order to {} as ModsConfig.xml", path)
 }
 
+/// A list file's name, ids and collection provenance, or `None` when it isn't a list file.
+/// RimStack's reader ignores the extra `collection` field, so old lists still read without it.
+fn read_saved(path: &Path) -> Option<(String, Vec<String>, Option<String>)> {
+    let root: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let ids = root
+        .get("ids")?
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    let collection = root
+        .get("collection")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    Some((root.get("name")?.as_str()?.to_string(), ids, collection))
+}
+
+/// Writes a list in the shared JSON shape, with RimHub's collection provenance when it has one.
+fn write_list(
+    dir: &Path,
+    name: &str,
+    ids: &[String],
+    collection: Option<&str>,
+) -> Result<(), String> {
+    let Some(collection) = collection else {
+        return kept::save(dir, name, ids).map_err(|e| e.to_string());
+    };
+    if name.trim().is_empty() {
+        return Err(crate::language::tr("Give the list a name").into());
+    }
+    let path = dir.join(format!("{}.json", file_name(name)));
+    if let Some((other, _, _)) = read_saved(&path).filter(|(kept, _, _)| kept != name.trim()) {
+        return Err(crate::tr!(
+            "The list {} already uses the same file name. Give this one another name.",
+            format!("{other:?}")
+        ));
+    }
+    let mut root = serde_json::json!({ "name": name.trim(), "ids": ids });
+    root["collection"] = serde_json::Value::String(collection.into());
+    rimstack_core::base::atomic_file::write(&path, root.to_string()).map_err(|e| e.to_string())
+}
+
 /// Blocks on the disk: RimHub's lists first, so a RimStack list of the same name gives way.
 fn read_all(own: Option<PathBuf>, rimstack: Option<PathBuf>) -> Vec<Kept> {
     let mut found: Vec<Kept> = Vec::new();
@@ -173,10 +228,15 @@ fn read_all(own: Option<PathBuf>, rimstack: Option<PathBuf>) -> Vec<Kept> {
         for saved in kept::all(&dir) {
             let taken = found.iter().any(|k| same(&k.name, &saved.name));
             if let (false, Ok(ids)) = (taken, kept::load(&dir, &saved.name)) {
+                let collection = (from == Origin::RimHub)
+                    .then(|| dir.join(format!("{}.json", file_name(&saved.name))))
+                    .and_then(|path| read_saved(&path))
+                    .and_then(|(_, _, collection)| collection);
                 found.push(Kept {
                     name: saved.name,
                     ids,
                     from,
+                    collection,
                 });
             }
         }
@@ -192,21 +252,30 @@ fn same(a: &str, b: &str) -> bool {
 fn run_job(dir: &std::path::Path, job: Job) -> Result<(), String> {
     let e = |e: rimstack_core::base::error::Error| e.to_string();
     match job {
-        Job::Save { name, ids } => kept::save(dir, &name, &ids).map_err(e),
+        Job::Save {
+            name,
+            ids,
+            collection,
+        } => write_list(dir, &name, &ids, collection.as_deref()),
         Job::Delete { name } => kept::delete(dir, &name).map_err(e),
-        Job::Rename { from, to, ids } => {
+        Job::Rename {
+            from,
+            to,
+            ids,
+            collection,
+        } => {
             // One file already: writing it again is the whole rename.
             if file_name(&from) == file_name(&to) {
-                return kept::save(dir, &to, &ids).map_err(e);
+                return write_list(dir, &to, &ids, collection.as_deref());
             }
             // Names that differ only in case may share a file (Windows, macOS): the old one goes
             // first, or deleting it would take the new one with it.
             if file_name(&from).to_lowercase() == file_name(&to).to_lowercase() {
                 kept::delete(dir, &from).map_err(e)?;
-                return kept::save(dir, &to, &ids).map_err(e);
+                return write_list(dir, &to, &ids, collection.as_deref());
             }
             // Otherwise the new one is written before the old one goes, so a failure loses nothing.
-            kept::save(dir, &to, &ids).map_err(e)?;
+            write_list(dir, &to, &ids, collection.as_deref())?;
             kept::delete(dir, &from).map_err(e)
         }
     }
@@ -223,6 +292,27 @@ impl Lists {
 
     pub fn find(&self, name: &str) -> Option<&Kept> {
         self.kept.iter().find(|k| same(&k.name, name))
+    }
+
+    /// `base`, numbered `base 2`, `base 3` and so on past any kept name or file name clash.
+    pub fn free_name(&self, base: &str) -> String {
+        let base = base.trim();
+        let mut n = 1;
+        loop {
+            let name = match n {
+                1 => base.to_string(),
+                _ => format!("{base} {n}"),
+            };
+            let taken = self.find(&name).is_some()
+                || self.kept.iter().any(|k| {
+                    k.from == Origin::RimHub
+                        && file_name(&k.name).to_lowercase() == file_name(&name).to_lowercase()
+                });
+            if !taken {
+                return name;
+            }
+            n += 1;
+        }
     }
 
     /// Reads both folders: off the window's thread when there is one, in place headless.
@@ -306,10 +396,14 @@ impl Lists {
         {
             self.reading_file = None;
             said = Some(match result {
-                Ok((name, ids)) => match self.keep(&name, ids, waker) {
-                    Ok(()) => opened_said(&name, self.find(&name).map_or(0, |k| k.ids.len())),
-                    Err(why) => why,
-                },
+                Ok((name, ids)) => {
+                    let name = self.free_name(&name);
+                    let n = ids.len();
+                    match self.keep(&name, ids, waker) {
+                        Ok(()) => opened_said(&name, n),
+                        Err(why) => why,
+                    }
+                }
                 Err(why) => crate::tr!("The list file couldn't be read: {}", why),
             });
             changed = true;
@@ -364,6 +458,7 @@ impl Lists {
             }
             None => {
                 let (name, ids) = read_list_file(&path)?;
+                let name = self.free_name(&name);
                 let n = ids.len();
                 self.keep(&name, ids, None)?;
                 Ok(opened_said(&name, n))
@@ -372,13 +467,16 @@ impl Lists {
     }
 
     /// Writes the current load order as `ModsConfig.xml` off the window's thread (in place
-    /// headless).
+    /// headless). Never writes to the game's own `ModsConfig.xml`; headless runs also refuse an
+    /// existing file unless `overwrite` is set.
     pub fn save_file(
         &mut self,
         path: &Path,
         game_version: &str,
         ids: &[String],
         waker: Option<&Waker>,
+        overwrite: bool,
+        game_config: Option<&Path>,
     ) -> Result<String, String> {
         if self.saving_file.is_some() {
             return Err(crate::language::tr("Already saving a list file").into());
@@ -387,8 +485,18 @@ impl Lists {
         if path.extension().is_none() {
             path.set_extension("xml");
         }
-        let text = list_file::written_as_xml(game_version, ids);
+        if game_config.is_some_and(|config| same_path(&path, config)) {
+            return Err(crate::language::tr("Use Save to write the game's load order").into());
+        }
         let shown_path = path.display().to_string();
+        let headless = waker.is_none() || rune::is_headless();
+        if headless && path.exists() && !overwrite {
+            return Err(crate::tr!(
+                "{} already exists; pass overwrite to replace it",
+                shown_path
+            ));
+        }
+        let text = list_file::written_as_xml(game_version, ids);
         match waker {
             Some(waker) => {
                 let (tx, rx) = channel();
@@ -419,6 +527,17 @@ impl Lists {
         ids: Vec<String>,
         waker: Option<&Waker>,
     ) -> Result<(), String> {
+        self.keep_as(name, ids, None, waker)
+    }
+
+    /// Keeps `ids` as `name` with its collection provenance (`None` for a plain list).
+    pub fn keep_as(
+        &mut self,
+        name: &str,
+        ids: Vec<String>,
+        collection: Option<String>,
+        waker: Option<&Waker>,
+    ) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
             return Err(crate::language::tr("Give the list a name").into());
@@ -438,6 +557,7 @@ impl Lists {
             Job::Save {
                 name: name.into(),
                 ids: ids.clone(),
+                collection: collection.clone(),
             },
             waker,
         )?;
@@ -446,10 +566,38 @@ impl Lists {
             name: name.into(),
             ids,
             from: Origin::RimHub,
+            collection,
         });
         self.kept.sort_by_key(|k| k.name.to_lowercase());
         self.chosen = Some(name.into());
         Ok(())
+    }
+}
+
+/// The path a file has (or would have in its canonical folder), for comparing two paths.
+fn canonical_path(path: &Path) -> Option<PathBuf> {
+    if let Ok(found) = std::fs::canonicalize(path) {
+        return Some(found);
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path.file_name()?;
+    std::fs::canonicalize(parent).ok().map(|p| p.join(name))
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let (Some(a), Some(b)) = (canonical_path(a), canonical_path(b)) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
     }
 }
 
@@ -589,14 +737,21 @@ pub fn resolve_installed_entries(app: &mut App, waker: Option<&Waker>) {
             }
         }
         if changed {
-            updates.push((kept.name.clone(), ids));
+            updates.push((kept.name.clone(), ids, kept.collection.clone()));
         }
     }
-    for (name, ids) in updates {
+    for (name, ids, collection) in updates {
         if let Some(kept) = app.lists.kept.iter_mut().find(|k| same(&k.name, &name)) {
             kept.ids = ids.clone();
         }
-        let _ = app.lists.write(Job::Save { name, ids }, waker);
+        let _ = app.lists.write(
+            Job::Save {
+                name,
+                ids,
+                collection,
+            },
+            waker,
+        );
     }
 }
 
@@ -606,38 +761,64 @@ pub fn landed(app: &mut App, uid: u32, source: &str) -> bool {
     let package = app.mods.get(uid).map(id_of).unwrap_or_default();
     let mut add = false;
     if let Some(pending) = app.lists.pending_add.clone() {
-        let mut still = Vec::new();
-        for entry in &pending.missing {
-            let matches = match steam_id(entry) {
-                Some(wid) => wid == source || installed_by_workshop(app, wid) == Some(uid),
-                None => !package.is_empty() && rimstack_core::rimworld::id::fold(entry) == package,
-            };
-            if matches {
-                add = true;
-            } else {
-                still.push(entry.clone());
-            }
-        }
-        if still.len() != pending.missing.len() {
-            app.lists.pending_add = (!still.is_empty()).then(|| PendingAdd {
-                list: pending.list.clone(),
-                missing: still.clone(),
-            });
+        if app.mods.list(Side::Active) != pending.order.as_slice() {
+            // The player changed or took back the order since the add: never append to it now.
+            app.lists.pending_add = None;
             if app
                 .lists
                 .chosen
                 .as_deref()
                 .is_some_and(|c| same(c, &pending.list))
             {
-                app.lists.missing = still;
+                app.lists.missing.clear();
             }
-        }
-    }
-    if add {
-        let mut order = app.mods.list(Side::Active).to_vec();
-        if !order.contains(&uid) {
-            order.push(uid);
-            app.mods.replace_active(order);
+        } else {
+            let mut still = Vec::new();
+            let mut matched = false;
+            for entry in &pending.missing {
+                let matches = match steam_id(entry) {
+                    Some(wid) => wid == source || installed_by_workshop(app, wid) == Some(uid),
+                    None => {
+                        !package.is_empty() && rimstack_core::rimworld::id::fold(entry) == package
+                    }
+                };
+                if matches {
+                    matched = true;
+                } else {
+                    still.push(entry.clone());
+                }
+            }
+            if matched {
+                let mut order = app.mods.list(Side::Active).to_vec();
+                let mut undo_base = pending.undo_base;
+                if !order.contains(&uid) {
+                    order.push(uid);
+                    let base = undo_base.unwrap_or_else(|| app.mods.undo_len());
+                    if app.mods.replace_active(order) {
+                        // All mods landing for one list add share a single undo step.
+                        app.mods.squash_undo_since(base);
+                        undo_base = Some(base);
+                        app.dep_prompt = None;
+                        app.sort = None;
+                        add = true;
+                    }
+                }
+                let order_now = app.mods.list(Side::Active).to_vec();
+                app.lists.pending_add = (!still.is_empty()).then(|| PendingAdd {
+                    list: pending.list.clone(),
+                    missing: still.clone(),
+                    order: order_now,
+                    undo_base,
+                });
+                if app
+                    .lists
+                    .chosen
+                    .as_deref()
+                    .is_some_and(|c| same(c, &pending.list))
+                {
+                    app.lists.missing = still;
+                }
+            }
         }
     }
     let waker = app.waker.clone();
@@ -713,48 +894,62 @@ fn some(ids: &[String], most: usize) -> String {
     said
 }
 
-/// The list as text, in the format RimStack and RimSort share lists in.
-fn listing(app: &App, ids: &[String]) -> String {
+/// The list as text, in the format RimStack and RimSort share lists in, and how many entries
+/// were left out because their Workshop item isn't installed yet (the shared format holds
+/// package IDs only, never `steam:<id>` placeholders).
+fn listing(app: &App, ids: &[String]) -> (String, usize) {
     let found = by_id(app);
-    let entries: Vec<share::Entry> = ids
-        .iter()
-        .map(|id| {
-            let m = found.get(id).and_then(|&u| app.mods.get(u));
-            let installed = m.and_then(|m| m.installed).and_then(|i| {
-                let game = app.game.as_ref()?;
-                game.library.get(i)
-            });
-            match (installed, m) {
-                (Some(i), _) => share::Entry {
-                    package_id: id.clone(),
-                    ..share::Entry::of(i)
-                },
-                (None, Some(m)) => share::Entry {
-                    name: m.name.clone(),
-                    package_id: id.clone(),
-                    url: None,
-                },
-                (None, None) => share::Entry {
-                    name: id.clone(),
-                    package_id: id.clone(),
-                    url: None,
-                },
-            }
-        })
-        .collect();
+    let mut entries = Vec::new();
+    let mut skipped = 0;
+    for given in ids {
+        let (id, m) = match steam_id(given) {
+            Some(wid) => match installed_by_workshop(app, wid)
+                .and_then(|uid| app.mods.get(uid).map(|m| (uid, id_of(m))))
+            {
+                Some((uid, id)) => (id, app.mods.get(uid)),
+                None => {
+                    skipped += 1;
+                    continue;
+                }
+            },
+            None => (
+                given.clone(),
+                found.get(given).and_then(|&u| app.mods.get(u)),
+            ),
+        };
+        let installed = m.and_then(|m| m.installed).and_then(|i| {
+            let game = app.game.as_ref()?;
+            game.library.get(i)
+        });
+        entries.push(match (installed, m) {
+            (Some(i), _) => share::Entry {
+                package_id: id,
+                ..share::Entry::of(i)
+            },
+            (None, Some(m)) => share::Entry {
+                name: m.name.clone(),
+                package_id: id,
+                url: None,
+            },
+            (None, None) => share::Entry {
+                name: id.clone(),
+                package_id: id,
+                url: None,
+            },
+        });
+    }
     let version = app
         .game
         .as_ref()
         .map(|g| g.library.game_version.clone())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "unknown".into());
-    share::listing(&version, &entries)
+    (share::listing(&version, &entries), skipped)
 }
 
-/// Handles the list actions for `App::run`.
 /// The load order as text, as it's copied and shared.
 pub fn order_listing(app: &App) -> String {
-    listing(app, &active_ids(app))
+    listing(app, &active_ids(app)).0
 }
 
 /// RimWorld's expansions in the order they came out; any newer one follows them.
@@ -908,18 +1103,21 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             let added = order.len() - active.len();
             app.lists.chosen = Some(list.name.clone());
             app.lists.missing = missing.clone();
-            app.lists.pending_add = (!missing.is_empty()).then(|| PendingAdd {
-                list: list.name.clone(),
-                missing: missing.clone(),
-            });
             app.dep_prompt = None;
             app.sort = None;
             let moved = added > 0 && app.mods.replace_active(order);
+            let order_now = app.mods.list(Side::Active).to_vec();
+            app.lists.pending_add = (!missing.is_empty()).then(|| PendingAdd {
+                list: list.name.clone(),
+                missing: missing.clone(),
+                order: order_now,
+                undo_base: None,
+            });
             let mut said = if moved {
                 crate::tr_count!(
                     added,
-                    "Added {} mod from {} to the end of the load order (undo takes it back; Save writes it; Sort can place it)",
-                    "Added {} mods from {} to the end of the load order (undo takes it back; Save writes it; Sort can place them)",
+                    "Added {} mod from {} to the end of the load order",
+                    "Added {} mods from {} to the end of the load order",
                     added,
                     format!("{:?}", list.name)
                 )
@@ -948,22 +1146,44 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 return Err(crate::language::tr("No list add is waiting on mods").into());
             };
             let mut known: Vec<(String, String)> = Vec::new();
+            let mut still = Vec::new();
             let mut unknown = 0;
             for id in &pending.missing {
                 match steam_id(id) {
                     Some(wid) => {
+                        still.push(id.clone());
                         let title = crate::tr!("Workshop item {}", wid).to_string();
                         if installed_by_workshop(app, wid).is_none() {
                             known.push((wid.to_string(), title));
                         }
                     }
                     None => match app.mods.workshop_name(id) {
-                        Some(item) if installed_by_workshop(app, &item.workshop_id).is_none() => {
-                            known.push((item.workshop_id.clone(), item.name.clone()));
+                        Some(item) => {
+                            still.push(id.clone());
+                            if installed_by_workshop(app, &item.workshop_id).is_none() {
+                                known.push((item.workshop_id.clone(), item.name.clone()));
+                            }
                         }
-                        Some(_) => {}
+                        // Nothing can queue an entry with no Workshop ID or database name: stop
+                        // waiting on it once the player has been told.
                         None => unknown += 1,
                     },
+                }
+            }
+            if unknown > 0 {
+                app.lists.pending_add = (!still.is_empty()).then(|| PendingAdd {
+                    list: pending.list.clone(),
+                    missing: still.clone(),
+                    order: pending.order.clone(),
+                    undo_base: pending.undo_base,
+                });
+                if app
+                    .lists
+                    .chosen
+                    .as_deref()
+                    .is_some_and(|c| same(c, &pending.list))
+                {
+                    app.lists.missing = still;
                 }
             }
             let n = app.downloads.queue_workshop(&known, false);
@@ -1064,6 +1284,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                     from: list.name.clone(),
                     to: to.into(),
                     ids: list.ids.clone(),
+                    collection: list.collection.clone(),
                 },
                 waker.as_ref(),
             )?;
@@ -1096,21 +1317,33 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                     active_ids(app),
                 ),
             };
-            let n = ids.len();
-            app.lists.exported = Some(listing(app, &ids));
-            crate::tr_count!(
+            let (text, skipped) = listing(app, &ids);
+            let n = ids.len() - skipped;
+            app.lists.exported = Some(text);
+            let mut said = crate::tr_count!(
                 n,
                 "{} as text ({} mod), in the format RimStack and RimSort share",
                 "{} as text ({} mods), in the format RimStack and RimSort share",
                 title,
                 n
-            )
+            );
+            if skipped > 0 {
+                said += &crate::tr_n!(
+                    skipped,
+                    ". {} entry not installed yet was left out",
+                    ". {} entries not installed yet were left out"
+                );
+            }
+            said
         }
-        Action::ListNew { expansions } => return start_fresh(app, *expansions),
+        Action::ListNew { expansions } => {
+            app.lists.pending_add = None;
+            return start_fresh(app, *expansions);
+        }
         Action::ListOpenFile { path } => {
             return app.lists.open_file(Path::new(path), waker.as_ref());
         }
-        Action::ListSaveFile { path } => {
+        Action::ListSaveFile { path, overwrite } => {
             let ids = app.mods.active_ids();
             let version = app
                 .game
@@ -1118,9 +1351,15 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
                 .map(|g| g.library.game_version.clone())
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| app.mods.current_game());
-            return app
-                .lists
-                .save_file(Path::new(path), &version, &ids, waker.as_ref());
+            let game_config = app.game.as_ref().map(|g| g.config.clone());
+            return app.lists.save_file(
+                Path::new(path),
+                &version,
+                &ids,
+                waker.as_ref(),
+                *overwrite,
+                game_config.as_deref(),
+            );
         }
         Action::ListImport { name, text } => {
             if let Some(page) = rimstack_core::sources::rentry::link_id(text) {
@@ -1180,7 +1419,8 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             }
             // Adding to a list doesn't make it the one the load order came from.
             let chosen = app.lists.chosen.clone();
-            app.lists.keep(&list.name, ids, waker.as_ref())?;
+            app.lists
+                .keep_as(&list.name, ids, list.collection.clone(), waker.as_ref())?;
             app.lists.chosen = chosen;
             let mut said = crate::tr_n!(
                 added,
@@ -1504,6 +1744,7 @@ mod tests {
         let out = root.join("out.xml");
         a.apply(&Action::ListSaveFile {
             path: out.display().to_string(),
+            overwrite: false,
         })
         .unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
@@ -1514,9 +1755,54 @@ mod tests {
         let no_ext = root.join("plain");
         a.apply(&Action::ListSaveFile {
             path: no_ext.display().to_string(),
+            overwrite: false,
         })
         .unwrap();
         assert!(root.join("plain.xml").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saving_to_file_refuses_the_games_mods_config_and_existing_files_headless() {
+        let (mut a, root) = app("save-guard");
+        let config = root.join("Config").join("ModsConfig.xml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "keep me").unwrap();
+        a.game = Some(crate::game::Game::at(config.clone(), Default::default()));
+        let sideways = root
+            .join("Config")
+            .join("..")
+            .join("Config")
+            .join("ModsConfig.xml");
+        let err = a
+            .apply(&Action::ListSaveFile {
+                path: sideways.display().to_string(),
+                overwrite: true,
+            })
+            .unwrap_err();
+        assert_eq!(err, "Use Save to write the game's load order");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "keep me");
+
+        let out = root.join("out.xml");
+        std::fs::write(&out, "old").unwrap();
+        let err = a
+            .apply(&Action::ListSaveFile {
+                path: out.display().to_string(),
+                overwrite: false,
+            })
+            .unwrap_err();
+        assert!(
+            err.contains("already exists") && err.contains("overwrite"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
+        a.apply(&Action::ListSaveFile {
+            path: out.display().to_string(),
+            overwrite: true,
+        })
+        .unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(list_file::read(&text).unwrap(), a.mods.active_ids());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1536,6 +1822,180 @@ mod tests {
         assert_eq!(a.mods.undo_len(), 1);
         a.apply(&Action::Undo).unwrap();
         assert_eq!(active_ids(&a), before);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn opening_two_files_with_the_same_stem_keeps_both_lists() {
+        let (mut a, root) = app("same-stem");
+        let files = root.join("files");
+        std::fs::create_dir_all(files.join("one")).unwrap();
+        std::fs::create_dir_all(files.join("two")).unwrap();
+        let first = files.join("one").join("ModsConfig.xml");
+        let second = files.join("two").join("ModsConfig.xml");
+        std::fs::write(
+            &first,
+            "<?xml version=\"1.0\"?><ModsConfigData><version>1.6</version><activeMods><li>test.mod1</li></activeMods></ModsConfigData>",
+        )
+        .unwrap();
+        std::fs::write(
+            &second,
+            "<?xml version=\"1.0\"?><ModsConfigData><version>1.6</version><activeMods><li>test.mod3</li></activeMods></ModsConfigData>",
+        )
+        .unwrap();
+        a.apply(&Action::ListOpenFile {
+            path: first.display().to_string(),
+        })
+        .unwrap();
+        a.apply(&Action::ListOpenFile {
+            path: second.display().to_string(),
+        })
+        .unwrap();
+        assert_eq!(a.lists.find("ModsConfig").unwrap().ids, ["test.mod1"]);
+        assert_eq!(a.lists.find("ModsConfig 2").unwrap().ids, ["test.mod3"]);
+        assert!(root.join("RimHub").join("ModsConfig.json").exists());
+        assert!(root.join("RimHub").join("ModsConfig 2.json").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn steam_entries_are_left_out_of_exported_text() {
+        let (mut a, root) = app("steam-export");
+        let ids = vec!["test.mod1".to_string(), "steam:3100000001".into()];
+        a.lists.keep("With Steam", ids, None).unwrap();
+        a.apply(&Action::ListExport {
+            name: Some("With Steam".into()),
+        })
+        .unwrap();
+        let said = a.notice.clone();
+        let text = a.lists.exported.clone().unwrap();
+        assert!(text.contains("Mod 1 [test.mod1]"), "{text}");
+        assert!(!text.contains("steam:"), "{text}");
+        assert!(!text.contains("3100000001"), "{text}");
+        assert!(
+            said.contains("1 entry") && said.contains("left out"),
+            "{said}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unknown_missing_entries_stop_waiting_once_reported() {
+        let (mut a, root) = app("unknown-missing");
+        a.lists
+            .keep("Gone", vec!["madeup.gone".into()], None)
+            .unwrap();
+        a.apply(&Action::ListAddToOrder {
+            name: "Gone".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            a.lists.pending_add.as_ref().unwrap().missing,
+            ["madeup.gone"]
+        );
+        a.apply(&Action::ListQueueMissing).unwrap();
+        let said = a.notice.clone();
+        assert!(said.contains("doesn't know where to get"), "{said}");
+        assert!(a.lists.pending_add.is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn undo_then_download_lands_leaves_the_order_unchanged() {
+        let root = std::env::temp_dir().join(format!("rimhub-undo-landed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut a = App::demo();
+        a.lists = Lists::at(Some(root.join("RimHub")), None);
+        a.apply(&Action::WorkshopKeyKeep {
+            key: Some(crate::workshop::Secret("made-up".into())),
+        })
+        .unwrap();
+        a.apply(&Action::WorkshopSwitch {
+            switch: crate::workshop::Switch::Collections,
+            on: Some(true),
+        })
+        .unwrap();
+        let inactive = a.mods.list(Side::Inactive)[0];
+        let installed_id = id_of(a.mods.get(inactive).unwrap());
+        a.lists
+            .keep(
+                "Waiting",
+                vec![installed_id, "steam:3100000001".into()],
+                None,
+            )
+            .unwrap();
+        let before = a.mods.list(Side::Active).to_vec();
+        a.apply(&Action::ListAddToOrder {
+            name: "Waiting".into(),
+        })
+        .unwrap();
+        assert!(a.lists.pending_add.is_some());
+        a.apply(&Action::ListQueueMissing).unwrap();
+        a.apply(&Action::Undo).unwrap();
+        assert_eq!(a.mods.list(Side::Active), before);
+        assert!(a.lists.pending_add.is_none());
+        a.apply(&Action::DownloadsStart).unwrap();
+        assert!(
+            installed_by_workshop(&a, "3100000001").is_some(),
+            "the queued mod installed"
+        );
+        assert_eq!(
+            a.mods.list(Side::Active),
+            before,
+            "landing after Undo never appends to the taken-back order"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_collection_lists_numbers_past_other_lists_and_replaces_its_own() {
+        let root =
+            std::env::temp_dir().join(format!("rimhub-collection-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut a = App::demo();
+        a.lists = Lists::at(Some(root.join("RimHub")), None);
+        a.apply(&Action::WorkshopKeyKeep {
+            key: Some(crate::workshop::Secret("made-up".into())),
+        })
+        .unwrap();
+        a.apply(&Action::WorkshopSwitch {
+            switch: crate::workshop::Switch::Collections,
+            on: Some(true),
+        })
+        .unwrap();
+        a.apply(&Action::WorkshopSelect {
+            id: Some("3000000001".into()),
+        })
+        .unwrap();
+        a.lists
+            .keep("Fixture Collection", vec!["test.mod1".into()], None)
+            .unwrap();
+        a.apply(&Action::WorkshopSaveList { id: None }).unwrap();
+        assert_eq!(
+            a.lists.find("Fixture Collection").unwrap().ids,
+            ["test.mod1"],
+            "the unrelated list is kept"
+        );
+        let numbered = a.lists.find("Fixture Collection 2").unwrap().clone();
+        assert_eq!(numbered.collection.as_deref(), Some("3000000001"));
+        a.apply(&Action::WorkshopSaveList { id: None }).unwrap();
+        assert_eq!(
+            a.lists.kept.len(),
+            2,
+            "same collection replaces its own list"
+        );
+        a.lists.read(None);
+        assert_eq!(
+            a.lists
+                .find("Fixture Collection 2")
+                .unwrap()
+                .collection
+                .as_deref(),
+            Some("3000000001"),
+            "collection provenance survives a disk read"
+        );
+        a.apply(&Action::WorkshopSaveList { id: None }).unwrap();
+        assert_eq!(a.lists.kept.len(), 2);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1599,11 +2059,18 @@ mod tests {
                 .chain([installed_id.clone()])
                 .collect::<Vec<_>>()
         );
+        let undo_after_add = a.mods.undo_len();
+        let after_add = active_ids(&a);
         a.apply(&Action::ListQueueMissing).unwrap();
         assert_eq!(a.lists.pending_add.as_ref().unwrap().missing.len(), 1);
         a.apply(&Action::DownloadsStart).unwrap();
         assert!(a.lists.pending_add.is_none());
         assert!(a.lists.missing.is_empty());
+        assert_eq!(
+            a.mods.undo_len(),
+            undo_after_add + 1,
+            "landing one undo step"
+        );
         let resolved = a.lists.find("Fixture Collection").unwrap().clone();
         assert_eq!(resolved.ids.len(), 2);
         assert!(resolved.ids.iter().all(|id| !id.starts_with("steam:")));
@@ -1614,10 +2081,17 @@ mod tests {
         );
         assert_eq!(
             active_ids(&a),
-            before
-                .into_iter()
-                .chain([installed_id, resolved.ids[0].clone()])
+            after_add
+                .iter()
+                .cloned()
+                .chain([resolved.ids[0].clone()])
                 .collect::<Vec<_>>()
+        );
+        a.apply(&Action::Undo).unwrap();
+        assert_eq!(
+            active_ids(&a),
+            after_add,
+            "undo takes back only the landing"
         );
         let _ = std::fs::remove_dir_all(root);
     }

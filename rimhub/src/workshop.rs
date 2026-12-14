@@ -1441,17 +1441,28 @@ fn save_collection_list(s: &mut App, id: &str) -> Result<String, String> {
     if shown.items.is_empty() {
         return Err(crate::language::tr("This collection has no items to save").into());
     }
-    let name = shown.title.trim();
-    let name = if name.is_empty() {
+    let base = shown.title.trim();
+    let base = if base.is_empty() {
         crate::language::tr("Workshop collection").to_string()
     } else {
-        name.to_string()
+        base.to_string()
     };
     let ids = crate::lists::collection_ids(s, &shown.items);
     let n = ids.len();
     let waker = s.waker.clone();
     let chosen = s.lists.chosen.clone();
-    s.lists.keep(&name, ids, waker.as_ref())?;
+    let from_same = s
+        .lists
+        .kept
+        .iter()
+        .find(|k| k.from == crate::lists::Origin::RimHub && k.collection.as_deref() == Some(id))
+        .map(|k| k.name.clone());
+    let name = match from_same {
+        Some(name) => name,
+        None => s.lists.free_name(&base),
+    };
+    s.lists
+        .keep_as(&name, ids, Some(id.to_string()), waker.as_ref())?;
     s.lists.chosen = chosen;
     Ok(crate::tr_count!(
         n,

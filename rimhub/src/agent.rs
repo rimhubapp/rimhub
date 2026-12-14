@@ -366,7 +366,7 @@ pub fn describe(app: &App) -> Value {
                     {"do": "list_export", "name": "Medieval run"}, {"do": "list_export"},
                     {"do": "list_import", "name": "From a friend", "text": "Harmony [brrainz.harmony][No url specified]"},
                     {"do": "list_open_file", "path": "C:/path/to/ModsConfig.xml"},
-                    {"do": "list_save_file", "path": "C:/path/to/ModsConfig.xml"},
+                    {"do": "list_save_file", "path": "C:/path/to/MyLoadOrder.xml"},
                     {"do": "list_add_to_order", "name": "Medieval run"},
                     {"do": "list_queue_missing"}, {"do": "list_pending_dismiss"},
                     {"do": "list_compare", "name": "Medieval run"}, {"do": "list_compare", "name": "Medieval run", "with": "Vanilla plus"},
