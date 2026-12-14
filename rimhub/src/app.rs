@@ -515,6 +515,25 @@ pub enum Action {
         name: String,
         text: String,
     },
+    /// Reads a load order file (ModsConfig.xml, RimSort's list, `.rml`, a save, RimStack JSON or
+    /// text) into a list named after the file, off the window's thread.
+    ListOpenFile {
+        path: String,
+    },
+    /// Writes the current load order as `ModsConfig.xml` to `path`, off the window's thread.
+    ListSaveFile {
+        path: String,
+    },
+    /// Adds the mods of the list `name` that aren't active to the end of the load order, keeping
+    /// the mods already there in place, as one undo step.
+    ListAddToOrder {
+        name: String,
+    },
+    /// Queues the mods a list add is waiting on from Downloads; they join the load order once
+    /// installed.
+    ListQueueMissing,
+    /// Dismisses the offer to queue a list add's missing mods.
+    ListPendingDismiss,
     /// Makes the load order the game alone, or the game and its expansions.
     ListNew {
         expansions: bool,
@@ -1561,6 +1580,12 @@ pub enum Action {
         id: Option<String>,
         #[serde(default)]
         with_requirements: bool,
+    },
+    /// Keeps an opened Workshop collection as a list named after it: installed mods by package
+    /// ID, the rest by Workshop ID (`steam:<id>`) until installed.
+    WorkshopSaveList {
+        #[serde(default)]
+        id: Option<String>,
     },
     /// Watches an item for updates, or stops (RimStack's `watchedMods`): the item opened when
     /// `id` is left out. Updates are checked while the window is open.
@@ -3060,6 +3085,11 @@ impl App {
             | Action::ListExport { .. }
             | Action::ListAdd { .. }
             | Action::ListImport { .. }
+            | Action::ListOpenFile { .. }
+            | Action::ListSaveFile { .. }
+            | Action::ListAddToOrder { .. }
+            | Action::ListQueueMissing
+            | Action::ListPendingDismiss
             | Action::ListNew { .. } => return crate::lists::run(self, action),
             Action::SwipePhoto { .. } => return crate::swipe::run(self, action),
             Action::SteamCmdAsk
@@ -3553,6 +3583,7 @@ impl App {
             | Action::WorkshopRelated { .. }
             | Action::WorkshopBack
             | Action::WorkshopAdd { .. }
+            | Action::WorkshopSaveList { .. }
             | Action::WorkshopWatch { .. }
             | Action::WorkshopOpenPage { .. }
             | Action::WorkshopFilters { .. }

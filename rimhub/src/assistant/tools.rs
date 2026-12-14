@@ -197,6 +197,11 @@ pub fn class(action: &Action) -> Class {
         | A::ListExport { .. }
         | A::ListAdd { .. }
         | A::ListImport { .. }
+        | A::ListOpenFile { .. }
+        | A::ListSaveFile { .. }
+        | A::ListAddToOrder { .. }
+        | A::ListQueueMissing
+        | A::ListPendingDismiss
         | A::ListNew { .. }
         | A::RentryAsk
         | A::RentryCancel
@@ -488,6 +493,7 @@ pub fn class(action: &Action) -> Class {
         | A::WorkshopRelated { .. }
         | A::WorkshopBack
         | A::WorkshopAdd { .. }
+        | A::WorkshopSaveList { .. }
         | A::WorkshopWatch { .. }
         | A::WorkshopOpenPage { .. }
         | A::WorkshopFilters { .. }

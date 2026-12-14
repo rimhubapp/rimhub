@@ -6,7 +6,7 @@
 use crate::language::tr;
 use crate::tr;
 use rimstack_core::rimworld::id::fold;
-use rune::{El, Tx, col, el, icon, row, text};
+use rune::{El, FileDialogOptions, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, TextArea, TextInput};
 
 use super::atlas::{self, Kind, Tone};
@@ -243,7 +243,24 @@ fn missing(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let list = s.lists.chosen.clone().unwrap_or_default();
+    let pending = s.lists.pending_add.is_some();
     let t = atlas::t();
+    let intro = match pending {
+        true => crate::tr_count!(
+            gone.len(),
+            "{} mod in {} isn't installed yet. Queue it for download and it joins the load order once installed:",
+            "{} mods in {} aren't installed yet. Queue them for download and they join the load order once installed:",
+            gone.len(),
+            list
+        ),
+        false => crate::tr_count!(
+            gone.len(),
+            "{} mod in {} is not installed, so it was left out:",
+            "{} mods in {} are not installed, so they were left out:",
+            gone.len(),
+            list
+        ),
+    };
     Some(
         col()
             .key("lists-missing")
@@ -255,29 +272,46 @@ fn missing(s: &App, k: &Kit) -> Option<El> {
             .fill(t.warn.alpha(0.12))
             .border(1.0, t.warn.alpha(0.45))
             .child(
-                text(crate::tr_count!(
-                    gone.len(),
-                    "{} mod in {} is not installed, so it was left out:",
-                    "{} mods in {} are not installed, so they were left out:",
-                    gone.len(),
-                    list
-                ))
-                .font(k.ty.small_medium)
-                .color(t.warn)
-                .wrap(),
+                text(intro)
+                    .font(k.ty.small_medium)
+                    .color(t.warn)
+                    .wrap(),
             )
             .child(
                 // The Workshop's names, when its database knows the package IDs.
                 text(
                     gone.iter()
-                        .map(|id| s.mods.missing_name(id))
+                        .map(|id| crate::lists::missing_name(s, id))
                         .collect::<Vec<_>>()
                         .join(", "),
                 )
                 .font(k.ty.small)
                 .color(t.ink)
                 .wrap(),
-            ),
+            )
+            .children(pending.then(|| {
+                row()
+                    .gap(8.0)
+                    .flex_wrap()
+                    .center_y()
+                    .child(
+                        atlas::button(
+                            "lists-pending-queue",
+                            tr("Queue for download"),
+                            Kind::Secondary,
+                            None,
+                        )
+                        .on_press(|s: &mut App| act(s, Action::ListQueueMissing))
+                        .help(tr(
+                            "Queue these mods on Downloads; they join the load order once installed",
+                        )),
+                    )
+                    .child(link(
+                        "lists-pending-dismiss",
+                        tr("Don't queue"),
+                        Action::ListPendingDismiss,
+                    ))
+            })),
     )
 }
 
@@ -397,6 +431,19 @@ fn expansion(s: &App, l: &Kept, key: &str, inline: Option<El>, k: &Kit) -> El {
     .help(tr(
         "Put this list in the load order (undo takes it back; Save writes it)",
     ));
+    let add_to_order = atlas::button(
+        &format!("lists-add-order-{key}"),
+        tr("Add to load order"),
+        Kind::Secondary,
+        None,
+    )
+    .on_press({
+        let name = name.clone();
+        move |s: &mut App| act(s, Action::ListAddToOrder { name: name.clone() })
+    })
+    .help(tr(
+        "Add the mods this list has that aren't active, keeping the mods already in the load order in place",
+    ));
     let copy = atlas::icon_button(
         &format!("lists-copy-{key}"),
         &lucide::COPY,
@@ -424,6 +471,7 @@ fn expansion(s: &App, l: &Kept, key: &str, inline: Option<El>, k: &Kit) -> El {
         .center_y()
         .flex_wrap()
         .child(load)
+        .child(add_to_order)
         .child(reference::compare_button(&l.name, key, k))
         .child(copy)
         .children(delete);
@@ -481,7 +529,7 @@ fn expansion(s: &App, l: &Kept, key: &str, inline: Option<El>, k: &Kit) -> El {
         .gap(12.0)
         .child(atlas::meta(provenance))
         .child(atlas::meta(tr(
-            "Load replaces the load order. Save writes it. Undo restores the previous order.",
+            "Load replaces the load order; Add to load order keeps what's there. Save writes it. Undo restores the previous order.",
         )))
         .child(actions)
         .child(settings)
@@ -552,6 +600,18 @@ fn transfer(s: &App, k: &Kit) -> El {
                             .on_press_tx(|s: &mut App, tx: &mut Tx| {
                                 act_copying(s, Action::ListExport { name: None }, tx)
                             }),
+                        )
+                        .child(
+                            atlas::button(
+                                "lists-save-file",
+                                tr("Save to file…"),
+                                Kind::Secondary,
+                                None,
+                            )
+                            .on_press_tx(|s: &mut App, tx: &mut Tx| save_file_dialog(s, tx))
+                            .help(tr(
+                                "Write the current load order as ModsConfig.xml to a file",
+                            )),
                         )
                         .child(
                             atlas::button(
@@ -697,7 +757,62 @@ fn import(s: &App, k: &Kit) -> El {
                 .w_full(),
         )
         .child(area)
-        .child(row().gap(8.0).flex_wrap().child(paste).child(import))
+        .child(
+            row()
+                .gap(8.0)
+                .flex_wrap()
+                .child(
+                    atlas::button(
+                        "lists-open-file",
+                        tr("Open file…"),
+                        Kind::Secondary,
+                        None,
+                    )
+                    .on_press_tx(|s: &mut App, tx: &mut Tx| open_file_dialog(s, tx))
+                    .help(tr(
+                        "Read a ModsConfig.xml, RimSort list, .rml, save, RimStack list or text file into a list named after the file",
+                    )),
+                )
+                .child(paste)
+                .child(import),
+        )
+}
+
+fn open_file_dialog(_: &mut App, tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: tr("Open a mod list").into(),
+        ..FileDialogOptions::new()
+    }
+    .filter(tr("Mod lists"), &["xml", "rml", "json", "txt", "md", "rws"]);
+    tx.open_file(options, |s: &mut App, picked, _: &mut Tx| {
+        if let Ok(Some(path)) = picked {
+            act(
+                s,
+                Action::ListOpenFile {
+                    path: path.display().to_string(),
+                },
+            );
+        }
+    });
+}
+
+fn save_file_dialog(_: &mut App, tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: tr("Save the load order").into(),
+        file_name: Some("ModsConfig.xml".into()),
+        ..FileDialogOptions::new()
+    }
+    .filter(tr("ModsConfig.xml"), &["xml"]);
+    tx.save_file(options, |s: &mut App, picked, _: &mut Tx| {
+        if let Ok(Some(path)) = picked {
+            act(
+                s,
+                Action::ListSaveFile {
+                    path: path.display().to_string(),
+                },
+            );
+        }
+    });
 }
 
 /// The name typed above, else "Imported list", numbered past any taken.
