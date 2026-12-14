@@ -553,7 +553,8 @@ pub fn describe(app: &App) -> Value {
                 {"do": "mod_answer", "mods": [active], "answer": "didnt"},
                 {"do": "mod_answer", "mods": [active], "answer": "unknown"},
                 {"do": "answers_search", "text": "pawns"},
-                {"do": "answers_show_answered", "on": true}
+                {"do": "answers_filter", "show": "answered"},
+                {"do": "answers_sort", "by": "my_answer"}
         ]),
     ) {
         all.extend(more);

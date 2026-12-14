@@ -10,11 +10,62 @@ use crate::model::{Side, is_official, rule_key};
 use crate::reports::{MarkState, PendingAnswer, clean_version};
 use crate::session::{Answer, Given};
 use crate::{tr, tr_n};
+use serde::{Deserialize, Serialize};
+
+/// Which mods the answers page lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Filter {
+    /// Not yet sent for this game version: unmarked, pending and waiting ones.
+    #[default]
+    ToAnswer,
+    /// Marked in any way, to look over or change.
+    Answered,
+    All,
+}
+
+impl Filter {
+    pub const ALL: [Filter; 3] = [Filter::ToAnswer, Filter::Answered, Filter::All];
+
+    fn keeps(self, state: Option<MarkState>) -> bool {
+        match self {
+            Filter::ToAnswer => !matches!(state, Some(MarkState::Sent { .. })),
+            Filter::Answered => state.is_some(),
+            Filter::All => true,
+        }
+    }
+}
+
+/// The order of the answers page's list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    #[default]
+    LoadOrder,
+    Name,
+    /// Didn't work first, then worked, then unmarked.
+    MyAnswer,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 3] = [Sort::LoadOrder, Sort::Name, Sort::MyAnswer];
+}
 
 #[derive(Default)]
 pub struct Answers {
     /// Bumped whenever the rows the answers page draws change, for virtual rows.
     pub revision: u64,
+    pub filter: Filter,
+    pub sort: Sort,
+    /// The list shows something else now: the window puts it back at the top.
+    pub scroll_reset: bool,
+}
+
+impl Answers {
+    fn relist(&mut self) {
+        self.revision += 1;
+        self.scroll_reset = true;
+    }
 }
 
 /// One active mod on the answers page.
@@ -28,13 +79,15 @@ pub struct Row {
     pub state: Option<MarkState>,
 }
 
-/// The rows the answers page shows: active mods that were not answered and sent for this game
-/// version, unless "Show answered" is on. Searched by name or package ID.
+/// The rows the answers page shows: the active mods the filter keeps, searched by name or
+/// package ID, in the chosen order.
 pub struct Shown {
     pub rows: Vec<Row>,
-    /// Sent answers among active mods, whether shown or not.
+    /// Active mods marked in any way, whether shown or not.
     pub answered: usize,
-    /// All active mods, before the search and the answered switch.
+    /// Active mods with nothing sent for this game version.
+    pub to_answer: usize,
+    /// All active mods, before the search and the filter.
     pub total: usize,
 }
 
@@ -64,14 +117,17 @@ pub fn shown(s: &App) -> Shown {
     let total = all.len();
     let answered = all
         .iter()
-        .filter(|r| matches!(r.state, Some(MarkState::Sent { .. })))
+        .filter(|r| Filter::Answered.keeps(r.state))
+        .count();
+    let to_answer = all
+        .iter()
+        .filter(|r| Filter::ToAnswer.keeps(r.state))
         .count();
     let word = s.reports.search.text.trim().to_lowercase();
-    let rows = all
+    let mut rows: Vec<Row> = all
         .into_iter()
         .filter(|r| {
-            let sent = matches!(r.state, Some(MarkState::Sent { .. }));
-            if sent && !s.reports.show_answered {
+            if !s.answers.filter.keeps(r.state) {
                 return false;
             }
             word.is_empty()
@@ -80,9 +136,20 @@ pub fn shown(s: &App) -> Shown {
                 || r.key.contains(&word)
         })
         .collect();
+    // Stable, so mods that tie keep their load order.
+    match s.answers.sort {
+        Sort::LoadOrder => {}
+        Sort::Name => rows.sort_by_key(|r| r.name.to_lowercase()),
+        Sort::MyAnswer => rows.sort_by_key(|r| match r.state.map(MarkState::worked) {
+            Some(false) => 0,
+            Some(true) => 1,
+            None => 2,
+        }),
+    }
     Shown {
         rows,
         answered,
+        to_answer,
         total,
     }
 }
@@ -104,17 +171,23 @@ pub fn run(s: &mut App, action: &Action) -> Result<String, String> {
         Action::AnswersSearch { text } => {
             if s.reports.search.text != *text {
                 s.reports.search = rune::TextEdit::new(text.as_str());
-                s.answers.revision += 1;
+                s.answers.relist();
             }
             Ok(String::new())
         }
-        Action::AnswersShowAnswered { on } => {
-            s.reports.show_answered = *on;
-            s.answers.revision += 1;
-            Ok(match on {
-                true => tr("Showing answered mods too").into(),
-                false => tr("Showing mods still to answer").into(),
+        Action::AnswersFilter { show } => {
+            s.answers.filter = *show;
+            s.answers.relist();
+            Ok(match show {
+                Filter::ToAnswer => tr("Showing mods still to answer").into(),
+                Filter::Answered => tr("Showing answered mods").into(),
+                Filter::All => tr("Showing every mod").into(),
             })
+        }
+        Action::AnswersSort { by } => {
+            s.answers.sort = *by;
+            s.answers.relist();
+            Ok(String::new())
         }
         Action::ModAnswer { mods, answer } => mark(s, mods, *answer),
         _ => unreachable!("only answer actions reach here"),
@@ -287,7 +360,8 @@ pub fn describe(s: &App) -> serde_json::Value {
     serde_json::json!({
         "open": s.screen == Screen::Answers,
         "search": s.reports.search.text,
-        "show_answered": s.reports.show_answered,
+        "show": s.answers.filter,
+        "sort": s.answers.sort,
         "pending": crate::reports::pending_count(s),
         "answered": shown.answered,
         "total": shown.total,
@@ -355,6 +429,26 @@ mod tests {
         let mut app = App::demo();
         let uids = active(&app, 2);
         let uid = uids[0];
+        let offers = |app: &App| {
+            crate::mod_menu::mod_entries(app, uid)
+                .iter()
+                .any(|e| matches!(e, crate::mod_menu::Entry::Item(i) if i.id == "answer-worked"))
+        };
+        // A mod that says it supports this version has nothing to mark in its menu.
+        app.mods.learn(|u, m| {
+            if uids.contains(&u) {
+                m.latest_game = "1.6".into();
+            }
+            uids.contains(&u)
+        });
+        assert!(!offers(&app));
+        app.mods.learn(|u, m| {
+            if uids.contains(&u) {
+                m.latest_game = "1.4".into();
+            }
+            uids.contains(&u)
+        });
+        assert!(offers(&app));
         app.apply(&Action::Select {
             name: format!("#{uid}"),
         })
@@ -512,7 +606,7 @@ mod tests {
         step(&mut rt);
         assert_eq!(rt.state.screen, Screen::Answers);
         assert!(rt.find("answers-title").is_some());
-        assert!(rt.find("answers-show-answered").is_some());
+        assert!(rt.find("answers-filter").is_some());
         let first = uids[0];
         assert!(rt.find(&format!("answers-row-{first}")).is_some());
     }
@@ -541,8 +635,10 @@ mod tests {
         let view = shown(&app);
         assert_eq!(view.answered, 1);
         assert!(view.rows.iter().all(|r| r.uid != uid), "hidden by default");
-        app.apply(&Action::AnswersShowAnswered { on: true })
-            .unwrap();
+        app.apply(&Action::AnswersFilter {
+            show: Filter::Answered,
+        })
+        .unwrap();
         let view = shown(&app);
         assert_eq!(
             view.rows
@@ -551,8 +647,10 @@ mod tests {
                 .and_then(|r| r.state),
             Some(MarkState::Sent { worked: true })
         );
-        app.apply(&Action::AnswersShowAnswered { on: false })
-            .unwrap();
+        app.apply(&Action::AnswersFilter {
+            show: Filter::ToAnswer,
+        })
+        .unwrap();
         // The mod updates: the old answer no longer counts for this version.
         app.mods.learn(|u, m| {
             if u == uid {

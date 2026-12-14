@@ -2,7 +2,7 @@
 //! panels (each with its own controls in its header), and a status bar. Every interactive element has a stable key and an accessible name, so
 //! `--tree` and an agent's script can find it by what it is, not where it is drawn.
 
-mod answers;
+pub mod answers;
 mod assistant;
 mod assistant_settings;
 pub mod atlas;

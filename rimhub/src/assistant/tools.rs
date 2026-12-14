@@ -438,7 +438,8 @@ pub fn class(action: &Action) -> Class {
         | A::AnswersOpen
         | A::ModAnswer { .. }
         | A::AnswersSearch { .. }
-        | A::AnswersShowAnswered { .. }
+        | A::AnswersFilter { .. }
+        | A::AnswersSort { .. }
         | A::UserRuleAdd { .. }
         | A::UserRuleRemove { .. }
         | A::UserRulePick { .. }

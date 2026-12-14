@@ -1361,9 +1361,13 @@ pub enum Action {
     AnswersSearch {
         text: String,
     },
-    /// Shows or hides mods already answered and sent for this game version on the answers page.
-    AnswersShowAnswered {
-        on: bool,
+    /// Which mods the answers page lists: `to_answer`, `answered` or `all`.
+    AnswersFilter {
+        show: crate::answers::Filter,
+    },
+    /// The answers page's order: `load_order`, `name` or `my_answer`.
+    AnswersSort {
+        by: crate::answers::Sort,
     },
     /// A rule of your own: `first` loads before `then`. Outranks the community's and the mods'.
     UserRuleAdd {
@@ -1991,6 +1995,9 @@ pub struct App {
     pub textures: crate::textures::Textures,
     pub updates: crate::update_actions::Updates,
     deps_cache: std::cell::RefCell<crate::deps::DepCache>,
+    /// Mod folders' published Workshop ids, read on first use.
+    pub(crate) published_ids:
+        std::cell::RefCell<std::collections::HashMap<PathBuf, Option<String>>>,
     pub dep_prompt: Option<crate::deps::DepPrompt>,
     pub deps_dependents_expanded: bool,
     pub demo_deps: bool,
@@ -2185,6 +2192,7 @@ impl App {
             textures: Default::default(),
             updates: Default::default(),
             deps_cache: Default::default(),
+            published_ids: Default::default(),
             dep_prompt: None,
             deps_dependents_expanded: false,
             demo_deps: false,
@@ -3412,7 +3420,8 @@ impl App {
             Action::AnswersOpen
             | Action::ModAnswer { .. }
             | Action::AnswersSearch { .. }
-            | Action::AnswersShowAnswered { .. } => return crate::answers::run(self, action),
+            | Action::AnswersFilter { .. }
+            | Action::AnswersSort { .. } => return crate::answers::run(self, action),
             Action::CommunityFetch
             | Action::DatabaseToggle { .. }
             | Action::ReplacementOpen { .. }

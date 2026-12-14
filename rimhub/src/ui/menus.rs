@@ -40,6 +40,12 @@ const ALL: [&str; 13] = [
     DETAILS_MORE,
 ];
 
+const BLANK: rune::Icon = rune::Icon {
+    name: "blank",
+    view: 24.0,
+    body: "",
+};
+
 /// Opens `key`'s menu (or closes it, pressed again): for a trigger's `on_press`.
 pub fn toggle(s: &mut App, key: &'static str) {
     s.menu = if s.menu == Some(key) { None } else { Some(key) };
@@ -133,6 +139,8 @@ fn glyph(id: &str) -> Option<&'static rune::Icon> {
         "subscribe" | "git-update" | "requirements" => &lucide::DOWNLOAD,
         "warn-again" | "version-warn" => &lucide::ALERT,
         "version-ignore" | "hub-read" => &lucide::CHECK,
+        // Their state is the tick on the right; the space keeps the text lined up.
+        "answer-worked" | "answer-didnt" => &BLANK,
         "answer-remove" => &lucide::X,
         "hub-open" => &lucide::EXTERNAL,
         "hub-show" => &lucide::SEARCH,

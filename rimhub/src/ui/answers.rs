@@ -1,16 +1,16 @@
-//! The answers page: active mods with search, marks shown pending or sent, the "Show answered"
-//! switch, and the shared review/receipt views (`crate::reports`' flow, `crate::ui::survey`'s
+//! The answers page: active mods with search, a filter and an order, marks shown pending or sent,
+//! and the shared review/receipt views (`crate::reports`' flow, `crate::ui::survey`'s
 //! keys). Marked answers are kept locally until the player reviews and presses Send.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use rune::{Cursor, El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, SegmentedControl, TextInput};
 
 use super::atlas::{self, Kind};
 use super::{act, lucide};
-use crate::answers::Row;
+use crate::answers::{Filter, Row, Sort};
 use crate::app::{Action, App};
 use crate::language::tr;
 use crate::reports::{Delivery, MarkState, Receipt, Reviewed};
@@ -56,6 +56,14 @@ pub fn indicator(s: &App, k: &Kit) -> Option<El> {
             .on_press(|s: &mut App| act(s, Action::AnswersOpen))
             .help(tr("Review and send your answers")),
     )
+}
+
+/// Puts the list back at the top once it shows something else.
+pub fn reset_scroll(s: &mut App, tx: &mut Tx) -> bool {
+    if s.screen == crate::layout::Screen::Answers && std::mem::take(&mut s.answers.scroll_reset) {
+        tx.scroll_to_instant("answers-list", 0.0, 0.0);
+    }
+    false
 }
 
 pub fn body(s: &App, k: &Kit) -> El {
@@ -104,8 +112,39 @@ fn list_view(s: &App, k: &Kit) -> El {
             )
         });
     }
-    let show_label = tr!("Show answered ({})", view.answered);
-    let show = s.reports.show_answered;
+    let filter = SegmentedControl::new(
+        &[
+            tr!("To answer ({})", view.to_answer),
+            tr!("Answered ({})", view.answered),
+            tr("All").to_owned(),
+        ],
+        Filter::ALL.iter().position(|&f| f == s.answers.filter),
+    )
+    .label(tr("Which mods to list"))
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| {
+        act(
+            s,
+            Action::AnswersFilter {
+                show: Filter::ALL[i],
+            },
+        )
+    })
+    .build(k)
+    .key("answers-filter");
+    let sort = SegmentedControl::new(
+        &[
+            tr("Load order").to_owned(),
+            tr("Name").to_owned(),
+            tr("My answer").to_owned(),
+        ],
+        Sort::ALL.iter().position(|&by| by == s.answers.sort),
+    )
+    .label(tr("Order the list by"))
+    .fit()
+    .on_pick(|s: &mut App, i, _: &mut Tx| act(s, Action::AnswersSort { by: Sort::ALL[i] }))
+    .build(k)
+    .key("answers-sort");
     let controls = row()
         .key("answers-controls")
         .w_full()
@@ -120,13 +159,14 @@ fn list_view(s: &App, k: &Kit) -> El {
                 .min_w(180.0)
                 .child(input.build(k).key("answers-search")),
         )
-        .child(super::leading_switch(
-            "answers-show-answered",
-            show,
-            &show_label,
-            k,
-            move |s: &mut App| act(s, Action::AnswersShowAnswered { on: !show }),
-        ));
+        .child(filter)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(text(tr("Sort by")).font(k.ty.text_small).color(t.sub))
+                .child(sort),
+        );
 
     let searching = !s.reports.search.text.trim().is_empty();
     let list = if view.total == 0 {
@@ -141,10 +181,12 @@ fn list_view(s: &App, k: &Kit) -> El {
     } else if view.rows.is_empty() {
         let (title, hint) = if searching {
             (tr("No mod matches that search"), "")
+        } else if s.answers.filter == Filter::Answered {
+            (tr("No mod is answered yet"), "")
         } else {
             (
                 tr("Every active mod is answered and sent"),
-                tr("Turn on Show answered to change one."),
+                tr("Choose Answered to change one."),
             )
         };
         atlas::empty("answers-no-match", &lucide::SEARCH, title, hint, None).grow(1.0)
@@ -162,7 +204,6 @@ fn list_view(s: &App, k: &Kit) -> El {
                 s.answers.revision,
                 s.settings.prefs.language.clone(),
                 s.mods.revision(),
-                s.reports.show_answered,
             ))
             .virtual_rows(
                 rows.len(),

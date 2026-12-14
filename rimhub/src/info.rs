@@ -31,7 +31,8 @@ pub struct Need {
 pub struct Info {
     pub preview: Option<PathBuf>,
     pub folder: Option<PathBuf>,
-    /// The Workshop item id, for a Workshop mod.
+    /// The Workshop item id: of a Workshop mod, or of a copy whose folder says where it was
+    /// published.
     pub workshop: Option<String>,
     /// The page the mod's author gave in its About.xml (`<url>`), as written.
     pub url: Option<String>,
@@ -109,7 +110,10 @@ impl App {
         Some(Info {
             preview: installed.preview.clone(),
             folder: Some(installed.path.clone()),
-            workshop: m.workshop.then(|| installed.folder.clone()),
+            workshop: m
+                .workshop
+                .then(|| installed.folder.clone())
+                .or_else(|| self.published_id(&installed.path)),
             url: about
                 .and_then(|a| a.url.clone())
                 .filter(|u| !u.trim().is_empty()),
@@ -127,6 +131,22 @@ impl App {
             size: m.size,
             updated: m.updated,
         })
+    }
+
+    /// The Workshop item a mod folder says it was published as (`About/PublishedFileId.txt`),
+    /// read once per folder.
+    fn published_id(&self, folder: &std::path::Path) -> Option<String> {
+        self.published_ids
+            .borrow_mut()
+            .entry(folder.to_owned())
+            .or_insert_with(|| {
+                let file = folder.join("About").join("PublishedFileId.txt");
+                let text = std::fs::read_to_string(file).ok()?;
+                let id = text.trim_start_matches('\u{feff}').trim();
+                (!id.is_empty() && id != "0" && id.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| id.to_owned())
+            })
+            .clone()
     }
 
     fn need(&self, name: String, installed: bool) -> Need {
@@ -329,5 +349,31 @@ mod tests {
         assert_eq!(date(0), "1970-01-01");
         assert_eq!(date(1_709_942_400), "2024-03-09");
         assert_eq!(date(951_782_400), "2000-02-29");
+    }
+}
+
+#[cfg(test)]
+mod published_tests {
+    use crate::app::App;
+
+    #[test]
+    fn a_folder_says_which_workshop_item_it_was_published_as() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::demo();
+        let with = |name: &str, text: Option<&str>| {
+            let folder = dir.path().join(name);
+            std::fs::create_dir_all(folder.join("About")).unwrap();
+            if let Some(text) = text {
+                std::fs::write(folder.join("About").join("PublishedFileId.txt"), text).unwrap();
+            }
+            app.published_id(&folder)
+        };
+        assert_eq!(
+            with("a", Some("\u{feff}3841978359\r\n")).as_deref(),
+            Some("3841978359")
+        );
+        assert_eq!(with("b", Some("not a number")), None);
+        assert_eq!(with("c", Some("0")), None);
+        assert_eq!(with("d", None), None);
     }
 }

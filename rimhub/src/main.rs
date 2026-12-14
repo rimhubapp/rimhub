@@ -258,7 +258,9 @@ fn answers_scene(s: &mut App, marks: usize, sent: usize, show_answered: bool, op
         }
     }
     if show_answered {
-        let _ = s.apply(&Action::AnswersShowAnswered { on: true });
+        let _ = s.apply(&Action::AnswersFilter {
+            show: answers::Filter::Answered,
+        });
     }
     if open {
         let _ = s.apply(&Action::AnswersOpen);
@@ -2997,6 +2999,7 @@ fn spec(size: (f32, f32)) -> AppSpec<App> {
                 | play::poll(s)
                 | first_run::poll(s)
                 | ui::workshop::reset_scroll(s, tx)
+                | ui::answers::reset_scroll(s, tx)
                 | workshop::window_effects(s, tx)
                 | update_actions::window_effects(s, tx)
                 | mod_updates::remote::window_effects(s, tx)

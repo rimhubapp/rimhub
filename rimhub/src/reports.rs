@@ -235,6 +235,17 @@ pub enum MarkState {
     Sent { worked: bool },
 }
 
+/// Whether the mod's menu and Details offer to mark it: it doesn't say it supports the current
+/// RimWorld version, or it has a mark already, to change or take back. Core and DLC never.
+pub fn markable(s: &App, uid: u32) -> bool {
+    s.mods.get(uid).is_some_and(|m| {
+        !crate::model::is_official(m)
+            && (m.latest_game.is_empty()
+                || s.mods.is_outdated(&m.latest_game)
+                || mark_state(s, uid).is_some())
+    })
+}
+
 impl MarkState {
     pub fn worked(self) -> bool {
         match self {
@@ -715,9 +726,8 @@ pub struct Reports {
     pub problem: Option<String>,
     /// The address being typed in Settings.
     pub url_edit: rune::TextEdit,
-    /// The answers page's search and its "Show answered" switch.
+    /// The answers page's search.
     pub search: rune::TextEdit,
-    pub show_answered: bool,
     /// Whether the address set last answered; `None` until one is set, and once it is cleared.
     pub check: Option<ServerCheck>,
     /// Health replies by check id, from threads.
@@ -746,7 +756,6 @@ impl Reports {
             problem: None,
             url_edit: rune::TextEdit::new(""),
             search: rune::TextEdit::new(""),
-            show_answered: false,
             check: None,
             checks: None,
             checks_made: 0,

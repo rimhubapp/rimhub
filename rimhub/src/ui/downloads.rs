@@ -906,6 +906,17 @@ fn queue(s: &App, k: &Kit) -> El {
                 .color(k.c.text_faint),
         )
         .child(el().grow(1.0))
+        // A queue kept from last time waits to be told to go: say so where the rows are.
+        .children(
+            (!d.is_busy() && d.count(|st| *st == State::Queued) > 0).then(|| {
+                Button::new(tr("Resume"))
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Large)
+                    .on_press(|s: &mut App| act(s, Action::DownloadsStart))
+                    .build(k)
+                    .key("downloads-queue-resume")
+            }),
+        )
         .child(
             Button::new(tr("Clear finished"))
                 .variant(ButtonVariant::Neutral)

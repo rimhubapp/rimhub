@@ -2968,3 +2968,40 @@ fn answers_sent_before_a_restart_show_as_sent_in_the_same_game_and_after_it() {
     after.apply(&Action::SurveyOpen).unwrap();
     check(&after);
 }
+
+#[test]
+fn the_answers_list_goes_back_to_the_top_when_it_lists_something_else() {
+    use crate::answers::{Filter, Sort};
+    let mut app = App::demo();
+    app.apply(&Action::AnswersOpen).unwrap();
+    let mut rt = runtime(app);
+    let mut t = 1.0;
+    rt.poll = Some(|s: &mut App, _, tx| crate::ui::answers::reset_scroll(s, tx));
+    let first = crate::answers::shown(&rt.state).rows[0].uid;
+    let first_key = format!("answers-row-{first}");
+    for by in [Sort::Name, Sort::LoadOrder] {
+        let [x, y, w, h] = rect(&rt, "answers-list");
+        rt.wheel(x + w / 2.0, y + h / 2.0, -3_000.0);
+        frames(&mut rt, &mut t);
+        assert!(!shown(&rt, &first_key), "scrolled away from the top");
+        rt.state.apply(&Action::AnswersSort { by }).unwrap();
+        frames(&mut rt, &mut t);
+    }
+    assert!(shown(&rt, &first_key), "back at the top");
+    let [x, y, w, h] = rect(&rt, "answers-list");
+    rt.wheel(x + w / 2.0, y + h / 2.0, -3_000.0);
+    frames(&mut rt, &mut t);
+    rt.state
+        .apply(&Action::AnswersFilter { show: Filter::All })
+        .unwrap();
+    frames(&mut rt, &mut t);
+    assert!(shown(&rt, &first_key), "back at the top");
+}
+
+/// Half a second of frames: long enough for a wheel's smooth scroll to arrive.
+fn frames(rt: &mut Runtime<App>, t: &mut f64) {
+    for _ in 0..30 {
+        *t += 1.0 / 60.0;
+        rt.frame(*t);
+    }
+}

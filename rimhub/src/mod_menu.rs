@@ -413,7 +413,7 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
         let marking: Vec<u32> = targets
             .iter()
             .copied()
-            .filter(|&u| s.mods.get(u).is_some_and(|m| !crate::model::is_official(m)))
+            .filter(|&u| crate::reports::markable(s, u))
             .collect();
         if !marking.is_empty() {
             let many_marking = marking.len() > 1;
@@ -519,7 +519,8 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
 
     let mut workshop = Vec::new();
     let item_id = crate::unsubscribe::workshop_id(s, uid);
-    if item_id.is_some() {
+    // A local copy of a Workshop mod (a SteamCMD download) has a page too.
+    if item_id.is_some() || info.workshop.is_some() {
         // A made-up Workshop mod has no page to open.
         let real = info.workshop.is_some();
         let mut inside = vec![
@@ -588,12 +589,14 @@ pub fn mod_entries(s: &App, uid: u32) -> Vec<Entry> {
             )));
         }
         workshop.extend(inside);
-    } else if let Some(id) = s
-        .mods
-        .workshop_name(&m.id)
-        .map(|w| w.workshop_id.clone())
-        .or_else(|| info.workshop.clone())
-        .filter(|id| crate::downloads::can_subscribe(s, id))
+    }
+    if item_id.is_none()
+        && let Some(id) = s
+            .mods
+            .workshop_name(&m.id)
+            .map(|w| w.workshop_id.clone())
+            .or_else(|| info.workshop.clone())
+            .filter(|id| crate::downloads::can_subscribe(s, id))
     {
         workshop.push(item(
             "subscribe",

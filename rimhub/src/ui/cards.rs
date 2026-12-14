@@ -269,8 +269,9 @@ pub fn players_card(s: &App, uid: u32, m: &Mod, k: &Kit) -> Option<El> {
     let game = s.mods.current_game();
     let claim = s.mods.version_claim(m);
     let heard = s.mods.has_players();
-    let official = crate::model::is_official(m);
-    if official && claim.figure.is_none() && !heard && !claim.on_list && !claim.marked {
+    // A mod that lists this version needs the card only when a source has something to say.
+    let markable = crate::reports::markable(s, uid);
+    if !markable && claim.figure.is_none() && !claim.on_list && !claim.marked {
         return None;
     }
     let line =
@@ -281,7 +282,7 @@ pub fn players_card(s: &App, uid: u32, m: &Mod, k: &Kit) -> Option<El> {
             body = body
                 .child(line(summary, verdict_tone(Verdict::of(selected.figure), k)))
                 .child(line(players_basis(selected), k.c.text_muted).key("details-players-basis"));
-        } else {
+        } else if markable {
             body = body.child(line(
                 tr("Players: not enough answers yet").into(),
                 k.c.text_muted,
@@ -297,7 +298,7 @@ pub fn players_card(s: &App, uid: u32, m: &Mod, k: &Kit) -> Option<El> {
     if claim.marked {
         body = body.child(line(tr("You: marked as working").into(), k.c.text_base));
     }
-    if !official {
+    if markable {
         let state = crate::reports::mark_state(s, uid);
         let (said, tone) = match state {
             None => (tr("Not marked yet").to_owned(), k.c.text_muted),
