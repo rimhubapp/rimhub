@@ -1177,7 +1177,7 @@ fn compared(s: &App, k: &Kit) -> El {
     if let Some(backups) = &save.backups {
         content = content
             .child(atlas::divider())
-            .child(earlier_versions(save, backups, k));
+            .child(earlier_versions(s, save, backups, k));
     }
     if c.is_some() {
         content = content
@@ -1201,20 +1201,25 @@ fn compared(s: &App, k: &Kit) -> El {
 
 /// The versions UI Rethemed - Saves kept when this save was saved over, newest first.
 fn earlier_versions(
+    s: &App,
     save: &Save,
     backups: &rimstack_core::rimworld::savemods::Backups,
     k: &Kit,
 ) -> El {
     let t = atlas::t();
     let file = save.file.clone();
-    let open = atlas::button(
-        "saves-open-versions",
-        tr("Open folder"),
-        Kind::Secondary,
-        None,
-    )
-    .on_press(move |s: &mut App| act(s, Action::SavesOpenVersions { name: file.clone() }))
-    .help(tr("The saves RimWorld kept when this save was saved over"));
+    let made_up = s.saves.read.as_ref().is_some_and(|r| r.dir.is_none());
+    let open = Button::new(tr("Open folder"))
+        .icon(&lucide::FOLDER)
+        .variant(ButtonVariant::Neutral)
+        .disabled(made_up)
+        .on_press(move |s: &mut App| act(s, Action::SavesOpenVersions { name: file.clone() }))
+        .build(k)
+        .key("saves-open-versions")
+        .help(match made_up {
+            true => tr("Made-up saves have no folder: start with --installed"),
+            false => tr("Copies UI Rethemed - Saves kept each time this save was saved over"),
+        });
     col()
         .key("saves-versions")
         .role("region")
