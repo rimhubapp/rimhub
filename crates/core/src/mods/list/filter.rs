@@ -84,6 +84,7 @@ impl Filter {
             Some(("is", "recent")) => self.flags |= flag::RECENT,
             Some(("is", "duplicate")) => self.flags |= flag::DUPLICATE,
             Some(("is", "name-duplicate")) => self.flags |= flag::NAME_DUPLICATE,
+            Some(("is", "replaced")) => self.flags |= flag::REPLACED,
             Some(("is", "new")) => self.flags |= flag::NEW,
             Some(("is", "changed")) => self.flags |= flag::CHANGED,
             Some(("is", "outdated")) => self.flags |= flag::OUTDATED,
@@ -198,6 +199,16 @@ mod tests {
         assert_eq!(names(&list), ["Harmony", "HugsLib"]);
         list.set_filter("dub !hygiene");
         assert_eq!(names(&list), ["Rimefeller"]);
+    }
+
+    #[test]
+    fn replaced_lists_the_mods_flagged_as_having_a_replacement() {
+        let mut list = GroupedList::flat(sample().mods().to_vec());
+        list.set_flags(vec![0, 0, flag::REPLACED, 0, flag::REPLACED, 0]);
+        list.set_filter("is:replaced");
+        assert_eq!(names(&list), ["Royalty", "Dubs Bad Hygiene"]);
+        list.set_filter("!is:replaced");
+        assert_eq!(names(&list).len(), 4);
     }
 
     #[test]

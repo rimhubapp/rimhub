@@ -111,6 +111,7 @@ pub fn category(c: rimstack_core::mods::list::Category) -> &'static Icon {
         Category::Content => &lucide::PACKAGE,
         Category::Patches => &lucide::WRENCH,
         Category::Textures => &lucide::IMAGE,
+        Category::Sound => &lucide::MUSIC,
         Category::Interface => &lucide::LAYOUT,
         Category::Tweaks => &lucide::CLOCK,
         Category::Last => &lucide::TO_LAST,

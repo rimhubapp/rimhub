@@ -174,19 +174,6 @@ impl Shell {
             none.clone(),
             Rc::new(|_, _, cx| cx.open_url(ISSUES)),
         );
-        push(
-            true,
-            say!("Review mods one at a time"),
-            &order,
-            none.clone(),
-            Rc::new(|shell, window, cx| {
-                shell.go(crate::ui::section::Section::Mods, cx);
-                shell
-                    .sections
-                    .mods
-                    .update(cx, |mods, cx| mods.start_review(window, cx));
-            }),
-        );
         for (name, address) in super::support::links() {
             push(
                 true,
@@ -282,6 +269,17 @@ impl Shell {
                     .update(cx, |mods, cx| mods.next_problem(cx));
             }),
         );
+        let packed = super::app(cx).library_if_read().is_some_and(|loaded| {
+            let loaded = loaded.as_ref().as_ref();
+            loaded.is_ok_and(|(library, _)| !library.engine().dds_loads_faster())
+        });
+        push(
+            !demo && packed,
+            say!("Compare with vanilla"),
+            &order,
+            none.clone(),
+            Rc::new(|_, _, cx| super::navigate::go(super::navigate::Go::CompareWithGame, cx)),
+        );
         push(
             !demo,
             say!("Saved lists"),
@@ -337,7 +335,7 @@ impl Shell {
                 say!("Workshop page of {}", name.clone()),
                 &chosen,
                 none.clone(),
-                Rc::new(move |_, _, cx| cx.open_url(&super::workshop_page(&folder))),
+                Rc::new(move |_, _, cx| super::open_page(&super::workshop_page(&folder), cx)),
             );
             let package = about.package_id.clone();
             push(

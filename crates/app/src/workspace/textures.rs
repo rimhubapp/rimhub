@@ -3,7 +3,7 @@ use rayon::prelude::*;
 use rimstack_core::base::error::Error;
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::base::sizes;
-use rimstack_core::mods::hidden::{self, Hidden};
+use rimstack_core::mods::hidden::Hidden;
 use rimstack_core::mods::library::{Installed, Library, ModId};
 use rimstack_core::mods::{conflicts, ddsaudit, texdiff, textures};
 use rimstack_core::rimworld::engine::Engine;
@@ -13,7 +13,15 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+mod compared;
+mod faint;
+mod folders;
+pub(crate) mod game;
 mod spare;
+pub use compared::{Comparison, Shared, Side};
+use compared::{Held, Pair};
+pub use faint::Opacity;
+pub use folders::{Row, every_folder, is_in, rows};
 pub use spare::SpareFound;
 
 const PROGRESS_EVERY: usize = 20;
@@ -138,56 +146,6 @@ pub struct Refused {
     pub file: String,
     pub name: String,
     pub why: Sentence,
-}
-
-#[derive(Serialize, Clone, PartialEq)]
-pub struct Side {
-    pub id: ModId,
-    pub name: String,
-}
-
-#[derive(Serialize, Clone, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Shared {
-    pub name: String,
-    pub file: String,
-    pub at: usize,
-    #[serde(skip)]
-    pub earlier: PathBuf,
-    #[serde(skip)]
-    pub later: PathBuf,
-    /// On disk: a hidden one under its renamed name.
-    pub earlier_shown: String,
-    pub later_shown: String,
-    pub earlier_bytes: u64,
-    pub later_bytes: u64,
-    pub keeps_earlier: bool,
-    pub your_choice: bool,
-    pub used: Sentence,
-}
-
-#[derive(Serialize, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Comparison {
-    pub earlier: Side,
-    pub later: Side,
-    #[serde(skip)]
-    pub later_folder: PathBuf,
-    #[serde(skip)]
-    pub textures: Vec<Shared>,
-    pub total: usize,
-    pub kept_earlier: usize,
-    pub yours: usize,
-}
-
-impl Comparison {
-    pub fn named(&self, filter: &str) -> Vec<&Shared> {
-        let filter = filter.trim().to_lowercase();
-        self.textures
-            .iter()
-            .filter(|t| t.name.to_lowercase().contains(&filter))
-            .collect()
-    }
 }
 
 #[derive(Serialize)]
@@ -421,67 +379,41 @@ impl App {
         self.folders_read(library, root, &self.active_keys(library))
     }
 
-    /// `earlier` loads first.
+    /// `earlier` loads first; the game itself stands for all its own textures, its
+    /// expansions' among them.
     pub fn compare_textures(&self, earlier: ModId, later: ModId) -> Option<Comparison> {
         let loaded = self.library();
         let (library, _) = loaded.as_ref().as_ref().ok()?;
         let (one, other) = (library.get(earlier)?, library.get(later)?);
-        let (one_name, other_name) = (one.display_name(), other.display_name());
+        if game::is_the_game(one) {
+            return self.compare_with_game(library, earlier, later);
+        }
         let first = conflicts::files_with_hidden(&self.loaded_folders(library, earlier));
-        let second = conflicts::files_with_hidden(&self.loaded_folders(library, later));
-        let on_disk = |(path, hidden): &(PathBuf, bool)| match hidden {
-            true => format!("{}{}", path.to_string_lossy(), hidden::SUFFIX),
-            false => path.to_string_lossy().into_owned(),
-        };
-        let size = |file: &str| std::fs::metadata(file).map_or(0, |m| m.len());
-        let textures: Vec<Shared> = first
-            .iter()
-            .filter_map(|(name, one)| Some((name, one, second.get(name)?)))
-            .enumerate()
-            .map(|(at, (name, one, other))| {
-                let keeps_earlier = other.1 && !one.1;
-                let your_choice = one.1 || other.1;
-                let user = match keeps_earlier {
-                    true => one_name,
-                    false => other_name,
-                };
-                Shared {
-                    file: name.rsplit('/').next().unwrap_or(name).to_string(),
-                    name: name.clone(),
-                    at,
-                    earlier: one.0.clone(),
-                    later: other.0.clone(),
-                    earlier_bytes: size(&on_disk(one)),
-                    later_bytes: size(&on_disk(other)),
-                    earlier_shown: on_disk(one),
-                    later_shown: on_disk(other),
-                    keeps_earlier,
-                    your_choice,
-                    used: match your_choice {
-                        true => said!("{}, chosen", user),
-                        false => Sentence::Plain(user.to_string()),
-                    },
-                }
+        let mut second = conflicts::files_with_hidden(&self.loaded_folders(library, later));
+        let both = first
+            .into_iter()
+            .filter_map(|(name, one)| {
+                let other = second.remove(&name)?;
+                Some((name, one, other))
             })
-            .collect();
-        Some(Comparison {
-            earlier: Side {
-                id: earlier,
-                name: one_name.to_string(),
-            },
-            later: Side {
-                id: later,
-                name: other_name.to_string(),
-            },
-            later_folder: other.path.clone(),
-            total: textures.len(),
-            kept_earlier: textures.iter().filter(|t| t.keeps_earlier).count(),
-            yours: textures.iter().filter(|t| t.your_choice).count(),
-            textures,
-        })
+            .map(|(name, one, held)| Pair {
+                name,
+                earlier: Held::of(one),
+                later: Held::of(held),
+                later_name: other.display_name().to_string(),
+                others: Vec::new(),
+                packed: None,
+            });
+        let side = |id, m: &Installed| Side {
+            id,
+            name: m.display_name().to_string(),
+            folder: m.path.clone(),
+        };
+        let (earlier, later) = (side(earlier, one), side(later, other));
+        Some(Comparison::of(earlier, Some(later), both))
     }
 
-    /// Keeping the earlier mod's renames the later one's file;
+    /// Keeping the earlier mod's renames the later one's file, and any other mod's;
     /// keeping the later one's restores every file.
     pub fn keep_textures(&self, chosen: &[&Shared], keep_earlier: bool) -> Result<(), Error> {
         let file = self.hidden_file();
@@ -490,7 +422,10 @@ impl App {
             hidden.unhide(&shared.earlier)?;
             hidden.unhide(&shared.later)?;
             match keep_earlier {
-                true => hidden.hide(&shared.later),
+                true => [&shared.later]
+                    .into_iter()
+                    .chain(&shared.others)
+                    .try_for_each(|file| hidden.hide(file)),
                 false => Ok(()),
             }
         });
@@ -504,19 +439,22 @@ impl App {
         comparison: &Comparison,
         keep_earlier: bool,
     ) -> Result<Sentence, Error> {
+        let Some(later) = &comparison.later else {
+            return Ok(Sentence::default());
+        };
         let all: Vec<&Shared> = comparison.textures.iter().collect();
         self.keep_textures(&all, keep_earlier)?;
         if !keep_earlier {
             return Ok(Sentence::default());
         }
-        let (n, name) = (all.len(), comparison.later.name.as_str());
+        let (n, name) = (all.len(), later.name.as_str());
         let aside = say_n!(
             n,
             "Set aside {} texture of {}",
             "Set aside {} textures of {}",
             name
         );
-        let folder = comparison.later_folder.to_string_lossy();
+        let folder = later.folder.to_string_lossy();
         self.note(aside.clone(), format!("unhide {folder}"));
         Ok(aside)
     }
@@ -563,19 +501,29 @@ impl App {
         }
     }
 
-    pub fn texture_difference(&self, shared: &Shared) -> Result<Difference, Error> {
-        use std::hash::{Hash, Hasher};
-        let dir = self.data_dir().join("cache");
-        for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if old.file_name().to_string_lossy().starts_with("difference-") {
+    fn forget_cached(&self, prefix: &str) {
+        let held = std::fs::read_dir(self.data_dir().join("cache"));
+        for old in held.into_iter().flatten().flatten() {
+            if old.file_name().to_string_lossy().starts_with(prefix) {
                 let _ = std::fs::remove_file(old.path());
             }
         }
+    }
+
+    pub fn texture_difference(&self, shared: &Shared) -> Result<Difference, Error> {
+        use std::hash::{Hash, Hasher};
+        self.unpack(shared)?;
+        self.forget_cached("difference-");
+        let dir = self.data_dir().join("cache");
         let (from, to) = (&shared.earlier_shown, &shared.later_shown);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (from, to).hash(&mut hasher);
         let file = dir.join(format!("difference-{:016x}.png", hasher.finish()));
-        let (differing, total) = texdiff::write(Path::new(from), Path::new(to), &file)?;
+        let within = match shared.packed {
+            Some(_) => texdiff::SAME_WITHIN_COMPRESSED,
+            None => texdiff::SAME_WITHIN,
+        };
+        let (differing, total) = texdiff::write(Path::new(from), Path::new(to), within, &file)?;
         Ok(Difference {
             file: file.to_string_lossy().into_owned(),
             differing,
@@ -653,23 +601,6 @@ mod tests {
         assert_eq!(left, ["road.png"]);
     }
 
-    fn pack(at: &Path, entries: &[&str]) {
-        let mut listed = Vec::new();
-        for name in entries {
-            listed.extend(0x0201_4b50u32.to_le_bytes());
-            listed.extend([0u8; 24]);
-            listed.extend((name.len() as u16).to_le_bytes());
-            listed.extend([0u8; 16]);
-            listed.extend(name.as_bytes());
-        }
-        let mut bytes = listed.clone();
-        bytes.extend(0x0605_4b50u32.to_le_bytes());
-        bytes.extend([0u8; 8]);
-        bytes.extend((listed.len() as u32).to_le_bytes());
-        bytes.extend([0u8; 6]);
-        std::fs::write(at, bytes).unwrap();
-    }
-
     #[test]
     fn from_1_7_nothing_is_converted_and_a_dds_hiding_the_mod_s_pack_is_found() {
         let (tmp, app) = installed();
@@ -678,7 +609,7 @@ mod tests {
         let roads = game.join("Mods/roads");
         texture(&roads.join("Textures/road.png"));
         texture(&roads.join("Textures/rock.dds"));
-        pack(&roads.join("Assets.zip"), &["Textures/rock.png.dds"]);
+        super::game::pack(&roads.join("Assets.zip"), &[("Textures/rock.png.dds", b"")]);
         app.rescan();
         let counted = app.texture_rows();
         assert!(!counted.converts);
@@ -733,8 +664,8 @@ mod tests {
         let compared = app.compare_textures(a, b).unwrap();
         assert_eq!((compared.total, compared.kept_earlier), (1, 0));
         assert_eq!(compared.textures[0].used.to_string(), "Ann.B");
-        assert_eq!(compared.named(" ROCK").len(), 1);
-        assert!(compared.named("tree").is_empty());
+        assert_eq!(compared.filtered(" ROCK").len(), 1);
+        assert!(compared.filtered("tree").is_empty());
 
         let said = app.keep_all_textures(&compared, true).unwrap();
         assert_eq!(said.to_string(), "Set aside 1 texture of Ann.B");

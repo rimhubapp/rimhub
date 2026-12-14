@@ -250,7 +250,7 @@ pub const TERMS: [(&str, &str); 13] = [
     ),
     (
         "Filed under",
-        "The category Sort keeps this mod in. Categories load in a fixed order: loaders, the game, libraries, content, patches, textures.",
+        "The category Sort keeps this mod in. Categories load in a fixed order: loaders, the game, libraries, content, patches, textures, sound, interface, gameplay.",
     ),
     (
         "DDS",
@@ -263,29 +263,39 @@ pub const TERMS: [(&str, &str); 13] = [
 ];
 
 /// The category names as `LoadOrder` gives them, in category order.
-pub const CATEGORY_NAMES: [&str; 9] = [
+pub const CATEGORY_NAMES: [&str; 10] = [
     "Loaders",
     "Game and DLC",
     "Libraries",
     "Content",
     "Patches",
     "Textures",
+    "Sound",
     "Interface",
-    "Performance & tweaks",
+    "Gameplay & performance",
     "Loads last",
 ];
 
-pub const CATEGORY_ICONS: [&str; 9] = [
+pub const CATEGORY_ICONS: [&str; 10] = [
     "plug",
     "gamepad-2",
     "library",
     "package",
     "wrench",
     "image",
+    "music",
     "layout-dashboard",
-    "clock",
+    "sliders-horizontal",
     "arrow-down-to-line",
 ];
+
+/// The number of each category in `categoryColours`, and its own swatch: what is kept stays right
+/// when a category is added between others.
+const COLOUR_NUMBERS: [usize; 10] = [0, 1, 2, 3, 4, 5, 9, 6, 7, 8];
+
+pub fn own_swatch(category: usize) -> (&'static str, &'static str, &'static str) {
+    SWATCHES[COLOUR_NUMBERS[category.min(COLOUR_NUMBERS.len() - 1)]]
+}
 
 pub fn hex(text: &str) -> Hsla {
     let digits = text.trim_start_matches('#');
@@ -405,6 +415,7 @@ pub const COLOUR_NAMES: [&str; 28] = [
 
 impl Appearance {
     pub fn swatch_of(&self, category: usize) -> Option<&str> {
+        let category = *COLOUR_NUMBERS.get(category)?;
         self.category_colours.split(',').find_map(|pair| {
             let (at, name) = pair.split_once('=')?;
             (at.parse() == Ok(category) && !name.is_empty()).then_some(name)
@@ -413,13 +424,16 @@ impl Appearance {
 
     /// `paintCategory`: `categoryColours` with `category` painted `name`, or its own colour for "".
     pub fn painted(&self, category: usize, name: &str) -> String {
-        let own = SWATCHES.get(category).map_or("", |s| s.0);
+        let own = own_swatch(category).0;
         let mut kept: Vec<(usize, String)> = (0..CATEGORY_NAMES.len())
             .filter(|at| *at != category)
-            .filter_map(|at| self.swatch_of(at).map(|n| (at, n.to_string())))
+            .filter_map(|at| {
+                self.swatch_of(at)
+                    .map(|n| (COLOUR_NUMBERS[at], n.to_string()))
+            })
             .collect();
         if !name.is_empty() && name != own {
-            kept.push((category, name.to_string()));
+            kept.push((COLOUR_NUMBERS[category], name.to_string()));
             kept.sort();
         }
         kept.iter()
@@ -640,7 +654,7 @@ impl Theme {
     }
 
     pub fn category_colour(&self, category: usize) -> Hsla {
-        let own = SWATCHES[category.min(SWATCHES.len() - 1)];
+        let own = own_swatch(category);
         let chosen = self.appearance.swatch_of(category);
         let (_, dark, light) = chosen
             .and_then(|name| SWATCHES.iter().find(|s| s.0 == name))
@@ -669,6 +683,20 @@ fn nearest(wanted: f32, has: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_colour_stays_with_its_category() {
+        let category = |name| CATEGORY_NAMES.iter().position(|n| *n == name).unwrap();
+        let mut kept = Appearance {
+            category_colours: "5=Rose,6=Sky".into(),
+            ..Appearance::default()
+        };
+        assert_eq!(kept.swatch_of(category("Interface")), Some("Sky"));
+        assert_eq!(kept.swatch_of(category("Sound")), None);
+        kept.category_colours = kept.painted(category("Sound"), "Lime");
+        assert_eq!(kept.category_colours, "5=Rose,6=Sky,9=Lime");
+        assert_eq!(kept.swatch_of(category("Sound")), Some("Lime"));
+    }
 
     fn at(text_scale: f32) -> Theme {
         Theme::new(

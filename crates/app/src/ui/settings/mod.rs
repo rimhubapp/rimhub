@@ -90,10 +90,9 @@ impl Settings {
             find: field(cx),
             folders: [field(cx), field(cx), field(cx)],
             launch: field(cx),
-            key: field(cx),
+            key: cx.new(|cx| TextField::new(theme.body(), cx).masked()),
             fonts: field(cx),
         };
-        fields.key.update(cx, |field, _| field.set_masked(true));
         cx.subscribe(&fields.find, |settings, field, _: &Edited, cx| {
             settings.finding = field.read(cx).text().to_string();
             cx.notify();
@@ -409,24 +408,15 @@ impl Settings {
             return;
         }
         self.release_busy = true;
-        let beta = super::app(cx)
-            .settings()
-            .beta_updates(crate::workspace::beta_build());
+        let nightly = super::app(cx).settings().nightly_updates();
         crate::jobs::run(
             "release check",
             cx,
-            move || crate::workspace::newest_release(beta),
-            move |settings, found, cx| {
+            move || crate::workspace::newest_release(nightly),
+            |settings, found, cx| {
+                settings.release = Some(found);
                 settings.release_busy = false;
-                let still_beta = super::app(cx)
-                    .settings()
-                    .beta_updates(crate::workspace::beta_build());
-                if beta == still_beta {
-                    settings.release = Some(found);
-                    cx.notify();
-                } else {
-                    settings.check_release(cx);
-                }
+                cx.notify();
             },
         );
         cx.notify();

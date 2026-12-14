@@ -54,17 +54,6 @@ pub fn stage(shell: &mut Shell, options: &Options, window: &mut Window, cx: &mut
             cx,
         );
     }
-    if options.review {
-        let ready = |list: &ListState| list.count(Side::Inactive) > 0 && list.files_read();
-        once(
-            &mods,
-            ready,
-            |mods, cx| {
-                mods.begin_review(cx);
-            },
-            cx,
-        );
-    }
     if options.bench {
         let ready = |list: &ListState| list.count(Side::Active) > 0 && !list.reading_files();
         once(&mods, ready, |mods, cx| mods.start_bench(cx), cx);
@@ -135,6 +124,7 @@ fn open(shell: &mut Shell, open: Option<&str>, window: &mut Window, cx: &mut Con
         Some("tray") => shell.tray_open = true,
         Some("view") => open_menu(&shell.sections.mods, Menu::View, cx),
         Some("order") => open_menu(&shell.sections.mods, Menu::InactiveOrder, cx),
+        Some("more") => open_menu(&shell.sections.mods, Menu::More, cx),
         Some("ask") => ask(window, cx),
         Some("support") => {
             let theme = cx.global::<super::theme::Theme>().clone();

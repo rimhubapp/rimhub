@@ -188,7 +188,7 @@ fn drawn(
 ) -> Vec<Seen> {
     let (_tmp, mut cx, shell, downloads) = opened(text_scale, window);
     if let Some(side) = side {
-        cx.update(|cx| downloads.update(cx, |d, cx| d.set_side(side, cx)));
+        cx.update(|cx| downloads.update(cx, |d, cx| d.side.set(side, cx)));
         cx.run_until_parked();
     }
     watch::start();
@@ -289,16 +289,17 @@ fn the_side_pane_moves_by_its_keys_and_keeps_its_width() {
     let shown = cx
         .update_window(shell.into(), |_, window, cx| {
             downloads.update(cx, |d, cx| {
-                d.nudge_side(&left, window, cx);
+                let shown = d.side_shown(&theme, window).unwrap();
+                d.side.nudge(&left, shown, cx);
                 d.side_shown(&theme, window)
             })
         })
         .unwrap();
-    let wider = super::pane::first_side(&theme) + theme.sized(24.);
+    let wider = crate::ui::divider::SidePane::first(&theme) + theme.sized(24.);
     assert_eq!(shown, Some(wider), "Left widens the pane on the right");
     cx.advance_clock(crate::ui::divider::SETTLED * 2);
     cx.run_until_parked();
-    let kept = cx.update(|cx| crate::ui::app(cx).downloads_side());
+    let kept = cx.update(|cx| crate::ui::app(cx).side_pane("Downloads"));
     assert_eq!(kept, Some(f32::from(wider).round()));
 }
 

@@ -6,7 +6,6 @@ use rimstack_core::base::sentence::Sentence;
 use rimstack_core::base::sizes;
 use rimstack_core::kept::download_list::{self, DownloadList, Row, Why};
 use rimstack_core::mods::describe::{self, Fix};
-use rimstack_core::rimworld::paths::Os;
 use rimstack_core::rimworld::{about, id};
 use rimstack_core::sources::browse::{Browse, Refusal, add_with_requirements};
 use rimstack_core::{say, say_n};
@@ -35,7 +34,6 @@ pub struct ListAction {
     pub enabled: bool,
     pub subscribe_enabled: bool,
     pub label: Sentence,
-    pub stuck: Option<Sentence>,
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
@@ -80,28 +78,22 @@ impl ListShown {
             count: 0,
             size_said: None,
             failures: false,
-            action: action(Os::running(), true, true, true),
+            action: action(true, true, true),
         }
     }
 }
 
-pub fn action(os: Os, steam: bool, steamcmd: bool, empty: bool) -> ListAction {
-    let runs = os != Os::Mac;
-    let (download, install_steamcmd) = (runs && steamcmd, runs && !steamcmd);
+pub fn action(steam: bool, steamcmd: bool, empty: bool) -> ListAction {
     ListAction {
-        download,
-        install_steamcmd,
+        download: steamcmd,
+        install_steamcmd: !steamcmd,
         subscribe: steam,
-        enabled: (download && !empty) || install_steamcmd,
+        enabled: !steamcmd || !empty,
         subscribe_enabled: steam && !empty,
-        label: if install_steamcmd {
-            say!("Install SteamCMD")
-        } else {
-            say!("Download with SteamCMD…")
+        label: match steamcmd {
+            true => say!("Download with SteamCMD…"),
+            false => say!("Install SteamCMD"),
         },
-        stuck: (!runs && !steam).then(|| {
-            say!("RimStack cannot download on this system without Steam: open each mod's Workshop page to get it")
-        }),
     }
 }
 
@@ -203,7 +195,6 @@ impl App {
             size_said: (total > 0).then(|| sizes::of_bytes(total)),
             failures: rows.iter().any(|row| row.failed.is_some()),
             action: action(
-                Os::running(),
                 self.paths().steam,
                 self.steamcmd().is_some(),
                 rows.is_empty(),
@@ -284,6 +275,11 @@ impl App {
             return alone;
         }
         source.collection_items(&alone).unwrap_or(alone)
+    }
+
+    /// Blocks on the network.
+    pub fn mods_of_collection(&self, id: &str) -> Result<Vec<String>> {
+        self.browse_source().collection_items(&[id.to_string()])
     }
 
     pub fn add_missing_to_list(&self, workshop_id: &str) -> AddShown {

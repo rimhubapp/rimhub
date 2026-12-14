@@ -187,7 +187,7 @@ impl Logs {
             .overflow_hidden()
             .child(self.head(theme, window, cx))
             .children(self.since_box(theme, cx))
-            .children(self.filter_row(theme, window, cx))
+            .child(self.views_row(theme, window, cx))
             .child(view)
             .when(self.view == View::Log && !cut.is_empty(), |d| {
                 d.child(

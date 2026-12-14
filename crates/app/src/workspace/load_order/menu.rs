@@ -28,6 +28,9 @@ pub enum Action {
     Redownload { mod_id: ModId, ask: Ask },
     Unsubscribe { ids: Vec<ModId> },
     UpdateFromGit { mod_id: ModId },
+    Freeze { mod_id: ModId },
+    FollowUpdates { mod_id: ModId },
+    FileUnder { ids: Vec<ModId> },
     PutInSub { ids: Vec<ModId>, tag: String },
     NewSub { ids: Vec<ModId> },
     Trust { ids: Vec<ModId>, yes: bool },
@@ -141,6 +144,7 @@ struct Subject {
     workshop_page: String,
     steam_page: String,
     repository: String,
+    frozen: String,
     group_choices: Option<Vec<String>>,
     sub: String,
     version_ok: bool,
@@ -175,6 +179,7 @@ impl Subject {
             workshop_page: about.workshop_page.unwrap_or_default(),
             steam_page: about.steam_page.unwrap_or_default(),
             repository,
+            frozen: about.frozen,
             group_choices: Some(about.group_choices),
             sub: about.sub,
             version_ok: about.version_ok,
@@ -197,6 +202,7 @@ impl Subject {
             workshop_page: String::new(),
             steam_page: String::new(),
             repository: String::new(),
+            frozen: String::new(),
             group_choices: None,
             sub: String::new(),
             version_ok: false,
@@ -235,7 +241,7 @@ impl LoadOrder {
             Vec::new()
         };
         let mut groups = vec![self.moving(at, &subject, many)];
-        groups.push(Self::opening(&subject));
+        groups.push(Self::opening(app, &subject));
         groups.push(Self::fetching(at, &subject));
         let mut workshop = if subject.workshop {
             Self::workshop(app, at, &subject)
@@ -314,7 +320,7 @@ impl LoadOrder {
         vec![Entry::item(text, icon, action).off(self.previewing())]
     }
 
-    fn opening(subject: &Subject) -> Vec<Entry> {
+    fn opening(app: &App, subject: &Subject) -> Vec<Entry> {
         let mut group = Vec::new();
         if !subject.path.is_empty() {
             let action = Action::OpenFolder {
@@ -324,7 +330,7 @@ impl LoadOrder {
         }
         if !subject.url.is_empty() {
             let action = Action::OpenUrl {
-                url: subject.url.clone(),
+                url: app.page_address(&subject.url),
             };
             group.push(Entry::item(say!("Mod's own page"), "link", action));
         }
@@ -395,27 +401,27 @@ impl LoadOrder {
             )
             .off(copying),
         ];
-        if let Some(id) = at.id {
-            if app.steamcmd().is_some() {
-                let ask = Ask {
-                    title: say!("Download {} again", subject.name),
-                    lines: vec![
-                        Line::Said(say!(
-                            "SteamCMD downloads the mod again, and the new copy replaces this folder:"
-                        )),
-                        Line::Path {
-                            path: subject.path.clone(),
-                        },
-                    ],
-                    label: say!("Download"),
-                };
-                let action = Action::Redownload { mod_id: id, ask };
-                group.push(Entry::item(
-                    say!("Download again with SteamCMD…"),
-                    "download",
-                    action,
-                ));
-            }
+        if let Some(id) = at.id
+            && app.steamcmd().is_some()
+        {
+            let ask = Ask {
+                title: say!("Download {} again", subject.name),
+                lines: vec![
+                    Line::Said(say!(
+                        "SteamCMD downloads the mod again, and the new copy replaces this folder:"
+                    )),
+                    Line::Path {
+                        path: subject.path.clone(),
+                    },
+                ],
+                label: say!("Download"),
+            };
+            let action = Action::Redownload { mod_id: id, ask };
+            group.push(Entry::item(
+                say!("Download again with SteamCMD…"),
+                "download",
+                action,
+            ));
         }
         group
     }
@@ -427,24 +433,33 @@ impl LoadOrder {
         let repository = Action::OpenUrl {
             url: subject.repository.clone(),
         };
-        vec![
+        let mut group = vec![
             Entry::title(say!("Git")),
             Entry::item(say!("Repository"), "link", repository),
-            Entry::item(
-                say!("Update"),
-                "download",
-                Action::UpdateFromGit { mod_id: id },
-            ),
-        ]
+        ];
+        let (update, freeze, follow) = (
+            Action::UpdateFromGit { mod_id: id },
+            Action::Freeze { mod_id: id },
+            Action::FollowUpdates { mod_id: id },
+        );
+        if !subject.frozen.is_empty() {
+            group.push(Entry::item(say!("Unfreeze"), "play", follow));
+            return group;
+        }
+        group.push(Entry::item(say!("Update"), "download", update));
+        if !subject.workshop {
+            group.push(Entry::item(say!("Freeze at this commit"), "pause", freeze));
+        }
+        group
     }
 
-    /// The chosen mods listed under the tag `tag`.
+    /// The chosen mods whose first tag is `tag`.
     fn tagged(&self, chosen: &[ModId], tag: &str) -> Vec<ModId> {
         let listed = |id: &&ModId| {
             [Side::Active, Side::Inactive].into_iter().any(|side| {
                 let mods = self.list(side).mods();
                 mods.iter()
-                    .any(|m| m.installed == Some(**id) && m.sub == tag)
+                    .any(|m| m.installed == Some(**id) && m.tags.first().is_some_and(|t| t == tag))
             })
         };
         chosen.iter().filter(listed).copied().collect()
@@ -476,7 +491,11 @@ impl LoadOrder {
         };
         let ids = if many { at.selected.to_vec() } else { vec![id] };
         let own = Some(&subject.sub).filter(|sub| many && !sub.is_empty());
-        let mut group = vec![Entry::title(say!("Group under a tag"))];
+        let file_under = Action::FileUnder { ids: ids.clone() };
+        let mut group = vec![
+            Entry::item(say!("Category…"), "folder-open", file_under),
+            Entry::title(say!("Group under a tag")),
+        ];
         for tag in own.into_iter().chain(choices) {
             let action = Action::PutInSub {
                 ids: ids.clone(),
@@ -633,6 +652,7 @@ mod tests {
                 "Copy name",
                 "Copy package id",
                 "-",
+                "Category…",
                 "# Group under a tag",
                 "A new tag…",
                 "-",
@@ -735,7 +755,23 @@ mod tests {
         let entries = menu(&mut order, &app, "ann.roads", &["ann.roads"]);
         let texts = shown(&entries);
         let at = texts.iter().position(|t| t == "# Git").unwrap();
-        assert_eq!(texts[at + 1..at + 3], ["Repository", "Update"]);
+        assert_eq!(
+            texts[at + 1..at + 4],
+            ["Repository", "Update", "Freeze at this commit"]
+        );
+        let id = order
+            .list(Side::Active)
+            .mods()
+            .iter()
+            .chain(order.list(Side::Inactive).mods());
+        let id = id
+            .filter_map(|m| m.installed)
+            .find(|&id| app.mod_path(id).is_some_and(|p| p.ends_with("roads")));
+        app.change_notes(&[id.unwrap()], crate::changes::Changes::NOTES, |note| {
+            note.frozen = "0123456789".into()
+        });
+        let frozen = shown(&menu(&mut order, &app, "ann.roads", &["ann.roads"]));
+        assert_eq!(frozen[at + 1..at + 3], ["Repository", "Unfreeze"]);
         assert!(matches!(
             &entries[at + 1].action,
             Some(Action::OpenUrl { url }) if url == "https://github.com/ann/roads"

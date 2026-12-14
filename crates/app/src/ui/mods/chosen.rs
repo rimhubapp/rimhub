@@ -35,7 +35,7 @@ pub struct DetailsShown {
     pub sort_moves: Option<Rc<Vec<crate::workspace::load_order::SortGroup>>>,
     pub community_problem: String,
     pub fresh: usize,
-    pub commits: Option<Rc<Vec<rimstack_core::sources::changes::Note>>>,
+    pub commits: Option<Rc<rimstack_core::sources::git::History>>,
     pub chosen_id: Option<rimstack_core::mods::library::ModId>,
     pub comparison: Option<Rc<crate::workspace::textures::Comparison>>,
     /// The search for the broken mod runs: it is not offered again.
@@ -577,7 +577,7 @@ impl DetailsView {
                             .icon("external-link")
                             .tip(page)
                             .on_click(move |_, _, cx| {
-                                cx.open_url(&crate::ui::workshop_page(&folder))
+                                crate::ui::open_page(&crate::ui::workshop_page(&folder), cx)
                             }),
                         )
                     })

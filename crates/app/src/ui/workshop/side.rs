@@ -142,7 +142,7 @@ impl Workshop {
             Toggle::new(id, on, title)
                 .silent()
                 .on_flip(crate::ui::act(cx, move |w: &mut Self, on: bool, _, cx| {
-                    w.ask(|asked| set(&mut asked.picked, on), cx)
+                    w.filter(|picked| set(picked, on), cx)
                 }))
         };
         let hide_words = put(&say!("Hide mods that need an expansion I don't own"));

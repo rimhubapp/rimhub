@@ -13,15 +13,27 @@ pub enum Go {
     UseList(Vec<String>),
     /// The load order becomes these mods, unsaved, with the window left where it is.
     TakeList(Vec<String>),
+    /// Workshop ids: the installed ones are activated now, the others once they are installed.
+    Activate(Vec<String>),
+    SetActive(ModId, bool),
     StartHints,
     Distrust(ModId),
     SearchedInMods,
+    /// The mods list narrowed to the mods that have a replacement.
+    ReplacedInMods,
     FindBroken,
+    /// Every texture of the game the active mods replace, beside the game's own.
+    CompareWithGame,
     Browse(String),
     Subscribe(String),
     Redownload(ModId),
     Unsubscribe(Vec<crate::workspace::fetch::UnsubscribeTarget>),
+    AskUnsubscribe(ModId),
+    AskBin(ModId),
     UpdateFromGit(ModId),
+    /// Its checkout kept at a commit, the one it is at where none is named.
+    Freeze(ModId, Option<String>),
+    FollowUpdates(ModId),
     Problem(
         super::problem::Act,
         Box<crate::workspace::load_order::ProblemSaid>,

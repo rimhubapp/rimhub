@@ -61,7 +61,12 @@ impl DetailsView {
             .p(theme::GAP_CARD)
             .pr(theme::GAP_CARD + bar);
         if let Some(comparison) = self.shown.comparison.clone() {
-            return scrolled.child(self.compare_summary(theme, &comparison));
+            return scrolled.child(self.compare_summary(
+                theme,
+                &comparison,
+                width - theme::GAP_CARD * 2. - bar,
+                window,
+            ));
         }
         if self.shown.problems_open && !self.shown.previewing {
             let inner = width - bar - theme::GAP_CARD * 2.;

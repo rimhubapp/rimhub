@@ -493,7 +493,14 @@ fn quick_chip(
             "triangle-alert"
         })
     } else {
-        return None;
+        let away = row.away.as_ref()?;
+        Chip::new(if wide {
+            put(&away.short)
+        } else {
+            String::new()
+        })
+        .icon(category_icon(away.own))
+        .tip(put(&away.why))
     };
     Some(chip.on_accent(chosen))
 }

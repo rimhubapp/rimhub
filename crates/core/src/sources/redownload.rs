@@ -7,23 +7,8 @@ use std::path::{Path, PathBuf};
 use crate::rimworld::paths::APP_ID as GAME;
 use crate::rimworld::workshop::{Version, installed_versions, is_id};
 
-/// None on macOS, where it is not run.
 pub fn steamcmd(data_dir: &Path) -> Option<PathBuf> {
-    on_this_system().ok()?;
     steamcmd_among(data_dir, std::env::var_os("PATH"))
-}
-
-pub fn refusal() -> Option<Sentence> {
-    on_this_system().err().map(|e| e.sentence().clone())
-}
-
-fn on_this_system() -> Result<()> {
-    match crate::rimworld::paths::Os::running() {
-        crate::rimworld::paths::Os::Mac => Err(Error::refused(said!(
-            "RimStack does not run SteamCMD on macOS yet: it could write over Steam's own files there"
-        ))),
-        _ => Ok(()),
-    }
 }
 
 fn steamcmd_among(data_dir: &Path, path: Option<std::ffi::OsString>) -> Option<PathBuf> {
@@ -39,10 +24,10 @@ fn steamcmd_among(data_dir: &Path, path: Option<std::ffi::OsString>) -> Option<P
 
 /// Uses the network and the system's `tar`; SteamCMD fetches the rest of itself on its first run.
 pub fn install(data_dir: &Path) -> Result<PathBuf> {
-    on_this_system()?;
     // Windows' own tar also reads zip files.
     let (archive, program) = match std::env::consts::OS {
         "linux" => ("steamcmd_linux.tar.gz", "steamcmd.sh"),
+        "macos" => ("steamcmd_osx.tar.gz", "steamcmd.sh"),
         "windows" => ("steamcmd.zip", "steamcmd.exe"),
         other => {
             return Err(Error::refused(said!(
@@ -211,9 +196,6 @@ pub fn fetch_all(steamcmd: &Path, ids: &[String], scratch: &Path) -> Fetched {
             .collect(),
         attempt: None,
     };
-    if let Err(problem) = on_this_system() {
-        return every(problem);
-    }
     let (asked, refused): (Vec<&String>, Vec<&String>) = ids.iter().partition(|id| is_id(id));
     let not_an_id = |id: &&String| ((*id).clone(), Err(not_an_id(id)));
     let mut items: Vec<_> = refused.iter().map(not_an_id).collect();
@@ -228,11 +210,13 @@ pub fn fetch_all(steamcmd: &Path, ids: &[String], scratch: &Path) -> Fetched {
         Err(problem) => return every(problem),
     };
     // A home of its own: with the user's, SteamCMD writes over Steam's list of library folders.
+    // macOS' own folder lookups pass over HOME and read CFFIXED_USER_HOME.
     let home = scratch.join("home");
     let _ = std::fs::create_dir_all(&home);
     let mut command = crate::base::program::command(steamcmd);
     command
         .env("HOME", &home)
+        .env("CFFIXED_USER_HOME", &home)
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .arg("+force_install_dir")
@@ -242,7 +226,10 @@ pub fn fetch_all(steamcmd: &Path, ids: &[String], scratch: &Path) -> Fetched {
         command.args(["+workshop_download_item", GAME, id, "validate"]);
     }
     let ran = crate::base::program::run(command.arg("+quit"), crate::base::program::DOWNLOAD)
-        .map(|out| plain(&out.stdout))
+        .map(|out| match out.stdout.is_empty() {
+            true => plain(&out.stderr),
+            false => plain(&out.stdout),
+        })
         .map_err(|e| Error::program(said!("SteamCMD could not be run: {}", e)));
     let content = attempt.join("steamapps/workshop/content").join(GAME);
     // SteamCMD exits with 0 when an item fails, and may run messages together on one line:
@@ -576,12 +563,16 @@ mod tests {
     fn steamcmd_is_run_with_a_home_of_its_own_never_the_user_s() {
         let tmp = tempfile::tempdir().unwrap();
         let seen = tmp.path().join("seen");
-        let body = format!("echo \"$HOME|$XDG_DATA_HOME\" > '{}'", seen.display());
+        let body = format!(
+            "echo \"$HOME|$CFFIXED_USER_HOME|$XDG_DATA_HOME\" > '{}'",
+            seen.display()
+        );
         let fake = fake_steamcmd(tmp.path(), &body);
         let scratch = tmp.path().join("scratch");
         let _ = fetch_all(&fake, &["123456".to_string()], &scratch);
         let given = std::fs::read_to_string(&seen).unwrap();
-        assert_eq!(given.trim(), format!("{}|", scratch.join("home").display()));
+        let home = scratch.join("home");
+        assert_eq!(given.trim(), format!("{0}|{0}|", home.display()));
         assert_ne!(
             Some(scratch.join("home")),
             std::env::var_os("HOME").map(PathBuf::from)
@@ -667,6 +658,19 @@ mod tests {
         );
         let all = fetch_all(&fake, &["123".to_string()], &tmp.path().join("scratch"));
         assert!(all.first().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_steamcmd_that_cannot_start_tells_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = fake_steamcmd(
+            tmp.path(),
+            "echo 'steamcmd: Bad CPU type in executable' >&2\nexit 126",
+        );
+        let all = fetch_all(&fake, &["123".to_string()], &tmp.path().join("scratch"));
+        let problem = all.first().unwrap_err().to_string();
+        assert!(problem.contains("Bad CPU type"), "{problem}");
     }
 
     #[cfg(unix)]

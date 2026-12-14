@@ -1,6 +1,6 @@
 use super::Downloads;
-use super::pane::SideDivider;
 use crate::ui::card::Card;
+use crate::ui::divider::SideDivider;
 use crate::ui::field::Field;
 use crate::ui::page::{page, room};
 use crate::ui::problem::problem;
@@ -261,7 +261,7 @@ impl Downloads {
                     .spoken(put(&say!("What changed in {}", row.name.clone())))
                     .tip(put(&say!("The mod's change notes on the Workshop.")))
                     .icon("external-link")
-                    .on_click(move |_, _, cx| cx.open_url(&notes)),
+                    .on_click(move |_, _, cx| crate::ui::open_page(&notes, cx)),
             )
             .into_any_element()
     }
@@ -506,22 +506,40 @@ impl Downloads {
             "{} mods have a replacement"
         ));
         let again = put(&say!("{} ignored", ignored));
-        let actions = match ignored > 0 {
-            true => (
-                vec![
-                    Chip::new(again.clone())
-                        .icon("eye-off")
-                        .tip(put(&say!("Suggest them again")))
-                        .on_click(
-                            "suggest-again",
-                            cx.listener(|d, _, _, cx| d.ignore_replacement(None, cx)),
-                        )
-                        .into_any_element(),
-                ],
-                chip_width(window, theme, &again, true),
-            ),
-            false => (Vec::new(), Pixels::ZERO),
-        };
+        let show_all = put(&say!("Show in the mod list"));
+        let mut buttons = Vec::new();
+        let mut shown = Pixels::ZERO;
+        if !self.replacements.is_empty() {
+            shown += chip_width(window, theme, &show_all, true) + theme::GAP;
+            buttons.push(
+                Chip::new(show_all)
+                    .icon("list")
+                    .tip(put(&say!(
+                        "Narrow the mod list to the mods with a replacement"
+                    )))
+                    .on_click(
+                        "show-replaced",
+                        cx.listener(|_, _, _, cx| {
+                            crate::ui::navigate::go(crate::ui::navigate::Go::ReplacedInMods, cx)
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if ignored > 0 {
+            shown += chip_width(window, theme, &again, true);
+            buttons.push(
+                Chip::new(again.clone())
+                    .icon("eye-off")
+                    .tip(put(&say!("Suggest them again")))
+                    .on_click(
+                        "suggest-again",
+                        cx.listener(|d, _, _, cx| d.ignore_replacement(None, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let actions = (buttons, shown);
         let rows = self.replacements.iter().enumerate().map(|(at, old)| {
             let mod_id = old.mod_id;
             let page = crate::ui::workshop_page(&old.new_id);
@@ -566,10 +584,22 @@ impl Downloads {
                         ),
                 )
                 .when(!old.have_new, |d| {
+                    let new_id = old.new_id.clone();
+                    d.child(
+                        Btn::new(("replacement-subscribe", at), put(&say!("Subscribe")))
+                            .spoken(put(&say!("Subscribe to {}", old.new_name.clone())))
+                            .tip(put(&say!("Subscribe to the replacement in Steam")))
+                            .primary()
+                            .on_click(cx.listener(move |d, _, _, cx| {
+                                d.subscribe(new_id.clone(), cx)
+                            })),
+                    )
+                })
+                .when(!old.have_new, |d| {
                     d.child(
                         Btn::new(("replacement", at), put(&say!("Replacement"))).tip(put(&say!("Workshop page of the replacement")))
                             .icon("external-link")
-                            .on_click(move |_, _, cx| cx.open_url(&page)),
+                            .on_click(move |_, _, cx| crate::ui::open_page(&page, cx)),
                     )
                 })
                 .child(
@@ -715,7 +745,8 @@ impl Render for Downloads {
                 .on_drag_move::<SideDivider>(cx.listener(
                     |d, event: &DragMoveEvent<SideDivider>, _, cx| {
                         let at = event.event.position.x;
-                        d.set_side(event.bounds.right() - at - theme::HANDLE / 2., cx);
+                        d.side
+                            .set(event.bounds.right() - at - theme::HANDLE / 2., cx);
                     },
                 ))
                 .on_drop(cx.listener(|_, _: &SideDivider, _, _| {})),

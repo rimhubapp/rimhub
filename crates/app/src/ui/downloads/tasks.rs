@@ -4,7 +4,7 @@
 use super::{Downloads, Waiting};
 use crate::ui::prompt::{self, Answer, Line, Question};
 use crate::words::put;
-use crate::workspace::changed::{MOST_ASKED, MOST_NOTES, NotesState, notes_asked};
+use crate::workspace::changed::{MOST_ASKED, MOST_NOTES, NotesState, notes_wanted};
 use crate::workspace::fetch::{Done, SteamAsk, UnsubscribeTarget};
 use crate::workspace::now_secs;
 use gpui::{Context, Window};
@@ -277,7 +277,7 @@ impl Downloads {
         ];
         let title = put(&say!("Unsubscribe from {}", name));
         let run = self.answer(move |d, cx| d.unsubscribe(targets, cx), cx);
-        prompt::ask_unsubscribe(
+        prompt::ask(
             Question {
                 title,
                 lines,
@@ -363,6 +363,21 @@ impl Downloads {
         );
     }
 
+    pub fn freeze(&mut self, id: ModId, commit: Option<String>, cx: &mut Context<Self>) {
+        let app = crate::ui::app(cx);
+        self.task(say!("Freezing…"), None, move || app.freeze(id, commit), cx);
+    }
+
+    pub fn follow_updates(&mut self, id: ModId, cx: &mut Context<Self>) {
+        let app = crate::ui::app(cx);
+        self.task(
+            say!("Unfreezing…"),
+            None,
+            move || app.follow_updates(id),
+            cx,
+        );
+    }
+
     pub fn clone_repository(&mut self, at: usize, cx: &mut Context<Self>) {
         let link = self
             .looked_up
@@ -394,7 +409,8 @@ impl Downloads {
     }
 
     pub fn fetch_since_notes(&mut self, cx: &mut Context<Self>) {
-        let asked = notes_asked(&self.changed);
+        let mut asked = notes_wanted(&self.changed, &self.fetched);
+        asked.truncate(MOST_ASKED);
         self.fetch_notes(asked, cx);
     }
 
@@ -404,25 +420,37 @@ impl Downloads {
         cx: &mut Context<Self>,
     ) {
         if let Some(workshop) = super::super::app(cx).workshop_id(id) {
-            self.fetch_notes(vec![(workshop, 0)], cx);
+            self.fetch_notes(vec![workshop], cx);
         }
     }
 
-    fn fetch_notes(&mut self, asked: Vec<(String, u64)>, cx: &mut Context<Self>) {
+    /// The minutes left until `resume` are in the button's text.
+    fn count_down(&self, resume: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |downloads, cx| {
+            while now_secs() < resume {
+                let a_while = std::time::Duration::from_secs(5);
+                cx.background_executor().timer(a_while).await;
+                if downloads.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn fetch_notes(&mut self, asked: Vec<String>, cx: &mut Context<Self>) {
         if self.notes_busy || self.demo || asked.is_empty() {
             return;
         }
-        let several = asked.len() > 1;
-        let asked: Vec<(String, u64)> = asked
-            .into_iter()
-            .filter(|(id, _)| !(several && self.fetched.contains_key(id)))
-            .take(MOST_ASKED)
-            .collect();
         self.notes_busy = true;
         let (tell, mut told) = futures::channel::mpsc::unbounded();
         let count = asked.len();
+        let app = crate::ui::app(cx);
         crate::jobs::spawn("change notes", move || {
             let mut said = |fetching| {
+                if let Fetching::Fetched { id, asked } = &fetching {
+                    app.keep_fetched_notes(id.clone(), asked.clone());
+                }
                 let _ = tell.unbounded_send(Some(fetching));
             };
             changes::fetch_notes(
@@ -450,7 +478,8 @@ impl Downloads {
                             downloads.notes_state = Some(state(done, 0, false))
                         }
                         Some(Fetching::Waiting { done, resume }) => {
-                            downloads.notes_state = Some(state(done, resume, false))
+                            downloads.notes_state = Some(state(done, resume, false));
+                            downloads.count_down(resume, cx);
                         }
                         Some(Fetching::GaveUp { done }) => {
                             downloads.notes_state = Some(state(done, 0, true));
@@ -465,8 +494,8 @@ impl Downloads {
                                 cx,
                             );
                         }
-                        Some(Fetching::Fetched { id, notes }) => {
-                            std::rc::Rc::make_mut(&mut downloads.fetched).insert(id, notes);
+                        Some(Fetching::Fetched { .. }) => {
+                            downloads.fetched = crate::ui::app(cx).fetched_notes();
                         }
                         None => downloads.notes_busy = false,
                     }

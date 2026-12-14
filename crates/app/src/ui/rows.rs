@@ -28,9 +28,14 @@ pub struct Scroll {
     pub held: Option<Pixels>,
     hovered: bool,
     reduce_motion: bool,
-    /// A row to bring into view once the list knows its height: its top and bottom, and
-    /// whether to put it in the middle rather than just inside.
-    asked: Option<(Pixels, Pixels, bool)>,
+    asked: Option<Asked>,
+}
+
+/// Where to scroll once the list knows its height: to a row, by its top and bottom, or a place.
+enum Asked {
+    Centre(Pixels, Pixels),
+    Contain(Pixels, Pixels),
+    RestAt(Pixels),
 }
 
 pub type Scrolling = Rc<RefCell<Scroll>>;
@@ -99,23 +104,28 @@ impl Scroll {
         (self.total, self.shown) = (total, shown);
         self.top = self.top.clamp(px(0.), self.most());
         self.goal = self.goal.clamp(px(0.), self.most());
-        if let Some((top, bottom, middle)) = self.asked.take() {
-            let to = match middle {
-                true => top - (shown - (bottom - top)) / 2.,
-                false if top < self.top => top,
-                false if bottom > self.top + shown => bottom - shown,
-                false => return,
+        if let Some(asked) = self.asked.take() {
+            let to = match asked {
+                Asked::Centre(top, bottom) => top - (shown - (bottom - top)) / 2.,
+                Asked::Contain(top, _) if top < self.top => top,
+                Asked::Contain(_, bottom) if bottom > self.top + shown => bottom - shown,
+                Asked::Contain(..) => return,
+                Asked::RestAt(top) => top,
             };
             self.set_top(to);
         }
     }
 
     pub fn centre(&mut self, top: Pixels, bottom: Pixels) {
-        self.asked = Some((top, bottom, true));
+        self.asked = Some(Asked::Centre(top, bottom));
     }
 
     pub fn contain(&mut self, top: Pixels, bottom: Pixels) {
-        self.asked = Some((top, bottom, false));
+        self.asked = Some(Asked::Contain(top, bottom));
+    }
+
+    pub fn rest_at(&mut self, top: Pixels) {
+        self.asked = Some(Asked::RestAt(top));
     }
 }
 
@@ -147,14 +157,6 @@ pub struct Rows {
     line: Pixels,
     view: EntityId,
     draw: Draw,
-}
-
-impl IntoElement for Rows {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Rows {

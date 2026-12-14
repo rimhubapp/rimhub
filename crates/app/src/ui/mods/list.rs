@@ -58,6 +58,8 @@ pub struct ModList {
     focus: gpui::FocusHandle,
     dragged_at: Option<(gpui::Point<Pixels>, gpui::Bounds<Pixels>)>,
     pulling: Option<gpui::Task<()>>,
+    /// Shared with the drop, which may not update this view while it changes the load order.
+    landing: Rc<std::cell::Cell<Option<Landing>>>,
     /// How far down the window the pointer is while over the list, and where the list's top was
     /// drawn: which row it is on is read from them as the list scrolls under it.
     pointer: Option<Pixels>,
@@ -67,6 +69,13 @@ pub struct ModList {
     slides: Rc<std::collections::HashMap<ModId, i32>>,
     slide_turn: u64,
     slide_end: Option<gpui::Task<()>>,
+}
+
+/// Where what is dragged falls: above row `row`, before the mod at `place` in the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Landing {
+    pub row: usize,
+    pub place: usize,
 }
 
 /// The row's slide: `Theme.quick`, eased out; the rows slide for 400 ms
@@ -133,6 +142,7 @@ impl ModList {
             focus: cx.focus_handle().tab_stop(true),
             dragged_at: None,
             pulling: None,
+            landing: Rc::default(),
             pointer: None,
             drawn_top: Rc::default(),
             slides: Rc::default(),
@@ -253,6 +263,7 @@ impl ModList {
         cx: &mut Context<Self>,
     ) {
         self.dragged_at = Some((at, bounds));
+        self.follow_landing(at, bounds, cx);
         if self.pulling.is_some() {
             return;
         }
@@ -265,6 +276,53 @@ impl ModList {
                 }
             }
         }));
+    }
+
+    /// `None` between folded categories, which do not show the mods either side.
+    pub fn landing_at(&self, y: Pixels, theme: &Theme) -> Option<Landing> {
+        let rows = &self.shown.rows;
+        let at = y - self.drawn_top.get() + self.scroll.borrow().top();
+        let ends = self.rows_end(theme);
+        if rows.is_empty() || at >= ends {
+            return Some(Landing {
+                row: rows.len(),
+                place: self.shown.count,
+            });
+        }
+        let on = self
+            .tops
+            .partition_point(|top| *top <= at)
+            .saturating_sub(1);
+        let bottom = self.tops.get(on + 1).copied().unwrap_or(ends).min(ends);
+        let row = on + usize::from(at >= (self.tops[on] + bottom) / 2.);
+        let index_of = |row: usize| {
+            rows.get(row)
+                .and_then(|r| r.mod_index.filter(|_| !r.is_header))
+        };
+        let above = || index_of(row.checked_sub(1)?).map(|index| index + 1);
+        let below = || {
+            let open = rows[row..]
+                .iter()
+                .take_while(|r| r.is_header && !r.collapsed);
+            index_of(row + open.count())
+        };
+        let place = index_of(row).or_else(above).or_else(below)?;
+        Some(Landing { row, place })
+    }
+
+    fn follow_landing(
+        &mut self,
+        at: gpui::Point<Pixels>,
+        bounds: gpui::Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let over = bounds.contains(&at);
+        let landing = over
+            .then(|| self.landing_at(at.y, cx.global::<Theme>()))
+            .flatten();
+        if self.landing.replace(landing) != landing {
+            cx.notify();
+        }
     }
 
     fn pull(&mut self, cx: &mut Context<Self>) -> bool {
@@ -292,9 +350,14 @@ impl ModList {
             let top = scroll.top();
             scroll.set_top(top + step * pull);
             drop(scroll);
+            self.follow_landing(at, bounds, cx);
             cx.notify();
         }
         true
+    }
+
+    pub fn row_top(&self, at: usize) -> Pixels {
+        self.tops[at]
     }
 
     pub fn top_row(&self) -> usize {
@@ -454,7 +517,8 @@ impl Render for ModList {
         let heading = self
             .top_category()
             .map(|(category, top)| self.top_heading(&theme, category, top, cx));
-        let footer = self.footer(&theme, cx);
+        let line_at = self.landing_line(&theme, cx);
+        let (landing, landed) = (self.landing.clone(), self.mods.clone());
         div()
             .id(("mod-list-pane", side as usize))
             .track_focus(&self.focus)
@@ -502,9 +566,17 @@ impl Render for ModList {
                     }
                 }
             })
+            .on_drop(move |held: &rows::Held, _, cx| {
+                let (held, landing) = (held.clone(), landing.take());
+                if let Some(Landing { place, .. }) = landing {
+                    let _ = landed.update(cx, |mods, cx| {
+                        mods.drop_on((held.side, held.index, held.ids), (side, place), cx)
+                    });
+                }
+            })
             .child(list)
-            .children(footer)
             .children(heading)
+            .children(line_at)
             .when(focused, |d| {
                 d.child(
                     div()
@@ -525,43 +597,42 @@ impl Render for ModList {
 }
 
 impl ModList {
-    fn footer(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn rows_end(&self, theme: &Theme) -> Pixels {
         let (_, below) = spacer(theme, self.side);
-        let end = *self.tops.last()? - below;
+        self.tops.last().map_or(px(0.), |last| *last - below)
+    }
+
+    fn landing_line(&self, theme: &Theme, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        let landing = self.landing.get().filter(|_| cx.has_active_drag())?;
         let scroll = self.scroll.borrow();
-        let from = end - scroll.top();
-        if from > scroll.shown() && scroll.shown() > px(0.) {
+        let end = self.rows_end(theme);
+        let top = self
+            .tops
+            .get(landing.row)
+            .map_or(end, |top| (*top).min(end))
+            - scroll.top();
+        if top < px(0.) || top > scroll.shown() {
             return None;
         }
-        drop(scroll);
-        let (mods, side, count) = (self.mods.clone(), self.side, self.shown.count);
-        let line = div()
-            .absolute()
-            .left(theme::GAP_SMALL)
-            .right(theme::GAP_SMALL)
-            .top_0()
-            .h(px(2.))
-            .rounded(px(1.))
-            .bg(theme.colours.focus)
-            .invisible()
-            .group_drag_over::<rows::Held>("list-end", |s| s.visible());
-        let _ = cx;
+        let c = &theme.colours;
         Some(
             div()
-                .id(("list-end", side as usize))
-                .group("list-end")
                 .absolute()
-                .left_0()
+                .left(theme::GAP_SMALL)
                 .right(bar_room(theme))
-                .top(from.max(px(0.)))
-                .bottom_0()
-                .child(line)
-                .on_drop(move |held: &rows::Held, _, cx| {
-                    let held = held.clone();
-                    let _ = mods.update(cx, |mods, cx| {
-                        mods.drop_on((held.side, held.index, held.ids), (side, count), cx)
-                    });
-                })
+                .top((top - px(1.5)).max(px(0.)))
+                .h(px(3.))
+                .rounded(px(1.5))
+                .bg(c.focus)
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(-3.))
+                        .top(px(-3.))
+                        .size(px(9.))
+                        .rounded_full()
+                        .bg(c.focus),
+                )
                 .into_any_element(),
         )
     }

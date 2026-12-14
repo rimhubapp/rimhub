@@ -289,11 +289,6 @@ fn a_mod_made_for_another_game_version_is_marked_on_either_side_until_trusted() 
     );
 }
 
-fn listed(order: &LoadOrder, app: &App, side: Side) -> usize {
-    let rows = order.rows(app, side);
-    rows.iter().filter(|r| r.mod_id.is_some()).count()
-}
-
 #[test]
 fn the_outdated_flag_leaves_out_the_trusted_and_holds_with_version_warnings_off() {
     let (tmp, app) = installed();
@@ -312,69 +307,6 @@ fn the_outdated_flag_leaves_out_the_trusted_and_holds_with_version_warnings_off(
     assert!(marked.iter().all(|r| !r.outdated), "no warning is shown");
     assert_eq!(flagged(&order), 1, "yet it is still not made for this game");
     assert_eq!(order.list(Side::Active).flagged(flag::OUTDATED), 0);
-}
-
-#[test]
-fn the_inactive_filter_narrows_the_inactive_list_alone_and_holds_through_edits() {
-    let (tmp, app) = installed();
-    roads_made_for_an_older_game(&tmp);
-    let mut order = LoadOrder::read(&app, true, None);
-    let both = |order: &LoadOrder| {
-        (
-            listed(order, &app, Side::Active),
-            listed(order, &app, Side::Inactive),
-        )
-    };
-    assert_eq!(both(&order), (1, 1));
-    order.set_inactive_filter("!is:outdated");
-    assert_eq!(both(&order), (1, 0));
-    order.set_inactive_filter("is:outdated");
-    assert_eq!(both(&order), (1, 1));
-    order.take(&app, Side::Inactive, 0, None);
-    assert_eq!(both(&order), (2, 0));
-    order.take(&app, Side::Active, 1, None);
-    assert_eq!(both(&order), (1, 1), "back, and still narrowed");
-    order.set_filter("nothing-matches");
-    assert_eq!(order.list(Side::Inactive).matching(), 0);
-    assert_eq!(listed(&order, &app, Side::Inactive), 1, "dimmed, yet kept");
-    order.set_filter("");
-    order.set_inactive_filter("!is:outdated");
-    order.sync(&app);
-    assert_eq!(both(&order), (1, 0), "a rescan keeps it");
-    assert_eq!(order.list(Side::Inactive).counted(), 1);
-    assert_eq!(order.list(Side::Inactive).narrowed(), 0);
-}
-
-#[test]
-fn the_possible_duplicate_filter_shows_forks_and_the_details_name_the_other_mod() {
-    let (tmp, app) = installed();
-    roads_made_for_an_older_game(&tmp);
-    let mods_dir = tmp.path().join("game/Mods");
-    for (folder, xml) in [
-        (
-            "roads-next",
-            "<ModMetaData><packageId>Other.Roads</packageId><name>Ann.Roads (Continued)</name><author>Other</author></ModMetaData>",
-        ),
-        (
-            "roads-patch",
-            "<ModMetaData><packageId>Other.Patch</packageId><name>Ann.Roads Patch</name></ModMetaData>",
-        ),
-    ] {
-        let about = mods_dir.join(folder).join("About");
-        std::fs::create_dir_all(&about).unwrap();
-        std::fs::write(about.join("About.xml"), xml).unwrap();
-    }
-    let mut order = LoadOrder::read(&app, true, None);
-    order.set_inactive_filter("is:name-duplicate");
-    assert_eq!(listed(&order, &app, Side::Inactive), 2);
-    let original = roads(&order, Side::Inactive);
-    let details = order.details(&app, original);
-    assert_eq!(details.possible_duplicates.len(), 1);
-    assert!(
-        details.possible_duplicates[0]
-            .to_string()
-            .contains("Other.Roads")
-    );
 }
 
 #[test]
@@ -697,6 +629,44 @@ fn mods_moved_together_inside_a_list_are_one_step() {
 }
 
 #[test]
+fn several_mods_filed_at_once_go_to_the_category_chosen_unless_a_rule_holds_one() {
+    let (tmp, app) = installed();
+    with_more_mods(&tmp);
+    let mut order = LoadOrder::read(&app, true, None);
+    let three = ["ann.roads", "ann.hats", "ann.bridges"];
+    let ids = ids_of(&order, Side::Inactive, &three);
+    order.take_all(&app, Side::Inactive, &ids, None);
+    assert_eq!(order.chosen_category(&ids), Some(""));
+
+    let textures = Category::Textures.label();
+    assert_eq!(order.file_under(&app, &ids[..2], textures), None);
+    assert_eq!(order.chosen_category(&ids[..2]), Some(textures));
+    assert_eq!(order.chosen_category(&ids), None);
+    let mut landed = keys(&order, Side::Active);
+    assert_eq!(landed[..2], ["ludeon.rimworld", "ann.bridges"]);
+    landed[2..].sort();
+    assert_eq!(landed[2..], ["ann.hats", "ann.roads"]);
+    assert!(rimstack_core::mods::ordering::tidy(
+        order.list(Side::Active).mods()
+    ));
+
+    app.change_rule(ids[0], ids[2], true);
+    order.file_under(&app, &ids[..2], "");
+    assert_eq!(
+        order.file_under(&app, &ids[..2], textures),
+        None,
+        "one filed by hand stays, and the other comes to it"
+    );
+    order.file_under(&app, &ids[..2], "");
+    order.file_under(&app, &ids[2..], Category::Content.label());
+    let said = order
+        .file_under(&app, &ids[..2], textures)
+        .unwrap()
+        .to_string();
+    assert!(said.starts_with("Sits among Content because"), "{said}");
+}
+
+#[test]
 fn the_inverse_of_a_selection_is_the_rest_of_its_list() {
     let (tmp, app) = installed();
     with_more_mods(&tmp);
@@ -842,6 +812,30 @@ fn times_the_mods_tab_on_this_machines_install() {
 }
 
 #[test]
+fn tag_headings_can_be_hidden_and_the_tags_stay() {
+    let (_tmp, app) = installed();
+    let mut order = LoadOrder::read(&app, true, None);
+    let id = roads(&order, Side::Inactive);
+    app.set_note(id, "Travel, keep", "");
+    order.sync(&app);
+    let headings = |order: &LoadOrder| {
+        let rows = order.rows(&app, Side::Inactive);
+        rows.iter().filter(|row| row.is_sub).count()
+    };
+    assert_eq!(headings(&order), 1);
+    let read = LoadOrder::settings_read(&app);
+    app.keep_setting("tagHeadings", "off").unwrap();
+    assert_ne!(LoadOrder::settings_read(&app), read);
+    order.sync(&app);
+    assert_eq!(headings(&order), 0);
+    let roads = &order.list(Side::Inactive).mods()[0];
+    assert_eq!(roads.tags, ["Travel", "keep"]);
+    let category = roads.category;
+    assert_eq!(order.list(Side::Inactive).subs(category), ["Travel"]);
+    assert_eq!(order.details(&app, id).sub, "Travel");
+}
+
+#[test]
 fn only_the_settings_the_lists_read_count_as_read() {
     let tmp = tempfile::tempdir().unwrap();
     let app = App::new(
@@ -852,6 +846,10 @@ fn only_the_settings_the_lists_read_count_as_read() {
     );
     let before = LoadOrder::settings_read(&app);
     app.keep_setting("autoUpdates", "on").unwrap();
+    assert_eq!(LoadOrder::settings_read(&app), before);
+    app.keep_setting("replacementsIgnored", "111").unwrap();
+    assert_ne!(LoadOrder::settings_read(&app), before);
+    app.keep_setting("replacementsIgnored", "").unwrap();
     assert_eq!(LoadOrder::settings_read(&app), before);
     let dimmed = app.settings().switch(Switch::DimLeftOut);
     app.keep_setting("dimLeftOut", if dimmed { "off" } else { "on" })

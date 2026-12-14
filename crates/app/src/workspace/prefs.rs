@@ -22,8 +22,6 @@ pub struct ModsView {
     pub headings: bool,
     /// As `columns::from_kept` reads it; "" by category.
     pub inactive_order: String,
-    /// The terms that narrow the inactive list alone, as the filter reads them; "" for none.
-    pub inactive_filter: String,
     /// The inactive mods folded into a bar at the left edge.
     pub inactive_hidden: bool,
     /// The panes' widths in pixels as last dragged; 0 until then.
@@ -46,7 +44,6 @@ impl Default for ModsView {
             inactive_column_sizes: String::new(),
             headings: true,
             inactive_order: String::new(),
-            inactive_filter: String::new(),
             inactive_hidden: false,
             inactive: 0.,
             details: 0.,
@@ -72,7 +69,6 @@ impl ModsView {
             inactive_column_sizes: text("inactiveColumnShares", first.inactive_column_sizes),
             headings: prefs.number(Self::GROUP, "headings") != Some(0.),
             inactive_order: text("inactiveOrder", first.inactive_order),
-            inactive_filter: text("inactiveFilter", first.inactive_filter),
             inactive_hidden: prefs.flag(Self::GROUP, "inactiveHidden").unwrap_or(false),
             inactive: number("inactive"),
             details: number("details"),
@@ -107,7 +103,6 @@ impl ModsView {
             ("inactiveColumnShares", self.inactive_column_sizes.clone()),
             ("headings", if self.headings { "1" } else { "0" }.into()),
             ("inactiveOrder", self.inactive_order.clone()),
-            ("inactiveFilter", self.inactive_filter.clone()),
             ("inactiveHidden", flag(self.inactive_hidden).into()),
             ("inactive", self.inactive.round().to_string()),
             ("details", self.details.round().to_string()),
@@ -139,15 +134,22 @@ impl App {
         self.write_prefs(prefs)
     }
 
-    /// The Downloads side pane's width in pixels as last dragged.
-    pub fn downloads_side(&self) -> Option<f32> {
-        self.prefs()
-            .number("Downloads", "side")
-            .map(|width| width as f32)
+    /// The width in pixels a section's side pane was last dragged to.
+    pub fn side_pane(&self, group: &str) -> Option<f32> {
+        self.prefs().number(group, "side").map(|width| width as f32)
     }
 
-    pub fn keep_downloads_side(&self, width: f32) -> Result<(), Error> {
-        self.keep_pref("Downloads", "side", &width.round().to_string())
+    pub fn keep_side_pane(&self, group: &str, width: f32) -> Result<(), Error> {
+        self.keep_pref(group, "side", &width.round().to_string())
+    }
+
+    /// Where a page opens: in Steam, for a page of Steam's site where that was chosen.
+    pub fn page_address(&self, page: &str) -> String {
+        let in_steam = self.prefs().flag("Appearance", "workshopInSteam") == Some(true);
+        in_steam
+            .then(|| rimstack_core::rimworld::workshop::in_steam(page))
+            .flatten()
+            .unwrap_or_else(|| page.to_string())
     }
 
     fn prefs_file(&self) -> PathBuf {
@@ -253,7 +255,6 @@ mod tests {
             inactive_column_sizes: "size=0.2".into(),
             headings: false,
             inactive_order: "name down".into(),
-            inactive_filter: "is:outdated !older:2".into(),
             ..read
         };
         app.keep_mods_view(&view).unwrap();
@@ -262,7 +263,6 @@ mod tests {
         assert_eq!(again.columns_of(Side::Inactive), ("size", "size=0.2"));
         assert!(!again.headings);
         assert_eq!(again.inactive_order, "name down");
-        assert_eq!(again.inactive_filter, "is:outdated !older:2");
         assert_eq!(again.inactive, 480., "a width is kept in whole pixels");
         let left = ModsView {
             last_mod: "ludeon.rimworld".into(),
@@ -285,11 +285,11 @@ mod tests {
     }
 
     #[test]
-    fn the_downloads_side_width_is_kept_in_whole_pixels() {
+    fn each_sections_side_pane_width_is_kept_in_whole_pixels() {
         let (_tmp, app) = installed();
-        assert_eq!(app.downloads_side(), None);
-        app.keep_downloads_side(312.6).unwrap();
-        assert_eq!(app.downloads_side(), Some(313.));
+        app.keep_side_pane("Downloads", 312.6).unwrap();
+        assert_eq!(app.side_pane("Downloads"), Some(313.));
+        assert_eq!(app.side_pane("Workshop"), None);
     }
 
     #[test]
@@ -308,6 +308,22 @@ mod tests {
                 .unwrap()
                 .contains(crate::changes::Changes::THEME)
         );
+    }
+
+    #[test]
+    fn pages_of_steam_s_site_open_where_the_setting_says() {
+        let (_tmp, app) = installed();
+        let page = crate::ui::workshop_page("2009463077");
+        assert_eq!(app.page_address(&page), page);
+        app.keep_pref("Appearance", "workshopInSteam", "true")
+            .unwrap();
+        let in_steam = "steam://url/CommunityFilePage/2009463077";
+        assert_eq!(app.page_address(&page), in_steam);
+        let elsewhere = "https://github.com/ann/roads";
+        assert_eq!(app.page_address(elsewhere), elsewhere);
+        app.keep_pref("Appearance", "workshopInSteam", "false")
+            .unwrap();
+        assert_eq!(app.page_address(&page), page);
     }
 
     #[test]

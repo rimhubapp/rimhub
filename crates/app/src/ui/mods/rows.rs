@@ -34,11 +34,10 @@ pub struct Columns {
     /// What stays at the row's right as the rest scrolls: the quick chip under the View
     /// button, with the row's padding.
     pub fixed: Pixels,
-    /// The room the name and the columns share, the least each column but the name may be
-    /// dragged to, and what the last column, filling the row, can give a column dragged wider.
+    /// The room the name and the columns share, and the least each column but the name may be
+    /// dragged to.
     pub cells: Pixels,
     pub leasts: Vec<Pixels>,
-    pub give: Pixels,
 }
 
 pub fn height(theme: &Theme, row: &RowView, columns: bool) -> Pixels {
@@ -405,37 +404,6 @@ pub fn row(
                 && !cx.has_active_drag(),
             |d| d.child(hover_buttons(theme, side, at, row, pointed, &mods)),
         )
-        .when(!is_header, |d| {
-            let landing = mods.clone();
-            let index = row.mod_index.unwrap_or(0);
-            d.child(
-                div()
-                    .absolute()
-                    .left(theme::GAP_SMALL)
-                    .right(theme::GAP_SMALL)
-                    .top(px(-1.5))
-                    .h(px(3.))
-                    .rounded(px(1.5))
-                    .bg(c.focus)
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(-3.))
-                            .top(px(-3.))
-                            .size(px(9.))
-                            .rounded_full()
-                            .bg(c.focus),
-                    )
-                    .invisible()
-                    .group_drag_over::<Held>("mod-row", |s| s.visible()),
-            )
-            .on_drop(move |held: &Held, _, cx| {
-                let held = held.clone();
-                let _ = landing.update(cx, |mods, cx| {
-                    mods.drop_on((held.side, held.index, held.ids), (side, index), cx)
-                });
-            })
-        })
         .when_some(
             row.mod_index.filter(|_| around.movable && !is_header),
             |d, mod_index| {

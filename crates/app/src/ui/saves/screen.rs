@@ -119,7 +119,7 @@ impl Saves {
             let words = if self.folder.is_empty() {
                 String::new()
             } else {
-                put(&say!("RimSaves folder {} is empty", self.folder.clone()))
+                put(&say!("The folder {} is empty", self.folder.clone()))
             };
             return div()
                 .flex_1()

@@ -23,6 +23,7 @@ use std::rc::Rc;
 pub struct Placed {
     pub view: Rc<Cell<Bounds<Pixels>>>,
     pub order: Rc<Cell<Bounds<Pixels>>>,
+    pub more: Rc<Cell<Bounds<Pixels>>>,
 }
 
 pub(super) fn placed(control: impl IntoElement, at: Rc<Cell<Bounds<Pixels>>>) -> gpui::Div {
@@ -48,7 +49,7 @@ pub struct ColumnHeld {
 }
 
 /// An edge taken: where, which column's, and the name and the columns but the last as drawn then,
-/// with the room they share with the last, what it may shrink to and what the last can give.
+/// with the room they share with the last and what it may shrink to.
 #[derive(Clone)]
 pub struct EdgeDrag {
     pub side: Side,
@@ -57,13 +58,11 @@ pub struct EdgeDrag {
     pub drawn: Vec<(&'static str, f64)>,
     pub room: f64,
     pub least: f64,
-    pub give: f64,
     pub sizes: String,
 }
 
 /// The edge right of `key`'s cell (a column, or "name"), over the gap after it: dragged, that one
-/// changes width and the last column gives or takes it; clicked twice, it takes its natural width
-/// again.
+/// alone changes width, past the list's own too; clicked twice, it takes its natural width again.
 pub(super) fn edge(
     theme: &Theme,
     side: Side,
@@ -83,9 +82,9 @@ pub(super) fn edge(
         .collect();
     let least = match columns.fitting.iter().position(|(k, _)| *k == key) {
         Some(at) => as_f64(columns.leasts[at]),
-        None => as_f64(name_least(theme)),
+        None => as_f64(name_least(theme, true)),
     };
-    let (room, give) = (as_f64(columns.cells), as_f64(columns.give));
+    let room = as_f64(columns.cells);
     let group = SharedString::from(format!("edge-{}-{key}", side as usize));
     let focus = c.focus;
     let tip = put(&say!("Drag to size the column"));
@@ -120,7 +119,6 @@ pub(super) fn edge(
                         drawn: drawn.clone(),
                         room,
                         least,
-                        give,
                         sizes: mods.view.columns_of(side).1.to_string(),
                     });
                     cx.stop_propagation();
@@ -190,11 +188,10 @@ fn ago_widest(window: &Window, theme: &Theme) -> Pixels {
     .fold(px(0.), Pixels::max)
 }
 
-/// The least room the name gives way to as the list narrows: past it, the list scrolls sideways.
-/// The name is as wide as its longest name, or as kept, and the last column fills the row, down
-/// to its contents' width; past that, the name gives way.
-fn name_least(theme: &Theme) -> Pixels {
-    theme.sized(160.)
+/// What the name gives way to before the list scrolls sideways; `sized` by an edge, it may be
+/// narrower.
+fn name_least(theme: &Theme, sized: bool) -> Pixels {
+    theme.sized(if sized { 90. } else { 160. })
 }
 
 pub(super) fn columns(
@@ -254,13 +251,14 @@ pub(super) fn columns(
     let beside = theme::GAP_WIDE + around + beside_name + theme::GAP_LARGE * keys.len() as f32;
     let cells = room - beside;
     let as_f64 = |width: Pixels| f64::from(f32::from(width));
-    let name_natural = widest("name", theme.body()).max(name_least(theme));
+    let name_least = name_least(theme, shared.contains_key("name"));
+    let name_natural = widest("name", theme.body()).max(name_least);
     let naturals: Vec<f64> = std::iter::once(name_natural)
         .chain(keys.iter().map(|key| natural(key)))
         .map(as_f64)
         .collect();
     let leasts: Vec<Pixels> = keys.iter().map(|key| heading(key)).collect();
-    let least_all: Vec<f64> = std::iter::once(name_least(theme))
+    let least_all: Vec<f64> = std::iter::once(name_least)
         .chain(leasts.iter().copied())
         .map(as_f64)
         .collect();
@@ -269,7 +267,7 @@ pub(super) fn columns(
         .map(|key| shared.get(key).copied())
         .collect();
     let laid = kept::laid(as_f64(cells), &wanted, &naturals, &least_all);
-    let drawn: Vec<Pixels> = laid.widths.iter().map(|width| px(*width as f32)).collect();
+    let drawn: Vec<Pixels> = laid.iter().map(|width| px(*width as f32)).collect();
     let name_room = drawn[0];
     let fitting: Vec<(&'static str, Pixels)> =
         keys.into_iter().zip(drawn[1..].iter().copied()).collect();
@@ -288,7 +286,6 @@ pub(super) fn columns(
         fixed,
         cells,
         leasts,
-        give: px(laid.give as f32),
     }
 }
 
@@ -296,6 +293,7 @@ pub(super) fn columns(
 pub enum Menu {
     View,
     InactiveOrder,
+    More,
 }
 
 impl Mods {
@@ -304,6 +302,7 @@ impl Mods {
         let at = match menu {
             Menu::View => self.layout.menu_buttons.view.get(),
             Menu::InactiveOrder => self.layout.menu_buttons.order.get(),
+            Menu::More => self.layout.menu_buttons.more.get(),
         };
         if at.size.width <= px(0.) {
             return false;
@@ -311,6 +310,7 @@ impl Mods {
         match menu {
             Menu::View => self.view_menu(at, window, cx),
             Menu::InactiveOrder => self.inactive_order_menu(at, window, cx),
+            Menu::More => self.more_menu(at, window, cx),
         }
         true
     }
@@ -383,7 +383,6 @@ impl Mods {
                     drag.key,
                     by,
                     drag.least,
-                    drag.give,
                 );
             },
             cx,
@@ -535,17 +534,6 @@ impl Mods {
             Entry::Title(put(&say!("Load order")).into()),
             headings(true, say!("Under category headings"), self.view.headings),
             headings(false, say!("One numbered list"), !self.view.headings),
-            {
-                let me = me.clone();
-                Entry::item(
-                    put(&say!("Review mods one at a time")),
-                    move |window, cx| {
-                        let _ = me.update(cx, |mods, cx| mods.start_review(window, cx));
-                    },
-                )
-                .off(self.list.read(cx).order.previewing() || self.list.read(cx).rescanning)
-                .into()
-            },
             Entry::Title(put(&say!("Order")).into()),
         ];
         entries.extend(self.order_entries(&self.orders.active, Mods::order_active, cx));

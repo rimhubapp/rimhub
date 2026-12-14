@@ -48,7 +48,8 @@ enum Said {
         name: String,
         result: Result<(), String>,
     },
-    Done(Option<(Library, u64)>),
+    // Boxed: a library is large, and the other message is sent once per mod.
+    Done(Box<Option<(Library, u64)>>),
 }
 
 /// Where the question was asked.
@@ -372,7 +373,7 @@ fn confirm(s: &mut App, dont_ask_again: bool) -> Result<String, String> {
             let fresh = crate::game::Game::load(home, &paths)
                 .ok()
                 .map(|game| (game.library, game.mod_stamp));
-            let _ = send.send(Said::Done(fresh));
+            let _ = send.send(Said::Done(Box::new(fresh)));
             waker();
         })
         .map_err(|err| crate::tr!("Couldn't start moving to the Recycle Bin: {}", err))?;
@@ -437,7 +438,7 @@ pub fn poll(s: &mut App) -> bool {
             }
             Said::Done(fresh) => {
                 s.copy_removal.pending = None;
-                if let Some((library, stamp)) = fresh
+                if let Some((library, stamp)) = *fresh
                     && s.game.is_some()
                 {
                     crate::live::take_library(s, library, stamp);

@@ -26,7 +26,7 @@ impl App {
         let dir = self.snapshots_dir();
         let at = format!(
             "{kind} {}",
-            chrono::Local::now().format("%Y-%m-%d %H.%M.%S")
+            jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M.%S")
         );
         let numbered = (2..).map(|n| format!("{at} {n}"));
         let name = {

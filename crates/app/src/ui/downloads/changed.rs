@@ -5,7 +5,7 @@ use crate::ui::controls::Choice;
 use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::{Btn, Chip, TextSized, btn_width, icon, label};
 use crate::words::{count, put};
-use crate::workspace::changed::{ChangedShown, Only, since_shown};
+use crate::workspace::changed::{ChangedShown, Only, notes_wanted, since_shown};
 use crate::workspace::logs::{clock, day, moment};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -80,7 +80,7 @@ impl Downloads {
                         .spoken(put(&say!("Change notes of {}", row.name.clone())))
                         .tip(put(&say!("The mod's change notes on the Workshop.")))
                         .icon("external-link")
-                        .on_click(move |_, _, cx| cx.open_url(&notes)),
+                        .on_click(move |_, _, cx| crate::ui::open_page(&notes, cx)),
                 )
             });
         let said = shown.said.iter().map(|note| {
@@ -253,9 +253,9 @@ impl Downloads {
             actions_width += btn_width(window, theme, &ask, true, false) + theme::GAP_SMALL;
             actions.push(
                 Btn::new("fetch-notes", ask)
-                    .tip(put(&say!("Reads each mod's change notes from its Workshop page. Only the Workshop ids are sent.")))
+                    .tip(put(&say!("Reads each mod's change notes from its Workshop page. Only the Workshop ids are sent. Steam gives the notes of 20 mods every 10 minutes: the next ones follow by themselves.")))
                     .icon("download")
-                    .enabled(!self.notes_busy)
+                    .enabled(!self.notes_busy && !notes_wanted(&self.changed, &self.fetched).is_empty())
                     .on_click(cx.listener(|d, _, _, cx| d.fetch_since_notes(cx)))
                     .into_any_element(),
             );
@@ -305,7 +305,7 @@ impl Downloads {
             "enter" => crate::ui::navigate::go(crate::ui::navigate::Go::ShowMod(shown[at].0), cx),
             "n" => {
                 if let Some(id) = &shown[at].1 {
-                    cx.open_url(&crate::ui::change_notes(id));
+                    crate::ui::open_page(&crate::ui::change_notes(id), cx);
                 }
             }
             _ => return,
@@ -322,7 +322,7 @@ impl Downloads {
         };
         let waits = state.resume.saturating_sub(crate::workspace::now_secs());
         if waits > 0 {
-            put(&say!("Steam asks to wait, {} s", waits))
+            put(&say!("Continues in {} min", waits.div_ceil(60)))
         } else if state.asked > 1 {
             put(&say!(
                 "Asking Steam, {} of {}",

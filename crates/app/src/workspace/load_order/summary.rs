@@ -25,6 +25,17 @@ pub struct SelectionSummary {
 }
 
 impl LoadOrder {
+    /// The category chosen by hand for all of them, empty where none was; `None` when they differ.
+    pub fn chosen_category(&self, ids: &[ModId]) -> Option<&'static str> {
+        let both = [Side::Active, Side::Inactive];
+        let mods = both.iter().flat_map(|side| self.list(*side).mods());
+        let mut found = mods
+            .filter(|m| m.installed.is_some_and(|id| ids.contains(&id)))
+            .map(|m| if m.chosen { m.filed.label() } else { "" });
+        let first = found.next()?;
+        found.all(|label| label == first).then_some(first)
+    }
+
     pub fn selection_summary(&self, active: bool, selected: &[ModId]) -> SelectionSummary {
         let side = Side::of(active);
         let list = self.list(side);

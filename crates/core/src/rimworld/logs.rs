@@ -67,15 +67,25 @@ fn logging_frame(line: &str) -> bool {
     frame.starts_with("at Brutal.Logging.") || frame.starts_with("at Verse.Log.")
 }
 
+/// XML Extensions logs a failed patch as `[Mod - Start of stack trace]`, then the failure on the
+/// next line.
+fn patch_report(said: &str) -> Option<&str> {
+    said.trim_end()
+        .strip_suffix(" - Start of stack trace]")
+        .filter(|named| named.starts_with('['))
+}
+
 fn errors_stamped(text: &str) -> Vec<ErrorGroup> {
     let mut groups: Vec<ErrorGroup> = Vec::new();
     let mut by_kind: HashMap<String, usize> = HashMap::new();
     let mut open: Option<usize> = None;
-    for (number, line) in text.lines().enumerate() {
+    let mut lines = text.lines().enumerate().peekable();
+    while let Some((number, line)) = lines.next() {
         let Some(entry) = stamped(line) else {
             if let Some(at) = open.filter(|at| groups[*at].count == 1)
                 && !line.is_empty()
                 && !logging_frame(line)
+                && line != "[End of stack trace]"
             {
                 groups[at].trace.push(line.trim_end().to_string());
             }
@@ -90,6 +100,11 @@ fn errors_stamped(text: &str) -> Vec<ErrorGroup> {
                 Some((category, rest)) if category.starts_with('[') => rest,
                 _ => message,
             };
+            let failure = patch_report(said).and_then(|named| {
+                let (_, next) = lines.next_if(|(_, next)| stamped(next).is_none())?;
+                Some(format!("{named}] {next}"))
+            });
+            let said = failure.as_deref().unwrap_or(said);
             let at = *by_kind.entry(kind(said)).or_insert(groups.len());
             match groups.get_mut(at) {
                 Some(group) => group.count += 1,
@@ -238,6 +253,19 @@ pub fn game_version(text: &str) -> Option<String> {
     let mut found = lines.filter_map(|line| said(line).strip_prefix("RimWorld "));
     let version = found.find(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))?;
     Some(version.trim_end().to_string())
+}
+
+/// The mod an error begins with, as the game writes it before a patch that failed: `[Name] `.
+/// The longest name wins, as a name may hold brackets of its own.
+pub fn begins_with<'a>(head: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let said = head.strip_prefix('[')?;
+    names
+        .filter(|name| !name.is_empty())
+        .filter(|name| {
+            said.strip_prefix(*name)
+                .is_some_and(|rest| rest.starts_with("] "))
+        })
+        .max_by_key(|name| name.len())
 }
 
 /// Names under five letters are ignored.
@@ -650,5 +678,33 @@ Loaded 5 things
         ];
         assert_eq!(runs(&groups), [0, 1, 1, 1, 4, 5, 6]);
         assert!(runs(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_patch_report_of_xml_extensions_is_headed_by_the_failure_on_its_second_line() {
+        let text = "\
+2026-12-12 02:10:01.281 ERROR [Verse] [Roads: More - Start of stack trace]
+Verse.PatchOperationRemove(xpath=\"Defs/A\"): Failed to find a node with the given xpath
+[End of stack trace]
+Source file: /mods/1/Patches/a.xml
+
+    at Verse.Log.Error(String text) [0x7A]
+2026-12-12 02:10:01.300 ERROR [Verse] [Roads: More] Patch operation Verse.PatchOperationRemove(Defs/A) failed
+";
+        let found = super::errors(text);
+        let heads: Vec<&str> = found.iter().map(|group| group.head.as_str()).collect();
+        assert_eq!(
+            heads,
+            [
+                "[Roads: More] Verse.PatchOperationRemove(xpath=\"Defs/A\"): Failed to find a node with the given xpath",
+                "[Roads: More] Patch operation Verse.PatchOperationRemove(Defs/A) failed",
+            ]
+        );
+        assert_eq!(found[0].trace, ["Source file: /mods/1/Patches/a.xml"]);
+        assert_eq!(found[0].line, 1);
+        let named = |head| super::begins_with(head, ["Roads", "Roads: More"].into_iter());
+        assert_eq!(named(heads[1]), Some("Roads: More"));
+        assert_eq!(named("[Roads] fell"), Some("Roads"));
+        assert_eq!(named("Roads: More fell"), None);
     }
 }

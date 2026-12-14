@@ -100,6 +100,44 @@ impl Mods {
         self.done_said(said, cx);
     }
 
+    pub fn set_active(&mut self, id: ModId, active: bool, cx: &mut Context<Self>) {
+        let from = Side::of(!active);
+        let at = self.list.read(cx).order.list(from).position_of(id);
+        if let Some(at) = at {
+            self.take(from, at, None, cx);
+        }
+    }
+
+    pub fn activate_workshop(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let app = super::super::app(cx);
+        let (here, absent) = self.list.read(cx).order.to_activate(&app, &ids);
+        if here.is_empty() && absent.is_empty() {
+            let said = put(&say!("These mods are already active"));
+            return notices::say(said, notices::Tone::Plain, cx);
+        }
+        self.take_ids(Side::Inactive, &here, None, cx);
+        if !absent.is_empty() {
+            let said = say_n!(
+                absent.len(),
+                "{} missing mod will be activated once downloaded",
+                "{} missing mods will be activated once downloaded"
+            );
+            notices::say(put(&said), notices::Tone::Plain, cx);
+            self.arriving.extend(absent);
+        }
+    }
+
+    pub(super) fn activate_arrived(&mut self, cx: &mut Context<Self>) {
+        if self.arriving.is_empty() || !self.list.read(cx).order.is_installed() {
+            return;
+        }
+        let app = super::super::app(cx);
+        let ids: Vec<String> = self.arriving.iter().cloned().collect();
+        let (here, absent) = self.list.read(cx).order.to_activate(&app, &ids);
+        self.arriving = absent.into_iter().collect();
+        self.take_ids(Side::Inactive, &here, None, cx);
+    }
+
     pub fn move_selected(&mut self, cx: &mut Context<Self>) {
         let (from, ids) = (Side::of(self.list.read(cx).selected_active), self.ids(cx));
         self.take_ids(from, &ids, None, cx);
@@ -130,8 +168,8 @@ impl Mods {
         }
     }
 
-    /// A drop: `held` (more than one) move together, one alone moves from `index`; `to` is the
-    /// place dropped on, the list's length for its end.
+    /// A drop: `held` (more than one) move together, one alone moves from `index`; they land
+    /// before the mod now at `to`, the list's length for its end.
     pub(super) fn drop_on(
         &mut self,
         (from, index, held): (Side, usize, Vec<ModId>),
@@ -148,8 +186,7 @@ impl Mods {
             }
             (true, false) => self.take_ids(from, &held, Some(to), cx),
             (false, true) => {
-                let last = self.list.read(cx).count(from).saturating_sub(1);
-                let place = to.min(last);
+                let place = to - usize::from(index < to);
                 if index != place {
                     self.move_mod(from, index, place, cx);
                 }
@@ -277,6 +314,7 @@ impl Mods {
         let order = &self.list.read(cx).order;
         if let Some(position) = order.first_moved()
             && let Some(row) = order.list(Side::Active).row_of(position)
+            && let Some(row) = self.active.rows.iter().position(|r| r.list_row == row)
         {
             self.list(Side::Active)
                 .update(cx, |list, cx| list.reveal(row, cx));
@@ -586,9 +624,7 @@ impl Mods {
                     crate::ui::navigate::Go::Section(crate::ui::section::Section::Mods),
                     cx,
                 );
-                if let Some(id) = said.mod_id {
-                    self.show_mod(id, cx)
-                }
+                self.show_listed(said.mod_id, &said.package_id, cx);
             }
         }
     }

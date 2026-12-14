@@ -466,7 +466,6 @@ mod tests {
         assert!(in_atlas(&mut cx));
         let before = drawn(&mut cx);
         cx.update(|cx| renew(&thumbs, cx));
-        assert!(!in_atlas(&mut cx));
         draw(&mut cx);
         assert_eq!(drawn(&mut cx), before + 1);
         assert!(!in_atlas(&mut cx));

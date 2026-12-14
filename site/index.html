@@ -304,7 +304,7 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
     <p class="note">Most managers sort with the rules mod authors wrote down. Plenty of mods never wrote any, so you sort by hand and guess. RimStack opens the compiled DLLs and reads them. It never runs anything. It sees which game methods each mod patches with Harmony (prefix, postfix, transpiler, finalizer) and uses that to find load order rules nobody declared. Every move Sort makes comes with its reason, and nothing is applied until you say so.</p>
     <div class="grid">
       <div class="card"><h3>Reads the code</h3><p>Harmony patches and XML patches become load order rules, shown as "Detected from files".</p></div>
-      <div class="card"><h3>Automatic categories</h3><p>Loaders, game and DLC, libraries, content, patches, textures, interface, performance. From what is in the mod, never its name. Override any of them.</p></div>
+      <div class="card"><h3>Automatic categories</h3><p>Loaders, game and DLC, libraries, content, patches, textures, sound, interface, gameplay and performance. From what is in the mod, never its name. Override any of them.</p></div>
       <div class="card"><h3>Only changes your mod order</h3><p>Save writes one file, your mod list, and keeps the old one beside it. Anything else it writes, it does when you ask.</p></div>
     </div>
 
@@ -431,7 +431,7 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
 <p>Click a heading to order by it, again to reverse. Drag a heading, or press <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Left</kbd> or <kbd>Right</kbd>, to move it, and drag an edge to size the column left of it. Columns keep their proportions at any window size, and a list too narrow for them scrolls sideways. The Inactive list has its own columns and order, by category at first. Settings has row sizes: Compact, Roomy, and With pictures, which shows each mod's preview.</p>
 
 <h3 id="mods-categories">Categories</h3>
-<p>RimStack files every mod under one category from what is inside it, never from its name: loaders, game and DLC, libraries, content, patches, textures, interface, performance. Categories load in a fixed order, which is a large part of a sensible load order with no rules at all. Choose another one for any mod under <b>Filed under</b> in its About tab, and your choice stands over RimStack's.</p>
+<p>RimStack files every mod under one category from what is inside it, never from its name: loaders, game and DLC, libraries, content, patches, textures, sound, interface, gameplay and performance. Categories load in a fixed order, which is a large part of a sensible load order with no rules at all. Choose another one for any mod under <b>Filed under</b> in its About tab, and your choice stands over RimStack's.</p>
 
 <h3 id="mods-save">Save, Undo, Redo</h3>
 <p>Every change happens in RimStack first. <b>Save</b> (<kbd>Ctrl</kbd> <kbd>S</kbd>) lights up when the list differs from the game's file, and writes it. <kbd>Ctrl</kbd> <kbd>Z</kbd> and <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> undo and redo every list change. If the game's file changes outside RimStack, you are offered its list instead of having it taken for you.</p>
@@ -479,7 +479,7 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
   </div>
   <figure><img src="img/loadorder.webp" alt="The Load order tab: position 4 of 107 in Loaders, what it requires, Load after and Load before buttons, and what it loads after and before" loading="lazy" width="350" height="731"></figure>
 </div>
-<p>Right-click a row (or press the <kbd>Menu</kbd> key) for the mod's menu: copy its name or package id, open its pages, group it under a tag, ignore a warning, copy a Workshop mod to the game's own Mods folder to freeze it, download it again with SteamCMD, unsubscribe, or move it to the bin.</p>
+<p>Right-click a row (or press the <kbd>Menu</kbd> key) for the mod's menu: copy its name or package id, open its pages, group it under a tag, ignore a warning, copy a Workshop mod to the game's own Mods folder to freeze it, download it again with SteamCMD, unsubscribe, or move it to the bin. With several mods selected, grouping, unsubscribing and the bin act on all of them.</p>
 
 <h3 id="mods-filter">Filters</h3>
 <p><kbd>Ctrl</kbd> <kbd>F</kbd> filters both lists. Type part of a name, or one of these; each one narrows the lists further. The box suggests them as you type:</p>
@@ -494,6 +494,9 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
     <tr><td><code>is:updated</code></td><td>with a newer version, after checking for updates</td></tr>
     <tr><td><code>is:active</code></td><td>in the active list; the inactive one is dimmed or hidden (Settings → Appearance)</td></tr>
     <tr><td><code>is:inactive</code></td><td>in the inactive list; the load order is dimmed or hidden (Settings → Appearance)</td></tr>
+    <tr><td><code>is:outdated</code></td><td>not made for the installed game version; those whose mismatch you ignore are left out</td></tr>
+    <tr><td><code>older:</code></td><td>last updated on the Workshop that many years ago or more, as <code>older:2</code></td></tr>
+    <tr><td><code>is:replaced</code></td><td>with a maintained replacement in the Use This Instead list</td></tr>
     <tr><td><code>is:workshop</code></td><td>from the Workshop</td></tr>
     <tr><td><code>is:local</code></td><td>in the game's Mods folder</td></tr>
     <tr><td><code>is:git</code></td><td>a git checkout</td></tr>
@@ -573,10 +576,10 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
 
 <h3 id="downloads-missing">Needs you</h3>
 <p>Mods the load order needs and that are not installed, each with its fix, and Git checkouts whose update failed, each with <b>Update</b> to try again. The requirements are the same ones the Mods screen counts as errors.</p>
-<p>When the community's Use This Instead list knows a maintained replacement for one of your mods, it is listed with <b>Replacement</b>, its Workshop page, <b>Show old mod</b>, <b>Ignore</b>, and <b>Unsubscribe…</b> to remove the old one.</p>
+<p>When the community's Use This Instead list knows a maintained replacement for one of your mods, it is listed with <b>Subscribe</b> to get it, <b>Replacement</b>, its Workshop page, <b>Show old mod</b>, <b>Ignore</b>, and <b>Unsubscribe…</b> to remove the old one.</p>
 
 <h3 id="downloads-steamcmd">SteamCMD</h3>
-<p>Valve's own downloader, for getting a mod without subscribing. <b>Install SteamCMD</b> fetches it from Valve into RimStack's data folder. It runs with a home folder of its own, so it can't touch Steam's settings. Once installed, its card folds away. On macOS RimStack does not run SteamCMD yet.</p>
+<p>Valve's own downloader, for getting a mod without subscribing. <b>Install SteamCMD</b> fetches it from Valve into RimStack's data folder. It runs with a home folder of its own, so it can't touch Steam's settings. Once installed, its card folds away.</p>
 
 <h3 id="downloads-changed">Changed since the game last started</h3>
 <p>Every mod Steam updated or installed since your last launch, newest first, for all mods, active ones or inactive ones. <b>Fetch change notes</b> brings in what each author wrote about the update. The button beside a mod opens its notes on the Workshop. If the game breaks after an update, this is the list to read first.</p>

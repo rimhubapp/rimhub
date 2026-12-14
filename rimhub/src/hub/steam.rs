@@ -423,7 +423,7 @@ impl Job {
                 match ask.page(&m.id, &kept) {
                     Page::Refused(wait) => {
                         refusals += 1;
-                        let Some(delay) = changes::pause_after_refusal(refusals, wait) else {
+                        let Some(delay) = pause_after_refusal(refusals, wait) else {
                             break Page::Refused(wait);
                         };
                         if !tell(Event::Wait(now().saturating_add(delay)))
@@ -593,6 +593,19 @@ fn link(id: &str) -> String {
 pub(crate) fn identity(item: &Item) -> Option<(&str, u64)> {
     let (id, at) = item.id.strip_prefix("steam:")?.split_once(':')?;
     Some((id, at.parse().ok()?))
+}
+
+/// None once `refusals` passes four: then asking stops. Steam's own figure stands when it is
+/// longer; without one the pause doubles from half a minute. Kept here since RimStack's core
+/// dropped it for its own fetch loop.
+fn pause_after_refusal(refusals: u32, asked_by_steam: Option<u64>) -> Option<u64> {
+    const MOST_REFUSALS: u32 = 4;
+    const LONGEST: u64 = 300;
+    if refusals == 0 || refusals > MOST_REFUSALS {
+        return None;
+    }
+    let own = 30 << (refusals - 1);
+    Some(own.max(asked_by_steam.unwrap_or(0)).min(LONGEST))
 }
 
 pub fn item(id: &str, package: String, note: changes::Note) -> Item {

@@ -31,6 +31,7 @@ mod mod_facts;
 mod notes;
 mod prefs;
 mod records;
+mod rimsort;
 pub mod saves;
 pub mod search;
 pub mod secret;
@@ -42,8 +43,7 @@ mod window;
 pub use key::KeyState;
 pub use prefs::ModsView;
 pub use settings::{
-    beta_build, build_label, font_choices, fonts_matching, installed_release, judge_folder,
-    newest_release, release_build_id, short_contrast,
+    build_label, font_choices, fonts_matching, judge_folder, newest_release, short_contrast,
 };
 
 pub static STARTED: OnceLock<Instant> = OnceLock::new();
@@ -160,6 +160,8 @@ pub struct App {
     find: find::Find,
     rescans: crate::jobs::Single<()>,
     unsubscribing: Mutex<HashSet<PathBuf>>,
+    fetched_notes: Mutex<Option<Arc<rimstack_core::sources::changes::ChangeNotes>>>,
+    fetched_notes_writes: crate::jobs::Single<Arc<rimstack_core::sources::changes::ChangeNotes>>,
     log_keeping: crate::jobs::Single<()>,
     /// Snapshots named and not yet written.
     snapshots_named: Arc<Mutex<HashSet<String>>>,
@@ -252,6 +254,8 @@ impl App {
             find: find::Find::default(),
             rescans: crate::jobs::Single::default(),
             unsubscribing: Mutex::default(),
+            fetched_notes: Mutex::default(),
+            fetched_notes_writes: crate::jobs::Single::default(),
             log_keeping: crate::jobs::Single::default(),
             snapshots_named: Arc::default(),
             records_waiting: Arc::default(),
@@ -365,7 +369,8 @@ impl App {
             && self.notes_writes.idle()
             && self.rules_writes.idle()
             && self.activated_writes.idle()
-            && self.records_writes.idle())
+            && self.records_writes.idle()
+            && self.fetched_notes_writes.idle())
         {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -492,14 +497,10 @@ impl App {
 
     /// Whoever still shows the earlier reading holds it until done.
     pub fn rescan(&self) {
-        self.rescan_with(|| {});
-    }
-
-    fn rescan_with(&self, before_publishing: impl FnOnce()) {
         let fresh = install::Install::of(self.paths()).read_all();
         self.install.put(fresh);
+        self.forget_unsubscribed();
         self.textures_changed();
-        before_publishing();
         self.publish(crate::changes::Changes::LIBRARY);
     }
 
@@ -517,6 +518,7 @@ impl App {
         let fresh = install::Install::of(Arc::new(self.find_paths())).read_all();
         let on_disk = fresh.on_disk();
         self.install.put(fresh);
+        self.forget_unsubscribed();
         *self.session() = Session::new(on_disk);
         *self.behind.writing() = None;
         self.forget_list_on_disk();

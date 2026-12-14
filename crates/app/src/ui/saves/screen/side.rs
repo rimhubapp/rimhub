@@ -41,7 +41,7 @@ impl Saves {
         let content = save.map(|save| {
             let row = save.row;
             let compared = row.compared.as_ref();
-            let info = match self.report.rimsaves {
+            let info = match self.report.in_folders {
                 true => put(&say!(
                     "In {}, {}, {} MB",
                     row.folder.clone(),
@@ -348,6 +348,26 @@ impl Saves {
                             .text_color(c.ink)
                             .child(put(&say!("Shared mods are in a different order now"))),
                     )
+                })
+                .when_some(row.backups.clone(), |d, backups| {
+                    let folder = backups.folder;
+                    d.child(group(put(&say!("Earlier versions of this save"))))
+                        .children(
+                            backups
+                                .saved
+                                .into_iter()
+                                .map(|saved| body(c.ink, saved).min_h(theme.sized(22.))),
+                        )
+                        .child(div().h(theme::GAP_SMALL))
+                        .child(
+                            div().flex().child(
+                                Btn::new("open-save-versions", put(&say!("Open their folder")))
+                                    .icon("folder-open")
+                                    .on_click(move |_, _, cx| {
+                                        cx.open_with_system(std::path::Path::new(&folder))
+                                    }),
+                            ),
+                        )
                 })
                 .child(group(put(&say!("Backups"))))
                 .child(body(

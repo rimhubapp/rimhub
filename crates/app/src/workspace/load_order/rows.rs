@@ -38,6 +38,13 @@ pub enum Origin {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Away {
+    pub own: Category,
+    pub short: Sentence,
+    pub why: Sentence,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct RowView {
     pub key: RowKey,
     pub is_header: bool,
@@ -53,6 +60,8 @@ pub struct RowView {
     pub count: usize,
     pub collapsed: bool,
     pub category: Category,
+    /// Where a rule keeps it out of its own category, under headings only.
+    pub away: Option<Away>,
     pub mod_index: Option<usize>,
     /// None for a heading or a mod that is not installed.
     pub mod_id: Option<ModId>,
@@ -96,20 +105,21 @@ impl RowView {
         Sentence::listed(vec![self.name.clone(), Sentence::Number(self.count as i64)])
     }
 
-    fn heading(key: RowKey, name: &str, category: Category) -> Self {
+    fn heading(key: RowKey, name: Sentence, category: Category) -> Self {
         Self {
             key,
             is_header: true,
             is_sub: false,
             list_row: 0,
             again: false,
-            name: Sentence::Plain(name.to_string()),
+            name,
             author: String::new(),
             version: String::new(),
             number: 0,
             count: 0,
             collapsed: false,
             category,
+            away: None,
             mod_index: None,
             mod_id: None,
             moved_from: None,
@@ -133,7 +143,7 @@ impl RowView {
             downloaded_ago: Sentence::default(),
             activated_ago: Sentence::default(),
             size_text: Sentence::default(),
-            accessible_name: Sentence::Plain(name.to_string()),
+            accessible_name: Sentence::default(),
             load_seconds: 0.0,
             version_line: Sentence::default(),
         }
@@ -249,7 +259,8 @@ impl LoadOrder {
                     collapsed,
                 } => {
                     let key = RowKey::Header(category, nth(RowKey::Header(category, 0)));
-                    let mut view = RowView::heading(key, category.label(), category);
+                    let mut view =
+                        RowView::heading(key, Sentence::named(category.label()), category);
                     view.again = categories_shown.contains(&category);
                     categories_shown.push(category);
                     view.count = count;
@@ -269,7 +280,8 @@ impl LoadOrder {
                         of.sub.clone(),
                         nth(RowKey::Sub(of.category, of.sub.clone(), 0)),
                     );
-                    let mut view = RowView::heading(key, &of.sub, of.category);
+                    let mut view =
+                        RowView::heading(key, Sentence::Plain(of.sub.clone()), of.category);
                     view.is_sub = true;
                     view.again = mods[..first].iter().any(same);
                     view.count = count;
@@ -354,6 +366,11 @@ impl LoadOrder {
             count: 0,
             collapsed: false,
             category: m.category,
+            away: (preview && self.active.is_grouped() && !m.held_by.is_empty()).then(|| Away {
+                own: m.filed,
+                short: m.held_in_short(),
+                why: m.held_said(),
+            }),
             mod_index: Some(index),
             mod_id: m.installed,
             moved_from: if preview {
@@ -401,4 +418,31 @@ pub fn sort_slides(rows: &[RowView]) -> std::collections::HashMap<ModId, i32> {
         .filter(|r| !r.is_header)
         .filter_map(|r| Some((r.mod_id?, r.moved_from? as i32 - r.number as i32)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::words::{Words, put, show_in};
+    use crate::workspace::tests::installed;
+
+    #[test]
+    fn a_category_s_heading_is_put_in_the_language_and_a_tag_s_is_not() {
+        let (_tmp, app) = installed();
+        let mut order = LoadOrder::read(&app, true, None);
+        let roads = order.list(Side::Inactive).mods()[0].clone();
+        app.set_group(&[roads.installed.unwrap()], "Sound");
+        order.sync(&app);
+        let category = roads.category.label();
+        let french = serde_json::json!({ category: "Rangée", "Sound": "Sons" });
+        show_in(Words::of(french.as_object().unwrap()));
+        let rows = order.rows(&app, Side::Inactive);
+        let headings = rows.iter().filter(|row| row.is_header);
+        let said: Vec<_> = headings
+            .map(|row| (put(&row.name), put(&row.accessible_name)))
+            .collect();
+        show_in(Words::default());
+        let expected = [("Rangée", "Rangée, 1"), ("Sound", "Sound, 1")];
+        assert_eq!(said, expected.map(|(a, b)| (a.to_string(), b.to_string())));
+    }
 }

@@ -1,4 +1,7 @@
+mod faint;
+mod folders;
 mod list;
+mod open;
 mod picture;
 mod summary;
 
@@ -11,18 +14,18 @@ use crate::ui::notices;
 use crate::ui::rows::{Scrolling, bar, rows};
 use crate::ui::text_field::{Edited, TextField};
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{TextSized, elide_start_in, label, with_alpha};
+use crate::ui::widgets::{TextSized, icon, label, with_alpha};
 use crate::words::{count, put};
-use crate::workspace::textures::{Comparison, Difference, Shared};
+use crate::workspace::textures::{Comparison, Difference, Opacity, Row, Shared};
 use gpui::{
     AnyElement, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Point, Render, SharedString, Size,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Render, SharedString, Size,
     StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px,
 };
 use rimstack_core::mods::library::ModId;
 use rimstack_core::say;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 struct Cutting;
@@ -67,10 +70,16 @@ fn ordinal(n: usize) -> String {
 }
 
 pub struct CompareView {
-    sides: (ModId, ModId),
+    /// `None` for every active mod beside the game.
+    sides: Option<(ModId, ModId)>,
+    reading: crate::jobs::Lane,
     places: (usize, usize),
     comparison: Option<Rc<Comparison>>,
     listed: Rc<Vec<Shared>>,
+    /// The textures listed and their folders, without what a closed one holds.
+    rows: Rc<Vec<Row>>,
+    closed: BTreeSet<String>,
+    closed_found: BTreeSet<String>,
     /// Each picture's pixels, read once until the textures are read again.
     sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
     /// The keys come here when it is first shown.
@@ -78,7 +87,7 @@ pub struct CompareView {
     pub(super) filter: Entity<TextField>,
     chosen: usize,
     /// 0 side by side, 1 a slider, 2 the difference.
-    mode: usize,
+    pub(super) mode: usize,
     zoom: f32,
     /// Where both pictures are scrolled to when zoomed, as a share of the way: 0 to 1.
     pan: Point<f32>,
@@ -86,6 +95,15 @@ pub struct CompareView {
     problem: String,
     difference: Option<(usize, Result<Difference, String>)>,
     differing: crate::jobs::Lane,
+    /// The game's pictures unpacked so far, by the file each is shown from.
+    unpacked: HashSet<String>,
+    unpacks: Option<String>,
+    unpacking: crate::jobs::Lane,
+    /// Of each file shown; `None` where it is no picture.
+    opacity: HashMap<String, Option<Opacity>>,
+    measured: Option<[String; 2]>,
+    measuring: crate::jobs::Lane,
+    raised: bool,
     dragged: Option<(Point<Pixels>, Point<f32>)>,
     boxes: Rc<RefCell<HashMap<&'static str, Size<Pixels>>>>,
     /// Each box's texture, let go once the box shows another.
@@ -97,13 +115,15 @@ pub struct CompareView {
 }
 
 impl CompareView {
-    pub fn new(sides: (ModId, ModId), places: (usize, usize), cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        sides: Option<(ModId, ModId)>,
+        places: (usize, usize),
+        cx: &mut Context<Self>,
+    ) -> Self {
         let theme = cx.global::<Theme>().clone();
         let filter = cx.new(|cx| TextField::new(theme.body(), cx));
         cx.subscribe(&filter, |view, _, _: &Edited, cx| {
-            view.chosen = 0;
-            view.refilter(cx);
-            cx.notify();
+            view.follow_filter(cx);
         })
         .detach();
         let scroll = Scrolling::default();
@@ -112,9 +132,13 @@ impl CompareView {
             .set_reduce_motion(theme.appearance.reduce_motion);
         let mut view = Self {
             sides,
+            reading: crate::jobs::Lane::default(),
             places,
             comparison: None,
             listed: Rc::default(),
+            rows: Rc::default(),
+            closed: BTreeSet::new(),
+            closed_found: BTreeSet::new(),
             sizes: RefCell::default(),
             focused_once: false,
             filter,
@@ -126,6 +150,13 @@ impl CompareView {
             problem: String::new(),
             difference: None,
             differing: crate::jobs::Lane::default(),
+            unpacked: HashSet::new(),
+            unpacks: None,
+            unpacking: crate::jobs::Lane::default(),
+            opacity: HashMap::new(),
+            measured: None,
+            measuring: crate::jobs::Lane::default(),
+            raised: false,
             dragged: None,
             boxes: Rc::default(),
             pictures: Default::default(),
@@ -133,21 +164,16 @@ impl CompareView {
             focus: cx.focus_handle(),
             keeping: false,
         };
-        view.comparison = crate::ui::app(cx)
-            .compare_textures(sides.0, sides.1)
-            .map(Rc::new);
-        view.refilter(cx);
+        match sides {
+            Some((earlier, later)) => {
+                view.comparison = crate::ui::app(cx)
+                    .compare_textures(earlier, later)
+                    .map(Rc::new);
+                view.refilter(cx);
+            }
+            None => view.reload(cx),
+        }
         view
-    }
-
-    fn refilter(&mut self, cx: &gpui::App) {
-        let filter = self.filter.read(cx).text().to_string();
-        self.listed = Rc::new(
-            self.comparison
-                .as_ref()
-                .map(|c| c.named(&filter).into_iter().cloned().collect())
-                .unwrap_or_default(),
-        );
     }
 
     /// A picture's pixels, its header read the first time it is asked for.
@@ -163,13 +189,24 @@ impl CompareView {
         self.comparison.clone()
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        let (earlier, later) = self.sides;
-        self.comparison = crate::ui::app(cx)
-            .compare_textures(earlier, later)
-            .map(Rc::new);
+    pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
+        let app = crate::ui::app(cx);
+        match self.sides {
+            Some((earlier, later)) => self.show(app.compare_textures(earlier, later), cx),
+            None => self.reading.run(
+                "every mod beside the game",
+                cx,
+                move |_| app.compare_every_mod_with_game(),
+                Self::show,
+            ),
+        }
+    }
+
+    fn show(&mut self, comparison: Option<Comparison>, cx: &mut Context<Self>) {
+        self.comparison = comparison.map(Rc::new);
         self.refilter(cx);
         self.sizes.borrow_mut().clear();
+        self.opacity.clear();
         self.chosen = self.chosen.min(self.listed.len().saturating_sub(1));
         self.difference = None;
         cx.emit(Told::Compared(self.comparison.clone()));
@@ -194,9 +231,11 @@ impl CompareView {
         let Some(comparison) = self.comparison.clone().filter(|_| !self.keeping) else {
             return;
         };
+        let Some(later) = comparison.later.as_ref().map(|later| later.id) else {
+            return;
+        };
         self.keeping = true;
         let app = crate::ui::app(cx);
-        let later = comparison.later.id;
         let comparison = (*comparison).clone();
         crate::jobs::run(
             "keep textures",
@@ -232,20 +271,6 @@ impl CompareView {
         );
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let last = self.listed.len().saturating_sub(1) as isize;
-        self.chosen = (self.chosen as isize + by).clamp(0, last.max(0)) as usize;
-        self.difference = None;
-        let theme = cx.global::<Theme>().clone();
-        let tops = self.tops(&theme);
-        if self.chosen + 1 < tops.len() {
-            self.scroll
-                .borrow_mut()
-                .contain(tops[self.chosen], tops[self.chosen + 1]);
-        }
-        cx.notify();
-    }
-
     fn done(&mut self, cx: &mut Context<Self>) {
         cx.emit(Told::Done);
     }
@@ -273,9 +298,52 @@ impl CompareView {
             .max(theme.line(theme.body()) + theme.line(theme.small()) + theme::GAP_TINY * 2.)
     }
 
-    fn tops(&self, theme: &Theme) -> Rc<[Pixels]> {
-        let row = Self::row_height(theme);
-        (0..=self.listed.len()).map(|at| row * at as f32).collect()
+    #[cfg(test)]
+    pub(super) fn look_at(&mut self, chosen: usize, mode: usize, cx: &mut Context<Self>) {
+        (self.chosen, self.mode, self.difference) = (chosen, mode, None);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn difference_of(&self) -> Option<(usize, bool)> {
+        let (at, found) = self.difference.as_ref()?;
+        Some((*at, found.is_ok()))
+    }
+
+    /// Where the earlier side's picture is; empty while it is taken out of the game's pack.
+    fn earlier_file(&self, texture: &Shared) -> String {
+        match self.in_the_pack(texture) {
+            true => String::new(),
+            false => texture.earlier_shown.clone(),
+        }
+    }
+
+    fn in_the_pack(&self, texture: &Shared) -> bool {
+        texture.packed.is_some() && !self.unpacked.contains(&texture.earlier_shown)
+    }
+
+    fn want_unpacked(&mut self, texture: &Shared, cx: &mut Context<Self>) {
+        let file = &texture.earlier_shown;
+        if !self.in_the_pack(texture) || self.unpacks.as_ref() == Some(file) {
+            return;
+        }
+        self.unpacks = Some(file.clone());
+        let (app, texture) = (crate::ui::app(cx), texture.clone());
+        self.unpacking.run(
+            "the game's texture",
+            cx,
+            move |_| {
+                if let Err(problem) = app.unpack(&texture) {
+                    rimstack_core::problem!("{problem}");
+                }
+                texture.earlier_shown
+            },
+            |view, file, cx| {
+                view.unpacks = None;
+                view.unpacked.insert(file);
+                cx.notify();
+            },
+        );
     }
 
     /// The difference of the pair chosen, made off the window's thread when first shown.
@@ -312,20 +380,25 @@ impl Render for CompareView {
             window.focus(&self.focus, cx);
         }
         let texture = self.texture();
+        if let Some(texture) = &texture {
+            self.want_unpacked(texture, cx);
+            self.want_opacity(texture, cx);
+        }
+        let unpacking = texture.as_ref().is_some_and(|t| self.in_the_pack(t));
         let same_size = texture
             .as_ref()
             .and_then(|t| {
-                Some(self.pixels_of(&t.earlier_shown)? == self.pixels_of(&t.later_shown)?)
+                Some(self.pixels_of(&self.earlier_file(t))? == self.pixels_of(&t.later_shown)?)
             })
             .unwrap_or(false);
-        if !same_size && self.mode == 2 {
+        if !same_size && !unpacking && self.mode == 2 {
             self.mode = 0;
         }
-        if let (Some(texture), 2) = (&texture, self.mode) {
+        if let (Some(texture), 2, true) = (&texture, self.mode, same_size) {
             self.want_difference(texture, cx);
         }
         let total = self.comparison.as_ref().map_or(0, |c| c.total);
-        let views: Vec<SharedString> = match same_size {
+        let views: Vec<SharedString> = match same_size || self.mode == 2 {
             true => vec![
                 put(&say!("Side by side")).into(),
                 put(&say!("Slider")).into(),
@@ -336,11 +409,15 @@ impl Render for CompareView {
                 put(&say!("Slider")).into(),
             ],
         };
+        let faint = self.mode != 2 && texture.as_ref().is_some_and(|t| self.is_faint(t));
         let zoom_at = ZOOMS.iter().position(|z| *z == self.zoom).unwrap_or(0);
-        let title = texture
-            .as_ref()
-            .map(|t| t.name.clone())
-            .unwrap_or_else(|| put(&say!("These two mods share no textures now.")));
+        let title = texture.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| {
+            match (self.sides, &self.comparison) {
+                (Some(_), _) => put(&say!("These two mods share no textures now.")),
+                (None, None) => put(&say!("Counting textures…")),
+                (None, Some(_)) => put(&say!("No active mod replaces a vanilla texture")),
+            }
+        });
         let body = match (&texture, self.mode) {
             (None, _) => div().flex_1(),
             (Some(texture), 0) => div()
@@ -353,7 +430,7 @@ impl Render for CompareView {
                 .child(self.side(&theme, texture, true, cx))
                 .child(self.side(&theme, texture, false, cx)),
             (Some(texture), 1) => self.slider(&theme, texture, cx),
-            (Some(_), _) => {
+            (Some(texture), _) => {
                 let said = match &self.difference {
                     Some((_, Ok(found))) if found.differing == 0 => {
                         put(&say!("The two pictures are the same"))
@@ -366,10 +443,7 @@ impl Render for CompareView {
                             "{:.1}",
                             100. * found.differing as f64 / found.total.max(1) as f64
                         ),
-                        self.comparison
-                            .as_ref()
-                            .map(|c| c.later.name.clone())
-                            .unwrap_or_default()
+                        texture.later_name.clone()
                     )),
                     Some((_, Err(problem))) => problem.clone(),
                     None => String::new(),
@@ -434,23 +508,46 @@ impl Render for CompareView {
                                 &theme,
                                 theme.small(),
                                 c.ink2,
-                                put(&say!("{} shared", total)),
+                                match self.listed.len() == total {
+                                    true => put(&say!("{} shared", count(total))),
+                                    false => put(&say!("{} of {}", count(self.listed.len()), count(total))),
+                                },
                             )),
                     )
                     .child(
-                        div().px(theme::GAP_LARGE).pb(theme::GAP).child(
-                            Field {
-                                id: "compare-filter",
-                                text: &self.filter,
-                                icon: "",
-                                placeholder: put(&say!("Filter textures")),
-                                found: None,
-                                keys: None,
-                            }
-                            .render(&theme, window, cx),
-                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme::GAP_SMALL)
+                            .px(theme::GAP_LARGE)
+                            .pb(theme::GAP)
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Field {
+                                        id: "compare-filter",
+                                        text: &self.filter,
+                                        icon: "",
+                                        placeholder: put(&say!("Filter textures")),
+                                        found: None,
+                                        keys: None,
+                                    }
+                                    .render(&theme, window, cx),
+                                ),
+                            )
+                            .when_some(self.all_open(), |d, open| {
+                                let (shown, tip) = match open {
+                                    true => ("chevron-down", say!("Close all folders")),
+                                    false => ("chevron-right", say!("Open all folders")),
+                                };
+                                d.child(
+                                    Btn::new("compare-fold-all", "")
+                                        .icon(shown)
+                                        .tip(put(&tip))
+                                        .on_click(cx.listener(|view, _, _, cx| view.fold_all(cx))),
+                                )
+                            }),
                     )
-                    .child(self.list(&theme, window, cx))
+                    .child(self.list(&theme, cx))
                     .child(
                         div()
                             .absolute()
@@ -482,17 +579,11 @@ impl Render for CompareView {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .text_ellipsis_start()
                                     .sized_text(&theme, theme.title())
                                     .font_weight(theme.semibold)
                                     .text_color(c.ink)
-                                    .child(elide_start_in(
-                                        window,
-                                        &theme,
-                                        theme.family.clone(),
-                                        &title,
-                                        theme.title(),
-                                        crate::ui::rows::bar_room(&theme) * 30.,
-                                    )),
+                                    .child(title),
                             )
                             .child(
                                 Choice::new("compare-view", views, self.mode)
@@ -550,7 +641,18 @@ impl Render for CompareView {
                                 put(&say!("1 2 keep left or right")),
                             ))
                             .child(div().flex_1())
-                            .child(label(&theme, theme.small(), c.ink2, hint)),
+                            .when(faint, |d| {
+                                d.child(
+                                    Btn::new("compare-raise", put(&say!("Boost opacity")))
+                                        .height(theme.sized(22.))
+                                        .primary_if(self.raised)
+                                        .tip(put(&say!("Shows faint textures at full strength. The files are not changed.")))
+                                        .on_click(cx.listener(|view, _, _, cx| view.boost(cx))),
+                                )
+                            })
+                            .when(!faint, |d| {
+                                d.child(label(&theme, theme.small(), c.ink2, hint))
+                            }),
                     ),
             )
     }
@@ -565,7 +667,24 @@ impl Mods {
             .list(crate::workspace::load_order::Side::Active);
         let place = |id| list.position_of(id).map_or(0, |at| at + 1);
         let places = (place(earlier), place(later));
-        let view = cx.new(|cx| CompareView::new((earlier, later), places, cx));
+        self.show_comparison(Some((earlier, later)), places, cx);
+    }
+
+    /// Every texture of the game the active mods replace, in one list.
+    pub fn compare_every_mod(&mut self, cx: &mut Context<Self>) {
+        self.show_comparison(None, (0, 0), cx);
+    }
+
+    fn show_comparison(
+        &mut self,
+        sides: Option<(ModId, ModId)>,
+        places: (usize, usize),
+        cx: &mut Context<Self>,
+    ) {
+        let app = crate::ui::app(cx);
+        app.forget_unpacked();
+        app.forget_raised();
+        let view = cx.new(|cx| CompareView::new(sides, places, cx));
         cx.subscribe(&view, |mods, _, told: &Told, cx| match told {
             Told::Compared(compared) => mods.show_compared(compared.clone(), cx),
             Told::Done => mods.close_compare(cx),

@@ -60,6 +60,10 @@ impl Settings {
         self.get("launch") == Some("direct")
     }
 
+    pub fn nightly_updates(&self) -> bool {
+        self.get("updates") == Some("nightly")
+    }
+
     pub fn beta_updates(&self, beta_build: bool) -> bool {
         match self.get("updates") {
             Some("beta" | "nightly") => true,
@@ -160,6 +164,7 @@ pub enum Switch {
     VersionWarnings,
     FileHints,
     DimLeftOut,
+    TagHeadings,
     GitForWorkshop,
     SelfCheck,
     ShowMature,
@@ -169,11 +174,12 @@ pub enum Switch {
 }
 
 impl Switch {
-    pub const ALL: [Switch; 10] = [
+    pub const ALL: [Switch; 11] = [
         Switch::CommunityRules,
         Switch::VersionWarnings,
         Switch::FileHints,
         Switch::DimLeftOut,
+        Switch::TagHeadings,
         Switch::GitForWorkshop,
         Switch::SelfCheck,
         Switch::ShowMature,
@@ -188,6 +194,7 @@ impl Switch {
             Switch::VersionWarnings => "versionWarnings",
             Switch::FileHints => "fileHints",
             Switch::DimLeftOut => "dimLeftOut",
+            Switch::TagHeadings => "tagHeadings",
             Switch::GitForWorkshop => "gitForWorkshop",
             Switch::SelfCheck => "selfCheck",
             Switch::ShowMature => "showMature",
@@ -203,7 +210,8 @@ impl Switch {
             | Switch::VersionWarnings
             | Switch::SelfCheck
             | Switch::FileHints
-            | Switch::DimLeftOut => true,
+            | Switch::DimLeftOut
+            | Switch::TagHeadings => true,
             Switch::GitForWorkshop
             | Switch::ShowMature
             | Switch::SteamKeyKept

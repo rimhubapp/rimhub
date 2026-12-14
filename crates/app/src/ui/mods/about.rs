@@ -239,6 +239,7 @@ impl DetailsView {
             None => by,
         };
         let id = details.replaced_by_id.clone().unwrap_or_default();
+        let (installed, subscribe_id) = (details.replaced_by_installed, id.clone());
         let active = self.shown.selected_active && !self.shown.previewing;
         let body = vec![
             div()
@@ -253,10 +254,28 @@ impl DetailsView {
                         .text_color(c.ink)
                         .child(said),
                 )
+                .when(installed, |d| {
+                    d.child(Chip::new(put(&say!("installed"))).tone(c.ok).icon("check"))
+                })
+                .when(!installed, |d| {
+                    d.child(
+                        Btn::new("replacement-subscribe", put(&say!("Subscribe")))
+                            .tip(put(&say!("Subscribe to the replacement in Steam")))
+                            .primary()
+                            .on_click(move |_, _, cx| {
+                                crate::ui::navigate::go(
+                                    crate::ui::navigate::Go::Subscribe(subscribe_id.clone()),
+                                    cx,
+                                )
+                            }),
+                    )
+                })
                 .child(
                     Btn::new("replacement-open", put(&say!("Open")))
                         .icon("external-link")
-                        .on_click(move |_, _, cx| cx.open_url(&crate::ui::workshop_page(&id))),
+                        .on_click(move |_, _, cx| {
+                            crate::ui::open_page(&crate::ui::workshop_page(&id), cx)
+                        }),
                 )
                 .into_any_element(),
             div()
@@ -375,6 +394,7 @@ impl DetailsView {
             say!("Folder"),
             say!("Filed under"),
             say!("Group"),
+            say!("Replaces"),
         ];
         let label_width = labels
             .iter()
@@ -425,6 +445,48 @@ impl DetailsView {
                     .into_any_element()
             })
             .collect();
+        let of_the_game = self.shown.files.as_ref();
+        let of_the_game = of_the_game.map_or(0, |read| read.0.of_the_game);
+        if of_the_game > 0 {
+            let said = put(&say_n!(
+                of_the_game,
+                "{} vanilla texture",
+                "{} vanilla textures"
+            ));
+            lines.push(
+                div()
+                    .flex()
+                    .gap(theme::GAP_TINY)
+                    .child(
+                        label(theme, theme.body(), c.ink2, put(&say!("Replaces"))).w(label_width),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .flex_wrap()
+                            .min_w_0()
+                            .items_center()
+                            .gap(theme::GAP_SMALL)
+                            .child(
+                                div()
+                                    .max_w_full()
+                                    .sized_text(theme, theme.body())
+                                    .text_color(c.ink)
+                                    .child(said),
+                            )
+                            .child(
+                                Btn::new("compare-game", put(&say!("Compare")))
+                                    .spoken(put(&say!("Compare with vanilla")))
+                                    .tip(put(&say!(
+                                        "This mod's textures side by side with vanilla"
+                                    )))
+                                    .on_click(self.on_mods(|mods, cx| mods.compare_with_game(cx))),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
         if !details.path.is_empty() {
             let button = theme.icon() + theme.sized(14.);
             let room = inner - label_width - theme::GAP - (button + theme::GAP_SMALL) * 2.;
@@ -526,7 +588,10 @@ impl DetailsView {
                         .tip(put(&say!("RimStack picks a mod's category from how other mods relate to it, what its folders hold and what its code does. A category chosen here is used instead.")))
                         .pops(move |below, window, cx| {
                             let at = gpui::point(below.left(), below.bottom() + px(2.));
-                            let _ = mods.update(cx, |mods, cx| mods.category_choices(at, window, cx));
+                            let _ = mods.update(cx, |mods, cx| {
+                                let ids = mods.selected_id(cx).into_iter().collect();
+                                mods.category_choices(ids, at, window, cx)
+                            });
                         }),
                 )
                 .into_any_element(),
@@ -674,7 +739,7 @@ impl DetailsView {
         let mut shown = Vec::new();
         shown.extend(self.before_play(theme, details, inner, window));
         if !details.description_blocks.is_empty() {
-            let link: Link = Rc::new(|url, _, cx| cx.open_url(url));
+            let link: Link = Rc::new(|url, _, cx| crate::ui::open_page(url, cx));
             let text =
                 self.description
                     .holding(
@@ -700,23 +765,6 @@ impl DetailsView {
         shown.extend(self.clashes(theme, details, cx));
         shown.extend(self.replaced(theme, details));
         shown.extend(self.copies(theme, details));
-        if !details.possible_duplicates.is_empty() {
-            shown.push(
-                Card::new(
-                    "about-name-duplicates",
-                    put(&say!("Possible duplicates by name")),
-                )
-                .body(
-                    details
-                        .possible_duplicates
-                        .iter()
-                        .map(|duplicate| Self::words(theme, theme.colours.ink2, put(duplicate)))
-                        .collect(),
-                )
-                .render(theme, None)
-                .into_any_element(),
-            );
-        }
         shown.push(self.facts(theme, details, inner, window, cx));
         shown.push(self.notes(theme, details, window, cx));
         shown.extend(self.latest(theme, details, window, cx));

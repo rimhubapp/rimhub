@@ -5,22 +5,22 @@ mod sorts;
 use super::{App, now_secs, written};
 use rimstack_core::base::error::Error;
 use rimstack_core::base::locks::Held;
-use rimstack_core::mods::library::Library;
+use rimstack_core::mods::library::{Installed, Library, ModId};
 use rimstack_core::rimworld::paths::Source;
 use rimstack_core::rimworld::workshop::{self, Details};
 use rimstack_core::rimworld::workshopindex::{self, Entry, Index};
-use rimstack_core::rimworld::workshopsearch::Query;
+use rimstack_core::rimworld::workshopsearch::{Order, Query};
 use rimstack_core::rimworld::workshopsweep::{self, Sweep};
 pub use rimstack_core::sources::browse::Sort;
 use rimstack_core::sources::browse::{Browse, Cache, Canned, Fixture, Request};
 use rimstack_core::sources::previews;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-pub use shown::{Marks, Part, Results, Row, Shown};
+pub use shown::{Marks, Offer, Part, Removal, Results, Row, Shown};
 pub use sidebar::{Chip, Facet, Picked, Sidebar};
 pub use sorts::{SortOffer, chosen, effective, offers, sort_of};
 
@@ -88,7 +88,7 @@ fn is_workshop_folder(folder: &str) -> bool {
     !folder.is_empty() && folder.chars().all(|c| c.is_ascii_digit())
 }
 
-fn installed_in(library: &Library) -> impl Iterator<Item = String> + '_ {
+fn installed_in(library: &Library) -> impl Iterator<Item = (ModId, &Installed)> {
     // SteamCMD puts a mod in the game's own folder under its Workshop id.
     let ours = |source: Source, folder: &str| match source {
         Source::Workshop => true,
@@ -97,9 +97,31 @@ fn installed_in(library: &Library) -> impl Iterator<Item = String> + '_ {
     };
     library
         .loadable()
-        .map(|(_, m)| m)
-        .filter(move |m| ours(m.source, &m.folder))
-        .map(|m| m.folder.clone())
+        .filter(move |(_, m)| ours(m.source, &m.folder))
+}
+
+/// By Workshop id; the subscription where a copy of it is in the game's Mods folder too.
+fn held_in(library: &Library) -> HashMap<String, Option<shown::Held>> {
+    let mut copies: HashMap<String, Vec<ModId>> = HashMap::new();
+    for (id, m) in library.loadable() {
+        if let Some(key) = m.key() {
+            copies.entry(key).or_default().push(id);
+        }
+    }
+    let mut held = HashMap::new();
+    for (mod_id, m) in installed_in(library) {
+        let subscribed = m.source == Source::Workshop;
+        if subscribed || !held.contains_key(&m.folder) {
+            let copies = m.key().and_then(|key| copies.get(&key).cloned());
+            let found = copies.map(|copies| shown::Held {
+                mod_id,
+                subscribed,
+                copies,
+            });
+            held.insert(m.folder.clone(), found);
+        }
+    }
+    held
 }
 
 impl App {
@@ -167,14 +189,20 @@ impl App {
     pub fn installed_workshop(&self) -> HashSet<String> {
         let mut ids: HashSet<String> = self.steam_record().times.keys().cloned().collect();
         if let Ok((library, _)) = self.library().as_ref().as_ref() {
-            ids.extend(installed_in(library));
+            ids.extend(installed_in(library).map(|(_, m)| m.folder.clone()));
         }
         ids
     }
 
     pub(crate) fn marks(&self) -> Marks {
+        let recorded = self.steam_record();
+        let recorded = recorded.times.keys().map(|id| (id.clone(), None));
+        let mut installed: HashMap<_, _> = recorded.collect();
+        if let Ok((library, _)) = self.library().as_ref().as_ref() {
+            installed.extend(held_in(library));
+        }
         Marks {
-            installed: self.installed_workshop(),
+            installed,
             listed: self.listed_ids().into_iter().collect(),
         }
     }
@@ -261,7 +289,14 @@ impl App {
         })
     }
 
-    pub fn browse_related(&self, id: &str, which: Related) -> Result<Results, Error> {
+    /// What was picked in the filters narrows an author's mods alone: a mod's requirements, what
+    /// needs it and a collection are given whole.
+    pub fn browse_related(
+        &self,
+        id: &str,
+        which: Related,
+        picked: &Picked,
+    ) -> Result<Results, Error> {
         let source = self.browse_source();
         let ids = match which {
             Related::Requires => source.requires(id)?,
@@ -269,14 +304,45 @@ impl App {
             Related::SameAuthor => source.same_author(id)?,
             Related::Collection => source.collection_items(&[id.to_string()])?,
         };
+        let (ids, sidebar) = match which {
+            Related::SameAuthor => {
+                let (ids, sidebar) = self.narrowed(&*source, ids, picked);
+                (ids, Some(sidebar))
+            }
+            _ => (ids, None),
+        };
         let rows = self.rows_of(&*source, &ids);
         Ok(Results {
             total: rows.len(),
             more: false,
             rows,
             notice: None,
-            sidebar: None,
+            sidebar,
         })
+    }
+
+    /// Those of `ids` the filters keep, in their order, and the filters counted over `ids`.
+    fn narrowed(
+        &self,
+        source: &dyn Browse,
+        ids: Vec<String>,
+        picked: &Picked,
+    ) -> (Vec<String>, Sidebar) {
+        let filters = picked.filters(picked.hide_unowned.then(|| self.owned_dlc()));
+        let among = Index::new(ids.iter().filter_map(|id| source.entry(id)).collect());
+        let everything = Query::default();
+        let kept = among.search(&everything, &filters, Order::Newest, 0, ids.len());
+        let sidebar = Sidebar::of(
+            Some(&among.counts(&everything, &filters)),
+            &source.catalog(),
+            picked,
+            self.paths().game_version.as_deref(),
+            false,
+            kept.total,
+        );
+        let kept: HashSet<String> = kept.ids.into_iter().collect();
+        let ids = ids.into_iter().filter(|id| kept.contains(id)).collect();
+        (ids, sidebar)
     }
 
     /// Slow on the first ask of an id, when Steam is asked; no lock is held meanwhile.

@@ -5,11 +5,16 @@ use crate::base::translate::named;
 use crate::base::versions::latest;
 use crate::said;
 
+use crate::mods::conflicts;
 use crate::mods::list::{Category, Mod};
 use crate::rimworld::about::{self, About};
 use crate::rimworld::engine::Engine;
+use crate::rimworld::gametextures;
 use crate::rimworld::id;
+use crate::rimworld::loadfolders;
+use crate::rimworld::made;
 use crate::rimworld::paths::{ModRoot, Paths, Source};
+use crate::rimworld::sounds;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -48,9 +53,7 @@ impl Installed {
         let mut names: Vec<String> = content_folders(&self.path)
             .into_iter()
             .filter(|(name, _)| name == "assemblies")
-            .flat_map(|(_, dir)| std::fs::read_dir(dir).into_iter().flatten().flatten())
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")))
+            .flat_map(|(_, dir)| loadfolders::dlls(&dir))
             .filter_map(|p| Some(p.file_stem()?.to_string_lossy().to_lowercase()))
             .collect();
         names.sort_unstable();
@@ -116,11 +119,11 @@ fn content_folders(mod_root: &Path) -> Vec<(String, PathBuf)> {
 
 fn kinds(mod_root: &Path) -> Kinds {
     let mut found = Kinds::default();
-    for (name, _) in content_folders(mod_root) {
+    for (name, dir) in content_folders(mod_root) {
         match name.as_str() {
             "defs" => found.defs = true,
             "patches" => found.patches = true,
-            "assemblies" => found.assemblies = true,
+            "assemblies" => found.assemblies |= !loadfolders::dlls(&dir).is_empty(),
             _ => found.textures = true,
         }
     }
@@ -224,8 +227,43 @@ pub fn read_code(mods: &mut [Installed], game: Option<&Game>, game_version: &str
         return;
     };
     mods.par_iter_mut()
-        .filter(|m| m.kinds.assemblies && m.source != Source::Official)
-        .for_each(|m| m.code = crate::rimworld::code::read(&m.path, game_version, game));
+        .filter(|m| (m.kinds.assemblies || m.kinds.defs) && m.source != Source::Official)
+        .for_each(|m| {
+            if m.kinds.assemblies {
+                m.code = crate::rimworld::code::read(&m.path, game_version, game);
+            }
+            if m.code.facts.types == 0 {
+                let may_load = loadfolders::every_folder(&m.path, game_version);
+                m.kinds.made = made::read(&may_load, game);
+            }
+        });
+}
+
+/// `game` is the game's folder: up to 1.6 its textures cannot be read, and none counts.
+fn read_textures(mods: &mut [Installed], game: &Path, game_version: &str) {
+    let of_game = gametextures::packed(game);
+    if of_game.is_empty() {
+        return;
+    }
+    mods.par_iter_mut()
+        .filter(|m| m.kinds.textures && m.source != Source::Official)
+        .for_each(|m| {
+            let folders = loadfolders::every_folder(&m.path, game_version);
+            let own = conflicts::files_with_hidden(&folders);
+            let same = own.keys().filter(|name| of_game.contains_key(*name));
+            m.kinds.retextured = Some(same.count())
+                .filter(|same| same * 2 >= own.len())
+                .unwrap_or_default();
+        });
+}
+
+fn read_sounds(mods: &mut [Installed], game_version: &str) {
+    mods.par_iter_mut()
+        .filter(|m| m.source != Source::Official)
+        .for_each(|m| {
+            let folders = loadfolders::every_folder(&m.path, game_version);
+            m.kinds.sounds = sounds::mostly(&folders);
+        });
 }
 
 fn before_game(mods: &[Installed], game_version: &str) -> std::collections::HashSet<String> {
@@ -268,6 +306,8 @@ pub struct Library {
     pub unreadable: usize,
     names: HashMap<String, String>,
     pub categories: Vec<Category>,
+    /// What each would be filed under if no mod needed it.
+    unneeded: Vec<Category>,
     pub game_assemblies: HashSet<String>,
 }
 
@@ -284,6 +324,13 @@ impl Library {
     pub fn category_of(&self, id: ModId) -> Option<Category> {
         let ours = id.reading() == self.reading;
         ours.then(|| self.categories.get(id.index()).copied())
+            .flatten()
+    }
+
+    /// Its category by what it holds, whatever mods need it.
+    pub fn category_unneeded(&self, id: ModId) -> Option<Category> {
+        let ours = id.reading() == self.reading;
+        ours.then(|| self.unneeded.get(id.index()).copied())
             .flatten()
     }
 
@@ -539,12 +586,19 @@ pub fn build(mods: Vec<Installed>, active: &[String], game_version: &str) -> Lib
         }
     }
     let ahead = before_game(&mods, game_version);
-    let category = |m: &Installed| {
+    let standing = |m: &Installed| {
         let key = m.key();
-        let standing = Standing {
+        Standing {
             official: m.source == Source::Official,
             before_game: key.as_ref().is_some_and(|k| ahead.contains(k)),
             dependents: key.and_then(|k| dependents.get(&k).copied()).unwrap_or(0),
+        }
+    };
+    let category = |m: &Installed| classify(m.kinds, &m.code.facts, standing(m));
+    let unneeded = |m: &Installed| {
+        let standing = Standing {
+            dependents: 0,
+            ..standing(m)
         };
         classify(m.kinds, &m.code.facts, standing)
     };
@@ -558,6 +612,7 @@ pub fn build(mods: Vec<Installed>, active: &[String], game_version: &str) -> Lib
         reading: mod_id::next_reading(),
         game_version: game_version.to_string(),
         categories: mods.iter().map(category).collect(),
+        unneeded: mods.iter().map(unneeded).collect(),
         unreadable: mods.iter().filter(|m| m.about.is_err()).count(),
         ..Library::default()
     };
@@ -594,6 +649,10 @@ pub fn load(paths: &Paths) -> Result<Library, Error> {
         || paths.game.as_deref().and_then(Game::find),
     );
     read_code(&mut mods, game.as_ref(), version);
+    read_sounds(&mut mods, version);
+    if let Some(game) = &paths.game {
+        read_textures(&mut mods, game, version);
+    }
     let mut library = build(mods, &active, version);
     library.game_assemblies = game.as_ref().map(|g| g.ships().clone()).unwrap_or_default();
     Ok(library)

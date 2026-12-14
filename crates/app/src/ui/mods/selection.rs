@@ -5,7 +5,7 @@ use crate::ui::button::Btn;
 use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::{TextSized, elide_middle, icon, label};
 use crate::words::{count, put};
-use crate::workspace::load_order::{Level, SelectionSummary};
+use crate::workspace::load_order::{Level, SelectionSummary, Side};
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Pixels, Styled, Window, div,
     prelude::FluentBuilder, px,
@@ -47,14 +47,13 @@ impl Mods {
         let c = &theme.colours;
         let active = list.selected_active;
         let warned = list.order.version_warned(&list.selection).len();
-        let app = crate::ui::app(cx);
+        let chosen = |id| list.selection.contains(&id);
+        let mut inactive = list.order.list(Side::Inactive).mods().iter();
         let workshop = !active
             && !self.demo
-            && list
-                .selection
-                .iter()
-                .any(|id| app.workshop_id(*id).is_some());
+            && inactive.any(|m| m.workshop && m.installed.is_some_and(chosen));
         let in_order = active && self.orders.active_key.is_empty();
+        let filing = cx.entity().downgrade();
         let ask = |naming: Naming| {
             cx.listener(
                 move |mods: &mut Self,
@@ -94,6 +93,17 @@ impl Mods {
                             .icon(if active { "minus" } else { "plus" })
                             .primary()
                             .on_click(cx.listener(|m, _, _, cx| m.move_selected(cx))),
+                        )
+                        .child(
+                            Btn::new("bulk-category", put(&say!("Category…")))
+                                .tip(put(&say!("Sets the category of the selected mods")))
+                                .pops(move |above, window, cx| {
+                                    let at = gpui::point(above.left(), above.top());
+                                    let _ = filing.update(cx, |mods, cx| {
+                                        let ids = mods.chosen_ids(cx);
+                                        mods.category_choices(ids, at, window, cx)
+                                    });
+                                }),
                         )
                         .child(
                             Btn::new("bulk-tag", put(&say!("Tag…")))

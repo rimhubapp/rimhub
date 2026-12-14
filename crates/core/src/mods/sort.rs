@@ -1,6 +1,9 @@
 //! Not always the fewest moves. The same input always gives the same output.
 
+mod keep;
+
 use crate::mods::rules::{Kind, Rule};
+pub use keep::Own;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -49,9 +52,10 @@ pub fn sort(count: usize, rules: &[Rule]) -> Sorted {
     }
 }
 
-/// Sorting the result again changes nothing.
-pub fn sort_grouped(groups: &[usize], bottom_group: usize, rules: &[Rule]) -> Sorted {
-    let count = groups.len();
+/// Every mod in its own group but for the fewest the rules take out of it. Sorting the result
+/// again changes nothing.
+pub fn sort_grouped(own: &[Own], bottom_group: usize, rules: &[Rule]) -> Sorted {
+    let count = own.len();
     let (kept, dropped) = without_loops(count, rules);
     let own_place: Vec<usize> = (0..count).collect();
     let any_valid = ordered(count, &kept, &own_place).expect("kept rules have no loop");
@@ -64,7 +68,7 @@ pub fn sort_grouped(groups: &[usize], bottom_group: usize, rules: &[Rule]) -> So
     {
         after[rule.first].push(rule.then);
     }
-    let mut group = groups.to_vec();
+    let mut own = own.to_vec();
     let mut at_bottom = vec![false; count];
     for rule in rules.iter().filter(|r| r.kind == Kind::CommunityBottom) {
         if rule.then < count {
@@ -73,16 +77,13 @@ pub fn sort_grouped(groups: &[usize], bottom_group: usize, rules: &[Rule]) -> So
     }
     for &m in &any_valid {
         if at_bottom[m] {
-            group[m] = bottom_group;
+            own[m].group = bottom_group;
             for &later in &after[m] {
                 at_bottom[later] = true;
             }
         }
     }
-    for &m in any_valid.iter().rev() {
-        let earliest = after[m].iter().map(|&later| group[later]).min();
-        group[m] = group[m].min(earliest.unwrap_or(usize::MAX));
-    }
+    let mut group = keep::groups(&own, &after, &any_valid);
     // A patch can join a later group so its target stays in its own group.
     for rule in kept.iter().filter(|r| r.kind == Kind::Hint) {
         after[rule.first].push(rule.then);
@@ -117,7 +118,8 @@ pub fn place(
     preferred.clamp(earliest, latest)
 }
 
-fn without_loops(count: usize, rules: &[Rule]) -> (Vec<Rule>, Vec<Rule>) {
+/// The rules that hold together, and those given up to break a loop.
+pub(super) fn without_loops(count: usize, rules: &[Rule]) -> (Vec<Rule>, Vec<Rule>) {
     let valid: Vec<Rule> = rules
         .iter()
         .copied()
@@ -210,6 +212,11 @@ fn reaches(after: &[Vec<usize>], from: usize, to: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grouped(groups: &[usize], bottom_group: usize, rules: &[Rule]) -> Sorted {
+        let own: Vec<Own> = groups.iter().map(|&group| Own::plain(group)).collect();
+        sort_grouped(&own, bottom_group, rules)
+    }
 
     fn rule(first: usize, then: usize) -> Rule {
         Rule {
@@ -374,16 +381,71 @@ mod tests {
 
     #[test]
     fn grouped_mods_come_out_group_by_group_in_their_old_order() {
-        let sorted = sort_grouped(&[2, 0, 1, 0, 2, 1], 9, &[]);
+        let sorted = grouped(&[2, 0, 1, 0, 2, 1], 9, &[]);
         assert_eq!(sorted.order, vec![1, 3, 2, 5, 0, 4]);
         assert_eq!(sorted.groups, vec![2, 0, 1, 0, 2, 1]);
     }
 
     #[test]
     fn a_mod_that_an_earlier_group_needs_joins_that_group() {
-        let sorted = sort_grouped(&[0, 0, 3, 1], 9, &[rule(2, 0)]);
+        let sorted = grouped(&[0, 0, 3, 1], 9, &[rule(2, 0)]);
         assert_eq!(sorted.groups, vec![0, 0, 0, 1]);
         assert_eq!(sorted.order, vec![1, 2, 0, 3]);
+    }
+
+    #[test]
+    fn a_mod_many_others_wait_before_goes_to_them() {
+        let rules = [rule(1, 0), rule(2, 0), rule(3, 0)];
+        let sorted = grouped(&[1, 4, 4, 4, 1], 9, &rules);
+        assert_eq!(sorted.groups, vec![4, 4, 4, 4, 1]);
+        assert_eq!(sorted.order, vec![4, 1, 2, 3, 0]);
+
+        let hub = |own: Own| {
+            let mut all = [1, 4, 4, 4, 1].map(Own::plain);
+            all[0] = own;
+            sort_grouped(&all, 9, &rules).groups
+        };
+        let never_later = Own {
+            never_later: true,
+            ..Own::plain(1)
+        };
+        assert_eq!(hub(never_later), vec![1, 1, 1, 1, 1]);
+        let chosen = Own {
+            chosen: true,
+            ..Own::plain(1)
+        };
+        assert_eq!(hub(chosen), vec![1, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn as_few_mods_as_can_be_leave_their_group() {
+        let mut random = Random(23);
+        for round in 0..300 {
+            let count = 2 + random.below(9);
+            let how_many = random.below(16);
+            let mut rules = random_rules(&mut random, count, how_many);
+            // In RimHub a patch hint moves the patch after its target on purpose, so the fewest
+            // moves are counted for the other rules.
+            rules.retain(|r| !matches!(r.kind, Kind::CommunityBottom | Kind::Hint));
+            let groups: Vec<usize> = (0..count).map(|_| random.below(4)).collect();
+            let sorted = grouped(&groups, 9, &rules);
+            let mut after = vec![Vec::new(); count];
+            for r in sorted.kept.iter().filter(|r| r.kind != Kind::Hint) {
+                after[r.first].push(r.then);
+            }
+            let clash = |a: usize, b: usize| groups[a] > groups[b] && reaches(&after, a, b);
+            let most_kept = (0u32..1 << count)
+                .filter(|kept| {
+                    let stays = |m: usize| kept >> m & 1 == 1;
+                    (0..count).all(|a| !stays(a) || (0..count).all(|b| !stays(b) || !clash(a, b)))
+                })
+                .map(u32::count_ones)
+                .max();
+            let kept = (0..count)
+                .filter(|&m| sorted.groups[m] == groups[m])
+                .count();
+            assert!(kept as u32 >= most_kept.unwrap(), "round {round}");
+        }
     }
 
     #[test]
@@ -393,11 +455,11 @@ mod tests {
             then,
             kind: Kind::Hint,
         };
-        let across = sort_grouped(&[0, 0, 3, 1], 9, &[hint(2, 0)]);
+        let across = grouped(&[0, 0, 3, 1], 9, &[hint(2, 0)]);
         assert_eq!(across.groups, vec![3, 0, 3, 1]);
         assert_eq!(across.order, vec![1, 3, 2, 0]);
         assert_eq!(across.kept, vec![hint(2, 0)]);
-        let inside = sort_grouped(&[0, 3, 3], 9, &[hint(2, 1)]);
+        let inside = grouped(&[0, 3, 3], 9, &[hint(2, 1)]);
         assert_eq!(inside.order, vec![0, 2, 1]);
     }
 
@@ -409,7 +471,7 @@ mod tests {
             kind: Kind::CommunityBottom,
         };
         let rules = [bottom(1), bottom(2), rule(0, 3)];
-        let sorted = sort_grouped(&[1, 2, 3, 1], 9, &rules);
+        let sorted = grouped(&[1, 2, 3, 1], 9, &rules);
         assert_eq!(sorted.groups, vec![9, 2, 3, 9]);
         assert_eq!(sorted.order, vec![1, 2, 0, 3]);
     }
@@ -422,7 +484,7 @@ mod tests {
             let how_many = random.below(60);
             let rules = random_rules(&mut random, count, how_many);
             let groups: Vec<usize> = (0..count).map(|_| random.below(5)).collect();
-            let first = sort_grouped(&groups, 9, &rules);
+            let first = grouped(&groups, 9, &rules);
             for r in rules.iter().filter(|r| r.first != r.then) {
                 assert!(
                     first.dropped.contains(r) || follows(&first.order, r),
@@ -445,7 +507,7 @@ mod tests {
                     kind: r.kind,
                 })
                 .collect();
-            let again = sort_grouped(&in_order, 9, &renumbered);
+            let again = grouped(&in_order, 9, &renumbered);
             assert_eq!(again.order, (0..count).collect::<Vec<_>>(), "round {round}");
             assert_eq!(again.groups, in_order, "round {round}");
         }

@@ -1,6 +1,8 @@
-//! Workshop descriptions are BBCode; the game's own tags (`<b>`, `<color=…>`) are read too.
+//! Workshop descriptions are BBCode, or Markdown written for GitHub; the game's own tags
+//! (`<b>`, `<color=…>`) are read too.
 
 mod blocks;
+mod markdown;
 
 pub use blocks::{Block, Kind, Run};
 use blocks::{Reader, Tag};
@@ -76,6 +78,10 @@ fn read_tag(reader: &mut Reader, tag: &str, in_link: &mut bool) -> bool {
 }
 
 pub fn blocks(text: &str) -> Vec<Block> {
+    read(&markdown::to_bbcode(text))
+}
+
+fn read(text: &str) -> Vec<Block> {
     let text = without_game_tags(text).replace("\r\n", "\n");
     let mut reader = Reader::default();
     let mut rest = text.trim();
@@ -121,13 +127,14 @@ pub enum Piece {
 
 /// Pictures past `most`, and any whose address is not `https`, are left out.
 pub fn pieces(text: &str, most: usize) -> Vec<Piece> {
+    let text = &markdown::to_bbcode(text);
     let lower = text.to_ascii_lowercase();
     let mut found = Vec::new();
     let (mut at, mut images) = (0, 0);
     let text_of = |chunk: &str, found: &mut Vec<Piece>| {
-        let read = blocks(chunk);
-        if !read.is_empty() {
-            found.push(Piece::Text(read));
+        let said = read(chunk);
+        if !said.is_empty() {
+            found.push(Piece::Text(said));
         }
     };
     while let Some(open) = lower[at..].find("[img]").map(|o| o + at) {

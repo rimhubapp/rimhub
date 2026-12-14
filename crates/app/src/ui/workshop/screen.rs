@@ -1,21 +1,22 @@
+use super::card::Card;
 use super::details::fill_text;
-use super::{Workshop, related_said};
+use super::{Workshop, acts, related_said};
 use crate::ui::button::{Btn, Chip};
+use crate::ui::divider::{Ghost, SideDivider, SidePane, divider};
 use crate::ui::field::Field;
-use crate::ui::focus;
 use crate::ui::menu::{self, Entry};
 use crate::ui::rows::{bar, rows};
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{TextSized, empty_state, icon, label, notice, with_alpha};
+use crate::ui::widgets::{TextSized, empty_state, label, notice};
 use crate::words::put;
 use crate::workspace::browse::Row;
 use gpui::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    Pixels, Render, RenderOnce, Role, StatefulInteractiveElement, Styled, StyledImage, WeakEntity,
-    Window, div, img, prelude::FluentBuilder,
+    AnyElement, AppContext, ClickEvent, Context, DragMoveEvent, InteractiveElement, IntoElement,
+    KeyDownEvent, ObjectFit, ParentElement, Pixels, Render, Role, StatefulInteractiveElement,
+    Styled, StyledImage, Window, div, prelude::FluentBuilder,
 };
+use rimstack_core::base::sentence::Sentence;
 use rimstack_core::say;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
@@ -40,11 +41,17 @@ impl Workshop {
         } else {
             Pixels::ZERO
         };
-        let card_least = theme.sized(369.);
-        let column_width = theme.sized(360.).min(width * 0.4);
-        let docked =
-            width - theme::GAP_WIDE * 2. - side_width - column_width - theme::GAP_LARGE * 2.
-                >= card_least;
+        let card_least =
+            (acts::widest(theme, window) + theme::GAP_MEDIUM * 2.).max(theme.sized(200.));
+        let first_column = SidePane::first(theme).min(width * 0.4);
+        let most_column =
+            width - theme::GAP_WIDE * 2. - side_width - theme::GAP_LARGE * 2. - theme.sized(369.);
+        let docked = first_column <= most_column;
+        let column_width = self
+            .side
+            .width
+            .min(most_column)
+            .max(SidePane::least(theme).min(first_column));
         let covered = !docked && (self.opened() || self.list) && (wide || !self.filters);
         let results_width = width
             - theme::GAP_WIDE * 2.
@@ -263,6 +270,7 @@ impl Workshop {
         let (shown, previews) = (Rc::new(rows_shown), Rc::new(self.previews.clone()));
         let (me, selected) = (cx.entity().downgrade(), self.selected.clone());
         let thumbs = self.thumbs.clone();
+        let active = crate::ui::order::read(cx).active;
         let list = rows(
             "workshop-grid",
             self.scroll.clone(),
@@ -278,6 +286,7 @@ impl Workshop {
                                 Card {
                                     at,
                                     row: row.clone(),
+                                    offer: row.offer(&active),
                                     preview: previews.get(&row.id).cloned(),
                                     current: row.id == selected,
                                     width: each,
@@ -308,6 +317,13 @@ impl Workshop {
             .child(list)
             .child(bar(theme, self.scroll.clone(), cx.entity_id()))
             .into_any_element()
+    }
+
+    pub(super) fn nothing_found(&self) -> Sentence {
+        match self.key_mode || self.related.is_some() {
+            true => say!("Try fewer words or clear some filters."),
+            false => say!("Steam can be tricky, try adding a Steam key for this query."),
+        }
     }
 
     fn results(&self, theme: &Theme, layout: Layout, cx: &mut Context<Self>) -> AnyElement {
@@ -387,7 +403,7 @@ impl Workshop {
                         empty_width,
                         "search",
                         put(&say!("No mods match")),
-                        put(&say!("Try fewer words or clear some filters.")),
+                        put(&self.nothing_found()),
                     )
                     .into_any_element(),
                 ))
@@ -495,7 +511,36 @@ impl Workshop {
                     .border_1()
                     .border_color(c.line),
             )
+            .when(layout.docked, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(-(theme::GAP_LARGE + theme::HANDLE) / 2.)
+                        .child(self.side_divider(theme, window, cx)),
+                )
+            })
             .into_any_element()
+    }
+
+    fn side_divider(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        divider(theme, "workshop-divider", &self.side.keys, window)
+            .on_key_down(cx.listener(|w, event: &KeyDownEvent, window, cx| {
+                let shown = w.layout(cx.global::<Theme>(), window).column_width;
+                w.side.nudge(event, shown, cx);
+            }))
+            .on_drag(SideDivider, |_, _, _, cx| cx.new(|_| Ghost))
+            .on_click(cx.listener(|w, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    w.side.set(SidePane::first(cx.global::<Theme>()), cx);
+                }
+            }))
     }
 
     fn download_community(&mut self, cx: &mut Context<Self>) {
@@ -517,170 +562,6 @@ impl Workshop {
             },
         );
         cx.notify();
-    }
-}
-
-#[derive(IntoElement)]
-struct Card {
-    at: usize,
-    row: Row,
-    preview: Option<PathBuf>,
-    current: bool,
-    width: Pixels,
-    me: WeakEntity<Workshop>,
-    thumbs: crate::ui::thumbs::Shared,
-}
-
-impl RenderOnce for Card {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let id = ElementId::Name(format!("card-{}", self.row.id).into());
-        let handle = focus::handle(id.clone(), window, cx);
-        let theme = cx.global::<Theme>().clone();
-        let c = &theme.colours;
-        let row = &self.row;
-        let inner = self.width - theme::GAP_MEDIUM * 2.;
-        let letter: String = row
-            .title
-            .chars()
-            .next()
-            .map(|l| l.to_uppercase().collect())
-            .unwrap_or_default();
-        let mark = |tone, name| {
-            div()
-                .absolute()
-                .top(theme::GAP_SMALL)
-                .right(theme::GAP_SMALL)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(theme.control())
-                .rounded(theme.control() / 2.)
-                .bg(tone)
-                .child(icon(name, theme.icon(), c.accent_ink))
-        };
-        let picture = self.preview.as_ref().and_then(|path| {
-            let scale = window.scale_factor();
-            let device = |logical: Pixels| (f32::from(logical) * scale).round() as u32;
-            let size = (device(inner), device(inner * 9. / 16.));
-            let path = path.to_string_lossy();
-            crate::ui::thumbs::thumb(&self.thumbs, &path, size, self.me.entity_id(), cx)
-        });
-        let picture = div()
-            .relative()
-            .w(inner)
-            .h(inner * 9. / 16.)
-            .rounded(theme::CORNER)
-            .bg(c.ctl)
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(label(&theme, theme.display(), c.ink3, letter).font_weight(theme.semibold))
-            .when_some(picture, |d, picture| {
-                d.child(
-                    img(picture)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-            .when(row.installed, |d| d.child(mark(c.ok, "check")))
-            .when(row.on_list && !row.installed, |d| {
-                d.child(mark(c.moved, "list"))
-            });
-        let author = row
-            .author
-            .as_ref()
-            .map(|a| put(&say!("by {}", a.clone())))
-            .unwrap_or_default();
-        let line = theme.line(theme.body());
-        let (chosen, added, row_id) = (self.me.clone(), self.me.clone(), row.id.clone());
-        let add_id = row.id.clone();
-        let stars = row.stars.clone();
-        let card =
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(row.title.clone())
-                .relative()
-                .flex_none()
-                .w(self.width)
-                .p(theme::GAP_MEDIUM)
-                .rounded(theme::CORNER_LARGE)
-                .bg(c.card)
-                .cursor_pointer()
-                .hover(|d| d.bg(gpui::Hsla::blend(c.card, with_alpha(c.hover, 0.05))))
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(theme::CORNER_LARGE)
-                        .border_1()
-                        .border_color(c.line),
-                )
-                .when(self.current, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(theme::CORNER_LARGE)
-                            .border_2()
-                            .border_color(c.focus),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(theme::GAP_SMALL)
-                        .child(picture)
-                        .child(
-                            div()
-                                .h(line)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .sized_text(&theme, theme.body())
-                                .font_weight(theme.semibold)
-                                .text_color(c.ink)
-                                .child(row.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .h(line)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .sized_text(&theme, theme.small())
-                                .text_color(c.ink3)
-                                .child(author),
-                        )
-                        .when(!stars.is_empty(), |d| {
-                            d.child(div().flex().gap(theme::GAP_HAIR).children(stars.iter().map(
-                                |on| icon("star", theme.icon(), if *on { c.warn } else { c.line }),
-                            )))
-                        })
-                        .child(div().h(theme.control()).flex().items_center().when(
-                            row.can_add,
-                            |d| {
-                                d.child(
-                                    Btn::new(("card-add", self.at), put(&say!("Add")))
-                                        .icon("plus")
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            let id = add_id.clone();
-                                            let _ = added.update(cx, |w, cx| w.add(id, false, cx));
-                                        }),
-                                )
-                            },
-                        )),
-                )
-                .on_click(move |_, _, cx| {
-                    let id = row_id.clone();
-                    let _ = chosen.update(cx, |w, cx| w.select(id, cx));
-                });
-        focus::reachable(card, &handle, theme::CORNER_LARGE, false, window, &theme)
     }
 }
 
@@ -737,7 +618,15 @@ impl Render for Workshop {
                             .gap(theme::GAP_LARGE)
                             .children(side)
                             .children(results)
-                            .children(panel),
+                            .children(panel)
+                            .on_drag_move::<SideDivider>(cx.listener(
+                                |w, event: &DragMoveEvent<SideDivider>, _, cx| {
+                                    let at = event.event.position.x;
+                                    let width = event.bounds.right() - at - theme::GAP_LARGE / 2.;
+                                    w.side.set(width, cx);
+                                },
+                            ))
+                            .on_drop(cx.listener(|_, _: &SideDivider, _, _| {})),
                     ),
             )
             .children(enlarged)

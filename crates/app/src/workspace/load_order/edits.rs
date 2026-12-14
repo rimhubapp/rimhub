@@ -1,10 +1,12 @@
 use super::{LoadOrder, Side, rules};
 use crate::App;
 use rimstack_core::base::error::Error;
+use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::mods::list::{Category, Mod, Row, edge_of_run};
 use rimstack_core::mods::rules::Rule;
-use std::collections::HashMap;
+use rimstack_core::say_n;
+use std::collections::{HashMap, HashSet};
 
 impl LoadOrder {
     pub fn move_mod(&mut self, app: &App, side: Side, from: usize, to: usize) {
@@ -27,6 +29,30 @@ impl LoadOrder {
             self.put(app, from.other(), m, to);
         }
         self.settle(app);
+    }
+
+    /// Of Workshop ids, the mods installed and not active, and the ids not installed.
+    pub fn to_activate(&self, app: &App, ids: &[String]) -> (Vec<ModId>, Vec<String>) {
+        let loaded = self.reading(app);
+        let Ok((library, _)) = &*loaded else {
+            return (Vec::new(), ids.to_vec());
+        };
+        let installed = library.workshop_mods();
+        let key = |id: ModId| library.get(id).and_then(|m| m.key());
+        let mods = self.active.mods().iter();
+        let active: HashSet<String> = mods.filter_map(|m| key(m.installed?)).collect();
+        let here = ids
+            .iter()
+            .filter_map(|id| installed.get(id.as_str()).copied());
+        let absent = ids
+            .iter()
+            .filter(|id| !installed.contains_key(id.as_str()))
+            .cloned();
+        (
+            here.filter(|&id| key(id).is_some_and(|key| !active.contains(&key)))
+                .collect(),
+            absent.collect(),
+        )
     }
 
     fn put(&mut self, app: &App, into: Side, mut m: Mod, to: Option<usize>) {
@@ -165,9 +191,85 @@ impl LoadOrder {
         self.settle(app);
     }
 
+    /// Files the mods under the category (none: RimStack's own choice), each active one moved to
+    /// it where the list is in categories. What to tell of those a rule keeps in an earlier one.
+    pub fn file_under(&mut self, app: &App, ids: &[ModId], label: &str) -> Option<Sentence> {
+        let category_of = |order: &Self, id: ModId| {
+            let at = order.active.position_of(id)?;
+            Some(order.active.mods()[at].category)
+        };
+        let before: Vec<_> = ids.iter().map(|&id| (id, category_of(self, id))).collect();
+        app.set_category(ids, label);
+        self.sync(app);
+        if self.active.is_grouped() {
+            let mut moved: Vec<(usize, ModId)> = before
+                .into_iter()
+                .filter(|(id, was)| was.is_some() && category_of(self, *id) != *was)
+                .filter_map(|(id, _)| Some((self.active.position_of(id)?, id)))
+                .collect();
+            moved.sort_unstable_by_key(|(at, _)| *at);
+            let moved: Vec<ModId> = moved.into_iter().map(|(_, id)| id).collect();
+            self.active.hold();
+            for &id in &moved {
+                if let Some(m) = self
+                    .active
+                    .position_of(id)
+                    .and_then(|at| self.active.remove(at))
+                {
+                    self.active.insert_in_category(m);
+                }
+            }
+            self.settle_all(app, &moved);
+            self.active.let_go();
+            self.settle(app);
+        }
+        let mods = self.active.mods();
+        let held: Vec<&Mod> = mods
+            .iter()
+            .filter(|m| !m.held_by.is_empty() && m.installed.is_some_and(|id| ids.contains(&id)))
+            .collect();
+        match held.as_slice() {
+            [] => None,
+            [one] => Some(one.held_said()),
+            many => Some(say_n!(
+                many.len(),
+                "{} mod sits in another category because of what it has to load before or after.",
+                "{} mods sit in another category because of what they have to load before or after."
+            )),
+        }
+    }
+
     pub fn toggle_category(&mut self, app: &App, side: Side, category: Category) {
         self.list_mut(side).toggle(category);
         self.settle(app);
+    }
+
+    /// `GroupedList::unfolded_row`, of a mod by its package id where it is not installed.
+    pub fn unfolded_row(
+        &mut self,
+        app: &App,
+        side: Side,
+        mod_id: Option<ModId>,
+        package: &str,
+    ) -> Option<usize> {
+        let mods = self.list(side).mods();
+        let index = match mod_id {
+            Some(_) => mods.iter().position(|m| m.installed == mod_id)?,
+            None => mods
+                .iter()
+                .position(|m| m.installed.is_none() && m.id == package)?,
+        };
+        let row = self.list_mut(side).unfolded_row(index);
+        self.settle(app);
+        row
+    }
+
+    pub fn lists(&self, side: Side, mod_id: Option<ModId>, package: &str) -> bool {
+        let mods = self.list(side).mods();
+        mods.iter().any(|m| match mod_id {
+            Some(_) => m.installed == mod_id,
+            None => m.installed.is_none() && m.id == package,
+        })
     }
 
     pub fn keep_folds_of(&mut self, earlier: &LoadOrder) {

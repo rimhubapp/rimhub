@@ -1,4 +1,3 @@
-mod app_update;
 pub mod around;
 pub mod assets;
 pub mod button;
@@ -20,7 +19,6 @@ pub mod listed;
 pub mod lists;
 pub mod logs;
 pub mod menu;
-mod mod_watch;
 pub mod mods;
 pub mod motion;
 pub mod navigate;
@@ -79,8 +77,6 @@ pub struct Options {
     pub comparing: bool,
     pub drawer: bool,
     pub sorting: bool,
-    /// Mod Swipe opened on the inactive mods, as `--review` asks.
-    pub review: bool,
     pub hints: Option<u8>,
     /// Typed into the Mods filter, which has the keys, as `--typing=` asks.
     pub typing: Option<String>,
@@ -122,7 +118,6 @@ impl Options {
                 "--comparing" => options.comparing = true,
                 "--drawer" => options.drawer = true,
                 "--sorting" => options.sorting = true,
-                "--review" => options.review = true,
                 "--hints" => options.hints = value.parse().ok(),
                 "--typing" => options.typing = Some(value.to_string()),
                 "--filter" => options.filter = Some(value.to_string()),
@@ -205,6 +200,10 @@ fn system_family_for(generic: &str) -> Option<String> {
 
 pub fn workshop_page(id: &str) -> String {
     format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}")
+}
+
+pub fn open_page(page: &str, cx: &Cx) {
+    cx.open_url(&app(cx).page_address(page));
 }
 
 pub fn change_notes(id: &str) -> String {
@@ -413,10 +412,10 @@ fn install_with(app: Arc<App>, options: &Options, fonts: Fonts, cx: &mut Cx) {
     keys::bind_keys(cx);
     cx.bind_keys([
         gpui::KeyBinding::new(crate::command!("f"), mods::FocusFilter, None),
-        gpui::KeyBinding::new(crate::command!("z"), mods::Undo, None),
-        gpui::KeyBinding::new(crate::command!("shift-z"), mods::Redo, None),
+        gpui::KeyBinding::new(crate::command!("z"), mods::Undo, Some("!TextField")),
+        gpui::KeyBinding::new(crate::command!("shift-z"), mods::Redo, Some("!TextField")),
         #[cfg(not(target_os = "macos"))]
-        gpui::KeyBinding::new("ctrl-y", mods::Redo, None),
+        gpui::KeyBinding::new("ctrl-y", mods::Redo, Some("!TextField")),
         gpui::KeyBinding::new(crate::command!("s"), mods::Save, None),
     ]);
     cx.bind_keys([gpui::KeyBinding::new(
@@ -498,12 +497,15 @@ pub fn run(app: Arc<App>, options: Options) {
                     ),
                     ..Default::default()
                 },
-                |window, cx| cx.new(|cx| shell::Shell::new(&options, window, cx)),
+                move |window, cx| cx.new(|cx| shell::Shell::new(&options, window, cx)),
             );
-            if let Err(problem) = opened {
-                rimstack_core::problem!("the window did not open: {problem}");
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                if let Err(problem) = opened.await {
+                    rimstack_core::problem!("the window did not open: {problem}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
             cx.activate(true);
         });
 }

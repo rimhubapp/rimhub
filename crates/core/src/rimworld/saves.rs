@@ -1,4 +1,5 @@
 use crate::base::error::Error;
+use crate::rimworld::savemods;
 use crate::said;
 
 use crate::rimworld::id;
@@ -253,6 +254,7 @@ pub struct Row {
     pub name: String,
     pub facts: Vec<(&'static str, String)>,
     pub preview: Option<String>,
+    pub backups: Option<savemods::Backups>,
     pub path: String,
     pub modified: u64,
     pub megabytes: f64,
@@ -268,14 +270,16 @@ impl Row {
         save: &SaveFile,
         facts: Vec<(&'static str, String)>,
         preview: Option<PathBuf>,
+        backups: Option<savemods::Backups>,
         compared: Option<Compared>,
     ) -> Self {
-        let (folder, shown) = crate::rimworld::rimsaves::split(&save.name);
+        let (folder, shown) = savemods::split(&save.name);
         Self {
             file: save.name.clone(),
             folder: folder.to_string(),
             name: shown.to_string(),
             facts,
+            backups,
             preview: preview.map(|picture| picture.to_string_lossy().into_owned()),
             path: save.path.to_string_lossy().into_owned(),
             modified: save.modified,
@@ -413,6 +417,7 @@ mod tests {
             Vec::new(),
             None,
             None,
+            None,
         );
         let said = serde_json::to_value(&unreadable).unwrap();
         assert_eq!(said["verdict"]["unreadable"], true);
@@ -422,7 +427,7 @@ mod tests {
         let read = header(&["a.core"], "1.6.1");
         let compared = Compared::of(&read, &["a.core".to_string()], "1.6", &installed);
         let facts = vec![("Seed", "abc".to_string())];
-        let row = Row::of(&save(Ok(read)), facts, None, Some(compared));
+        let row = Row::of(&save(Ok(read)), facts, None, None, Some(compared));
         let said = serde_json::to_value(&row).unwrap();
         assert_eq!(said["verdict"]["same"], true);
         assert_eq!(said["megabytes"], 3.0);

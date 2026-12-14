@@ -90,6 +90,7 @@ fn arranged(app: &App, library: &Library) -> rimstack_core::mods::library::Arran
         m.load_micros = took.map(|ms| (ms * 1000.0) as u32);
     }
     let notes = app.notes().reading();
+    let tag_headings = app.settings().switch(Switch::TagHeadings);
     let steam_record = app.steam_record();
     let (times, sizes) = (&steam_record.times, &steam_record.sizes);
     for m in now.active.iter_mut().chain(now.inactive.iter_mut()) {
@@ -101,7 +102,9 @@ fn arranged(app: &App, library: &Library) -> rimstack_core::mods::library::Arran
         let key = installed.and_then(|i| i.key());
         if let Some(note) = key.and_then(|k| notes.get(&k)) {
             m.tags = note.tags.clone();
-            m.sub = note.group().to_string();
+            if tag_headings {
+                m.sub = note.group().to_string();
+            }
             if let Some(chosen) = Category::from_kept(&note.category) {
                 m.category = chosen;
                 m.filed = chosen;
@@ -310,9 +313,8 @@ impl LoadOrder {
             let ids = self.active.mods().iter().map(|m| m.id.clone()).collect();
             app.session().record(ids);
         }
-        let name_duplicates = library.name_duplicate_groups().flatten().collect();
         for side in [Side::Active, Side::Inactive] {
-            let flags = self.flags(app, library, side, &name_duplicates);
+            let flags = self.flags(app, library, side);
             self.list_mut(side).set_flags(flags);
         }
         self.share_facts(app);
@@ -411,6 +413,7 @@ impl LoadOrder {
         let settings = app.settings();
         let switches = [
             Switch::DimLeftOut,
+            Switch::TagHeadings,
             Switch::CommunityRules,
             Switch::FileHints,
             Switch::VersionWarnings,
@@ -422,6 +425,12 @@ impl LoadOrder {
         for folder in ["game", "config", "workshop"] {
             read.push(settings.get(folder).unwrap_or_default().to_string());
         }
+        read.push(
+            settings
+                .get("replacementsIgnored")
+                .unwrap_or_default()
+                .to_string(),
+        );
         read
     }
 
@@ -439,24 +448,15 @@ impl LoadOrder {
         self.inactive.set_filter_on(Side::Inactive, text);
     }
 
-    /// Narrows the inactive list alone; the load order and the filter are as they were.
-    pub fn set_inactive_filter(&mut self, text: &str) {
-        self.inactive.set_narrowed_by(text);
-    }
-
     /// `None` shows the load order itself.
     pub fn set_active_by(&mut self, order: Option<(SortKey, bool)>) {
         self.active.show_by(order);
     }
 
-    fn flags(
-        &self,
-        app: &App,
-        library: &Library,
-        side: Side,
-        name_duplicates: &HashSet<ModId>,
-    ) -> Vec<u16> {
+    fn flags(&self, app: &App, library: &Library, side: Side) -> Vec<u16> {
         let in_conflict = self.in_conflict(app);
+        let replacements = app.replacements();
+        let replacements_ignored = app.replacements_ignored();
         let behind = app.behind().reading();
         let mut copies: HashMap<String, usize> = HashMap::new();
         for key in library.installed.iter().filter_map(|m| m.key()) {
@@ -516,8 +516,12 @@ impl LoadOrder {
                 ),
                 (copies.get(&key).is_some_and(|n| *n > 1), flag::DUPLICATE),
                 (
-                    m.installed.is_some_and(|id| name_duplicates.contains(&id)),
-                    flag::NAME_DUPLICATE,
+                    installed.is_some_and(|i| {
+                        i.source == Source::Workshop
+                            && replacements.contains_key(&i.folder)
+                            && !replacements_ignored.contains(&i.folder)
+                    }),
+                    flag::REPLACED,
                 ),
                 (
                     installed.is_some_and(|i| seen.is_new(&i.path.to_string_lossy())),

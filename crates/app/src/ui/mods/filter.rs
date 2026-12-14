@@ -2,17 +2,19 @@ use super::Mods;
 use crate::ui::button::Chip;
 use crate::ui::text_field::{self, Edited, TextField};
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{TextSized, halo, icon, label, measure_in};
+use crate::ui::widgets::{TextSized, halo, icon, label, measure_in, watched};
 use crate::words::put;
 use crate::workspace::load_order::Side;
 use gpui::{
     AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder,
-    px,
+    StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div,
+    prelude::FluentBuilder, px,
 };
 use rimstack_core::mods::list::flag;
 use rimstack_core::mods::list::offers::{Counted, Offers, is_term};
 use rimstack_core::say;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The filter of the load order and its mirror in the drawer: the terms shown as chips, and
 /// what is typed after them. Mods hears `Changed` with the whole filter.
@@ -22,6 +24,8 @@ pub struct Filter {
     terms: Vec<String>,
     /// The offers under the filter put away until it is typed in or clicked again.
     offers_shut: bool,
+    /// Where the filter and its mirror end, as last drawn: what is offered goes under it.
+    bottoms: [Rc<Cell<Option<Pixels>>>; 2],
 }
 
 pub struct Changed(pub String);
@@ -43,11 +47,16 @@ impl Filter {
             mirror,
             terms: Vec::new(),
             offers_shut: false,
+            bottoms: Default::default(),
         }
     }
 
     pub fn terms(&self) -> &[String] {
         &self.terms
+    }
+
+    fn bottom_of(&self, field: &Entity<TextField>) -> Rc<Cell<Option<Pixels>>> {
+        self.bottoms[usize::from(*field == self.mirror)].clone()
     }
 
     pub fn offers_shut(&self) -> bool {
@@ -154,8 +163,14 @@ impl Mods {
     }
 
     pub(super) fn filter_changed(&mut self, composed: String, cx: &mut Context<Self>) {
+        if !composed.is_empty() {
+            self.keep_spots(cx);
+        }
         self.edit_list(cx, |list, _| list.order.set_filter(&composed));
         self.show(cx);
+        if composed.is_empty() {
+            self.return_to_spots(cx);
+        }
         self.keep_left_filter(composed, cx);
     }
 
@@ -192,6 +207,7 @@ impl Mods {
         let focus = field.focus_handle(cx);
         let filtering = self.filtering.read(cx);
         let (terms, offers_shut) = (filtering.terms().to_vec(), filtering.offers_shut());
+        let bottom = filtering.bottom_of(field);
         let empty = typed.is_empty() && terms.is_empty();
         let found = (!empty).then(|| put(&self.list.read(cx).order.filter_summary()));
         let keys = put(&say!("Ctrl + F"));
@@ -236,7 +252,22 @@ impl Mods {
             true => self.offers(field, cx),
             false => Default::default(),
         };
-        let suggestions = (!offered.offers.is_empty()).then(|| {
+        let offering = !offered.offers.is_empty();
+        let me = cx.entity_id();
+        let found_bottom = bottom.clone();
+        let measured = canvas(
+            move |bounds, _, cx| {
+                let now = Some(bounds.bottom());
+                if found_bottom.replace(now) != now && offering {
+                    crate::ui::redraw_after(me, cx);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        let suggestions = bottom.get().filter(|_| offering).map(|bottom| {
+            let tall = window.viewport_size().height - bottom - theme::GAP_TINY - theme::GAP;
             let wide = room.min(theme.sized(420.));
             let key_room = measure_in(
                 window,
@@ -264,7 +295,7 @@ impl Mods {
                     .rounded(theme::CORNER)
                     .cursor_pointer()
                     .hover(|s| s.bg(c.chip))
-                    .child(
+                    .child(watched(
                         div()
                             .flex_none()
                             .w(key_room)
@@ -273,10 +304,12 @@ impl Mods {
                             .text_ellipsis()
                             .font_family(theme.mono.clone())
                             .sized_text(theme, theme.small())
-                            .text_color(c.ink)
-                            .child(term.clone()),
-                    )
-                    .child(
+                            .text_color(c.ink),
+                        term.clone().into(),
+                        term.clone(),
+                        true,
+                    ))
+                    .child(watched(
                         div()
                             .flex_1()
                             .min_w_0()
@@ -284,9 +317,11 @@ impl Mods {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .sized_text(theme, theme.small())
-                            .text_color(c.ink2)
-                            .child(about),
-                    )
+                            .text_color(c.ink2),
+                        about.clone().into(),
+                        about,
+                        true,
+                    ))
                     .on_click(cx.listener(move |mods, _, window, cx| {
                         let (term, field) = (term.clone(), held.clone());
                         mods.filtering
@@ -299,8 +334,11 @@ impl Mods {
                 anchored().child(
                     div()
                         .id("filter-offers")
-                        .mt(px(4.))
+                        .flex()
+                        .flex_col()
+                        .mt(theme::GAP_TINY)
                         .w(wide)
+                        .max_h(tall)
                         .p(px(6.))
                         .rounded(theme::CORNER_LARGE)
                         .bg(c.bar)
@@ -311,15 +349,28 @@ impl Mods {
                             mods.filtering
                                 .update(cx, |filter, cx| filter.shut_offers(true, cx));
                         }))
-                        .children(rows)
                         .child(
                             div()
+                                .id(gpui::SharedString::from(format!("filter-offers-{typed}")))
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .children(rows),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
                                 .px(theme::GAP)
                                 .pt(theme::GAP_SMALL)
                                 .pb(theme::GAP_TINY)
-                                .sized_text(theme, theme.small())
-                                .text_color(c.ink3)
-                                .child(put(&say!("Use ! to exclude, as in !tag:hud"))),
+                                .child(
+                                    label(
+                                        theme,
+                                        theme.small(),
+                                        c.ink3,
+                                        put(&say!("Use ! to exclude, as in !tag:hud")),
+                                    )
+                                    .whitespace_normal(),
+                                ),
                         ),
                 ),
             ))
@@ -413,6 +464,7 @@ impl Mods {
                     put(&say!("Clear (Esc)")).into(),
                 ))
             })
+            .child(measured)
             .children(suggestions)
     }
 }

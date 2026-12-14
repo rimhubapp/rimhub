@@ -100,6 +100,7 @@ pub fn effects(name: &str) -> Changes {
             "language" => Changes::LANGUAGE,
             "gitForWorkshop" => Changes::UPDATES,
             "showMature" => Changes::SOURCE,
+            "tagHeadings" => Changes::NOTES,
             "logsKept" => Changes::LOGS,
             "communityRules" | "fileHints" | "versionWarnings" | "versionAsideFor" => {
                 Changes::PROBLEMS
@@ -116,10 +117,6 @@ impl App {
 
     pub fn theme_file(&self) -> PathBuf {
         self.settings_file().with_file_name("theme.json")
-    }
-
-    fn rimsort_rules_file(&self) -> PathBuf {
-        self.rimsort_dir().join("dbs").join("userRules.json")
     }
 
     pub fn keep_setting(&self, name: &str, value: &str) -> Result<(), Error> {
@@ -163,6 +160,7 @@ impl App {
             version_aside_for: owned("versionAsideFor"),
             file_hints: settings.switch(Switch::FileHints),
             dim_left_out: settings.switch(Switch::DimLeftOut),
+            tag_headings: settings.switch(Switch::TagHeadings),
             git_for_workshop: settings.switch(Switch::GitForWorkshop),
             auto_updates: settings.switch(Switch::AutoUpdates),
             auto_updates_asked: settings.get(Switch::AutoUpdates.name()).is_some(),
@@ -179,9 +177,7 @@ impl App {
             git: self.git().clone(),
             self_check: settings.switch(Switch::SelfCheck),
             show_mature: settings.switch(Switch::ShowMature),
-            beta_updates: settings.beta_updates(beta_build()),
-            release_check_hours: settings.release_check_hours(),
-            skip_unsubscribe_confirmation: settings.switch(Switch::SkipUnsubscribeConfirmation),
+            nightly_updates: settings.nightly_updates(),
             logs_kept: settings.logs_kept().unwrap_or(10),
             logs_kept_now: rimstack_core::rimworld::logs::kept(&logs).len(),
             replacements_ignored: settings
@@ -189,7 +185,7 @@ impl App {
                 .map(String::from)
                 .collect(),
             setup_done: settings.get("setupDone").is_some(),
-            rimsort_rules: self.rimsort_rules_file().is_file(),
+            rimsort: self.rimsort_found(),
             official: self
                 .install()
                 .official()
@@ -206,7 +202,6 @@ impl App {
                 .join("steamcmd")
                 .to_string_lossy()
                 .into_owned(),
-            steamcmd_refused: rimstack_core::sources::redownload::refusal(),
             settings_file: self.settings_file().to_string_lossy().into_owned(),
             diagnostics_file: self.diagnostics_file().to_string_lossy().into_owned(),
             version: build_label(),
@@ -229,7 +224,7 @@ impl App {
             .count();
         let kept = config
             .as_deref()
-            .and_then(rimstack_core::rimworld::rimsaves::settings);
+            .and_then(rimstack_core::rimworld::savemods::settings);
         let last = rimstack_core::kept::launches::read(&self.launches_file()).pop();
         let ignored = self.replacements_ignored();
         let replacements = match &*self.library() {
@@ -247,7 +242,7 @@ impl App {
         let community = (*self.community()).as_ref().map_or(0, |c| c.len());
         let saved = match folders {
             0 | 1 => Sentence::Number(saves as i64),
-            _ => say!("{} in {} RimSaves folders", saves, folders),
+            _ => say!("{} in {} folders", saves, folders),
         };
         let counts = [
             (say!("Saves"), saved),
@@ -534,30 +529,6 @@ impl App {
         self.keep_setting("versionAsideFor", aside_for)
     }
 
-    pub fn import_rimsort_rules(&self) -> Sentence {
-        let path = self.rimsort_rules_file();
-        let read = std::fs::read_to_string(&path).map_err(|e| Error::file(&path, e));
-        let pairs = match read.and_then(|text| Ok(community::parse(&text)?.pairs())) {
-            Ok(pairs) => pairs,
-            Err(problem) => return problem.sentence().clone(),
-        };
-        let mut yours = self.user_rules().writing();
-        let added = yours.import(&pairs);
-        let kept = yours.clone();
-        drop(yours);
-        self.write_user_rules(kept);
-        if pairs.is_empty() {
-            return say!("RimSort has no rules of your own.");
-        }
-        self.publish(Changes::RULES | Changes::PROBLEMS);
-        say_n!(
-            pairs.len(),
-            "RimSort's {} rule: {} new, now yours here.",
-            "RimSort's {} rules: {} new, now yours here.",
-            added
-        )
-    }
-
     pub fn set_mod_settings_aside(&self) -> Sentence {
         let paths = self.paths();
         let Some(config) = paths.config.as_ref() else {
@@ -604,29 +575,7 @@ pub fn build_label() -> String {
     }
 }
 
-pub fn beta_build() -> bool {
-    option_env!("RIMSTACK_RELEASE_CHANNEL") == Some("beta")
-}
-
-pub fn release_build_id() -> String {
-    if beta_build() {
-        let short = COMMIT.get(..7).unwrap_or(COMMIT);
-        format!("beta {short}")
-    } else {
-        env!("CARGO_PKG_VERSION").to_owned()
-    }
-}
-
-pub fn installed_release() -> Result<Option<rimstack_core::sources::release::Release>, Error> {
-    rimstack_core::sources::release::installed(
-        env!("CARGO_PKG_VERSION"),
-        beta_build(),
-        std::env::consts::OS,
-        COMMIT,
-    )
-}
-
-pub fn newest_release(beta: bool) -> ReleaseSaid {
+pub fn newest_release(nightly: bool) -> ReleaseSaid {
     use rimstack_core::sources::release::{Channel, Running, check, newer};
     let running = Running {
         commit: COMMIT,
@@ -634,17 +583,16 @@ pub fn newest_release(beta: bool) -> ReleaseSaid {
             .and_then(|made| made.parse().ok())
             .unwrap_or(0),
     };
-    let channel = if beta {
+    let channel = if nightly {
         Channel::Nightly
     } else {
         Channel::Stable
     };
     match check(channel, std::env::consts::OS, running) {
-        Ok(Some(release)) if beta || newer(env!("CARGO_PKG_VERSION"), &release.version) => {
+        Ok(Some(release)) if nightly || newer(env!("CARGO_PKG_VERSION"), &release.version) => {
             ReleaseSaid::Newer {
                 version: release.version,
                 page: release.page,
-                notes: release.notes,
             }
         }
         Ok(_) => ReleaseSaid::Latest {},

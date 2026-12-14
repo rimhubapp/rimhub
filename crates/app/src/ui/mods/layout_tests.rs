@@ -247,6 +247,23 @@ fn the_filter_fits_with_its_chips() {
 }
 
 #[test]
+fn a_mod_kept_out_of_its_category_says_which_and_why() {
+    let find: Act = |mods, cx| mods.filter_by("Fixture Mod 020", cx);
+    let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
+    let seen = drawn(1., &first, &Options::default(), nothing, find);
+    let label = "Textures, before Fixture Mod 021";
+    assert!(seen.iter().any(|one| one.text == label));
+    fits(
+        "a mod out of its category",
+        40,
+        Options::default(),
+        nothing,
+        find,
+        &[],
+    );
+}
+
+#[test]
 fn a_texture_comparison_fits() {
     let compare: Act = |mods, cx| mods.compare_first(cx);
     fits(
@@ -257,6 +274,46 @@ fn a_texture_comparison_fits() {
         compare,
         &[],
     );
+}
+
+#[test]
+fn a_comparison_with_the_game_fits() {
+    fits(
+        "the comparison with the game",
+        20,
+        Options::default(),
+        super::details_tests::textures_of_the_game,
+        super::details_tests::compare_first_with_game,
+        &[],
+    );
+}
+
+#[test]
+fn every_mod_compared_with_the_game_fits() {
+    fits(
+        "every mod beside the game",
+        20,
+        Options::default(),
+        super::details_tests::textures_of_the_game,
+        |mods, cx| mods.compare_every_mod(cx),
+        &[],
+    );
+}
+
+/// In a window tall enough for the facts to be drawn without scrolling.
+#[test]
+fn the_facts_of_a_mod_that_replaces_the_game_s_textures_fit() {
+    let choose: Act = |mods, cx| {
+        super::details_tests::choose_first_replacing(mods, cx);
+    };
+    let tall = |theme: &Theme| size(theme.sized(1000.), theme.sized(1400.));
+    for scale in TEXT_SIZES {
+        let textures = super::details_tests::textures_of_the_game;
+        let seen = drawn(scale, &tall, &Options::default(), textures, choose);
+        let drawn = |text: &str| seen.iter().any(|one| one.text == text);
+        assert!(drawn("Replaces") && drawn("Compare"), "at {scale}");
+        assert_eq!(faults(&seen), Vec::<String>::new(), "at {scale}");
+    }
 }
 
 #[test]
@@ -299,8 +356,76 @@ fn the_load_order_shown_by_group_fits() {
     );
 }
 
+fn with_fresh_mods<const WIDE: u32>(mods: &mut Mods, cx: &mut Context<Mods>) {
+    mods.toggle_column(Side::Inactive, "updated", cx);
+    mods.layout.inactive_width = cx.global::<Theme>().sized(WIDE as f32);
+    mods.reads.fresh = 3;
+}
+
 #[test]
-fn the_inactive_header_fits_with_filters_on_and_nothing_left() {
-    let narrowed: Act = |mods, cx| mods.set_inactive_filter("is:outdated !older:2 is:workshop", cx);
-    fits("filters on", 40, Options::default(), nothing, narrowed, &[]);
+fn the_inactive_mods_header_is_one_line_at_any_width() {
+    let widths: [(u32, Act); 5] = [
+        (200, with_fresh_mods::<200>),
+        (260, with_fresh_mods::<260>),
+        (300, with_fresh_mods::<300>),
+        (340, with_fresh_mods::<340>),
+        (500, with_fresh_mods::<500>),
+    ];
+    let shape = |theme: &Theme| size(theme.sized(1300.), theme.sized(600.));
+    for scale in TEXT_SIZES {
+        let below_title = widths.map(|(wide, act)| {
+            let seen = drawn(scale, &shape, &Options::default(), nothing, act);
+            let faults = faults(&seen);
+            assert!(faults.is_empty(), "{wide} at {scale}: {faults:?}");
+            let top = |text: &str| {
+                let of = seen.iter().filter(|one| one.text.as_ref() == text);
+                of.min_by(|a, b| a.bounds.left().partial_cmp(&b.bounds.left()).unwrap())
+                    .unwrap_or_else(|| panic!("no {text} at {wide}, {scale}"))
+                    .bounds
+                    .top()
+            };
+            top("Name") - top("Inactive")
+        });
+        assert!(
+            below_title.iter().all(|apart| *apart == below_title[4]),
+            "the headings under the title at {scale}: {below_title:?}"
+        );
+    }
+}
+
+#[test]
+fn several_workshop_mods_chosen_fit_with_unsubscribe() {
+    let choose: Act = |mods, cx| mods.select_all(Side::Inactive, cx);
+    let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
+    let seen = drawn(1., &first, &Options::default(), nothing, choose);
+    assert!(seen.iter().any(|one| one.text == "Unsubscribe…"));
+    fits(
+        "several inactive mods",
+        40,
+        Options::default(),
+        nothing,
+        choose,
+        &[],
+    );
+}
+
+#[test]
+fn a_mod_with_a_replacement_fits_with_subscribe() {
+    let choose: Act = |mods, cx| {
+        let list = mods.list.read(cx).order.list(Side::Active).mods().iter();
+        let beta = list.filter(|m| m.name == "Workshop Fixture Beta");
+        let id = beta.filter_map(|m| m.installed).next();
+        mods.select(id, true, cx);
+    };
+    let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
+    let seen = drawn(1., &first, &Options::default(), nothing, choose);
+    assert!(seen.iter().any(|one| one.text == "Subscribe"));
+    fits(
+        "a replaced mod",
+        40,
+        Options::default(),
+        nothing,
+        choose,
+        &[],
+    );
 }

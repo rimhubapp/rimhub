@@ -26,6 +26,8 @@ pub struct Item {
     note: Option<SharedString>,
     tip: SharedString,
     icon: Option<&'static str>,
+    tint: Option<Hsla>,
+    ring: bool,
     colour: Option<Hsla>,
     off: bool,
     danger: bool,
@@ -42,6 +44,8 @@ impl Entry {
             note: None,
             tip: SharedString::default(),
             icon: None,
+            tint: None,
+            ring: false,
             colour: None,
             off: false,
             danger: false,
@@ -63,6 +67,16 @@ impl Item {
 
     pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
         self.tip = tip.into();
+        self
+    }
+
+    pub fn tint(mut self, colour: Hsla) -> Self {
+        self.tint = Some(colour);
+        self
+    }
+
+    pub fn ring(mut self, ring: bool) -> Self {
+        self.ring = ring;
         self
     }
 
@@ -330,7 +344,20 @@ impl Menu {
                     .h(theme.strip())
                     .flex()
                     .items_center()
-                    .when_some(item.icon, |d, name| d.child(icon(name, theme.icon(), ink)))
+                    .when_some(item.icon, |d, name| {
+                        let ring = div()
+                            .absolute()
+                            .inset(-theme::GAP_TINY)
+                            .rounded_full()
+                            .border_1()
+                            .border_color(c.ink2);
+                        d.child(
+                            div()
+                                .relative()
+                                .child(icon(name, theme.icon(), item.tint.unwrap_or(ink)))
+                                .when(item.ring, |d| d.child(ring)),
+                        )
+                    })
                     .when_some(item.colour, |d, colour| {
                         d.pl(theme::GAP_MEDIUM - theme::GAP)
                             .child(div().size(theme::GAP_MEDIUM).rounded_full().bg(colour))
@@ -515,4 +542,15 @@ pub(crate) fn redraw(cx: &mut App) {
     if let Some(menu) = cx.try_global::<Shown>().map(|shown| shown.0.clone()) {
         menu.update(cx, |_, cx| cx.notify());
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn texts(cx: &App) -> Vec<String> {
+    let shown = cx.global::<Shown>().0.read(cx);
+    let text = |entry: &Entry| match entry {
+        Entry::Item(item) => item.text.to_string(),
+        Entry::Title(text) | Entry::Note(text) => text.to_string(),
+        Entry::Line => "-".into(),
+    };
+    shown.entries.iter().map(text).collect()
 }

@@ -27,11 +27,7 @@ pub struct LastStartSaid {
 }
 
 pub fn moment(seconds: u64) -> String {
-    use chrono::TimeZone;
-    let at = i64::try_from(seconds)
-        .ok()
-        .and_then(|s| chrono::Local.timestamp_opt(s, 0).single());
-    at.map_or(String::new(), |at| at.format("%Y-%m-%d %H:%M").to_string())
+    local(seconds, "%Y-%m-%d %H:%M")
 }
 
 pub fn day(seconds: u64) -> String {
@@ -43,11 +39,11 @@ pub fn clock(seconds: u64) -> String {
 }
 
 fn local(seconds: u64, shape: &str) -> String {
-    use chrono::TimeZone;
     let at = i64::try_from(seconds)
         .ok()
-        .and_then(|s| chrono::Local.timestamp_opt(s, 0).single());
-    at.map_or(String::new(), |at| at.format(shape).to_string())
+        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+        .map(|at| at.to_zoned_datetime(jiff::tz::TimeZone::system()));
+    at.map_or(String::new(), |at| at.strftime(shape).to_string())
 }
 
 pub struct LogsReport {
@@ -174,12 +170,16 @@ pub struct ErrorShown<'a> {
     pub trace_text: String,
 }
 
-fn kind_of(head: &str) -> (&str, &str) {
-    match head.find(':') {
-        Some(at) if (1..=LONGEST_KIND).contains(&head[..at].chars().count()) => {
-            (&head[..at], head[at + 1..].trim())
+/// An error's first line as a title and the rest, without the mod it begins with, which is shown
+/// beside it.
+fn kind_of<'a>(head: &'a str, mod_name: Option<&str>) -> (&'a str, &'a str) {
+    let begins = logs::begins_with(head, mod_name.into_iter());
+    let said = begins.map_or(head, |name| &head[name.len() + 3..]);
+    match said.find(": ") {
+        Some(at) if (1..=LONGEST_KIND).contains(&said[..at].chars().count()) => {
+            (&said[..at], said[at + 1..].trim())
         }
-        _ => (head, ""),
+        _ => (said, ""),
     }
 }
 
@@ -217,7 +217,7 @@ pub fn listed<'a>(
             )
         })
         .map(|error| {
-            let (kind, detail) = kind_of(&error.head);
+            let (kind, detail) = kind_of(&error.head, error.first.as_deref());
             let leads = error.alike > 1 && error.run == error.at && filter.is_empty();
             ErrorShown {
                 error,
@@ -364,8 +364,13 @@ impl App {
             .filter(|(_, m)| m.source != Source::Official)
             .filter_map(|(i, m)| Some((m.about.as_ref().ok()?.package_id.clone(), i)))
             .collect();
+        let named = active
+            .iter()
+            .filter_map(|m| Some((m.name.clone(), m.installed?)));
+        let names: HashMap<String, ModId> = named.collect();
         let groups = logs::errors(&text);
         let clues = rimstack_core::mods::blame::Clues {
+            names: &names,
             assemblies: &assemblies,
             ids: &ids,
         };
@@ -498,10 +503,16 @@ mod tests {
 
     #[test]
     fn a_kind_is_the_first_line_before_a_short_colon() {
-        assert_eq!(kind_of("Exception: boom"), ("Exception", "boom"));
-        assert_eq!(kind_of(": none"), (": none", ""));
+        assert_eq!(kind_of("Exception: boom", None), ("Exception", "boom"));
+        assert_eq!(kind_of(": none", None), (": none", ""));
         let long = format!("{}: tail", "x".repeat(91));
-        assert_eq!(kind_of(&long), (long.as_str(), ""));
+        assert_eq!(kind_of(&long, None), (long.as_str(), ""));
+        let patch = "[Roads: More] Verse.PatchOperationAdd(Defs): Failed to find a node";
+        assert_eq!(
+            kind_of(patch, Some("Roads: More")),
+            ("Verse.PatchOperationAdd(Defs)", "Failed to find a node"),
+            "the mod is beside it already"
+        );
     }
 
     #[test]

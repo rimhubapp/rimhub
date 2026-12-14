@@ -21,7 +21,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{LazyLock, Mutex};
 
 use rimstack_core::rimworld::saves::{self as core, Compared, Header, Verdict};
-use rimstack_core::rimworld::{id, rimsaves};
+use rimstack_core::rimworld::{id, savemods};
 use rune::TextEdit;
 
 use crate::app::{Action, App};
@@ -176,8 +176,8 @@ impl Read {
         let saves: Vec<Save> = core::list(&dir)
             .into_iter()
             .map(|save| {
-                let (folder, name) = rimsaves::split(&save.name);
-                let mut facts = rimsaves::facts(&rimsaves::meta(settings, &save.name));
+                let (folder, name) = savemods::split(&save.name);
+                let mut facts = savemods::facts(&savemods::meta(settings, &save.name));
                 let colony = save
                     .header
                     .as_ref()
@@ -196,7 +196,7 @@ impl Read {
                     folder: folder.to_string(),
                     name: name.to_string(),
                     facts,
-                    preview: rimsaves::preview(settings, &save.name),
+                    preview: savemods::preview(settings, &save.name),
                     header: save.header.map_err(|e| e.to_string()),
                     path: Some(save.path),
                     modified: save.modified,
@@ -205,7 +205,7 @@ impl Read {
                 }
             })
             .collect();
-        let kept = rimsaves::settings(settings);
+        let kept = savemods::settings(settings);
         let mut folders = kept.as_ref().map_or(Vec::new(), |s| s.folders.clone());
         for save in &saves {
             if !folders.contains(&save.folder) {
@@ -1003,7 +1003,7 @@ fn made_up(app: &App) -> Read {
     let save = |name: &str, at: u64, bytes: u64, header, facts| Save {
         colony: None,
         file: name.to_string(),
-        folder: rimsaves::DEFAULT_FOLDER.to_string(),
+        folder: savemods::DEFAULT_FOLDER.to_string(),
         name: name.to_string(),
         path: None,
         modified: at,
@@ -1068,7 +1068,7 @@ fn made_up(app: &App) -> Read {
     ];
     Read {
         saves,
-        folders: vec![rimsaves::DEFAULT_FOLDER.to_string()],
+        folders: vec![savemods::DEFAULT_FOLDER.to_string()],
         current_folder: None,
         rimsaves: false,
         dir: None,

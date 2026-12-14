@@ -58,7 +58,7 @@ fn holds(dir: &Path, wanted: &dyn Fn(&Path) -> bool) -> bool {
 }
 
 fn any_in(folders: &[PathBuf], name: &str, wanted: &dyn Fn(&Path) -> bool) -> bool {
-    let dirs = folders.iter().filter_map(|f| infer::subfolder(f, name));
+    let dirs = folders.iter().filter_map(|f| walk::subfolder(f, name));
     dirs.into_iter().any(|dir| holds(&dir, wanted))
 }
 

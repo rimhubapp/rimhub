@@ -1,13 +1,17 @@
 use super::chosen::DetailsView;
 use crate::ui::card::Card;
+use crate::ui::navigate::{Go, go};
 use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::{Btn, TextSized, btn_width, label};
 use crate::words::put;
 use crate::workspace::load_order::Details;
 use crate::workspace::logs::{day, moment};
+use gpui::prelude::FluentBuilder;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div};
+use rimstack_core::mods::library::ModId;
 use rimstack_core::say;
 use rimstack_core::sources::changes::Note;
+use rimstack_core::sources::git::{Commit, History, short};
 
 impl DetailsView {
     pub(super) fn latest(
@@ -28,10 +32,11 @@ impl DetailsView {
             true => listed
                 .notes
                 .get(&details.folder)
-                .cloned()
+                .map(|asked| asked.notes.clone())
                 .unwrap_or_default(),
-            false => self.shown.commits.as_deref().cloned().unwrap_or_default(),
+            false => Vec::new(),
         };
+        let history = self.shown.commits.as_deref().filter(|_| git);
         let mut actions = Vec::new();
         let mut actions_width = gpui::px(0.);
         if workshop {
@@ -65,12 +70,61 @@ impl DetailsView {
                     .icon("external-link")
                     .spoken(put(&say!("Change notes of {}", details.name.clone())))
                     .tip(put(&say!("The mod's change notes on the Workshop.")))
-                    .on_click(move |_, _, cx| cx.open_url(&page))
+                    .on_click(move |_, _, cx| crate::ui::open_page(&page, cx))
                     .into_any_element(),
             );
         }
         let mut body: Vec<AnyElement> = Vec::new();
-        if notes.is_empty() {
+        if let (Some(id), Some(history)) = (self.shown.chosen_id, history)
+            && !history.at.is_empty()
+        {
+            let frozen = !details.frozen.is_empty();
+            let (said, shown, tip, to) = match frozen {
+                true => (
+                    put(&say!("Unfreeze")),
+                    "play",
+                    put(&say!("Lets this mod update again.")),
+                    Go::FollowUpdates(id),
+                ),
+                false => (
+                    put(&say!("Freeze")),
+                    "pause",
+                    put(&say!(
+                        "Keeps this mod at its current commit. Updates skip it until you unfreeze it."
+                    )),
+                    Go::Freeze(id, None),
+                ),
+            };
+            actions_width += btn_width(window, theme, &said, true, false);
+            actions.push(
+                Btn::new("freeze", said)
+                    .icon(shown)
+                    .tip(tip)
+                    .on_click(move |_, _, cx| go(to.clone(), cx))
+                    .into_any_element(),
+            );
+            if frozen {
+                body.push(
+                    div()
+                        .w_full()
+                        .sized_text(theme, theme.body())
+                        .text_color(c.ink2)
+                        .child(put(&say!(
+                            "Frozen at {}. Updates skip it.",
+                            short(&details.frozen)
+                        )))
+                        .into_any_element(),
+                );
+            }
+            body.extend(
+                history
+                    .commits
+                    .iter()
+                    .enumerate()
+                    .map(|(at, commit)| commit_row(theme, id, at, commit, history, details)),
+            );
+        }
+        if notes.is_empty() && body.is_empty() {
             let said = match (workshop, details.updated) {
                 (false, _) => put(&say!("No commits")),
                 (true, Some(at)) => {
@@ -114,4 +168,59 @@ impl DetailsView {
             .body(body);
         Some(card.render(theme, None).into_any_element())
     }
+}
+
+fn commit_row(
+    theme: &Theme,
+    id: ModId,
+    at: usize,
+    commit: &Commit,
+    history: &History,
+    details: &Details,
+) -> AnyElement {
+    let c = &theme.colours;
+    let here = commit.hash == history.at;
+    let said = match here {
+        true => put(&say!("{}, installed", moment(commit.time))),
+        false => moment(commit.time),
+    };
+    let hash = commit.hash.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap(theme::GAP)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(theme::GAP_HAIR)
+                .child(label(
+                    theme,
+                    theme.small(),
+                    if here { c.ok } else { c.ink3 },
+                    said,
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .line_clamp(3)
+                        .spaced_text(theme, theme.body(), 1.25)
+                        .text_color(c.ink)
+                        .child(commit.text.clone()),
+                ),
+        )
+        .when(!here || details.frozen.is_empty(), |d| {
+            d.child(
+                Btn::new(("freeze-at", at), "")
+                    .icon("pause")
+                    .spoken(put(&say!("Freeze at {}", short(&commit.hash))))
+                    .tip(put(&say!(
+                        "Switches the mod to this commit and keeps it there. Your local changes are never overwritten."
+                    )))
+                    .on_click(move |_, _, cx| go(Go::Freeze(id, Some(hash.clone())), cx)),
+            )
+        })
+        .into_any_element()
 }

@@ -68,6 +68,9 @@ const TERMS: &[(&str, About)] = &[
     }),
     ("is:recent", |_| say!("updated by Steam in the last week")),
     ("is:duplicate", |_| say!("installed more than once")),
+    ("is:replaced", |_| {
+        say!("has a newer replacement on the Workshop")
+    }),
     ("in:search", |_| {
         say!("has matches in the last search of Find")
     }),

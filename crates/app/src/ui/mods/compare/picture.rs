@@ -59,6 +59,11 @@ impl CompareView {
         });
         let (dark, light) = (c.ctl, c.seg);
         let me = cx.entity().downgrade();
+        let side = match id {
+            "compare-earlier" | "slider-under" => Some(true),
+            "compare-later" | "slider-over" => Some(false),
+            _ => None,
+        };
         div()
             .id(id)
             .role(gpui::Role::Image)
@@ -110,11 +115,12 @@ impl CompareView {
                         .h(shown.height)
                 };
                 let held = self.pictures.borrow_mut().entry(id).or_default().clone();
-                let pictures = held.of(&file, cx);
+                let drawn = self.drawn_from(&file);
+                let pictures = held.of(&drawn, cx);
                 d.child(place(div()).child(checker.size_full())).child(
                     place(div()).child(
                         pictures
-                            .img(PathBuf::from(&file))
+                            .img(PathBuf::from(&drawn))
                             .size_full()
                             .object_fit(ObjectFit::Fill),
                     ),
@@ -127,6 +133,17 @@ impl CompareView {
                     c.ink2,
                     put(&say!("This picture cannot be shown.")),
                 ))
+            })
+            .when_some(side, |d, earlier| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if let Some(texture) = view.texture() {
+                            view.open_menu(&texture, Some(earlier), event.position, window, cx);
+                        }
+                    }),
+                )
             })
             .when(self.zoom > 0., |d| {
                 d.cursor_grab()
@@ -173,7 +190,7 @@ impl CompareView {
         let names = self
             .comparison
             .as_ref()
-            .map(|c| (c.earlier.name.clone(), c.later.name.clone()))
+            .map(|c| (c.earlier.name.clone(), texture.later_name.clone()))
             .unwrap_or_default();
         let [keep_earlier, keep_later] =
             [true, false].map(|earlier| match texture.keeps_earlier == earlier {
@@ -212,7 +229,7 @@ impl CompareView {
                     .child(self.picture(
                         theme,
                         "slider-under",
-                        texture.earlier_shown.clone(),
+                        self.earlier_file(texture),
                         false,
                         cx,
                     ))

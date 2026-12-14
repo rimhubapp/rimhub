@@ -112,6 +112,19 @@ fn walk(dir: &Path, deepest: usize, strict: bool, follow: bool) -> std::io::Resu
     Ok(found)
 }
 
+/// The file or folder of that name in `folder`, whatever its case.
+pub fn named(folder: &Path, name: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(folder).ok()?;
+    let found = entries
+        .flatten()
+        .find(|e| e.file_name().eq_ignore_ascii_case(name));
+    found.map(|e| e.path())
+}
+
+pub fn subfolder(folder: &Path, name: &str) -> Option<PathBuf> {
+    named(folder, name).filter(|p| p.is_dir())
+}
+
 pub fn files(dir: &Path) -> Vec<PathBuf> {
     let all = tree(dir, usize::MAX).into_iter();
     all.filter(|entry| !entry.is_dir)

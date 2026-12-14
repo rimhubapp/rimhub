@@ -16,7 +16,7 @@ use rimstack_core::{say, say_n};
 use std::rc::Rc;
 
 impl Logs {
-    fn error_tops(&self, theme: &Theme) -> Rc<[Pixels]> {
+    fn error_tops(&self, theme: &Theme, narrow: bool) -> Rc<[Pixels]> {
         let Some(report) = &self.report else {
             return Rc::from(vec![theme::GAP_TINY]);
         };
@@ -25,10 +25,9 @@ impl Logs {
         for shown in self.errors(report) {
             tops.push(at);
             let words = theme.line(theme.body())
-                + if shown.detail.is_empty() {
-                    px(0.)
-                } else {
-                    theme::GAP_THIN + theme.line(theme.small())
+                + match shown.detail.is_empty() && !(narrow && shown.error.first.is_some()) {
+                    true => px(0.),
+                    false => theme::GAP_THIN + theme.line(theme.small()),
                 };
             at += theme.sized(40.).max(words + theme.sized(18.)) + theme::GAP_HAIR;
         }
@@ -97,7 +96,8 @@ impl Logs {
                 )
                 .into_any_element();
         }
-        let tops = self.error_tops(theme);
+        let narrow = Self::middle_width(theme, window) < theme.sized(640.);
+        let tops = self.error_tops(theme, narrow);
         let selected = self.selected;
         let me = cx.entity().downgrade();
         let draw_tops = tops.clone();
@@ -108,7 +108,7 @@ impl Logs {
             tops.clone(),
             theme.sized(40.),
             cx.entity_id(),
-            move |range, width, window, cx| {
+            move |range, width, _, cx| {
                 let Some(logs) = me.upgrade() else {
                     return Vec::new();
                 };
@@ -124,11 +124,10 @@ impl Logs {
                             at,
                             shown.get(at)?,
                             at == selected,
+                            narrow,
                             width,
                             draw_tops[at + 1] - draw_tops[at] - theme::GAP_HAIR,
                             me.clone(),
-                            window,
-                            cx,
                         ))
                     })
                     .collect()
@@ -165,13 +164,11 @@ fn error_row(
     at: usize,
     shown: &crate::workspace::logs::ErrorShown<'_>,
     current: bool,
+    narrow: bool,
     width: Pixels,
     height: Pixels,
     me: gpui::WeakEntity<Logs>,
-    window: &Window,
-    cx: &mut gpui::App,
 ) -> AnyElement {
-    let _ = (window, cx);
     let c = &theme.colours;
     let error = shown.error;
     let hover = with_alpha(c.hover, 0.05);
@@ -179,6 +176,7 @@ fn error_row(
     let mod_id = error.mod_id;
     let (pick, more_me) = (me.clone(), me);
     let times = format!("×{}", count(error.count));
+    let beneath = error.first.clone().filter(|_| narrow);
     let mod_room = theme.sized(300.).min(width * 0.36);
     div()
         .id(("error", at))
@@ -261,17 +259,28 @@ fn error_row(
                         .text_color(if current { c.on_selected } else { c.ink })
                         .child(shown.kind.to_string()),
                 )
-                .when(!shown.detail.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .sized_text(theme, theme.small())
-                            .text_color(if current { c.on_selected_dim } else { c.ink2 })
-                            .child(shown.detail.to_string()),
-                    )
-                }),
+                .child(
+                    div()
+                        .flex()
+                        .gap(theme::GAP)
+                        .when_some(beneath, |d, name| {
+                            let ink = if current { c.on_selected } else { c.ink2 };
+                            d.child(
+                                second_line(theme, ink, name)
+                                    .flex_none()
+                                    .max_w(gpui::relative(0.5))
+                                    .font_weight(theme.medium),
+                            )
+                        })
+                        .when(!shown.detail.is_empty(), |d| {
+                            let ink = if current { c.on_selected_dim } else { c.ink3 };
+                            d.child(
+                                second_line(theme, ink, shown.detail.to_string())
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
+                        }),
+                ),
         )
         .when(shown.more > 0, |d| {
             d.child(
@@ -290,7 +299,7 @@ fn error_row(
                     }),
             )
         })
-        .when_some(error.first.clone(), |d, name| {
+        .when_some(error.first.clone().filter(|_| !narrow), |d, name| {
             let tip = match mod_id.is_some() {
                 true => put(&say!("The mod the error points at. Click to go to it.")),
                 false => put(&say!("The mod the error points at")),
@@ -315,4 +324,14 @@ fn error_row(
             });
         })
         .into_any_element()
+}
+
+fn second_line(theme: &Theme, ink: gpui::Hsla, text: String) -> gpui::Div {
+    div()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .sized_text(theme, theme.small())
+        .text_color(ink)
+        .child(text)
 }

@@ -26,15 +26,17 @@ pub struct Checkout {
     pub behind: Option<u64>,
     pub problem: Option<Sentence>,
     pub refused: Option<Sentence>,
+    /// The commit it is kept at, shortened.
+    pub frozen: Option<String>,
 }
 
 impl Checkout {
     pub(crate) fn due(&self) -> bool {
-        !self.failed() && self.behind.is_some_and(|n| n > 0)
+        self.frozen.is_none() && !self.failed() && self.behind.is_some_and(|n| n > 0)
     }
 
     fn failed(&self) -> bool {
-        self.problem.is_some() || self.refused.is_some()
+        self.frozen.is_none() && (self.problem.is_some() || self.refused.is_some())
     }
 }
 
@@ -52,15 +54,23 @@ pub struct CheckoutShown<'a> {
 
 impl<'a> CheckoutShown<'a> {
     fn of(row: &'a Checkout) -> Self {
+        let commits = |n: u64| {
+            let n = usize::try_from(n).unwrap_or(usize::MAX);
+            say_n!(n, "{} commit behind", "{} commits behind")
+        };
         let said = match (&row.refused, &row.problem, row.checked, row.behind) {
             (Some(refused), _, _, _) => say!("Not updated: {}", refused.inside()),
             (None, Some(problem), _, _) => say!("Not checked: {}", problem.inside()),
             (None, None, false, _) => say!("Not checked"),
-            (None, None, true, Some(n)) if n > 0 => {
-                let n = usize::try_from(n).unwrap_or(usize::MAX);
-                say_n!(n, "{} commit behind", "{} commits behind")
-            }
+            (None, None, true, Some(n)) if n > 0 => commits(n),
             (None, None, true, _) => say!("Up to date"),
+        };
+        let said = match (&row.frozen, row.behind) {
+            (Some(at), Some(n)) if n > 0 => {
+                say!("Frozen at {}, {}", at, commits(n).inside())
+            }
+            (Some(at), _) => say!("Frozen at {}", at),
+            (None, _) => said,
         };
         CheckoutShown {
             row,
@@ -69,10 +79,12 @@ impl<'a> CheckoutShown<'a> {
             standing: match (row.failed(), row.due(), row.checked) {
                 (true, _, _) => 3,
                 (false, true, _) => 2,
-                (false, false, true) => 1,
-                (false, false, false) => 0,
+                (false, false, true) if row.frozen.is_none() => 1,
+                (false, false, _) => 0,
             },
-            updatable: !row.workshop && (row.due() || row.refused.is_some()),
+            updatable: !row.workshop
+                && row.frozen.is_none()
+                && (row.due() || row.refused.is_some()),
         }
     }
 }
@@ -243,13 +255,17 @@ impl App {
     }
 
     pub fn checkout_updated(&self, folder: &Path) {
+        self.checkout_behind(folder, 0);
+    }
+
+    pub(super) fn checkout_behind(&self, folder: &Path, count: u64) {
         let mut kept = self.last_check();
-        let caught_up = Remote {
-            behind: Some(0),
+        let now_at = Remote {
+            behind: Some(count),
             ..Remote::default()
         };
         let folder = folder.to_string_lossy().into_owned();
-        kept.checkouts.insert(folder, caught_up);
+        kept.checkouts.insert(folder, now_at);
         self.keep_check(&kept);
     }
 
@@ -334,8 +350,11 @@ impl App {
 
     fn checkouts_of(&self, library: &Library, answers: &BTreeMap<String, Remote>) -> Vec<Checkout> {
         let asked = self.asked_of_git(library).into_iter();
+        let notes = self.notes().reading();
         asked
             .map(|(id, m)| {
+                let frozen = m.key().and_then(|key| notes.get(&key));
+                let frozen = frozen.map(|note| note.frozen.as_str());
                 let said = answers.get(m.path.to_string_lossy().as_ref());
                 Checkout {
                     mod_id: id,
@@ -345,6 +364,9 @@ impl App {
                     behind: said.and_then(|s| s.behind),
                     problem: said.and_then(|s| s.problem.as_deref().map(Sentence::from_kept)),
                     refused: said.and_then(|s| s.refused.as_deref().map(Sentence::from_kept)),
+                    frozen: frozen
+                        .filter(|at| !at.is_empty())
+                        .map(|at| rimstack_core::sources::git::short(at).to_string()),
                 }
             })
             .collect()

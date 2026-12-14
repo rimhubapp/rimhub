@@ -176,7 +176,7 @@ pub fn parse(kind: Kind, json: &str) -> Vec<Release> {
 }
 
 fn seconds(stamp: &str) -> Option<u64> {
-    let at = chrono::DateTime::parse_from_rfc3339(stamp).ok()?.timestamp();
+    let at = stamp.parse::<jiff::Timestamp>().ok()?.as_second();
     u64::try_from(at).ok()
 }
 
@@ -237,7 +237,9 @@ pub fn plain(markdown: &str, most: usize) -> String {
         if line.starts_with("```") || line.starts_with("~~~") {
             continue;
         }
-        let rule = line.chars().all(|c| matches!(c, '-' | '*' | '_' | '=' | ' '));
+        let rule = line
+            .chars()
+            .all(|c| matches!(c, '-' | '*' | '_' | '=' | ' '));
         if rule && line.chars().filter(|c| *c != ' ').count() >= 3 {
             continue;
         }
@@ -439,7 +441,13 @@ mod tests {
 
     #[test]
     fn an_answer_that_is_not_a_list_of_releases_gives_none() {
-        for json in ["", "{}", r#"{"message":"rate limit"}"#, "[1,2]", r#"[{"x":1}]"#] {
+        for json in [
+            "",
+            "{}",
+            r#"{"message":"rate limit"}"#,
+            "[1,2]",
+            r#"[{"x":1}]"#,
+        ] {
             assert!(parse(Kind::GitHub, json).is_empty(), "{json}");
         }
     }
@@ -447,10 +455,13 @@ mod tests {
     #[test]
     fn rate_headers_are_read_by_the_hosts_names() {
         let github = |name: &str| {
-            [("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1700000000")]
-                .iter()
-                .find(|(n, _)| *n == name)
-                .map(|(_, v)| (*v).to_owned())
+            [
+                ("x-ratelimit-remaining", "0"),
+                ("x-ratelimit-reset", "1700000000"),
+            ]
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| (*v).to_owned())
         };
         assert_eq!(
             rate(Kind::GitHub, github),

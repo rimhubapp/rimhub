@@ -113,6 +113,22 @@ pub fn ids_in(text: &str) -> Vec<String> {
     found
 }
 
+/// The address that opens a page of Steam's site in the Steam client; `None` for any other page.
+pub fn in_steam(page: &str) -> Option<String> {
+    let path = page
+        .strip_prefix("https://")
+        .or_else(|| page.strip_prefix("http://"))?
+        .strip_prefix("steamcommunity.com/")?;
+    let item = path
+        .strip_prefix("sharedfiles/filedetails/?")
+        .or_else(|| path.strip_prefix("workshop/filedetails/?"))
+        .and_then(|asked| ids_in(asked).into_iter().next());
+    Some(match item {
+        Some(id) => format!("steam://url/CommunityFilePage/{id}"),
+        None => format!("steam://openurl/{page}"),
+    })
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Details {
     pub id: String,
@@ -364,6 +380,28 @@ pub fn expand_collections(ids: &[String]) -> Result<Vec<String>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_page_of_steam_s_site_opens_in_steam() {
+        let page = |rest: &str| format!("https://steamcommunity.com/{rest}");
+        let item = Some("steam://url/CommunityFilePage/2009463077".to_string());
+        for asked in [
+            "sharedfiles/filedetails/?id=2009463077",
+            "workshop/filedetails/?id=2009463077",
+            "sharedfiles/filedetails/?id=2009463077&searchtext=x",
+        ] {
+            assert_eq!(in_steam(&page(asked)), item, "{asked}");
+        }
+        let notes = page("sharedfiles/filedetails/changelog/2009463077");
+        assert_eq!(in_steam(&notes), Some(format!("steam://openurl/{notes}")));
+        for elsewhere in [
+            "https://github.com/ann/roads",
+            "https://steamcommunity.com.example.org/sharedfiles/filedetails/?id=2009463077",
+            "steam://store/294100",
+        ] {
+            assert_eq!(in_steam(elsewhere), None, "{elsewhere}");
+        }
+    }
 
     const ACF: &str = r#""AppWorkshop"
 {

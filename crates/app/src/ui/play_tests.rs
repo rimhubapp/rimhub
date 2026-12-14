@@ -173,3 +173,45 @@ fn every_step_of_the_first_run_fits_at_every_text_size() {
         check_scene(&format!("first run step {step}"), 5, &smallest, scene);
     }
 }
+
+#[test]
+fn the_list_offered_after_the_game_emptied_its_own_is_taken_when_pressed() {
+    use super::widgets::watch;
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    let (_tmp, mut cx, shell) = opened();
+    let ids = vec!["ludeon.rimworld".to_string()];
+    assert!(active(&mut cx, shell) > ids.len());
+    shell
+        .update(&mut cx, |shell, _, cx| {
+            shell.heard_game(&super::game::Told::ResetByGame(ids), cx)
+        })
+        .unwrap();
+    watch::start();
+    cx.update_window(shell.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx)
+    })
+    .unwrap();
+    let drawn = watch::take();
+    let offer = drawn.iter().rfind(|s| s.text == "Use that list");
+    let at = offer.expect("the offer is drawn").bounds.center();
+    cx.update_window(shell.into(), |_, window, cx| {
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(active(&mut cx, shell), 1);
+}

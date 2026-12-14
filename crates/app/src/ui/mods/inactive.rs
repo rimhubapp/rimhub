@@ -1,57 +1,50 @@
 use super::Mods;
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{Btn, Chip, btn_width, chip_width, empty_state, label, measure};
+use crate::ui::widgets::{Btn, Chip, btn_width, chip_width, label, measure};
 use crate::words::{count, put};
 use crate::workspace::load_order::Side;
-use gpui::{Context, FontWeight, ParentElement, Styled, Window, div, prelude::FluentBuilder, px};
+use gpui::{
+    Context, FontWeight, ParentElement, Pixels, Styled, Window, div, prelude::FluentBuilder, px,
+};
 use rimstack_core::say;
 
 impl Mods {
     pub(super) fn inactive_pane(
         &mut self,
         theme: &Theme,
-        width: gpui::Pixels,
+        width: Pixels,
         drawer: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let title = put(&say!("Inactive"));
-        let (total, left) = {
-            let list = self.list.read(cx);
-            let (total, shown) = (list.count(Side::Inactive), list.narrowed(Side::Inactive));
-            (
-                total,
-                (!self.view.inactive_filter.is_empty()).then_some(shown),
-            )
-        };
-        let counted = match left {
-            Some(left) => put(&say!("{} of {}", count(left), count(total))),
-            None => count(total),
-        };
-        let narrowing = super::narrow::count_on(&self.view.inactive_filter);
-        let filter = match narrowing {
-            0 => put(&say!("Filter")),
-            n => put(&say!("Filter {}", n)),
-        };
+        let counted = count(self.list.read(cx).count(Side::Inactive));
         let order = put(&self.orders.inactive_said);
         let hide = match drawer {
             true => put(&say!("Pin")),
             false => put(&say!("Hide")),
         };
         let fresh = (self.reads.fresh > 0).then(|| put(&say!("{} new", count(self.reads.fresh))));
-        let named = measure(window, theme, &title, theme.heading(), FontWeight::BOLD)
-            + theme::GAP * 2.
-            + measure(window, theme, &counted, theme.body(), FontWeight::NORMAL)
-            + fresh.as_deref().map_or(px(0.), |said| {
-                chip_width(window, theme, said, false) + theme::GAP
-            });
-        let acts = btn_width(window, theme, &order, true, true)
+        let title_wide = measure(window, theme, &title, theme.heading(), FontWeight::BOLD)
             + theme::GAP
-            + btn_width(window, theme, &filter, true, true)
-            + theme::GAP
-            + btn_width(window, theme, &hide, false, false);
+            + measure(window, theme, &counted, theme.body(), FontWeight::NORMAL);
+        let fresh_wide = fresh.as_deref().map_or(px(0.), |said| {
+            theme::GAP + chip_width(window, theme, said, false)
+        });
         let room = width - theme::GAP_CARD - theme::GAP_LARGE;
-        let stacked = named + acts + theme::GAP > room;
+        let fits = |order: &str, hide: &str, fresh: Pixels| {
+            let buttons = btn_width(window, theme, order, true, true)
+                + theme::GAP
+                + btn_width(window, theme, hide, hide.is_empty(), false);
+            title_wide + fresh + theme::GAP * 2. + buttons <= room
+        };
+        let order_worded = fits(&order, &hide, fresh_wide);
+        let hide_worded = order_worded || fits("", &hide, fresh_wide);
+        let fresh = fresh.filter(|_| hide_worded || fits("", "", fresh_wide));
+        let hide_button = |id: &'static str, icon: &'static str| match hide_worded {
+            true => Btn::new(id, hide.clone()),
+            false => Btn::new(id, "").icon(icon).spoken(hide.clone()),
+        };
         let buttons = div()
             .flex()
             .flex_none()
@@ -59,7 +52,7 @@ impl Mods {
             .gap(theme::GAP)
             .child({
                 let me = cx.entity().downgrade();
-                let button = Btn::new("inactive-order", order)
+                let button = Btn::new("inactive-order", if order_worded { order } else { String::new() })
                     .icon("arrow-up-down")
                     .tip(put(&say!("Order the inactive mods")))
                     .spoken(put(&say!("Order the inactive mods")))
@@ -68,26 +61,11 @@ impl Mods {
                     });
                 super::columns::placed(button, self.layout.menu_buttons.order.clone())
             })
-            .child(
-                Btn::new("inactive-filter", filter)
-                    .icon("funnel")
-                    .primary_if(narrowing > 0)
-                    .tip(put(&say!("Show only some of the inactive mods")))
-                    .spoken(put(&say!("Show only some of the inactive mods")))
-                    .opens({
-                        let me = cx.entity().downgrade();
-                        move |below, window, cx| {
-                            let _ = me.update(cx, |mods, cx| {
-                                mods.inactive_filter_menu(below, window, cx)
-                            });
-                        }
-                    }),
-            )
             .child(match drawer {
-                true => Btn::new("pin-inactive", hide)
+                true => hide_button("pin-inactive", "panel-left-open")
                     .tip(put(&say!("Beside the load order, always open")))
                     .on_click(cx.listener(|mods, _, _, cx| mods.set_hidden(false, cx))),
-                false => Btn::new("hide-inactive", hide)
+                false => hide_button("hide-inactive", "panel-left-close")
                     .tip(put(&say!(
                         "Folds the list into a bar at the left edge; its button opens the list over the load order"
                     )))
@@ -149,17 +127,14 @@ impl Mods {
             .child(
                 div()
                     .flex()
-                    .when(stacked, |d| d.flex_col().items_end())
-                    .when(!stacked, |d| d.items_center())
+                    .items_center()
                     .pl(theme::GAP_CARD)
                     .pr(theme::GAP_LARGE)
                     .gap(theme::GAP)
-                    .when(stacked, |d| d.gap_0())
                     .child(
                         div()
                             .flex()
                             .flex_1()
-                            .w_full()
                             .items_center()
                             .gap(theme::GAP)
                             .h(theme.header())
@@ -183,37 +158,17 @@ impl Mods {
                                 )
                             }),
                     )
-                    .child(buttons.when(stacked, |d| d.mb(theme::GAP))),
+                    .child(buttons),
             )
             .children(mirror)
             .children(activate)
             .children(headings)
             .child(
                 div()
-                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(crate::ui::cached(self.list(Side::Inactive).clone()))
-                    .when(left == Some(0) && total > 0, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(empty_state(
-                                    theme,
-                                    (width - theme::GAP_LARGE * 2.).max(px(0.)),
-                                    "search",
-                                    put(&say!("No mods match")),
-                                    put(&say!(
-                                        "Every inactive mod is left out by Filter. Clear some of its choices."
-                                    )),
-                                )),
-                        )
-                    }),
+                    .child(crate::ui::cached(self.list(Side::Inactive).clone())),
             )
     }
 }

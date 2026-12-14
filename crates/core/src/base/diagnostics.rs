@@ -29,10 +29,10 @@ impl Level {
 fn time_in_words(secs: u64) -> String {
     let at = i64::try_from(secs)
         .ok()
-        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0));
+        .and_then(|secs| jiff::Timestamp::from_second(secs).ok());
     at.map_or_else(
         || secs.to_string(),
-        |at| at.format("%Y-%m-%d %H:%M:%SZ").to_string(),
+        |at| at.strftime("%Y-%m-%d %H:%M:%SZ").to_string(),
     )
 }
 

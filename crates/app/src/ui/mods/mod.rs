@@ -18,15 +18,14 @@ mod left_off;
 mod list;
 mod list_state;
 mod menus;
-mod narrow;
 mod notes;
 mod panes;
 mod problems;
-mod review;
 mod rows;
 mod selection;
 mod sideways;
 mod sort_moves;
+mod spot;
 mod state;
 mod tabs;
 mod unread;
@@ -96,6 +95,8 @@ pub struct Standing {
 }
 
 pub struct Mods {
+    /// Workshop ids activated once their mods are installed, while RimStack runs.
+    arriving: std::collections::BTreeSet<String>,
     pub(crate) list: Entity<ListState>,
     active: Shown,
     inactive: Shown,
@@ -130,12 +131,13 @@ pub struct Mods {
     why_unread: Option<(bool, Option<rimstack_core::base::sentence::Sentence>)>,
     hunting: bool,
     comparing: Option<Entity<compare::CompareView>>,
-    review: Option<review::Review>,
     compared: Option<Rc<crate::workspace::textures::Comparison>>,
     view: Rc<crate::workspace::ModsView>,
     mirror: Entity<TextField>,
     view_kept: Lane,
     left_off: left_off::LeftOff,
+    /// Where each list, active then inactive, was before the filter.
+    before_filter: Option<[spot::Spot; 2]>,
     /// How far each list, active then inactive, is scrolled sideways.
     sideways: [Entity<sideways::Sideways>; 2],
 }
@@ -208,6 +210,7 @@ impl Mods {
         )
         .detach();
         let mut mods = Self {
+            arriving: Default::default(),
             list,
             thumbs,
             status: Default::default(),
@@ -237,7 +240,6 @@ impl Mods {
             focus_wanted: false,
             keys: Default::default(),
             comparing: None,
-            review: None,
             compared: None,
             view,
             mirror,
@@ -247,6 +249,7 @@ impl Mods {
                 true => left_off::LeftOff::Off,
                 false => left_off::LeftOff::Waiting,
             },
+            before_filter: None,
             sideways,
         };
         mods.show(cx);
@@ -319,7 +322,9 @@ impl Mods {
             if changes.contains(Changes::COMMUNITY | Changes::FILES_READ) {
                 order.refile(&app);
             }
-            if changes.contains(Changes::UPDATES | Changes::LAUNCHES | Changes::FIND) {
+            if changes
+                .contains(Changes::UPDATES | Changes::LAUNCHES | Changes::FIND | Changes::SETTINGS)
+            {
                 order.settle(&app);
             }
             if changes.contains(Changes::FACTS) {
@@ -466,29 +471,30 @@ impl Mods {
             move |mods, mut order, cx| {
                 let text = mods.filter_text(cx);
                 order.set_filter(&text);
-                order.set_inactive_filter(&mods.view.inactive_filter);
-                let same = anew.then(|| mods.list.read(cx).order.same_mods_in(&order));
-                if let (Some(review), Some(same)) = (&mut mods.review, &same) {
-                    review.remap(same);
-                }
-                mods.edit_list(cx, |list, _| {
+                let same = mods.edit_list(cx, |list, _| {
                     list.rescanning = false;
-                    if let Some(same) = &same {
-                        let kept = list.order.carried(same, &list.selection);
+                    let same = match anew {
+                        true => list.order.same_mods_in(&order),
+                        false => Default::default(),
+                    };
+                    if anew {
+                        let kept = list.order.carried(&same, &list.selection);
                         list.selection = kept.ids;
                         list.selected_active = kept.active;
                     }
                     order.keep_folds_of(&list.order);
                     list.order = order;
+                    same
                 });
                 if anew {
-                    mods.refresh_review(cx);
+                    mods.carry_spots(&same);
                     super::thumbs::renew(&mods.thumbs, cx);
                 }
                 mods.judge_unread(cx);
                 mods.show(cx);
                 mods.describe(cx);
                 give_back_freed();
+                mods.activate_arrived(cx);
                 mods.read_files(cx);
                 mods.restore_left_off(cx);
                 cx.emit(Progress::ListRead);
@@ -541,6 +547,7 @@ impl Mods {
             self.describe(cx);
         }
         self.reads.fresh = fresh;
+        self.reads.unsubscribing = pending.len();
         self.reads.conflicts = conflicts;
         if !self.demo {
             self.count_sort_moves(cx);
@@ -740,6 +747,9 @@ mod details_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod list_state_tests;
 
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod spot_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod view_tests;
 

@@ -3,7 +3,8 @@
 # fixture-downloads.sh <fixture dir> <RimStack's data folder>. Workshop mods, three of them behind
 # the last check and two changed since the last start, a Git checkout behind its remote, two
 # SteamCMD downloads in the game's Mods folder (one RimStack recorded, behind; one it did not; one
-# Steam said nothing of), and three mods on the download list, one whose download failed.
+# Steam said nothing of), three mods on the download list, one whose download failed, and two mods
+# with a replacement, one of them installed.
 # Its Workshop folder is <fixture dir>/steam/workshop/content/294100, where Steam's record is found.
 set -euo pipefail
 mkdir -p "$2"
@@ -61,4 +62,9 @@ cat > "$data/downloadList.json" <<'LIST'
 [{"id":"3100000001","title":"Listed Fixture Hospitality","size":48234496,"why":"added","failed":null},
  {"id":"3100000002","title":"Listed Fixture Library","size":null,"why":"missing","failed":null},
  {"id":"3100000003","title":"Listed Fixture Vehicles","size":1260000,"why":"added","failed":["Not on the Workshop"]}]
+LIST
+
+gzip -c > "$data/replacements.json.gz" <<LIST
+{"rules":[{"oldWorkshopId":"${ids[1]}","newWorkshopId":"3300000001","newName":"Maintained Fixture Beta","newAuthor":"Fixture","newVersions":["1.6"]},
+ {"oldWorkshopId":"${ids[3]}","newWorkshopId":"${ids[2]}","newName":"${names[2]}","newAuthor":"Fixture","newVersions":["1.6"]}]}
 LIST

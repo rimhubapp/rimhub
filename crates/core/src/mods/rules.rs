@@ -58,6 +58,14 @@ impl Rule {
         }
     }
 
+    /// Whether it is said of the mod that loads first, not of the one that follows.
+    pub fn asked_by_first(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::LoadBefore | Kind::ForceLoadBefore | Kind::CommunityBefore
+        )
+    }
+
     pub fn broken(&self) -> bool {
         self.first > self.then
     }

@@ -11,6 +11,12 @@ fn add_mod(root: &Path, folder: &str, about: &str, dirs: &[&str]) {
     }
 }
 
+fn add_dll(root: &Path, dll: &str) {
+    let dll = root.join(dll);
+    fs::create_dir_all(dll.parent().unwrap()).unwrap();
+    fs::write(dll, "").unwrap();
+}
+
 fn about(id: &str, name: &str, deps: &[&str]) -> String {
     let deps: String = deps
         .iter()
@@ -50,12 +56,8 @@ fn sample() -> (tempfile::TempDir, Vec<ModRoot>) {
         &about("Test.Dup", "Dup (workshop)", &[]),
         &["Defs"],
     );
-    add_mod(
-        &workshop,
-        "200",
-        &about("Test.Lib", "Lib", &[]),
-        &["1.6/Assemblies"],
-    );
+    add_mod(&workshop, "200", &about("Test.Lib", "Lib", &[]), &[]);
+    add_dll(&workshop, "200/1.6/Assemblies/Lib.dll");
     add_mod(
         &workshop,
         "300",
@@ -66,8 +68,9 @@ fn sample() -> (tempfile::TempDir, Vec<ModRoot>) {
         &workshop,
         "400",
         &about("Test.Tool", "Tool", &["Test.Lib"]),
-        &["Common/Assemblies"],
+        &[],
     );
+    add_dll(&workshop, "400/Common/Assemblies/Tool.dll");
     let roots = vec![
         ModRoot {
             path: data,
@@ -205,6 +208,102 @@ fn content_folders_are_found_at_any_depth_but_not_in_its_source() {
     let k = found.kinds;
     assert!(k.assemblies && k.defs && k.textures && !k.patches);
     assert_eq!(found.assemblies(), ["declutter ui"]);
+}
+
+#[test]
+fn a_folder_for_assemblies_with_none_in_it_is_no_code() {
+    let dir = tempfile::tempdir().unwrap();
+    add_mod(
+        dir.path(),
+        "left",
+        &about("t.left", "Left", &[]),
+        &["1.3/Assemblies", "Textures"],
+    );
+    let roots = [ModRoot {
+        path: dir.path().to_path_buf(),
+        source: Source::Local,
+    }];
+    let kinds = scan(&roots)[0].kinds;
+    assert!(kinds.textures && !kinds.assemblies);
+}
+
+#[test]
+fn what_a_mod_is_made_of_is_read_only_where_it_has_no_code() {
+    use crate::rimworld::dotnet::build::Builder;
+    let code = |references: &str| {
+        let mut b = Builder::new();
+        b.reference(references);
+        b.type_def("My", "Code", 0);
+        b.finish()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    for (folder, dirs) in [
+        ("art", &["Defs", "Textures"][..]),
+        ("bundled", &["Textures"]),
+        ("coded", &["Defs"]),
+        ("patch", &["Patches"]),
+    ] {
+        add_mod(dir.path(), folder, &about(folder, folder, &[]), dirs);
+    }
+    fs::write(dir.path().join("art/Textures/a.png"), "").unwrap();
+    for (dll, references) in [
+        ("bundled/Assemblies/Lib.dll", "mscorlib"),
+        ("coded/Assemblies/Mine.dll", "Assembly-CSharp"),
+    ] {
+        add_dll(dir.path(), dll);
+        fs::write(dir.path().join(dll), code(references)).unwrap();
+    }
+    let mut mods = scan(&[ModRoot {
+        path: dir.path().to_path_buf(),
+        source: Source::Local,
+    }]);
+    let game = Game::read(&code("mscorlib")).unwrap();
+    read_code(&mut mods, Some(&game), "1.7");
+    let made: Vec<_> = mods
+        .iter()
+        .map(|m| (m.folder.as_str(), m.kinds.made.map(|made| made.pictures)))
+        .collect();
+    assert_eq!(
+        made,
+        [
+            ("art", Some(1)),
+            ("bundled", Some(0)),
+            ("coded", None),
+            ("patch", None)
+        ]
+    );
+}
+
+#[test]
+fn a_mod_whose_textures_are_mostly_the_game_s_counts_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (game, mods) = (dir.path().join("game"), dir.path().join("mods"));
+    fs::create_dir_all(&game).unwrap();
+    let packed = ["A", "B", "C"].map(|name| format!("Resources/Textures/Things/{name}.png.dds"));
+    let held: Vec<(&str, &[u8])> = packed.iter().map(|p| (p.as_str(), &b""[..])).collect();
+    let pack = crate::base::zips::zip_holding(&held);
+    fs::write(game.join("Assets.zip"), pack).unwrap();
+    for (folder, textures) in [
+        ("most", &["A.png", "B.png", "New.png"][..]),
+        ("few", &["A.png", "New.png", "Newer.png"]),
+    ] {
+        add_mod(&mods, folder, &about(folder, folder, &[]), &[]);
+        let things = mods.join(folder).join("Textures/Things");
+        fs::create_dir_all(&things).unwrap();
+        for texture in textures {
+            fs::write(things.join(texture), "").unwrap();
+        }
+    }
+    let mut found = scan(&[ModRoot {
+        path: mods,
+        source: Source::Local,
+    }]);
+    read_textures(&mut found, &game, "1.7");
+    let counted: Vec<_> = found
+        .iter()
+        .map(|m| (m.folder.as_str(), m.kinds.retextured))
+        .collect();
+    assert_eq!(counted, [("few", 0), ("most", 2)]);
 }
 
 #[test]
@@ -388,6 +487,7 @@ fn assemblies_are_found_at_the_root_and_one_folder_down() {
         "Assemblies/Main.dll",
         "1.6/Assemblies/Main.dll",
         "1.6/Assemblies/Other.DLL",
+        "1.6/Assemblies/net10.0/Deep.dll",
         "Assemblies/notes.txt",
     ] {
         let path = dir.path().join("mod").join(file);
@@ -404,7 +504,7 @@ fn assemblies_are_found_at_the_root_and_one_folder_down() {
         path: dir.path().to_path_buf(),
         source: Source::Local,
     }];
-    assert_eq!(scan(&roots)[0].assemblies(), ["main", "other"]);
+    assert_eq!(scan(&roots)[0].assemblies(), ["deep", "main", "other"]);
 }
 
 #[test]

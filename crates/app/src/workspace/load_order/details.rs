@@ -122,13 +122,15 @@ pub struct Details {
     pub note: String,
     pub category_chosen: String,
     pub version_ok: bool,
+    /// The commit its Git checkout is kept at; empty where it follows its updates.
+    pub frozen: String,
     pub problems_ignored: usize,
     pub made_for: Option<String>,
     pub replaced_by: Option<String>,
     pub replaced_by_id: Option<String>,
     pub replaced_by_versions: Option<String>,
+    pub replaced_by_installed: bool,
     pub copies: Option<Sentence>,
-    pub possible_duplicates: Vec<Sentence>,
     pub bin_local_copy: Option<LocalCopy>,
     pub updated: Option<u64>,
     pub megabytes: Option<f64>,
@@ -178,6 +180,7 @@ pub struct NotInstalled {
 pub struct Textures {
     pub count: usize,
     pub dds_made: usize,
+    pub of_the_game: usize,
 }
 
 #[derive(Serialize, PartialEq)]
@@ -263,10 +266,16 @@ impl LoadOrder {
             preview: m.preview.as_ref().map(|p| p.to_string_lossy().into_owned()),
             tags: note.tags.join(", "),
             version_ok: note.version_ok,
+            frozen: note.frozen.clone(),
             problems_ignored: note.ignored.len(),
             replaced_by: replaced.map(|new| new.name.clone()),
             replaced_by_id: replaced.map(|new| new.workshop_id.clone()),
             replaced_by_versions: replaced.map(|new| new.versions.join(", ")),
+            replaced_by_installed: replaced.is_some_and(|new| {
+                library
+                    .workshop_mods()
+                    .contains_key(new.workshop_id.as_str())
+            }),
             updated: times.get(&m.folder).copied().filter(|_| workshop),
             megabytes: sizes
                 .get(&m.folder)
@@ -291,32 +300,6 @@ impl LoadOrder {
                 said.made_for = details::made_for(&about.supported_versions, &library.game_version);
             }
             Err(reason) => said.unreadable = Some(reason.sentence().clone()),
-        }
-        if let Some(group) = library
-            .name_duplicate_groups()
-            .find(|group| group.contains(&id))
-        {
-            let package = rimstack_core::rimworld::id::split_steam(&said.package_id).0;
-            for other in group {
-                let Some(about) = library.get(other).and_then(|m| m.about.as_ref().ok()) else {
-                    continue;
-                };
-                if rimstack_core::rimworld::id::split_steam(&about.package_id).0 == package {
-                    continue;
-                }
-                let name = about.name.as_deref().unwrap_or_default();
-                let versions = about.supported_versions.join(", ");
-                let author = about.authors.join(", ");
-                let info = [author, about.package_id.clone(), versions]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                let duplicate = say!("{} ({})", name, info);
-                if !said.possible_duplicates.contains(&duplicate) {
-                    said.possible_duplicates.push(duplicate);
-                }
-            }
         }
         if let Some(copies) = library.copies(id) {
             let local = m.source == Source::Local;
@@ -345,12 +328,12 @@ impl LoadOrder {
         }
         let chosen = Category::from_kept(&note.category);
         said.category = chosen.or(library.category_of(id)).map(Category::label);
+        said.sub = note.group().to_string();
         said.note = note.text;
         said.category_chosen = chosen.map_or("", Category::label).to_string();
         let listed = [&self.active, &self.inactive]
             .into_iter()
             .find_map(|list| Some((list, list.mods().iter().find(|x| x.installed == Some(id))?)));
-        said.sub = listed.map(|(_, x)| x.sub.clone()).unwrap_or_default();
         let beside = listed
             .map(|(list, x)| list.subs(x.category))
             .unwrap_or_default();
@@ -384,12 +367,7 @@ impl LoadOrder {
             let listed = &self.active.mods()[at];
             said.category = Some(listed.filed.label());
             if !listed.held_by.is_empty() {
-                let among = Sentence::named(listed.category.label());
-                said.held = say!(
-                    "Sits among {} because {} has to load after it.",
-                    among.inside(),
-                    listed.held_by
-                );
+                said.held = listed.held_said();
             }
             let own = self.troubles.get(at).map(Vec::as_slice).unwrap_or_default();
             said.problems = own.iter().map(|t| ProblemSaid::of(listed, t)).collect();
@@ -421,6 +399,7 @@ impl LoadOrder {
         Textures {
             count: app.texture_count(&m.path),
             dds_made: app.texture_manifest().made_in(&m.path),
+            of_the_game: app.game_textures_replaced(id),
         }
     }
 

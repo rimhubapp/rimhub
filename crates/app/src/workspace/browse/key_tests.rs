@@ -334,3 +334,21 @@ fn a_key_kept_is_read_again_and_a_key_deleted_outside_clears_the_flag() {
     app.forget_key().unwrap();
     assert!(!app.settings().switch(Switch::SteamKeyKept));
 }
+
+#[test]
+fn with_a_key_the_filters_narrow_an_author_s_mods_by_steam_s_own_tags() {
+    let (_tmp, app, _steam) = keyed();
+    app.check_and_keep(SECRET).unwrap();
+    let all = |picked: &Picked| -> Vec<String> {
+        let found = app.browse_related("3100000002", Related::SameAuthor, picked);
+        found.unwrap().rows.into_iter().map(|r| r.id).collect()
+    };
+    let mut picked = Picked::default();
+    let mods = all(&picked);
+    assert!(mods.len() > 1);
+    picked.tag("1.5", true);
+    assert_eq!(all(&picked), ["3100000001"]);
+    picked.tag("1.5", false);
+    let others: Vec<String> = mods.into_iter().filter(|id| id != "3100000001").collect();
+    assert_eq!(all(&picked), others);
+}

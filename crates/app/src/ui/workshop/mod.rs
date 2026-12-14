@@ -1,3 +1,5 @@
+mod acts;
+mod card;
 mod details;
 mod screen;
 mod side;
@@ -10,8 +12,8 @@ use crate::changes::Changes;
 use crate::jobs::Lane;
 use crate::words::put;
 use crate::workspace::browse::{
-    Asked, Followed, Related, Results, Row, Shown, Sidebar, Sort, SortOffer, chosen, effective,
-    follow, offers, sort_of,
+    Asked, Followed, Picked, Related, Results, Row, Shown, Sidebar, Sort, SortOffer, chosen,
+    effective, follow, offers, sort_of,
 };
 use gpui::{AppContext, Context, Entity, FocusHandle};
 use rimstack_core::base::error::Error;
@@ -27,7 +29,7 @@ const SCREENSHOTS: usize = 8;
 #[derive(Clone)]
 enum View {
     Search(Asked),
-    Related(Related, String),
+    Related(Related, String, Picked),
 }
 
 type Found = Result<(Results, String), Error>;
@@ -96,6 +98,7 @@ pub struct Workshop {
     scroll: Scrolling,
     side_paging: super::page::Paging,
     details_paging: super::page::Paging,
+    side: super::divider::SidePane,
     focus: FocusHandle,
     description_picks: std::cell::RefCell<Vec<super::rich::Selection>>,
 }
@@ -159,6 +162,7 @@ impl Workshop {
             scroll,
             side_paging: super::page::Paging::new(reduce),
             details_paging: super::page::Paging::new(reduce),
+            side: super::divider::SidePane::new("Workshop", demo, cx),
             focus: cx.focus_handle(),
         };
         if !demo {
@@ -266,7 +270,7 @@ impl Workshop {
 
     fn current_view(&self) -> Option<View> {
         match &self.related {
-            Some((which, id, _)) => Some(View::Related(*which, id.clone())),
+            Some((which, id, _)) => Some(View::Related(*which, id.clone(), self.picked())),
             None => self.asked.clone().map(View::Search),
         }
     }
@@ -311,8 +315,8 @@ impl Workshop {
                     View::Search(asked) => app
                         .browse_search(&asked, offset, count)
                         .map(|results| (results, String::new())),
-                    View::Related(which, id) => app
-                        .browse_related(&id, which)
+                    View::Related(which, id, picked) => app
+                        .browse_related(&id, which, &picked)
                         .map(|results| (results, app.browse_title(&id))),
                 }
             },
@@ -429,6 +433,24 @@ impl Workshop {
         self.load(View::Search(asked), 0, app.browse_page(), false, cx);
     }
 
+    fn picked(&self) -> Picked {
+        let asked = self.asked.as_ref();
+        asked.map(|asked| asked.picked.clone()).unwrap_or_default()
+    }
+
+    /// An author's mods stay shown, narrowed; any other list gives way to the search.
+    fn filter(&mut self, change: impl FnOnce(&mut Picked), cx: &mut Context<Self>) {
+        if !matches!(self.related, Some((Related::SameAuthor, ..))) {
+            self.ask(|asked| change(&mut asked.picked), cx);
+            return;
+        }
+        change(&mut self.asked.get_or_insert_with(Asked::default).picked);
+        if let Some(view) = self.current_view() {
+            let page = super::app(cx).browse_page();
+            self.load(view, 0, page, false, cx);
+        }
+    }
+
     pub fn search(&mut self, text: String, cx: &mut Context<Self>) {
         self.ask(|asked| asked.text = text, cx);
     }
@@ -445,19 +467,19 @@ impl Workshop {
     }
 
     fn toggle_tag(&mut self, id: String, include: bool, cx: &mut Context<Self>) {
-        self.ask(|asked| asked.picked.tag(&id, include), cx);
+        self.filter(|picked| picked.tag(&id, include), cx);
     }
 
     fn toggle_dlc(&mut self, id: String, include: bool, cx: &mut Context<Self>) {
-        self.ask(|asked| asked.picked.dlc(&id, include), cx);
+        self.filter(|picked| picked.dlc(&id, include), cx);
     }
 
     fn clear_filter(&mut self, id: String, cx: &mut Context<Self>) {
-        self.ask(|asked| asked.picked.clear(&id), cx);
+        self.filter(|picked| picked.clear(&id), cx);
     }
 
     fn clear_all(&mut self, cx: &mut Context<Self>) {
-        self.ask(|asked| asked.picked = Default::default(), cx);
+        self.filter(|picked| *picked = Picked::default(), cx);
     }
 
     fn choose_sort(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -495,7 +517,7 @@ impl Workshop {
         }
         self.related = Some((which, id.clone(), String::new()));
         let page = super::app(cx).browse_page();
-        self.load(View::Related(which, id), 0, page, false, cx);
+        self.load(View::Related(which, id, self.picked()), 0, page, false, cx);
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
@@ -527,7 +549,7 @@ impl Workshop {
     fn followed(&mut self, link: &str, cx: &mut Context<Self>) {
         match follow(link) {
             Followed::Item(id) => self.select(id, cx),
-            Followed::Outside(url) => cx.open_url(&url),
+            Followed::Outside(url) => super::open_page(&url, cx),
             Followed::Nothing => {}
         }
     }
@@ -539,6 +561,27 @@ impl Workshop {
             cx,
             move || app.add_to_list(&id, with_requirements).note(),
             |_, note, cx| tell(note, cx),
+        );
+    }
+
+    fn activate_collection(&mut self, id: String, cx: &mut Context<Self>) {
+        let app = super::app(cx);
+        crate::jobs::run(
+            "collection activated",
+            cx,
+            move || {
+                let mods = app.mods_of_collection(&id)?;
+                Ok((mods, app.add_to_list(&id, false).note()))
+            },
+            |_, read: Result<_, rimstack_core::base::error::Error>, cx| match read {
+                Ok((mods, note)) => {
+                    tell(note.filter(|(_, refused)| !refused), cx);
+                    super::navigate::go(super::navigate::Go::Activate(mods), cx);
+                }
+                Err(problem) => {
+                    notices::say(crate::words::said_of(&problem), notices::Tone::Err, cx)
+                }
+            },
         );
     }
 

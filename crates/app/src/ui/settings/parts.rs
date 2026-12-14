@@ -377,6 +377,17 @@ impl Settings {
                 .filled(),
         ));
 
+        let tag_headings = report.tag_headings;
+        rows.push(Row::Line(
+            Line::new(1, "tag-headings", put(&say!("Tag headings")))
+                .tip(put(&say!("Groups mods by their first tag in each category, in Sort too. Hidden: the tags only show beside the mods.")))
+                .changed(!tag_headings, |s, _, cx| s.keep("tagHeadings", "on", cx))
+                .held(Choice::new("tag-headings-choice", said(&[say!("Shown"), say!("Hidden")]), usize::from(!tag_headings)).within(Self::choice_room(theme, window)).title(put(&say!("Tag headings"))).on_pick(act(cx, |s, at: usize, _, cx| {
+                    s.keep("tagHeadings", ["on", "off"][at], cx)
+                })))
+                .filled(),
+        ));
+
         rows.push(Row::Group(1, put(&say!("Ease of use"))));
         rows.push(Row::Line(
             Line::new(1, "motion", put(&say!("Motion")))

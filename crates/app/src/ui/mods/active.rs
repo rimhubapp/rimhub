@@ -8,6 +8,8 @@ use gpui::{
 };
 use rimstack_core::{say, say_n};
 
+const LISTED_ERRORS: usize = 8;
+
 impl Mods {
     pub(super) fn active_pane(
         &mut self,
@@ -167,10 +169,9 @@ impl Mods {
                 px(0.)
             };
         let tight = width < head_wide + extras;
-        let problems_count = if problems > 0 {
-            count(problems)
-        } else {
-            String::new()
+        let problems_count = match (errors, problems) {
+            (0, 0) => String::new(),
+            (0, n) | (n, _) => count(n),
         };
         let more_wide = btn_width(window, theme, &problems_count, true, false);
         let cramped = width < head_wide + more_wide + theme::GAP;
@@ -291,14 +292,7 @@ impl Mods {
                 ))
             })
             .when(tight && !self.demo, |d| {
-                let more = Btn::new(
-                    "more",
-                    if problems > 0 {
-                        count(problems)
-                    } else {
-                        String::new()
-                    },
-                )
+                let more = Btn::new("more", problems_count)
                 .icon("ellipsis")
                 .tip(put(&say!("Problems, Undo, Redo")))
                 .opens({
@@ -307,11 +301,8 @@ impl Mods {
                         let _ = me.update(cx, |mods, cx| mods.more_menu(below, window, cx));
                     }
                 });
-                d.child(if problems > 0 {
-                    more.tone(problem_tone)
-                } else {
-                    more
-                })
+                let more = if problems > 0 { more.tone(problem_tone) } else { more };
+                d.child(super::columns::placed(more, self.layout.menu_buttons.more.clone()))
             })
     }
 
@@ -402,7 +393,12 @@ impl Mods {
 }
 
 impl Mods {
-    fn more_menu(&self, below: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn more_menu(
+        &self,
+        below: gpui::Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::ui::menu::{self, Entry};
         let me = cx.entity().downgrade();
         let run = |act: fn(&mut Mods, &mut Context<Mods>)| {
@@ -412,6 +408,34 @@ impl Mods {
             }
         };
         let mut entries: Vec<Entry> = Vec::new();
+        let overview = self.list.read(cx).overview.clone();
+        let errors = overview
+            .iter()
+            .flat_map(|o| &o.troubles)
+            .filter(|t| t.error);
+        let previewing = self.list.read(cx).order.previewing();
+        for (at, said) in errors
+            .take(LISTED_ERRORS)
+            .enumerate()
+            .filter(|_| !previewing)
+        {
+            if at == 0 {
+                entries.push(Entry::Title(put(&say!("Before you play")).into()));
+            }
+            let act = super::edit::acting(me.clone(), said);
+            entries.push(
+                Entry::item(said.name.clone(), move |window, cx| {
+                    act(crate::ui::problem::Act::Show, window, cx)
+                })
+                .icon("circle-alert")
+                .note(put(&said.short))
+                .tip(put(&said.words))
+                .into(),
+            );
+        }
+        if !entries.is_empty() {
+            entries.push(Entry::Line);
+        }
         let problems = self
             .list
             .read(cx)

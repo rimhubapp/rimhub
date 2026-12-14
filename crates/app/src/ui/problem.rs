@@ -57,7 +57,7 @@ pub fn problem(
             }
         }
     };
-    let shows = acting.is_some() && !said.name.is_empty() && said.mod_id.is_some();
+    let shows = acting.is_some() && !said.name.is_empty();
     let words = div()
         .id(("problem-words", at))
         .when(shows, |d| d.cursor_pointer().on_click(press(Act::Show)))

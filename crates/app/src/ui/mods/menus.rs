@@ -3,7 +3,7 @@ use crate::ui::menu::{self, Entry as Shown};
 use crate::ui::notices;
 use crate::ui::prompt::{self, Line, Question};
 use crate::ui::text_field::TextField;
-use crate::ui::theme::{CATEGORY_NAMES, SWATCHES, Theme};
+use crate::ui::theme::{CATEGORY_NAMES, SWATCHES, Theme, own_swatch};
 use crate::words::put;
 use crate::workspace::load_order::{Action, Binning, Clicked, Entry, Side};
 use crate::workspace::upkeep::Line as AskLine;
@@ -83,7 +83,7 @@ impl Mods {
         let category = category as usize;
         let theme = cx.global::<Theme>().clone();
         let chosen = theme.appearance.swatch_of(category).map(str::to_string);
-        let own = SWATCHES.get(category).map_or("", |s| s.0);
+        let own = own_swatch(category).0;
         let current = chosen.clone().unwrap_or_else(|| own.to_string());
         let paint = move |name: &'static str| {
             move |_: &mut Window, cx: &mut gpui::App| {
@@ -141,7 +141,7 @@ impl Mods {
                 let action = std::rc::Rc::new(action);
                 let mut item = menu::Entry::item(put(&text), move |window, cx| {
                     let action = action.clone();
-                    let _ = me.update(cx, |mods, cx| mods.run(&action, window, cx));
+                    let _ = me.update(cx, |mods, cx| mods.run(&action, at, window, cx));
                 })
                 .off(entry.off);
                 if !entry.icon.is_empty() {
@@ -156,7 +156,13 @@ impl Mods {
         menu::open_at(at, shown, window, cx);
     }
 
-    fn run(&mut self, action: &Action, window: &mut Window, cx: &mut Context<Self>) {
+    fn run(
+        &mut self,
+        action: &Action,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             Action::MoveSelected => self.move_selected(cx),
             Action::MoveAcross { active, index } => self.take(Side::of(*active), *index, None, cx),
@@ -187,6 +193,18 @@ impl Mods {
             Action::Unsubscribe { ids } => self.ask_unsubscribe_many(ids.clone(), window, cx),
             Action::UpdateFromGit { mod_id } => {
                 crate::ui::navigate::go(crate::ui::navigate::Go::UpdateFromGit(*mod_id), cx)
+            }
+            Action::Freeze { mod_id } => {
+                crate::ui::navigate::go(crate::ui::navigate::Go::Freeze(*mod_id, None), cx)
+            }
+            Action::FollowUpdates { mod_id } => {
+                crate::ui::navigate::go(crate::ui::navigate::Go::FollowUpdates(*mod_id), cx)
+            }
+            Action::FileUnder { ids } => {
+                let ids = ids.clone();
+                cx.defer_in(window, move |mods, window, cx| {
+                    mods.category_choices(ids, at, window, cx)
+                });
             }
             Action::PutInSub { ids, tag } => self.group(ids.clone(), tag, cx),
             Action::NewSub { ids } => {
@@ -270,7 +288,7 @@ impl Mods {
                     cx,
                 );
             }
-            _ => cx.open_url(&crate::ui::workshop_page(target)),
+            _ => crate::ui::open_page(&crate::ui::workshop_page(target), cx),
         }
     }
 
@@ -426,21 +444,26 @@ impl Mods {
                 app.rescan();
                 binned
             },
-            |mods, problem, cx| {
-                mods.status.upkeep_problem = problem
-                    .map(|p| crate::words::said_of(&p))
-                    .unwrap_or_default();
-                cx.notify();
+            |_, problem, cx| {
+                if let Some(problem) = problem {
+                    notices::say(crate::words::said_of(&problem), notices::Tone::Err, cx)
+                }
             },
         );
     }
 
-    pub(super) fn ask_unsubscribe(
-        &mut self,
-        id: ModId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn ask_bin_of(&mut self, id: ModId, window: &mut Window, cx: &mut Context<Self>) {
+        let app = crate::ui::app(cx);
+        let about = self.list.update(cx, |list, _| list.order.details(&app, id));
+        let binning = Binning {
+            mod_id: id,
+            name: about.name,
+            path: about.path,
+        };
+        self.ask_bin(vec![binning], window, cx);
+    }
+
+    pub fn ask_unsubscribe(&mut self, id: ModId, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_unsubscribe_many(vec![id], window, cx);
     }
 
@@ -482,11 +505,11 @@ impl Mods {
                     "Unsubscribe from {} mods"
                 )),
                 vec![Line::Text(put(&say!(
-                    "Steam must be running. It unsubscribes and then deletes the selected Workshop folders."
+                    "Steam must be running. It unsubscribes and then deletes the mods' folders."
                 )))],
             ),
         };
-        prompt::ask_unsubscribe(
+        prompt::ask(
             Question {
                 title,
                 lines,

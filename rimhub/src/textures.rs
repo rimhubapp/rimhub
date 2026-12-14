@@ -1954,7 +1954,7 @@ impl Textures {
 }
 
 fn diff_of(earlier: &RgbaImage, later: &RgbaImage) -> Diff {
-    let found = texdiff::of(earlier, later);
+    let found = texdiff::of(earlier, later, texdiff::SAME_WITHIN);
     let pixels = Pixels::new();
     let (w, h) = found.picture.dimensions();
     pixels.set(w, h, found.picture.into_raw());

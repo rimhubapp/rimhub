@@ -183,7 +183,10 @@ fn blame(text: &str, owners: Owners) -> (Vec<Group>, Vec<Culprit>) {
         package_ids.insert(id(at), owner.package_id);
     }
     let groups = logs::errors(text);
+    // A failed patch is named after its mod: the log's line begins with that mod's name.
+    let by_name: HashMap<String, ModId> = names.iter().map(|(m, n)| (n.clone(), *m)).collect();
     let clues = blame::Clues {
+        names: &by_name,
         assemblies: &assemblies,
         ids: &ids,
     };

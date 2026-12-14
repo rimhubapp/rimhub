@@ -1,4 +1,5 @@
-use crate::rimworld::call_graph::{Graph, NEVER};
+use crate::rimworld::call_graph::{Graph, NEVER, ancestors};
+use crate::rimworld::defs::{self, Def};
 use crate::rimworld::dotnet::{Assembly, Base, Layout, Type};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -8,27 +9,19 @@ const EVERY_FRAME: [&str; 3] = ["Update", "LateUpdate", "FixedUpdate"];
 const TO_DRAW: [&str; 1] = ["OnGUI"];
 const AT_START: [&str; 3] = ["Awake", "Start", "OnEnable"];
 
-const DRAWING_SHARE: f32 = 0.2;
+/// The game writes in a save what has this method: part of the world, whatever it draws.
+const WRITES_ITSELF: &str = "ExposeData";
 
-fn draws_itself(t: &Type) -> bool {
-    let drawing = t.methods.iter().filter(|m| m.takes_rect).count();
-    drawing > 0 && drawing as f32 >= t.methods.len() as f32 * DRAWING_SHARE
-}
-
-/// Unity's immediate-mode GUI hands a drawing method the rectangle to draw in.
+/// Those of the types that come down to one of `known`, and `known` itself.
 pub(crate) fn drawing(types: &[Type], known: &HashSet<String>) -> HashSet<String> {
-    let mut found: HashSet<String> = types
-        .iter()
-        .filter(|t| draws_itself(t))
-        .map(|t| t.name.clone())
-        .collect();
+    let mut found = known.clone();
     loop {
         let more: Vec<String> = types
             .iter()
             .filter(|t| !found.contains(&t.name))
             .filter(|t| {
                 let parent = t.extends.as_ref();
-                parent.is_some_and(|p| found.contains(p) || known.contains(p))
+                parent.is_some_and(|p| found.contains(p))
             })
             .map(|t| t.name.clone())
             .collect();
@@ -63,6 +56,7 @@ struct Known {
 pub struct Game {
     draws: HashSet<String>,
     types: HashMap<String, Known>,
+    defs: HashMap<String, Def>,
     ships: HashSet<String>,
 }
 
@@ -95,6 +89,38 @@ fn entry_points(layout: &Layout, names: &[&str]) -> Vec<usize> {
     all.filter(called).map(|(at, _)| at).collect()
 }
 
+/// Unity's immediate-mode GUI hands a drawing method the rectangle to draw in. The types that have
+/// one and that the screen leads to more than the running game does.
+fn on_screen(
+    layout: &Layout,
+    types: &[Type],
+    playing: &[u16],
+    drawing_it: &[u16],
+) -> HashSet<String> {
+    let takes_rect: HashSet<&str> = types
+        .iter()
+        .filter(|t| t.methods.iter().any(|m| m.takes_rect))
+        .map(|t| t.name.as_str())
+        .collect();
+    let is_saved = |at: usize| {
+        std::iter::once(at).chain(ancestors(layout, at)).any(|t| {
+            let mut methods = layout.types[t].methods.clone();
+            methods.any(|m| layout.methods[m].name == WRITES_ITSELF)
+        })
+    };
+    let found = (0..layout.types.len()).filter(|&at| {
+        let t = &layout.types[at];
+        let nearer = |one: &[u16], other: &[u16]| {
+            let methods = t.methods.clone();
+            methods.filter(|m| one[*m] < other[*m]).count()
+        };
+        takes_rect.contains(t.name.as_str())
+            && nearer(drawing_it, playing) > nearer(playing, drawing_it)
+            && !is_saved(at)
+    });
+    found.map(|at| layout.types[at].name.clone()).collect()
+}
+
 impl Game {
     pub fn read(assembly_csharp: &[u8]) -> Option<Self> {
         let assembly = Assembly::read(assembly_csharp)?;
@@ -103,7 +129,9 @@ impl Game {
         let steps = |names: &[&str]| graph.steps_from(&entry_points(&layout, names));
         let (playing, drawing_it, loading) =
             (steps(&EVERY_FRAME), steps(&TO_DRAW), steps(&AT_START));
-        let draws = drawing(&assembly.types(), &HashSet::new());
+        let all = assembly.types();
+        let on_screen = on_screen(&layout, &all, &playing, &drawing_it);
+        let draws = drawing(&all, &on_screen);
         let when = |method: usize| {
             // Checked first: the game opens windows from its every-frame code too.
             if draws.contains(&layout.types[layout.methods[method].owner].name) {
@@ -134,7 +162,20 @@ impl Game {
                 }
             }
         }
+        let read_by = |shown: bool| -> HashSet<usize> {
+            let on_screen = |method: usize| {
+                let owner = layout.methods[method].owner;
+                draws.contains(&layout.types[owner].name) || drawing_it[method] < playing[method]
+            };
+            let reads = graph.reads.iter();
+            reads
+                .filter(|(method, _)| on_screen(*method) == shown)
+                .filter_map(|(_, field)| assembly.owner_of_field(*field))
+                .collect()
+        };
+        let on_interface = &read_by(true) - &read_by(false);
         Some(Self {
+            defs: defs::of_game(&assembly, &layout, &on_interface),
             draws,
             types,
             ships: HashSet::new(),
@@ -176,6 +217,10 @@ impl Game {
 
     pub(crate) fn drawing_types(&self) -> &HashSet<String> {
         &self.draws
+    }
+
+    pub fn def(&self, type_name: &str) -> Option<Def> {
+        self.defs.get(type_name).copied()
     }
 
     pub fn has(&self, type_name: &str) -> bool {
@@ -226,8 +271,14 @@ impl Game {
                 .collect(),
         };
         Self {
-            draws: drawing(types, &HashSet::new()),
+            draws: {
+                let on_screen = types
+                    .iter()
+                    .filter(|t| t.methods.iter().any(|m| m.takes_rect));
+                drawing(types, &on_screen.map(|t| t.name.clone()).collect())
+            },
             types: types.iter().map(|t| (t.name.clone(), known(t))).collect(),
+            defs: HashMap::new(),
             ships: HashSet::new(),
         }
     }
@@ -286,24 +337,62 @@ mod tests {
     }
 
     #[test]
-    fn a_method_of_a_type_that_draws_is_interface_whatever_calls_it() {
+    fn a_type_is_on_screen_when_it_draws_mostly_from_there_and_no_save_holds_it() {
         let mut b = Builder::new();
         let unity = b.type_ref("UnityEngine", "MonoBehaviour");
         let rect = b.type_ref("UnityEngine", "Rect");
         b.type_def("Verse", "Root", unity);
-        b.method_with("Update", 0, &op(CALL, METHOD, 3));
+        let call = |to: &[u32]| -> Vec<u8> {
+            let calls = to.iter().flat_map(|to| op(CALL, METHOD, *to));
+            calls.collect()
+        };
+        b.method_with("Update", 0, &call(&[5, 7, 8]));
+        b.method_with("OnGUI", 0, &call(&[3, 4, 6, 9, 10]));
+        let draws = [0x20, 1, 0x01, 0x11, (rect << 2 | 1) as u8];
         b.type_def("Verse", "Window", 0);
-        b.method(
-            "DoWindowContents",
-            &[0x20, 1, 0x01, 0x11, (rect << 2 | 1) as u8],
-        );
+        b.method("DoWindowContents", &draws);
+        b.method_with("LateWindowOnGUI", 0, &[0x2a]);
         b.method_with("PreOpen", 0, &[0x2a]);
+        b.type_def("RimWorld", "QuestPart", 0);
+        b.method("DoDebugWindowContents", &draws);
+        b.method_with("Notify", 0, &[0x2a]);
+        b.method_with("Tick", 0, &[0x2a]);
+        b.type_def("RimWorld", "Need", 0);
+        b.method("DrawOnGUI", &draws);
+        b.method_with("ExposeData", 0, &[0x2a]);
         let game = Game::read(&b.finish()).unwrap();
+        assert_eq!(game.draws, ["Verse.Window".to_string()].into());
         assert_eq!(
             when(&game, "Verse.Window", "PreOpen"),
             Some(When::Interface)
         );
         assert_eq!(when(&game, "Verse.Root", "Update"), Some(When::Playing));
+    }
+
+    #[test]
+    fn a_def_is_of_the_interface_when_nothing_else_reads_what_it_holds() {
+        const READ: u16 = 0x7b;
+        const FIELD: usize = 0x04;
+        let mut b = Builder::new();
+        let unity = b.type_ref("UnityEngine", "MonoBehaviour");
+        let def = b.type_def("Verse", "Def", 0);
+        b.field("label");
+        b.type_def_under("Verse", "TipSetDef", def);
+        b.field("tips");
+        b.type_def_under("Verse", "SoundDef", def);
+        b.field("volume");
+        b.type_def_under("Verse", "UnreadDef", def);
+        b.type_def("Verse", "Root", unity);
+        let reads = |fields: &[u32]| -> Vec<u8> {
+            let reads = fields.iter().flat_map(|f| op(READ, FIELD, *f));
+            reads.collect()
+        };
+        b.method_with("Update", 0, &reads(&[1, 3]));
+        b.method_with("OnGUI", 0, &reads(&[1, 2, 3]));
+        let game = Game::read(&b.finish()).unwrap();
+        let of = |name: &str| game.def(name).unwrap().on_interface;
+        assert!(of("TipSetDef") && of("Verse.TipSetDef"));
+        assert!(!of("SoundDef") && !of("UnreadDef"));
     }
 
     #[test]

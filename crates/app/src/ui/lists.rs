@@ -18,6 +18,7 @@ use gpui::{
 use rimstack_core::base::error::Error;
 use rimstack_core::kept::lists::Saved;
 use rimstack_core::{say, say_n};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Which {
@@ -34,6 +35,7 @@ pub struct Lists {
     busy: bool,
     problem: String,
     clipboard_problem: String,
+    file_problem: String,
     name: Entity<TextField>,
     open: Option<(Which, Bounds<Pixels>)>,
     turn: usize,
@@ -58,6 +60,7 @@ impl Lists {
             busy: false,
             problem: String::new(),
             clipboard_problem: String::new(),
+            file_problem: String::new(),
             name,
             open: None,
             turn: 0,
@@ -103,6 +106,7 @@ impl Lists {
         }
         self.problem.clear();
         self.clipboard_problem.clear();
+        self.file_problem.clear();
         self.open = Some((which, below));
         self.fading = None;
         self.turn = super::motion::opening();
@@ -229,12 +233,89 @@ impl Lists {
         cx.notify();
     }
 
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_problem.clear();
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(put(&say!("Open a list…")).into()),
+        });
+        cx.spawn_in(window, async move |lists, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            if let Some(file) = paths.into_iter().next() {
+                let _ = lists.update(cx, |lists, cx| lists.take_file(file, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn take_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        let app = super::app(cx);
+        crate::jobs::run(
+            "list read from a file",
+            cx,
+            move || app.ids_in_file(&file),
+            |lists, read: Result<Vec<String>, Error>, cx| {
+                match read {
+                    Ok(ids) => {
+                        super::navigate::go(super::navigate::Go::TakeList(ids), cx);
+                        lists.go_by("", cx);
+                        lists.open = None;
+                    }
+                    Err(problem) => lists.file_problem = crate::words::said_of(&problem),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_problem.clear();
+        let name = match self.list_name(cx) {
+            name if name.is_empty() => "ModsConfig".to_string(),
+            name => name.replace(['/', '\\', ':'], "_"),
+        };
+        let home = std::env::home_dir().unwrap_or_default();
+        let chosen = cx.prompt_for_new_path(&home, Some(&format!("{name}.xml")));
+        cx.spawn_in(window, async move |lists, cx| {
+            let Ok(Ok(Some(file))) = chosen.await else {
+                return;
+            };
+            let _ = lists.update(cx, |_, cx| {
+                let app = super::app(cx);
+                let active = super::order::read(cx).active.to_vec();
+                crate::jobs::run(
+                    "list written to a file",
+                    cx,
+                    move || app.export_list(&file, &active),
+                    |lists, written, cx| {
+                        match written {
+                            Ok(file) => {
+                                lists.open = None;
+                                let said = say!("Load order saved to {}", file.display());
+                                notices::say(put(&said), notices::Tone::Ok, cx);
+                            }
+                            Err(problem) => {
+                                lists.file_problem = crate::words::said_of(&problem);
+                            }
+                        }
+                        cx.notify();
+                    },
+                );
+            });
+        })
+        .detach();
+    }
+
     fn share(&mut self, cx: &mut Context<Self>) {
-        let listing = super::app(cx).listing(&super::order::read(cx).active);
+        let page = super::app(cx).rentry_page(&super::order::read(cx).active);
         if self.busy {
             return;
         }
-        if listing.is_empty() {
+        if page.is_empty() {
             self.clipboard_problem = put(&say!("There is no load order to share"));
             return cx.notify();
         }
@@ -244,7 +325,7 @@ impl Lists {
         crate::jobs::run(
             "rentry publish",
             cx,
-            move || app.publish_list(&listing),
+            move || app.publish_list(&page),
             |lists, published, cx| {
                 lists.busy = false;
                 match published {
@@ -487,6 +568,33 @@ impl Lists {
             );
         }
         shown.push(
+            Self::title(theme, put(&say!("Files")))
+                .pt(theme::GAP_SMALL)
+                .into_any_element(),
+        );
+        shown.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(theme::GAP_SMALL)
+                .child(
+                    Btn::new("import-list", put(&say!("Open a list…")))
+                        .icon("folder-open")
+                        .tip(put(&say!("Loads a mod list from a file: ModsConfig.xml, a list from the game or RimSort, or text. Click Save to apply it.")))
+                        .on_click(cx.listener(|lists, _, window, cx| lists.import(window, cx))),
+                )
+                .child(
+                    Btn::new("export-list", put(&say!("Save to a file…")))
+                        .icon("save")
+                        .tip(put(&say!("Saves the load order as .xml or .txt, for RimStack, RimSort or the game")))
+                        .on_click(cx.listener(|lists, _, window, cx| lists.export(window, cx))),
+                )
+                .into_any_element(),
+        );
+        if !self.file_problem.is_empty() {
+            shown.push(wrapped(self.file_problem.clone(), c.err));
+        }
+        shown.push(
             Self::title(theme, put(&say!("Clipboard and Rentry.co")))
                 .pt(theme::GAP_SMALL)
                 .into_any_element(),
@@ -632,7 +740,13 @@ impl Render for Lists {
                 .left(below.left())
                 .top(below.bottom() + px(6.))
                 .w(theme.sized(380.))
-                .child(column),
+                .child(
+                    div()
+                        .id("saved-lists")
+                        .max_h(viewport.height - below.bottom() - theme::GAP_LARGE * 3.)
+                        .overflow_y_scroll()
+                        .child(column),
+                ),
             Which::History => popup
                 .right(viewport.width - below.right())
                 .bottom(viewport.height - below.top() + px(8.))

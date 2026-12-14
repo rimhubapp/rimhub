@@ -62,7 +62,7 @@ impl Downloads {
                             asked.title.clone().unwrap_or_default()
                         )))
                         .icon("external-link")
-                        .on_click(move |_, _, cx| cx.open_url(&page)),
+                        .on_click(move |_, _, cx| crate::ui::open_page(&page, cx)),
                 )
             })
             .into_any_element()
@@ -106,6 +106,29 @@ impl Downloads {
                 )
                 .into_any_element()
         }));
+        let mods: Vec<String> = queue
+            .installed
+            .iter()
+            .chain(&queue.items)
+            .filter(|asked| asked.title.is_some())
+            .map(|asked| asked.id.clone())
+            .collect();
+        if !mods.is_empty() {
+            let activate = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                crate::ui::navigate::go(crate::ui::navigate::Go::Activate(mods.clone()), cx)
+            };
+            body.push(
+                div()
+                    .flex()
+                    .child(
+                        Btn::new("activate-looked-up", put(&say!("Activate these mods")))
+                            .icon("check")
+                            .tip(put(&say!("Activates the installed mods now, and the missing ones once downloaded. You can undo it.")))
+                            .on_click(activate),
+                    )
+                    .into_any_element(),
+            );
+        }
         body.extend(
             queue
                 .repositories
@@ -252,14 +275,6 @@ impl Downloads {
                     .text_color(c.ink3)
                     .child(put(&say!("Fetches a mod without subscribing."))),
             )
-            .when_some(self.report.steamcmd_refused.as_ref(), |card, refused| {
-                card.child(
-                    div()
-                        .sized_text(theme, theme.small())
-                        .text_color(c.ink3)
-                        .child(put(refused)),
-                )
-            })
             .when(action.install_steamcmd, |card| {
                 card.child(
                     div().flex().child(

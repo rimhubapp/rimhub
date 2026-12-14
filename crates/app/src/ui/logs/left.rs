@@ -221,7 +221,10 @@ impl Logs {
                 let entry = Entry {
                     id: ("recorded", at),
                     title: moment(launch.launch.time),
-                    outcome: put(&launch.outcome),
+                    outcome: match launch.launch.errors {
+                        Some(_) => put(&launch.outcome),
+                        None => String::new(),
+                    },
                     tip: String::new(),
                     bad: launch.launch.errors.is_some_and(|n| n > 0),
                     clean: launch.launch.errors == Some(0),

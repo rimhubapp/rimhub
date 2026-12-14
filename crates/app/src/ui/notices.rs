@@ -221,8 +221,9 @@ impl Notices {
             .when_some(toast.offer.clone(), |d, (label, run)| {
                 d.child(Btn::new(("toast-offer", key), label).on_click(cx.listener(
                     move |notices, _, window, cx| {
-                        run(window, cx);
                         notices.dismiss(key, cx);
+                        let run = run.clone();
+                        window.defer(cx, move |window, cx| run(window, cx));
                     },
                 )))
             })

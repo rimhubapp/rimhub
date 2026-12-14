@@ -111,15 +111,6 @@ impl DownloadList {
                 ))
                 .into_any_element(),
         ];
-        if let Some(stuck) = &list.action.stuck {
-            shown.push(
-                div()
-                    .sized_text(theme, theme.small())
-                    .text_color(c.ink3)
-                    .child(put(stuck))
-                    .into_any_element(),
-            );
-        }
         let action = &list.action;
         let asks_install = offers_install && action.install_steamcmd;
         shown.push(

@@ -24,8 +24,8 @@ const READS: Changes = Changes::SETTINGS
     .or(Changes::LANGUAGE)
     .or(Changes::FOLDERS);
 
-/// Asked of the window: the setup ends, the community data fetched and RimSort's rules read
-/// when asked.
+/// Asked of the window: the setup ends, the community data fetched and RimSort's rules and
+/// tags read when asked.
 pub struct Started {
     pub with_data: bool,
     pub with_rimsort: bool,
@@ -108,7 +108,7 @@ impl FirstRun {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         let with_data = self.databases.iter().any(|d| d.on);
-        let with_rimsort = self.with_rimsort && self.report.rimsort_rules;
+        let with_rimsort = self.with_rimsort && self.report.rimsort;
         cx.emit(Started {
             with_data,
             with_rimsort,
