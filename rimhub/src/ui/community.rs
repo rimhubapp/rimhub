@@ -158,18 +158,35 @@ pub fn settings(s: &App, k: &Kit) -> El {
         setting_row(
             tr("RimSort tags").into(),
             tr("Add RimSort's mod tags to your notes. Existing tags are kept."),
-            Button::new(if importing {
-                tr("Importing…")
-            } else {
-                tr("Import tags from RimSort")
-            })
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Large)
-            .disabled(importing)
-            .on_press(|s: &mut App| act(s, Action::RimSortTagsImport))
-            .build(k)
-            .key("settings-rimsort-tags-import")
-            .label(tr("Import tags from RimSort")),
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    Button::new(if importing {
+                        tr("Importing…")
+                    } else {
+                        tr("Import tags from RimSort")
+                    })
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Large)
+                    .disabled(importing)
+                    .on_press(|s: &mut App| act(s, Action::RimSortTagsImport))
+                    .build(k)
+                    .key("settings-rimsort-tags-import")
+                    .label(tr("Import tags from RimSort")),
+                )
+                .children(s.rimsort_tags.added.is_some().then(|| {
+                    Button::new(tr("Undo import"))
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Large)
+                        .disabled(importing)
+                        .on_press(|s: &mut App| act(s, Action::RimSortTagsUndo))
+                        .build(k)
+                        .key("settings-rimsort-tags-undo")
+                        .help(tr(
+                            "Remove the tags the last import added. Tags you set stay.",
+                        ))
+                })),
             k,
         )
     });

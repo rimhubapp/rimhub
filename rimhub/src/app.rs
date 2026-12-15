@@ -1511,6 +1511,9 @@ pub enum Action {
     /// RimSort's files are only read.
     #[serde(rename = "rimsort_tags_import")]
     RimSortTagsImport,
+    /// Takes back the last RimSort tags import this run: removes the tags it added.
+    #[serde(rename = "rimsort_tags_undo")]
+    RimSortTagsUndo,
     /// Opens the Workshop page of the mod suggested to replace `name`.
     ReplacementOpen {
         name: String,
@@ -3513,6 +3516,7 @@ impl App {
             | Action::UserRuleFix { .. }
             | Action::UserRulesImport => return crate::yours::run(self, action),
             Action::RimSortTagsImport => return crate::rimsort_tags::run(self),
+            Action::RimSortTagsUndo => return crate::rimsort_tags::undo(self),
             Action::LatestFetch { .. } => return crate::latest::run(self, action),
             Action::DetailsFiling { open } => {
                 self.facts.filing = *open;

@@ -7,6 +7,9 @@
 //!
 //! A tag the player set in RimHub is kept in its place; RimSort's tags are added alongside it,
 //! skipping any tag the note already has in any case. The first tag (the group) is never replaced.
+//!
+//! The last import can be taken back until RimHub closes: it removes only the tags that import
+//! added, so tags or text edited since stay as they are.
 
 use crate::language::tr;
 use crate::tr;
@@ -35,6 +38,8 @@ pub enum Source {
 pub struct State {
     pub source: Option<Source>,
     reading: Option<Receiver<Result<Vec<core::Tagged>, String>>>,
+    /// What the last import added, by note key, for "Undo import".
+    pub added: Option<BTreeMap<String, Vec<String>>>,
 }
 
 impl State {
@@ -133,6 +138,7 @@ fn apply(
 ) -> Result<String, String> {
     let mut mods = 0;
     let before = s.notes.kept.clone();
+    let mut added: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (key, tags) in tags {
         let mut note = s.notes.kept.get(&key).cloned().unwrap_or_default();
         let had = note.tags.len();
@@ -147,6 +153,7 @@ fn apply(
             let folded = tag.to_lowercase();
             if !note.tags.iter().any(|t| t.to_lowercase() == folded) {
                 note.tags.push(tag.to_string());
+                added.entry(key.clone()).or_default().push(tag.to_string());
             }
         }
         if note.tags.len() > had {
@@ -159,6 +166,7 @@ fn apply(
         s.notes.changed()?;
         // Sort groups by a mod's first tag, so a preview on show was worked out without these.
         s.sort = None;
+        s.rimsort_tags.added = Some(added);
     }
     let imported = match mods {
         0 => tr("RimSort's tags are already in your notes.").to_string(),
@@ -170,6 +178,36 @@ fn apply(
         "{} RimSort tagged mods were not found."
     );
     Ok(format!("{imported} {missing}"))
+}
+
+/// Takes back the last import: removes the tags it added that are still there.
+pub fn undo(s: &mut App) -> Result<String, String> {
+    let Some(added) = s.rimsort_tags.added.take() else {
+        return Err(tr("No RimSort tags import to undo").into());
+    };
+    let mut mods = 0;
+    for (key, tags) in added {
+        let Some(mut note) = s.notes.kept.get(&key).cloned() else {
+            continue;
+        };
+        let had = note.tags.len();
+        let gone: Vec<String> = tags.iter().map(|t| t.to_lowercase()).collect();
+        note.tags.retain(|t| !gone.contains(&t.to_lowercase()));
+        if note.tags.len() < had {
+            mods += 1;
+            s.notes.kept.set(&key, note);
+        }
+    }
+    if mods > 0 {
+        crate::notes::attach(s);
+        s.notes.changed()?;
+        s.sort = None;
+    }
+    Ok(crate::tr_n!(
+        mods,
+        "Removed RimSort's tags from {} mod.",
+        "Removed RimSort's tags from {} mods."
+    ))
 }
 
 /// Lands a finished read; true when something changed on screen.
@@ -382,5 +420,36 @@ mod tests {
         let active = app.mods.list(Side::Active).to_vec();
         assert_eq!(app.mods.get(active[1]).unwrap().sub, "Framework");
         assert_eq!(app.mods.get(active[2]).unwrap().tags, ["QoL", "Tweaks"]);
+    }
+
+    #[test]
+    fn undo_removes_only_what_the_import_added() {
+        let mut app = App::demo();
+        let active = app.mods.list(Side::Active).to_vec();
+        let key = rule_key(app.mods.get(active[2]).unwrap());
+        // A tag the player had before the import, and text they write after it, both stay.
+        let mut note = app.notes.kept.get(&key).cloned().unwrap_or_default();
+        note.tags = vec!["mine".into()];
+        app.notes.kept.set(&key, note);
+        app.apply(&Action::RimSortTagsImport).unwrap();
+        let mut note = app.notes.kept.get(&key).cloned().unwrap();
+        assert_eq!(note.tags, ["mine", "QoL", "Tweaks"]);
+        note.text = "Written after".into();
+        app.notes.kept.set(&key, note);
+
+        app.apply(&Action::RimSortTagsUndo).unwrap();
+        assert_eq!(app.notice, "Removed RimSort's tags from 3 mods.");
+        let note = app.notes.kept.get(&key).unwrap();
+        assert_eq!(
+            (note.tags.as_slice(), note.text.as_str()),
+            (&["mine".to_string()][..], "Written after")
+        );
+        assert!(
+            app.notes
+                .kept
+                .get(&rule_key(app.mods.get(active[1]).unwrap()))
+                .is_none()
+        );
+        assert!(app.apply(&Action::RimSortTagsUndo).is_err(), "only once");
     }
 }
