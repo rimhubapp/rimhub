@@ -73,7 +73,7 @@ win32job = "2"
 
 [dev-dependencies]
 proc-macro2 = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 # A small RimSort database fixture for the tags import tests.
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 
