@@ -5,7 +5,6 @@ mod bands;
 mod bench;
 mod chosen;
 mod columns;
-mod compare;
 mod details;
 mod edit;
 mod filter;
@@ -104,7 +103,7 @@ pub struct Mods {
     pub filter: Entity<TextField>,
     filtering: Entity<filter::Filter>,
     active_list: Entity<list::ModList>,
-    /// The load order takes the keys at the next frame, as it does once a comparison closes.
+    /// The load order takes the keys at the next frame.
     focus_wanted: bool,
     keys: columns::Reachable,
     inactive_list: Entity<list::ModList>,
@@ -130,8 +129,6 @@ pub struct Mods {
     /// mods could not be read.
     why_unread: Option<(bool, Option<rimstack_core::base::sentence::Sentence>)>,
     hunting: bool,
-    comparing: Option<Entity<compare::CompareView>>,
-    compared: Option<Rc<crate::workspace::textures::Comparison>>,
     view: Rc<crate::workspace::ModsView>,
     mirror: Entity<TextField>,
     view_kept: Lane,
@@ -239,8 +236,6 @@ impl Mods {
             hunting: false,
             focus_wanted: false,
             keys: Default::default(),
-            comparing: None,
-            compared: None,
             view,
             mirror,
             view_kept: Lane::default(),
@@ -260,13 +255,17 @@ impl Mods {
         mods
     }
 
+    /// What a reading of the mods would void: a change seen on disk waits for it.
+    pub fn held(&self, cx: &gpui::App) -> bool {
+        self.list.read(cx).held()
+    }
+
     fn hear(&self, cx: &mut Context<Self>) {
         super::hear(cx, READS, Self::heard);
     }
 
     fn heard(&mut self, changes: Changes, cx: &mut Context<Self>) {
         let app = super::app(cx);
-        self.follow_compare(changes, cx);
         let mut untouched = ROWS_UNTOUCHED;
         if changes.contains(Changes::SETTINGS) {
             let read = LoadOrder::settings_read(&app);
@@ -366,24 +365,29 @@ impl Mods {
             });
     }
 
-    /// How many mods Sort would move, counted off the window's thread once the list is quiet.
+    /// How many mods Sort would move, counted off the window's thread once the files are read;
+    /// the last count stays until then.
     fn count_sort_moves(&mut self, cx: &mut Context<Self>) {
-        const QUIET: std::time::Duration = std::time::Duration::from_millis(400);
         let list = self.list.read(cx);
-        let count = list.order.sort_count().filter(|_| list.files_read);
-        let Some(count) = count else {
+        let files_read = list.files_read;
+        let Some(count) = list.order.sort_count() else {
             self.counting.cancel();
             self.edit_list(cx, |list, _| list.sort_pending = 0);
             return;
         };
+        if !files_read {
+            self.counting.cancel();
+            return;
+        }
         let app = super::app(cx);
-        self.counting.run_after(
-            QUIET,
+        self.counting.run(
             "sort count",
             cx,
-            move |_| count.moves(&app),
-            |mods, moves, cx| {
-                mods.edit_list(cx, |list, _| list.sort_pending = moves);
+            move |_| count.count(&app),
+            |mods, counted, cx| {
+                mods.edit_list(cx, |list, _| {
+                    list.sort_pending = list.order.counted(counted)
+                });
                 cx.notify();
             },
         );
@@ -420,7 +424,6 @@ impl Mods {
                 .filter(|(of, _)| list.selected_id() == Some(*of))
                 .map(|(_, read)| read.clone()),
             unhide_problem: self.status.unhide_problem.clone(),
-            comparison: self.compared.clone(),
             sort_moves: list
                 .order
                 .previewing()
@@ -498,8 +501,11 @@ impl Mods {
                 mods.read_files(cx);
                 mods.restore_left_off(cx);
                 cx.emit(Progress::ListRead);
+                static FIRST_SHOWN: std::sync::Once = std::sync::Once::new();
                 if let Some(started) = crate::STARTED.get() {
-                    rimstack_core::note!("mods_shown_ms={}", started.elapsed().as_millis());
+                    FIRST_SHOWN.call_once(|| {
+                        rimstack_core::note!("mods_shown_ms={}", started.elapsed().as_millis());
+                    });
                 }
             },
         );

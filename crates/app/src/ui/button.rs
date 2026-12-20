@@ -164,7 +164,7 @@ impl RenderOnce for Btn {
             (false, Some(tone)) => (with_alpha(tone, 0.18), with_alpha(tone, 0.3)),
             (false, None) => (c.ctl, c.ctl_hi),
         };
-        let frame = if self.enabled { 1. } else { 0.4 };
+        let frame = if self.enabled { 1. } else { theme::DIMMED };
         let size = if self.large {
             theme.body()
         } else {

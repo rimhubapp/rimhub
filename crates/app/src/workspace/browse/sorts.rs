@@ -1,13 +1,17 @@
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::say;
-use rimstack_core::sources::browse::Sort;
+use rimstack_core::sources::browse::{MOST_TRENDING_DAYS, Sort};
 use serde::Serialize;
 
-/// Steam keeps Trending for a window of 1 to 7 days.
 const SORTS: [(&str, Sort); 6] = [
     ("relevance", Sort::Relevance),
     ("trending1", Sort::Trending { days: 1 }),
-    ("trending7", Sort::Trending { days: 7 }),
+    (
+        "trending7",
+        Sort::Trending {
+            days: MOST_TRENDING_DAYS,
+        },
+    ),
     ("subscribed", Sort::MostSubscribed),
     ("recent", Sort::MostRecent),
     ("updated", Sort::LastUpdated),

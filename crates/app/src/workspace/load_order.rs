@@ -86,8 +86,7 @@ fn arranged(app: &App, library: &Library) -> rimstack_core::mods::library::Arran
     let mut now = library.arrange(app.session().current());
     let measured = app.startup();
     for m in now.active.iter_mut() {
-        let took = measured.of(&rimstack_core::rimworld::id::split_steam(&m.id).0);
-        m.load_micros = took.map(|ms| (ms * 1000.0) as u32);
+        m.load_micros = measured.micros_of(&rimstack_core::rimworld::id::split_steam(&m.id).0);
     }
     let notes = app.notes().reading();
     let tag_headings = app.settings().switch(Switch::TagHeadings);
@@ -462,7 +461,7 @@ impl LoadOrder {
         for key in library.installed.iter().filter_map(|m| m.key()) {
             *copies.entry(key).or_default() += 1;
         }
-        let week_ago = super::now_secs().saturating_sub(7 * 24 * 3600);
+        let week_ago = super::now_secs().saturating_sub(rimstack_core::base::elapsed::WEEK);
         let newest_save = app.newest_save();
         let in_save = newest_save
             .as_ref()
@@ -602,6 +601,7 @@ impl App {
         let _held = KEEPING
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        rimstack_core::base::waits::slow("when mods were activated");
         let file = self.activated_file();
         let saved: Vec<String> = saved.iter().filter(|id| !id.is_empty()).cloned().collect();
         let launched = launches::read(&self.launches_file());
@@ -623,10 +623,11 @@ impl App {
         changed |= activated::follow(&mut since, &saved, at);
         if changed {
             *self.activated_kept.held() = Some(since.clone());
+            let unwritten = self.unwritten().clone();
             self.activated_writes
                 .ask("activated.json written", since.clone(), move |since| {
                     if let Err(problem) = activated::write(&file, &since) {
-                        rimstack_core::problem!("when mods were activated was not kept: {problem}");
+                        unwritten.tell(&problem);
                     }
                 });
         }
@@ -645,7 +646,6 @@ impl App {
     /// Off the window's thread.
     pub fn read_active_files(&self, members: Vec<ModId>) {
         use rayon::prelude::*;
-        use rimstack_core::kept::mod_facts::ModFacts;
         use rimstack_core::mods::conflicts;
         let generation = self.conflicts_generation();
         let run = self.begin_facts_run();
@@ -673,7 +673,7 @@ impl App {
                 }
             })
             .collect();
-        let mut record = ModFacts::read(&self.facts_file(), &library.game_version);
+        let mut record = self.facts_record(&library.game_version);
         let (facts, read) = super::mod_facts::gather(&mut record, &jobs, &library.game_assemblies);
         self.count_mods_read(read);
         let provided: Vec<Vec<String>> = jobs

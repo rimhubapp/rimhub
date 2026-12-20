@@ -20,11 +20,11 @@ fn steam_root(home: &Path, libraries: &[(&Path, bool)]) -> PathBuf {
     let mut vdf = String::from("\"libraryfolders\"\n{\n");
     for (i, (path, has_game)) in libraries.iter().enumerate() {
         let apps = if *has_game { "\"294100\" \"1\"" } else { "" };
-        vdf += &format!(
-            "\"{i}\" {{ \"path\" \"{}\" \"apps\" {{ {apps} }} }}\n",
-            // As Steam writes it, where a backslash is itself escaped.
-            path.display().to_string().replace('\\', "\\\\")
-        );
+        // Steam writes paths with forward slashes even on Windows, and the
+        // reader treats a backslash as an escape, so a Windows path written
+        // as-is would be mangled.
+        let path = path.display().to_string().replace('\\', "/");
+        vdf += &format!("\"{i}\" {{ \"path\" \"{path}\" \"apps\" {{ {apps} }} }}\n");
     }
     fs::write(root.join("steamapps/libraryfolders.vdf"), vdf + "}\n").unwrap();
     root
@@ -38,7 +38,7 @@ fn native_install_is_found() {
     fs::create_dir_all(home.path().join(NATIVE_CONFIG)).unwrap();
 
     let paths = on_linux(home.path(), &Overrides::default());
-    let root = dunce::canonicalize(root).unwrap();
+    let root = dunce::canonicalize(&root).unwrap();
     assert_eq!(paths.game, Some(root.join("steamapps/common/RimWorld")));
     assert_eq!(
         paths.workshop,
@@ -63,7 +63,7 @@ fn game_in_a_second_library_is_found_and_symlinked_roots_count_once() {
 
     assert_eq!(steam_roots(Os::Linux, home.path(), &|_| None).len(), 1);
     let paths = on_linux(home.path(), &Overrides::default());
-    let second = dunce::canonicalize(second).unwrap();
+    let second = dunce::canonicalize(&second).unwrap();
     assert_eq!(paths.game, Some(second.join("steamapps/common/RimWorld")));
 }
 
@@ -90,7 +90,7 @@ fn library_listing_the_app_beats_a_stale_copy() {
     steam_root(home.path(), &[(&stale, false), (&real, true)]);
 
     let paths = on_linux(home.path(), &Overrides::default());
-    let real = dunce::canonicalize(real).unwrap();
+    let real = dunce::canonicalize(&real).unwrap();
     assert_eq!(paths.game, Some(real.join("steamapps/common/RimWorld")));
 }
 
@@ -109,7 +109,7 @@ fn proton_settings_are_found() {
     fs::create_dir_all(home.path().join(NATIVE_CONFIG)).unwrap();
 
     let paths = on_linux(home.path(), &Overrides::default());
-    assert_eq!(paths.config, Some(dunce::canonicalize(prefix).unwrap()));
+    assert_eq!(paths.config, Some(dunce::canonicalize(&prefix).unwrap()));
 }
 
 #[test]
@@ -143,6 +143,31 @@ fn the_folders_of_windows_and_macos_are_found() {
     fs::create_dir_all(installed.join("RimWorldMac.app/Data")).unwrap();
     let found = detect_on(Os::Mac, &home, &|_| None, &Overrides::default());
     assert!(found.game.unwrap().ends_with("RimWorld/RimWorldMac.app"));
+}
+
+#[test]
+fn macos_local_mods_are_in_the_bundle_up_to_1_6_and_beside_it_from_1_7() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = dunce::canonicalize(tmp.path()).unwrap();
+    let installed = home.join("Library/Application Support/Steam/steamapps/common/RimWorld");
+    let by_hand = Overrides {
+        game: Some(installed.clone()),
+        ..Overrides::default()
+    };
+    for (bundle, version, local) in [
+        ("RimWorldMac.app", "1.6.4871 rev598", "RimWorldMac.app/Mods"),
+        ("RimWorld.app", "1.7.5005 rev1082", "Mods"),
+    ] {
+        let bundle = installed.join(bundle);
+        fs::create_dir_all(bundle.join("Data/Core")).unwrap();
+        fs::write(bundle.join("Version.txt"), version).unwrap();
+        for given in [&Overrides::default(), &by_hand] {
+            let found = detect_on(Os::Mac, &home, &|_| None, given);
+            assert_eq!(found.game.as_ref(), Some(&bundle), "{version}");
+            assert_eq!(found.local_mods(), Some(installed.join(local)), "{version}");
+        }
+        fs::remove_dir_all(&bundle).unwrap();
+    }
 }
 
 #[test]
@@ -200,8 +225,9 @@ fn a_program_s_own_folders_follow_the_system() {
         app_dirs(Os::Linux, home, &none),
         (home.join(".config"), home.join(".local/share"))
     );
-    // Only an absolute folder counts, and `/data` is not one everywhere.
-    let data = std::env::temp_dir().join("data");
+    // An absolute path on every system: "/data" is absolute only where there
+    // is no drive letter to miss.
+    let data = std::env::temp_dir();
     let set = |name: &str| (name == "XDG_DATA_HOME").then(|| data.clone());
     assert_eq!(app_dirs(Os::Linux, home, &set).1, data);
     assert_eq!(
@@ -222,7 +248,7 @@ fn a_copy_from_another_shop_is_found_by_its_core_and_has_no_workshop() {
     fs::create_dir_all(home.path().join("GOG Games/Another Game/Data")).unwrap();
     fs::write(game.join("Version.txt"), "1.6.4871 rev600").unwrap();
     let paths = detect_on(Os::Linux, home.path(), &|_| None, &Overrides::default());
-    assert_eq!(paths.game, Some(dunce::canonicalize(game).unwrap()));
+    assert_eq!(paths.game, Some(dunce::canonicalize(&game).unwrap()));
     assert_eq!(
         (paths.workshop, paths.game_version.as_deref()),
         (None, Some("1.6"))
@@ -232,7 +258,7 @@ fn a_copy_from_another_shop_is_found_by_its_core_and_has_no_workshop() {
     let bundle = mac.path().join("Applications/RimWorld.app");
     fs::create_dir_all(bundle.join("Data/Core")).unwrap();
     let paths = detect_on(Os::Mac, mac.path(), &|_| None, &Overrides::default());
-    assert_eq!(paths.game, Some(dunce::canonicalize(bundle).unwrap()));
+    assert_eq!(paths.game, Some(dunce::canonicalize(&bundle).unwrap()));
 }
 
 #[test]
@@ -245,7 +271,7 @@ fn steam_s_list_of_libraries_is_read_from_either_place_it_keeps_it() {
     let (usual, other) = ("steamapps/libraryfolders.vdf", "config/libraryfolders.vdf");
     fs::rename(root.join(usual), root.join(other)).unwrap();
     let paths = on_linux(home.path(), &Overrides::default());
-    let second = dunce::canonicalize(second).unwrap();
+    let second = dunce::canonicalize(&second).unwrap();
     assert_eq!(paths.game, Some(second.join("steamapps/common/RimWorld")));
 }
 
@@ -388,6 +414,6 @@ fn flatpak_steam_reached_through_links_is_still_the_sandbox_s() {
     std::os::unix::fs::symlink(real.path(), &home).unwrap();
 
     let paths = on_linux(&home, &Overrides::default());
-    let sandbox = dunce::canonicalize(sandbox).unwrap();
+    let sandbox = dunce::canonicalize(&sandbox).unwrap();
     assert_eq!(paths.config, Some(sandbox.join(NATIVE_CONFIG)));
 }

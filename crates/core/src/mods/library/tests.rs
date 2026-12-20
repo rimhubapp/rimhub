@@ -275,6 +275,59 @@ fn what_a_mod_is_made_of_is_read_only_where_it_has_no_code() {
 }
 
 #[test]
+fn a_mod_s_code_is_read_again_only_once_its_files_or_the_game_changed() {
+    use crate::rimworld::dotnet::build::Builder;
+    let dir = tempfile::tempdir().unwrap();
+    let (game_dir, mods) = (dir.path().join("game"), dir.path().join("mods"));
+    let mut b = Builder::new();
+    b.type_def("Verse", "Pawn", 0);
+    fs::create_dir_all(&game_dir).unwrap();
+    fs::write(game_dir.join("Assembly-CSharp.dll"), b.finish()).unwrap();
+    let game = Game::find(&game_dir).unwrap();
+    add_mod(
+        &mods,
+        "art",
+        &about("art", "art", &[]),
+        &["Defs", "Patches"],
+    );
+    let patches = mods.join("art/Patches/a.xml");
+    let one = r#"<Patch><Operation Class="PatchOperationRemove"><xpath>Defs/ThingDef[defName="Wall"]</xpath></Operation></Patch>"#;
+    let two = one.replace(
+        "</Patch>",
+        r#"<Operation Class="PatchOperationRemove"><xpath>Defs/ThingDef[defName="Door"]</xpath></Operation></Patch>"#,
+    );
+    let one = format!("{one:<width$}", width = two.len());
+    fs::write(&patches, &one).unwrap();
+    let written = fs::metadata(&patches).unwrap().modified().unwrap();
+    let patched = |game: &Game| {
+        let mut found = scan(&[ModRoot {
+            path: mods.clone(),
+            source: Source::Local,
+        }]);
+        read_code(&mut found, Some(game), "1.7");
+        found[0].kinds.made.map(|made| made.patches)
+    };
+    let rewrite = |text: &str, at: std::time::SystemTime| {
+        fs::write(&patches, text).unwrap();
+        let file = fs::File::options().write(true).open(&patches).unwrap();
+        file.set_modified(at).unwrap();
+    };
+    assert_eq!(patched(&game), Some(1));
+    rewrite(&two, written);
+    assert_eq!(patched(&game), Some(1));
+    let mut b = Builder::new();
+    b.type_def("Verse", "Pawn", 0);
+    b.type_def("Verse", "Thing", 0);
+    fs::write(game_dir.join("Assembly-CSharp.dll"), b.finish()).unwrap();
+    let updated = Game::find(&game_dir).unwrap();
+    assert_eq!(patched(&updated), Some(2));
+    rewrite(&one, written);
+    assert_eq!(patched(&updated), Some(2));
+    rewrite(&one, written + std::time::Duration::from_secs(5));
+    assert_eq!(patched(&updated), Some(1));
+}
+
+#[test]
 fn a_mod_whose_textures_are_mostly_the_game_s_counts_them() {
     let dir = tempfile::tempdir().unwrap();
     let (game, mods) = (dir.path().join("game"), dir.path().join("mods"));
@@ -400,6 +453,64 @@ fn categories_come_from_source_contents_and_dependents() {
 }
 
 #[test]
+fn a_mod_of_only_language_files_is_a_translation_but_a_font_mod_is_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("Mods");
+    add_mod(&local, "base", &about("Test.Base", "Base", &[]), &["Defs"]);
+    add_mod(
+        &local,
+        "translated",
+        &about("Test.Base.ru", "Base Rus", &["Test.Base"]),
+        &[
+            "1.6/Languages/Russian/Keyed",
+            "1.6/Languages/Russian/DefInjected",
+        ],
+    );
+    add_mod(
+        &local,
+        "colours",
+        &about("Test.Colours", "Colours", &["Ludeon.RimWorld"]),
+        &["Languages/Russian/Keyed"],
+    );
+    add_mod(
+        &local,
+        "font",
+        &about("Test.Font", "Font", &[]),
+        &["1.6/Assemblies", "Common/Languages/Russian/Keyed", "Source"],
+    );
+    add_dll(&local, "font/1.6/Assemblies/Font.dll");
+    let data = tmp.path().join("Data");
+    add_mod(
+        &data,
+        "Core",
+        &about("Ludeon.RimWorld", "Core", &[]),
+        &["Defs"],
+    );
+    let roots = [
+        ModRoot {
+            path: data,
+            source: Source::Official,
+        },
+        ModRoot {
+            path: local,
+            source: Source::Local,
+        },
+    ];
+    let library = build(scan(&roots), &[], "1.6");
+    let category = |name: &str| {
+        library
+            .inactive
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap()
+            .category
+    };
+    assert_eq!(category("Base Rus"), Category::Translations);
+    assert_eq!(category("Colours"), Category::Content);
+    assert_eq!(category("Font"), Category::Content);
+}
+
+#[test]
 fn a_mod_that_asks_to_load_before_the_game_is_a_loader_and_so_is_one_ahead_of_it() {
     let tmp = tempfile::tempdir().unwrap();
     let (data, local) = (tmp.path().join("Data"), tmp.path().join("Mods"));
@@ -473,11 +584,15 @@ fn arranging_by_the_ids_of_any_split_gives_the_same_split_back() {
     assert_eq!(all.missing, 1);
     for (m, id) in all.active.iter().zip(&ids) {
         if let Some(i) = m.installed {
-            assert_eq!(library.written_id(i.index()), *id);
+            assert_eq!(
+                library.written_id(i.index(), &library.keys_outside_workshop()),
+                *id
+            );
         }
     }
     let folders: HashSet<ModId> = all.active.iter().filter_map(|m| m.installed).collect();
     assert_eq!(folders.len(), ids.len() - 1);
+    assert_eq!(library.active_ids(&ids), folders);
 }
 
 #[test]
@@ -603,4 +718,35 @@ fn a_mod_read_before_is_taken_as_known_and_the_rest_are_read() {
     assert_eq!(full.installed, again.installed);
     assert_eq!(again.installed[0].kinds.sounds, 1);
     assert_eq!(load(&paths).unwrap().installed[0].kinds.sounds, 0);
+}
+
+#[test]
+fn only_a_git_folder_with_a_head_or_a_pointer_to_one_is_a_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let made = |name: &str| {
+        let root = tmp.path().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    };
+    let objects_only = made("objects-only");
+    std::fs::create_dir_all(objects_only.join(".git/objects")).unwrap();
+    let clone = made("clone");
+    std::fs::create_dir_all(clone.join(".git")).unwrap();
+    std::fs::write(clone.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let pointed = made("pointed");
+    std::fs::create_dir_all(pointed.join("repository")).unwrap();
+    std::fs::write(pointed.join("repository/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(pointed.join(".git"), "gitdir: repository\n").unwrap();
+    let elsewhere = made("elsewhere");
+    std::fs::write(elsewhere.join(".git"), "gitdir: ../../.git/modules/Mod\n").unwrap();
+    let none = made("none");
+    for (root, checkout) in [
+        (&objects_only, false),
+        (&clone, true),
+        (&pointed, true),
+        (&elsewhere, false),
+        (&none, false),
+    ] {
+        assert_eq!(super::is_checkout(root), checkout, "{}", root.display());
+    }
 }

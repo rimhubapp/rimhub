@@ -210,60 +210,54 @@ pub const SWATCHES: [(&str, &str, &str); 13] = [
 pub const TERMS: [(&str, &str); 13] = [
     (
         "Load order",
-        "The order in which the game loads the active mods. A mod that changes another has to load after it.",
+        "RimWorld loads active mods in this order. A mod that changes another must load after it.",
     ),
     (
-        "Own rules",
-        "Rules you added: this mod loads after, or before, that one. Sort follows them before anything else.",
+        "Custom rules",
+        "Your rules tell RimStack which mods to load first. They take priority when sorting.",
     ),
     (
         "Community rules",
-        "Load-order rules written by players (RimSort's Community Rules Database), for mods whose own files do not say enough.",
+        "Community rules from RimSort fill gaps in mod load rules.",
     ),
     (
         "Detected from files",
-        "What a mod's files point at in another mod. A hint for Sort, not something the game requires.",
+        "References to other mods suggest a load order. RimWorld does not require it.",
     ),
     (
         "Texture conflicts",
-        "Two active mods provide a picture under the same name. The game uses the one from the mod that loads later.",
+        "Two mods use the same texture name. The game uses the one that loads later.",
     ),
     (
         "Patched methods",
-        "The game's methods that this mod's code changes with the Harmony library. Two mods that patch the same method may conflict.",
+        "Game methods this mod patches with Harmony. Mods that patch the same method may conflict.",
     ),
     (
         "Group",
-        "A mod's first tag. Inside a category, mods with the same first tag are kept side by side under its name.",
+        "Within each category, RimStack groups mods by their first tag.",
     ),
     (
         "Textures set aside",
-        "Files RimStack renamed inside this mod so the game skips them. Nothing is deleted.",
+        "The game skips these renamed files. You can restore them.",
     ),
     (
-        "Folders the game loads from",
-        "A mod can ship a folder per game version or per other mod; the game reads only those that apply.",
+        "Folders RimWorld loads",
+        "RimWorld loads only the folders that match your game version and mods.",
     ),
+    ("Requires", "Required mods listed in About.xml"),
     (
-        "Requires",
-        "Mods this one needs active, as its About.xml says.",
-    ),
-    (
-        "Filed under",
-        "The category Sort keeps this mod in. Categories load in a fixed order: loaders, the game, libraries, content, patches, textures, sound, interface, gameplay.",
+        "Category",
+        "Sort groups mods by category. Loaders come first, followed by the game, libraries, content, patches, textures, sound, interface and gameplay.",
     ),
     (
         "DDS",
-        "A compressed texture file the game loads instead of the PNG beside it. Up to 1.6 it loads faster, and RimStack can write one beside each PNG; from 1.7 the game compresses every texture itself.",
+        "DDS is a compressed image format. Up to RimWorld 1.6, DDS files load faster than PNGs. RimStack can create them from PNGs. RimWorld 1.7 and later compress textures automatically.",
     ),
-    (
-        "To review",
-        "Not problems: things to look at when you have time.",
-    ),
+    ("To review", "Optional checks"),
 ];
 
 /// The category names as `LoadOrder` gives them, in category order.
-pub const CATEGORY_NAMES: [&str; 10] = [
+pub const CATEGORY_NAMES: [&str; 11] = [
     "Loaders",
     "Game and DLC",
     "Libraries",
@@ -273,10 +267,11 @@ pub const CATEGORY_NAMES: [&str; 10] = [
     "Sound",
     "Interface",
     "Gameplay & performance",
+    "Translations",
     "Loads last",
 ];
 
-pub const CATEGORY_ICONS: [&str; 10] = [
+pub const CATEGORY_ICONS: [&str; 11] = [
     "plug",
     "gamepad-2",
     "library",
@@ -286,12 +281,13 @@ pub const CATEGORY_ICONS: [&str; 10] = [
     "music",
     "layout-dashboard",
     "sliders-horizontal",
+    "languages",
     "arrow-down-to-line",
 ];
 
 /// The number of each category in `categoryColours`, and its own swatch: what is kept stays right
 /// when a category is added between others.
-const COLOUR_NUMBERS: [usize; 10] = [0, 1, 2, 3, 4, 5, 9, 6, 7, 8];
+const COLOUR_NUMBERS: [usize; 11] = [0, 1, 2, 3, 4, 5, 9, 6, 7, 10, 8];
 
 pub fn own_swatch(category: usize) -> (&'static str, &'static str, &'static str) {
     SWATCHES[COLOUR_NUMBERS[category.min(COLOUR_NUMBERS.len() - 1)]]
@@ -358,6 +354,8 @@ pub struct Appearance {
     pub text_scale: f32,
     pub large_rows: bool,
     pub comfortable: bool,
+    /// With `comfortable`, a preview beside each inactive mod too.
+    pub inactive_pictures: bool,
     pub high_contrast: bool,
     pub reduce_motion: bool,
     /// The user's own colours for this theme, from theme.json, when they are used.
@@ -373,6 +371,7 @@ impl Default for Appearance {
             text_scale: 1.0,
             large_rows: false,
             comfortable: true,
+            inactive_pictures: false,
             high_contrast: false,
             reduce_motion: false,
             own: Vec::new(),
@@ -477,6 +476,7 @@ impl Appearance {
             text_scale: prefs.number(group, "textScale").map_or(1.0, |n| n as f32),
             large_rows: flag("largeRows", false),
             comfortable: flag("comfortable", true),
+            inactive_pictures: flag("inactivePictures", false),
             high_contrast: flag("highContrast", false),
             reduce_motion: flag("reduceMotion", false),
             own: if flag("ownColours", false) {
@@ -525,6 +525,11 @@ pub const GAP_LARGE: Pixels = px(12.);
 pub const GAP_WIDE: Pixels = px(16.);
 pub const GAP_CARD: Pixels = px(14.);
 pub const GAP_PAGE: Pixels = px(20.);
+/// The opacity of what cannot be used now.
+pub const DIMMED: f32 = 0.4;
+/// Line heights over the font's own: `LEADING` for paragraphs, `LEADING_TIGHT` for a line or two.
+pub const LEADING: f32 = 1.3;
+pub const LEADING_TIGHT: f32 = 1.25;
 
 impl Theme {
     pub fn new(appearance: Appearance, family: impl Into<gpui::SharedString>) -> Self {
@@ -646,6 +651,18 @@ impl Theme {
     pub fn icon(&self) -> Pixels {
         self.sized(14.)
     }
+    pub fn dot(&self) -> Pixels {
+        self.sized(7.)
+    }
+    pub fn dot_large(&self) -> Pixels {
+        self.sized(9.)
+    }
+    pub fn hover_wash(&self) -> Hsla {
+        Hsla {
+            a: self.colours.hover.a * 0.05,
+            ..self.colours.hover
+        }
+    }
 
     /// The ascent and the descent at `size`, each rounded.
     pub fn line(&self, size: Pixels) -> Pixels {
@@ -696,6 +713,12 @@ mod tests {
         kept.category_colours = kept.painted(category("Sound"), "Lime");
         assert_eq!(kept.category_colours, "5=Rose,6=Sky,9=Lime");
         assert_eq!(kept.swatch_of(category("Sound")), Some("Lime"));
+        assert_eq!(own_swatch(category("Translations")).0, "Coral");
+        assert_eq!(own_swatch(category("Loads last")).0, "Grey");
+        assert_eq!(
+            kept.painted(category("Translations"), "Violet"),
+            "5=Rose,6=Sky,9=Lime,10=Violet"
+        );
     }
 
     fn at(text_scale: f32) -> Theme {

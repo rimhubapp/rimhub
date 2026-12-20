@@ -5,7 +5,7 @@ use crate::reports::{
     Summary,
 };
 use rimstack_core::base::error::Error;
-use rimstack_core::base::locks::Shared;
+use rimstack_core::base::locks::{Held, Shared};
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::base::translate::{LOCALE, detected};
 use rimstack_core::kept::owntheme;
@@ -16,6 +16,7 @@ use rimstack_core::sources::replacements;
 use rimstack_core::{said, say, say_n};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const GLANCED: usize = 3;
 
@@ -29,7 +30,7 @@ pub fn judge_folder(name: &str, typed: &str) -> FolderVerdict {
     };
     let typed = typed.trim();
     let judged = if typed.is_empty() {
-        Ok(say!("The folder found automatically is used"))
+        Ok(say!("Using the detected folder"))
     } else {
         judge(Os::running(), kind, std::path::Path::new(typed))
     };
@@ -247,7 +248,7 @@ impl App {
         let counts = [
             (say!("Saves"), saved),
             (say!("Snapshots"), Sentence::Number(snapshots as i64)),
-            (say!("Own rules"), Sentence::Number(rules as i64)),
+            (say!("Custom rules"), Sentence::Number(rules as i64)),
             (
                 say!("Community rules"),
                 match community {
@@ -355,7 +356,7 @@ impl App {
         let name = name.trim();
         if name.is_empty() || name.contains(['/', '\\']) {
             return Err(Error::refused(said!(
-                "A language needs a name without slashes"
+                "Remove slashes from the language name"
             )));
         }
         let dir = self.languages_dir();
@@ -370,8 +371,8 @@ impl App {
     }
 
     pub fn own_colours(&self, theme: &str) -> Map<String, Value> {
-        let text = std::fs::read_to_string(self.theme_file()).unwrap_or_default();
-        let file = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+        let kept = self.own_theme.held().clone();
+        let file = kept.unwrap_or_else(|| self.read_own_theme());
         let known = self.settings().get("ownColoursFor").map(String::from);
         let flat_for = match known {
             Some(known) => known,
@@ -386,6 +387,15 @@ impl App {
         owntheme::colours_for(&file, theme, &flat_for)
     }
 
+    /// Kept for `own_colours`, which a change of appearance asks on the window's thread.
+    pub fn read_own_theme(&self) -> Arc<Value> {
+        rimstack_core::base::waits::slow("own colours");
+        let text = std::fs::read_to_string(self.theme_file()).unwrap_or_default();
+        let file = Arc::new(serde_json::from_str::<Value>(&text).unwrap_or(Value::Null));
+        *self.own_theme.held() = Some(file.clone());
+        file
+    }
+
     pub fn start_own_theme(&self, theme: &str, colours: &Value) -> Result<PathBuf, Error> {
         let file = self.theme_file();
         let now = std::fs::read_to_string(&file)
@@ -395,8 +405,10 @@ impl App {
             None => Some(json!({ theme: colours })),
             Some(now) => owntheme::with_theme(&now, theme, colours),
         };
-        if let Some(pretty) = wanted.and_then(|w| serde_json::to_string_pretty(&w).ok()) {
+        let pretty = wanted.and_then(|w| Some((serde_json::to_string_pretty(&w).ok()?, w)));
+        if let Some((pretty, wanted)) = pretty {
             rimstack_core::base::atomic_file::write(&file, pretty)?;
+            *self.own_theme.held() = Some(Arc::new(wanted));
             self.publish(Changes::THEME);
         }
         Ok(file)
@@ -409,25 +421,25 @@ impl App {
             (
                 "rules",
                 "Community Rules Database",
-                Sentence::named("Load-order rules, for Sort"),
+                Sentence::named("Adds load order rules"),
                 community::file_in(data),
             ),
             (
                 "worksOn",
                 "No Version Warning",
-                Sentence::named("Mods that work on this game version without saying so"),
+                Sentence::named("Identifies compatible mods with missing version info"),
                 community::works_on_file(data, &version),
             ),
             (
                 "replacements",
                 "Use This Instead",
-                Sentence::named("Maintained replacements for abandoned mods"),
+                Sentence::named("Suggests replacements for abandoned mods"),
                 replacements::file_in(data),
             ),
             (
                 "names",
                 "Steam Workshop Database",
-                Sentence::named("Names of mods that are not installed"),
+                Sentence::named("Looks up names of missing mods"),
                 workshopdb::file_in(data),
             ),
         ];
@@ -440,7 +452,7 @@ impl App {
                     id,
                     name,
                     used_for: if waiting {
-                        say!("Used once downloaded: {}", used_for.inside())
+                        say!("{} (pending download)", used_for.inside())
                     } else {
                         used_for
                     },
@@ -532,7 +544,7 @@ impl App {
     pub fn set_mod_settings_aside(&self) -> Sentence {
         let paths = self.paths();
         let Some(config) = paths.config.as_ref() else {
-            return say!("The game's settings folder is not known");
+            return say!("Settings folder unknown");
         };
         let aside = rimstack_core::sources::maintenance::free_folder(
             &self

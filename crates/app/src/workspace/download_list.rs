@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ListRow {
     pub id: String,
@@ -25,7 +25,7 @@ pub struct ListRow {
     pub failed: Option<Sentence>,
 }
 
-#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ListAction {
     pub download: bool,
@@ -36,7 +36,7 @@ pub struct ListAction {
     pub label: Sentence,
 }
 
-#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ListShown {
     pub rows: Vec<ListRow>,
@@ -46,7 +46,7 @@ pub struct ListShown {
     pub action: ListAction,
 }
 
-#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddShown {
     pub added: Vec<String>,
@@ -110,9 +110,9 @@ pub fn vet(
             .and_then(|all| all.iter().find(|d| d.id == *id));
         let why = match (found, answer) {
             (Some(d), _) => d.refusal(),
-            (None, Ok(_)) => Some(say!("Steam does not know this item")),
+            (None, Ok(_)) => Some(say!("Item not found on Steam")),
             (None, Err(_)) if in_database(id) => None,
-            (None, Err(_)) => Some(say!("Steam could not be asked about this item")),
+            (None, Err(_)) => Some(say!("Steam item check failed")),
         };
         match why {
             Some(why) => refused.push((id.clone(), why)),
@@ -182,7 +182,7 @@ impl App {
                 size: row.size,
                 size_said: row.size.map(sizes::of_bytes),
                 reason: match &row.why {
-                    Why::Added => say!("Added by you"),
+                    Why::Added => say!("Added manually"),
                     Why::Missing => say!("Missing from your list"),
                     Why::NeededBy(by) => say!("Needed by {}", titled(by)),
                 },
@@ -228,8 +228,8 @@ impl App {
             unknown_said: (!unknown.is_empty()).then(|| {
                 say_n!(
                     unknown.len(),
-                    "{} requirement is not in the database, so it is not added",
-                    "{} requirements are not in the database, so they are not added",
+                    "Skipped {} requirement missing from the database",
+                    "Skipped {} requirements missing from the database",
                     unknown.len()
                 )
             }),

@@ -23,7 +23,7 @@ impl Render for Tip {
             .border_color(c.line)
             .child(
                 div()
-                    .spaced_text(theme, theme.small(), 1.25)
+                    .spaced_text(theme, theme.small(), theme::LEADING_TIGHT)
                     .text_color(c.ink)
                     .child(self.0.clone()),
             )

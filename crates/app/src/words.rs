@@ -75,6 +75,11 @@ pub fn show_in(words: Words) {
     ON_SCREEN.with(|on_screen| *on_screen.borrow_mut() = Rc::new(words));
 }
 
+/// Changes whenever another language is put in use.
+pub fn in_use() -> usize {
+    ON_SCREEN.with(|on_screen| Rc::as_ptr(&on_screen.borrow()) as usize)
+}
+
 /// How many texts the language in use words otherwise than English, as `Theme.words` counted.
 pub fn translated() -> usize {
     ON_SCREEN.with(|on_screen| {

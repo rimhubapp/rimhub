@@ -52,22 +52,25 @@ impl Mods {
             .gap(theme::GAP)
             .child({
                 let me = cx.entity().downgrade();
-                let button = Btn::new("inactive-order", if order_worded { order } else { String::new() })
-                    .icon("arrow-up-down")
-                    .tip(put(&say!("Order the inactive mods")))
-                    .spoken(put(&say!("Order the inactive mods")))
-                    .opens(move |below, window, cx| {
-                        let _ = me.update(cx, |mods, cx| mods.inactive_order_menu(below, window, cx));
-                    });
+                let button = Btn::new(
+                    "inactive-order",
+                    if order_worded { order } else { String::new() },
+                )
+                .icon("arrow-up-down")
+                .tip(put(&say!("Sort inactive mods")))
+                .spoken(put(&say!("Sort inactive mods")))
+                .opens(move |below, window, cx| {
+                    let _ = me.update(cx, |mods, cx| mods.inactive_order_menu(below, window, cx));
+                });
                 super::columns::placed(button, self.layout.menu_buttons.order.clone())
             })
             .child(match drawer {
                 true => hide_button("pin-inactive", "panel-left-open")
-                    .tip(put(&say!("Beside the load order, always open")))
+                    .tip(put(&say!("Keep open beside the load order")))
                     .on_click(cx.listener(|mods, _, _, cx| mods.set_hidden(false, cx))),
                 false => hide_button("hide-inactive", "panel-left-close")
                     .tip(put(&say!(
-                        "Folds the list into a bar at the left edge; its button opens the list over the load order"
+                        "Collapse the list. Reopen it from the left edge."
                     )))
                     .on_click(cx.listener(|mods, _, _, cx| mods.set_hidden(true, cx))),
             });
@@ -86,22 +89,18 @@ impl Mods {
         });
         let only_new = self.reads.fresh > 0 && self.filter_text(cx) == "is:new";
         let activate = only_new.then(|| {
-            div()
-                .flex()
-                .px(theme::GAP_LARGE)
-                .pb(theme::GAP)
-                .child(
-                    Btn::new(
-                        "activate-fresh",
-                        put(&say!("Activate all {}", count(self.reads.fresh))),
-                    )
-                    .primary()
-                    .enabled(!self.list.read(cx).previewing())
-                    .tip(put(&say!(
-                        "Each goes where its rules put it in the load order. One Undo takes them all back."
-                    )))
-                    .on_click(cx.listener(|mods, _, _, cx| mods.activate_fresh(cx))),
+            div().flex().px(theme::GAP_LARGE).pb(theme::GAP).child(
+                Btn::new(
+                    "activate-fresh",
+                    put(&say!("Activate all {}", count(self.reads.fresh))),
                 )
+                .primary()
+                .enabled(!self.list.read(cx).previewing())
+                .tip(put(&say!(
+                    "Follow load rules for each mod. Undo reverses all moves."
+                )))
+                .on_click(cx.listener(|mods, _, _, cx| mods.activate_fresh(cx))),
+            )
         });
         let shows = !super::columns::chosen(&self.view, &self.orders, Side::Inactive).is_empty();
         let headings = shows.then(|| {
@@ -147,7 +146,7 @@ impl Mods {
                                 d.child(
                                     Chip::new(said)
                                         .tone(c.ok)
-                                        .tip(put(&say!("Installed since the game was last started from RimStack. Click to show only these.")))
+                                        .tip(put(&say!("Show mods installed since the last launch from RimStack.")))
                                         .on_click(
                                             "fresh-chip",
                                             cx.listener(|mods, _, _, cx| {

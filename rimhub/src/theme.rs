@@ -193,13 +193,13 @@ impl Theme {
     /// Category colours: RimStack's curated swatches on built-in themes so categories stay
     /// distinct, harmonious, and >= 3:1 against every panel and row surface.
     pub fn hue(&self, at: usize) -> Color {
-        const DARK_SWATCHES: [&str; 9] = [
+        const DARK_SWATCHES: [&str; 11] = [
             "#a58cf0", "#aab5c6", "#6f8ff0", "#6fd08a", "#4cc6f2", "#ee82bb", "#3fcab6", "#b6d84e",
-            "#b0b0ba",
+            "#b0b0ba", "#c98277", "#a58cf0",
         ];
-        const LIGHT_SWATCHES: [&str; 9] = [
+        const LIGHT_SWATCHES: [&str; 11] = [
             "#605299", "#505b68", "#356b91", "#3f732b", "#257096", "#91406b", "#307369", "#5c6e18",
-            "#5a5a63",
+            "#5a5a63", "#8f4a3f", "#605299",
         ];
         if self.name == ThemeName::Own {
             let (l, c) = self.hue_tone();

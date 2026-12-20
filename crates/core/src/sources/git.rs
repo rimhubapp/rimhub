@@ -128,7 +128,7 @@ fn repository_of(mod_root: &Path) -> Result<std::path::PathBuf> {
     match (dunce::canonicalize(&named), dunce::canonicalize(mod_root)) {
         (Ok(repository), Ok(root)) if repository.starts_with(&root) => Ok(repository),
         _ => Err(Error::refused(said!(
-            "Its .git file points outside the mod: RimStack does not run Git there"
+            "RimStack skips Git operations because .git points outside the mod folder"
         ))),
     }
 }
@@ -138,7 +138,7 @@ fn in_checkout(mod_root: &Path) -> Result<std::process::Command> {
     let repository = repository_of(mod_root)?;
     if repository.join("commondir").exists() {
         return Err(Error::refused(said!(
-            "It is a linked Git worktree: RimStack does not run Git there"
+            "RimStack skips Git operations in linked worktrees"
         )));
     }
     let listed = crate::base::program::run(
@@ -165,7 +165,7 @@ fn in_checkout(mod_root: &Path) -> Result<std::process::Command> {
     named.dedup();
     if !named.is_empty() {
         return Err(Error::refused(said!(
-            "Its Git settings go beyond a plain clone's ({}): RimStack does not run Git there",
+            "RimStack skips Git operations because this clone has custom settings ({})",
             named.join(", ")
         )));
     }
@@ -202,7 +202,7 @@ fn ran(git: &mut std::process::Command, limit: std::time::Duration) -> Result<St
 pub fn clone(link: &str, mods: &Path) -> Result<std::path::PathBuf> {
     let into = folder_for(link, mods);
     if into.exists() {
-        return Err(Error::refused(said!("{} is there already", into.display())));
+        return Err(Error::refused(said!("{} already exists", into.display())));
     }
     // `--` ends the options: a link starting with `-` must not be read as one.
     let mut cloning = git();
@@ -246,7 +246,7 @@ fn followed(mod_root: &Path) -> Result<&'static str> {
     match default_branch_noted(mod_root)? {
         true => Ok(DEFAULT_BRANCH),
         false => Err(Error::refused(said!(
-            "It is on no branch, and its remote names no default one"
+            "No branch is checked out and the remote has no default branch"
         ))),
     }
 }
@@ -352,7 +352,7 @@ pub fn move_to(mod_root: &Path, hash: &str) -> Result<()> {
     )?;
     if own != "0" {
         return Err(Error::refused(said!(
-            "The folder has local commits that would be lost"
+            "Updating would discard local commits"
         )));
     }
     let reset = ["reset", "--quiet", "--keep", hash];

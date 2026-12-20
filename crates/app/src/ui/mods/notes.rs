@@ -68,21 +68,30 @@ impl Mods {
         self.changed(cx);
     }
 
-    pub(super) fn compare_with(&mut self, other: ModId, cx: &mut Context<Self>) {
+    /// The Textures tab's conflicts, narrowed to the textures this mod shares with `other`.
+    pub(super) fn conflicts_with(&mut self, other: ModId, cx: &mut Context<Self>) {
+        use crate::ui::navigate::{Go, go};
+        use crate::ui::textures::conflicts::Narrow;
+        use crate::workspace::textures::conflict_list::Mode;
         let list = self.list.read(cx);
         let Some(id) = list.selected_id() else {
             return;
         };
         if let Some((earlier, later)) = list.order.list(Side::Active).in_load_order(id, other) {
-            self.open_compare(earlier, later, cx);
+            go(
+                Go::TextureConflicts(Mode::Mods, Narrow::Pair(earlier, later)),
+                cx,
+            );
         }
     }
 
-    /// Whether or not the mod is active: the game's textures are there before any mod's.
-    pub(super) fn compare_with_game(&mut self, cx: &mut Context<Self>) {
-        let game = super::super::app(cx).game_itself();
-        if let (Some(game), Some(id)) = (game, self.selected_id(cx)) {
-            self.open_compare(game, id, cx);
+    /// The Textures tab's vanilla textures, narrowed to those this mod replaces.
+    pub(super) fn conflicts_with_game(&mut self, cx: &mut Context<Self>) {
+        use crate::ui::navigate::{Go, go};
+        use crate::ui::textures::conflicts::Narrow;
+        use crate::workspace::textures::conflict_list::Mode;
+        if let Some(id) = self.selected_id(cx) {
+            go(Go::TextureConflicts(Mode::Vanilla, Narrow::Mod(id)), cx);
         }
     }
 

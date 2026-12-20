@@ -1,7 +1,7 @@
 use super::{Workshop, acts};
 use crate::ui::focus;
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{TextSized, icon, label, with_alpha};
+use crate::ui::widgets::{TextSized, icon, label};
 use crate::words::put;
 use crate::workspace::browse::{Offer, Row};
 use gpui::{
@@ -106,7 +106,7 @@ impl RenderOnce for Card {
             .rounded(theme::CORNER_LARGE)
             .bg(c.card)
             .cursor_pointer()
-            .hover(|d| d.bg(gpui::Hsla::blend(c.card, with_alpha(c.hover, 0.05))))
+            .hover(|d| d.bg(gpui::Hsla::blend(c.card, theme.hover_wash())))
             .child(
                 div()
                     .absolute()

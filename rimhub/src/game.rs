@@ -29,6 +29,8 @@ pub struct Game {
     /// What the last start found was taken for mods that look unchanged: `live` reads them all
     /// behind the window and puts right what differs.
     pub unconfirmed: bool,
+    /// Each mod folder's `live::mod_stamps` as they were taken before the library was read.
+    pub stamps: HashMap<PathBuf, u64>,
 }
 
 /// A save to run off the window's thread.
@@ -51,7 +53,7 @@ fn workshop_found(found: &paths::Paths) -> paths::Paths {
                     dir.file_name()
                         .is_some_and(|name| name.eq_ignore_ascii_case("steamapps"))
                 })
-                .map(|dir| dir.join("workshop/content").join(paths::APP_ID))
+                .map(|dir| dir.join("workshop/content").join(paths::APP_ID.to_string()))
         });
     }
     found
@@ -123,6 +125,7 @@ impl Game {
             config,
             saved_ids,
             unconfirmed: false,
+            stamps: stamps.clone(),
         })
     }
 
@@ -139,6 +142,7 @@ impl Game {
             config,
             saved_ids,
             unconfirmed: false,
+            stamps: HashMap::new(),
         }
     }
 

@@ -384,6 +384,44 @@ fn an_offline_check_says_why_and_keeps_the_last_answer() {
     assert!(shown_of(&app, Via::Git).is_some());
 }
 
+/// Steam answering for the watched item and failing for the installed one.
+struct Half;
+
+impl Ask for Half {
+    fn details(&self, _: &[String]) -> Result<Vec<Details>, String> {
+        Err("asked for a whole answer".into())
+    }
+
+    fn details_partly(&self, _: &[String]) -> Answer {
+        Answer {
+            found: vec![details("777", "Watched", 12)],
+            unasked: vec!["123".into()],
+            problem: Some("Steam couldn't be reached".into()),
+        }
+    }
+
+    fn behind(&self, _: &Path) -> Result<u64, String> {
+        Ok(0)
+    }
+}
+
+#[test]
+fn a_check_answered_in_part_takes_that_part_and_keeps_the_rest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = installed(tmp.path());
+    app.settings.prefs.workshop_watched.insert("777".into(), 10);
+    app.mod_updates.remote.ask = Some(Arc::new(Fixed(Ok(vec![details("123", "Steam", 9)]))));
+    app.apply(&Action::ModUpdatesCheck).unwrap();
+    assert!(shown_of(&app, Via::Steam).is_some());
+
+    app.mod_updates.remote.ask = Some(Arc::new(Half));
+    app.apply(&Action::ModUpdatesCheck).unwrap();
+    assert!(shown_of(&app, Via::Steam).is_some());
+    assert!(shown_of(&app, Via::Watched).is_some());
+    let r = &app.mod_updates.remote.report;
+    assert_eq!(r.problem.as_deref(), Some("Steam couldn't be reached"));
+}
+
 #[test]
 fn a_checkout_git_cannot_reach_is_listed_as_not_checked() {
     if !git_here() {

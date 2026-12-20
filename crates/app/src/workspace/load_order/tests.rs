@@ -330,7 +330,8 @@ fn a_list_saved_here_is_never_taken_for_one_written_outside() {
     app.write_list(&saving.file, &saving.written, &saving.expected)
         .unwrap();
     assert_eq!(app.stamps().mods_config, 0);
-    order.saved(&app, saving.list);
+    let activated = app.dated(&saving.list, crate::workspace::now_secs());
+    order.saved(&app, saving.list, activated);
 
     assert_eq!(app.stamps().mods_config, 0);
 }
@@ -358,7 +359,7 @@ fn a_file_written_outside_is_not_saved_over_until_its_list_or_ours_is_kept() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     assert!(app.session().is_dirty());
 
-    order.keep_file(&app, false);
+    order.keep_file(&app, false, app.list_on_disk());
     assert_eq!(app.session().current(), ["ludeon.rimworld", "ann.roads"]);
     order.save(&app).unwrap();
     let written = std::fs::read_to_string(&file).unwrap();
@@ -374,7 +375,7 @@ fn taking_the_list_of_a_file_written_outside_leaves_nothing_to_save() {
 
     assert_ne!(app.stamps().mods_config, 0);
 
-    order.keep_file(&app, true);
+    order.keep_file(&app, true, app.list_on_disk());
 
     assert_eq!(app.session().current(), ["ludeon.rimworld", "other.mod"]);
     assert!(!app.session().is_dirty());
@@ -431,7 +432,8 @@ fn a_sort_of_a_list_in_order_moves_nothing_and_says_so() {
     order.preview_sort(&app);
     assert!(!order.previewing());
     assert!(!order.sort_note.is_empty());
-    assert_eq!(order.sort_count().map(|count| count.moves(&app)), Some(0));
+    let counted = order.sort_count().map(|count| count.count(&app));
+    assert_eq!(counted.map(|counted| order.counted(counted)), Some(0));
 }
 
 fn nothing_found() -> crate::workspace::Conflicts {
@@ -663,7 +665,7 @@ fn several_mods_filed_at_once_go_to_the_category_chosen_unless_a_rule_holds_one(
         .file_under(&app, &ids[..2], textures)
         .unwrap()
         .to_string();
-    assert!(said.starts_with("Sits among Content because"), "{said}");
+    assert!(said.starts_with("Placed in Content because"), "{said}");
 }
 
 #[test]
@@ -809,6 +811,35 @@ fn times_the_mods_tab_on_this_machines_install() {
     time("set_filter a", &mut || order.set_filter("a"));
     time("set_filter ''", &mut || order.set_filter(""));
     time("sync", &mut || order.sync(&app));
+    let read_files = |what: &str, order: &LoadOrder| {
+        let members = order.files_to_read(&app).unwrap_or_default();
+        let started = std::time::Instant::now();
+        app.read_active_files(members);
+        eprintln!("{what}: {:?}", started.elapsed());
+    };
+    read_files("files read, first", &order);
+    let added: Vec<ModId> = order
+        .rows(&app, Side::Inactive)
+        .iter()
+        .filter(|r| !r.is_header)
+        .filter_map(|r| r.mod_id)
+        .take(5)
+        .collect();
+    order.take_all(&app, Side::Inactive, &added, None);
+    read_files("files read, 5 mods added", &order);
+    time("sort count", &mut || {
+        let counted = order.sort_count().map(|count| count.count(&app));
+        let _ = counted.map(|counted| order.counted(counted));
+    });
+    let preview = |what: &str, order: &mut LoadOrder| {
+        let started = std::time::Instant::now();
+        order.preview_sort(&app);
+        eprintln!("{what}: {:?}", started.elapsed());
+        order.drop_sort(&app);
+    };
+    preview("sort preview after the count", &mut order);
+    preview("sort preview again", &mut order);
+    time("rescan", &mut || app.rescan());
 }
 
 #[test]

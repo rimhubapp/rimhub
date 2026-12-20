@@ -22,8 +22,11 @@ pub enum Go {
     /// The mods list narrowed to the mods that have a replacement.
     ReplacedInMods,
     FindBroken,
-    /// Every texture of the game the active mods replace, beside the game's own.
-    CompareWithGame,
+    /// The Textures tab's conflicts, read for one comparison and narrowed.
+    TextureConflicts(
+        crate::workspace::textures::conflict_list::Mode,
+        super::textures::conflicts::Narrow,
+    ),
     Browse(String),
     Subscribe(String),
     Redownload(ModId),

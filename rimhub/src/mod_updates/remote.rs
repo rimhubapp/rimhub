@@ -56,11 +56,34 @@ pub fn data_dir() -> Option<PathBuf> {
 pub trait Ask: Send + Sync {
     /// Blocks: Steam's details of Workshop ids. Ids it doesn't know are left out.
     fn details(&self, ids: &[String]) -> Result<Vec<Details>, String>;
+    /// Blocks: `details`, keeping what was answered when only a part of the asking failed.
+    fn details_partly(&self, ids: &[String]) -> Answer {
+        match self.details(ids) {
+            Ok(found) => Answer {
+                found,
+                ..Answer::default()
+            },
+            Err(why) => Answer {
+                unasked: ids.to_vec(),
+                problem: Some(why),
+                ..Answer::default()
+            },
+        }
+    }
     fn hub_key(&self, _kept: bool) -> Option<rimstack_core::rimworld::steamapi::ApiKey> {
         None
     }
     /// Blocks: fetches the checkout's remote and counts the commits it's behind.
     fn behind(&self, checkout: &Path) -> Result<u64, String>;
+}
+
+/// What Steam said of the ids it was asked about.
+#[derive(Default)]
+pub struct Answer {
+    pub found: Vec<Details>,
+    /// Ids whose ask failed: nothing new is known of them.
+    pub unasked: Vec<String>,
+    pub problem: Option<String>,
 }
 
 /// Steam's Web API and the Git installed on the system.
@@ -73,6 +96,20 @@ impl Ask for Web {
 
     fn details(&self, ids: &[String]) -> Result<Vec<Details>, String> {
         workshop::fetch_details(ids).map_err(|e| put(e.sentence()))
+    }
+
+    fn details_partly(&self, ids: &[String]) -> Answer {
+        let mut all = Answer::default();
+        for (batch, answer) in workshop::fetch_batches(ids) {
+            match answer {
+                Ok(found) => all.found.extend(found),
+                Err(e) => {
+                    all.unasked.extend_from_slice(batch);
+                    all.problem = Some(put(e.sentence()));
+                }
+            }
+        }
+        all
     }
 
     fn behind(&self, checkout: &Path) -> Result<u64, String> {
@@ -809,57 +846,59 @@ impl Job {
                 .collect();
             let key = ask.hub_key(self.keep_key && !keyed_ids.is_empty());
             let answer = if asked.is_empty() {
-                Ok(Vec::new())
+                Answer::default()
             } else if let Some(key) = key {
                 match crate::hub::details::keyed(&keyed_ids, &key) {
                     Ok(mut found) => {
                         let rest: Vec<_> = asked
-                            .into_iter()
-                            .filter(|id| !self.hub_ids.contains(id))
+                            .iter()
+                            .filter(|id| !self.hub_ids.contains(*id))
+                            .cloned()
                             .collect();
-                        if rest.is_empty() {
-                            Ok(found)
-                        } else {
-                            ask.details(&rest).map(|other| {
-                                found.extend(other);
-                                found
-                            })
-                        }
+                        let mut answer = match rest.is_empty() {
+                            true => Answer::default(),
+                            false => ask.details_partly(&rest),
+                        };
+                        found.append(&mut answer.found);
+                        Answer { found, ..answer }
                     }
                     Err(()) => {
                         fallback = true;
-                        ask.details(&asked)
+                        ask.details_partly(&asked)
                     }
                 }
             } else {
                 fallback = self.keep_key && !keyed_ids.is_empty();
-                ask.details(&asked)
+                ask.details_partly(&asked)
             };
-            match answer {
-                Ok(details) => {
-                    let ours: Vec<String> = ids.iter().cloned().collect();
-                    let mine: Vec<Details> = details
-                        .iter()
-                        .filter(|d| ids.contains(&d.id))
-                        .cloned()
-                        .collect();
-                    times.extend(
-                        mine.iter()
-                            .filter(|d| !d.banned && d.updated > 0)
-                            .map(|d| (d.id.clone(), d.updated)),
-                    );
-                    kept.answered(&ours, &mine, now());
-                    watched = details
-                        .into_iter()
-                        .filter(|d| self.watched.contains_key(&d.id))
-                        .map(|d| {
-                            let installed = ids.contains(&d.id);
-                            (d.id, d.title, d.updated, installed)
-                        })
-                        .collect();
-                }
-                Err(why) => problem = Some(why),
+            let unasked: BTreeSet<&String> = answer.unasked.iter().collect();
+            // Nothing answered at all leaves the last check as it was.
+            if asked.iter().any(|id| !unasked.contains(id)) || asked.is_empty() {
+                let (missed, ours): (Vec<String>, Vec<String>) =
+                    ids.iter().cloned().partition(|id| unasked.contains(id));
+                let mine: Vec<Details> = answer
+                    .found
+                    .iter()
+                    .filter(|d| ids.contains(&d.id))
+                    .cloned()
+                    .collect();
+                times.extend(
+                    mine.iter()
+                        .filter(|d| !d.banned && d.updated > 0)
+                        .map(|d| (d.id.clone(), d.updated)),
+                );
+                kept.answered(&ours, &mine, &missed, now());
+                watched = answer
+                    .found
+                    .into_iter()
+                    .filter(|d| self.watched.contains_key(&d.id))
+                    .map(|d| {
+                        let installed = ids.contains(&d.id);
+                        (d.id, d.title, d.updated, installed)
+                    })
+                    .collect();
             }
+            problem = answer.problem;
             let said = self.checkouts_asked(ask.as_ref());
             git.extend(
                 said.iter()

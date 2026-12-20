@@ -14,11 +14,9 @@ impl App {
     fn installed_mod<T>(&self, id: ModId, with: impl FnOnce(&Installed) -> T) -> Result<T, Error> {
         let loaded = self.library();
         let (library, _) = loaded.as_ref().as_ref().map_err(Clone::clone)?;
-        let found = library.get(id).ok_or_else(|| {
-            Error::refused(said!(
-                "That mod has moved since it was read; read the folders again"
-            ))
-        })?;
+        let found = library
+            .get(id)
+            .ok_or_else(|| Error::refused(said!("This mod has moved. Rescan the mod folders.")))?;
         Ok(with(found))
     }
 
@@ -64,7 +62,7 @@ impl App {
                 .key()
                 .is_some_and(|key| active.iter().any(|a| a.eq_ignore_ascii_case(&key)));
             match (m.source, in_use && !replaced) {
-                (Source::Official, _) => Err(Error::refused(said!("The game's own mods stay"))),
+                (Source::Official, _) => Err(Error::refused(said!("Keeps the base game mods"))),
                 (_, true) => Err(Error::refused(said!("Deactivate it first"))),
                 _ => Ok(m.path.clone()),
             }
@@ -86,29 +84,25 @@ impl App {
         let into = Line::path(&local);
         let (title, lines) = match copyable.as_slice() {
             [(_, one)] => (
-                say!("Copy {} to the game's Mods folder", one.display_name()),
+                say!("Copy {} to Mods folder", one.display_name()),
                 vec![
                     Line::Said(say!("From")),
                     Line::path(&one.path),
-                    Line::Said(say!("Into")),
+                    Line::Said(say!("To")),
                     into,
-                    Line::Said(say!(
-                        "The Workshop copy stays where it is; Steam keeps updating that one, not this."
-                    )),
+                    Line::Said(say!("Steam updates the Workshop copy only.")),
                 ],
             ),
             many => (
                 say_n!(
                     many.len(),
-                    "Copy {} mod to the game's Mods folder",
-                    "Copy {} mods to the game's Mods folder"
+                    "Copy {} mod to Mods folder",
+                    "Copy {} mods to Mods folder"
                 ),
                 vec![
-                    Line::Said(say!("Into")),
+                    Line::Said(say!("To")),
                     into,
-                    Line::Said(say!(
-                        "The Workshop copies stay where they are; Steam keeps updating those, not these."
-                    )),
+                    Line::Said(say!("Steam updates the Workshop copies only.")),
                 ],
             ),
         };
@@ -124,7 +118,7 @@ impl App {
         let local = self
             .paths()
             .local_mods()
-            .ok_or_else(|| Error::refused(said!("The game's folder is not known")))?;
+            .ok_or_else(|| Error::refused(said!("Game folder unknown")))?;
         let loaded = self.library();
         let (library, _) = loaded.as_ref().as_ref().map_err(Clone::clone)?;
         let failed: Vec<Error> = library
@@ -303,13 +297,10 @@ mod tests {
         let (core, local_roads) = (by_folder(&app, "Core"), by_folder(&app, "roads"));
         let offer = app.copy_offer(&[core, local_roads, hats, roads, boots]);
         assert_eq!(offer.ids, [hats, boots]);
-        assert_eq!(
-            offer.title.to_string(),
-            "Copy 2 mods to the game's Mods folder"
-        );
+        assert_eq!(offer.title.to_string(), "Copy 2 mods to Mods folder");
         assert_eq!(
             app.copy_offer(&[hats, roads]).title.to_string(),
-            "Copy Ann.Hats to the game's Mods folder"
+            "Copy Ann.Hats to Mods folder"
         );
         std::fs::create_dir_all(tmp.path().join("game/Mods/789")).unwrap();
         let problem = app.copy_to_local(&[hats, boots, roads, core]).unwrap_err();

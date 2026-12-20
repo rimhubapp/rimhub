@@ -227,10 +227,11 @@ impl Real {
         // Steam downloads into `workshop/downloads/<game>/<id>`, then moves it to the content
         // folder the library reads.
         let arrived = workshop.join(&job.source);
-        let downloading = workshop
-            .parent()
-            .and_then(Path::parent)
-            .map(|w| w.join("downloads").join(paths::APP_ID).join(&job.source));
+        let downloading = workshop.parent().and_then(Path::parent).map(|w| {
+            w.join("downloads")
+                .join(paths::APP_ID.to_string())
+                .join(&job.source)
+        });
         let started = Instant::now();
         while !arrived.join("About").is_dir() {
             if cancel.load(Ordering::Relaxed) {

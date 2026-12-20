@@ -128,17 +128,7 @@ fn plain(html: &str) -> String {
             _ => {}
         }
     }
-    let entities = [
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&quot;", "\""),
-        ("&#039;", "'"),
-        ("&amp;", "&"),
-    ];
-    let text = entities
-        .iter()
-        .fold(text, |text, (from, to)| text.replace(from, to));
-    text.trim().to_string()
+    crate::base::markup::unescaped(&text).trim().to_string()
 }
 
 /// Changes are counted from the newer of the last launch from here and the game's log,
@@ -179,13 +169,7 @@ pub enum NotesProblem {
 pub fn fetch_steam_notes(workshop_id: &str) -> Result<Vec<Note>, NotesProblem> {
     let url = format!("https://steamcommunity.com/sharedfiles/filedetails/changelog/{workshop_id}");
     let failed = |e: ureq::Error| NotesProblem::Failed(format!("steamcommunity.com: {e}"));
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(30)))
-        .http_status_as_error(false)
-        // Steam's site answers 429 to whatever calls itself "ureq/…" (seen 2026-12-13).
-        .user_agent(ureq::config::AutoHeaderValue::None)
-        .build()
-        .into();
+    let agent = crate::base::web::community_agent();
     let mut answer = agent.get(&url).call().map_err(failed)?;
     let status = answer.status().as_u16();
     if status == 429 {
@@ -207,7 +191,9 @@ pub fn git_notes(checkout: &Path, since: u64) -> Vec<Note> {
             .map(|(time, text)| Note { time, text })
             .collect(),
         Err(problem) => {
-            crate::problem!("{}: {problem}", checkout.display());
+            if problem.kind() != crate::base::error::Kind::Refused {
+                crate::problem!("{}: {problem}", checkout.display());
+            }
             Vec::new()
         }
     }

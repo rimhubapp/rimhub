@@ -35,7 +35,7 @@ impl Mods {
         self.layout.shown[side as usize] = columns.fitting.iter().map(|(key, _)| *key).collect();
         let me = cx.entity().downgrade();
         let tip = put(&say!(
-            "Click to order the list by this column; click again to reverse it. Right-click to choose the columns. Drag it, or press Ctrl + Alt + Left or Right, to move it."
+            "Click to sort. Click again to reverse. Right-click to choose columns. Drag or use Ctrl + Alt + Left or Right to move a column."
         ));
         let named = ["", "name"]
             .into_iter()

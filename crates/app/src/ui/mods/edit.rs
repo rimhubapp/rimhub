@@ -7,7 +7,7 @@ use gpui::{Context, KeyDownEvent, Window};
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::rimworld::modsconfig;
-use rimstack_core::{say, say_n};
+use rimstack_core::{said, say, say_n};
 
 pub type AfterSave = Box<dyn FnOnce(&mut Mods, &mut Context<Mods>)>;
 
@@ -241,10 +241,18 @@ impl Mods {
     /// The list on disk taken in place of this one, or this one kept to overwrite it.
     pub fn keep_file(&mut self, take: bool, cx: &mut Context<Self>) {
         let app = super::super::app(cx);
-        self.edit_list(cx, |list, _| list.order.keep_file(&app, take));
-        self.status.save_problem.clear();
-        self.status.file_changed = false;
-        self.changed(cx);
+        let reading = app.clone();
+        crate::jobs::run(
+            "list on disk",
+            cx,
+            move || reading.list_on_disk(),
+            move |mods, on_disk, cx| {
+                mods.edit_list(cx, |list, _| list.order.keep_file(&app, take, on_disk));
+                mods.status.save_problem.clear();
+                mods.status.file_changed = false;
+                mods.changed(cx);
+            },
+        );
     }
 
     /// Writes the load order to ModsConfig.xml off the window's thread; `then` runs once written.
@@ -272,19 +280,33 @@ impl Mods {
             "save",
             cx,
             move || {
-                let snapshot = worker.snapshot("@saving", &before);
-                let written = worker.write_list(&saving.file, &saving.written, &saving.expected);
-                if written.is_ok() {
-                    let said = say!("Saved the load order: {}", changes.inside());
-                    worker.note_change(said, snapshot.as_deref());
-                }
-                (saving.list, written)
+                let write = || {
+                    let snapshot = worker.snapshot("@saving", &before);
+                    let written =
+                        worker.write_list(&saving.file, &saving.written, &saving.expected);
+                    if written.is_ok() {
+                        let said = say!("Saved the load order: {}", changes.inside());
+                        worker.note_change(said, snapshot.as_deref());
+                    }
+                    written
+                };
+                let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write))
+                    .unwrap_or_else(|_| {
+                        Err(rimstack_core::base::error::Error::refused(said!(
+                            "RimStack stopped after an error. See Diagnostics for details."
+                        )))
+                    });
+                let activated = written
+                    .is_ok()
+                    .then(|| worker.dated(&saving.list, crate::workspace::now_secs()))
+                    .flatten();
+                (saving.list, written, activated)
             },
-            move |mods, (list, written), cx| {
+            move |mods, (list, written, activated), cx| {
                 mods.edit_list(cx, |state, _| {
                     state.saving = false;
                     if written.is_ok() {
-                        state.order.saved(&app, list);
+                        state.order.saved(&app, list, activated);
                     }
                 });
                 mods.status.save_problem = crate::words::why_not(&written);
@@ -675,7 +697,7 @@ impl Mods {
             list.order.take_all(&app, Side::Inactive, &ids, None)
         });
         self.changed(cx);
-        self.done_said(say!("Activated the needed mods"), cx);
+        self.done_said(say!("Activated required mods"), cx);
     }
 
     pub fn chosen_details(&self) -> Option<std::rc::Rc<crate::workspace::load_order::Details>> {

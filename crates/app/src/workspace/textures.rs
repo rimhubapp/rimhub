@@ -3,9 +3,10 @@ use rayon::prelude::*;
 use rimstack_core::base::error::Error;
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::base::sizes;
+use rimstack_core::mods::covers::Covers;
 use rimstack_core::mods::hidden::Hidden;
 use rimstack_core::mods::library::{Installed, Library, ModId};
-use rimstack_core::mods::{conflicts, ddsaudit, texdiff, textures};
+use rimstack_core::mods::{ddsaudit, texdiff, textures};
 use rimstack_core::rimworld::engine::Engine;
 use rimstack_core::{said, say, say_n};
 use serde::Serialize;
@@ -13,15 +14,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-mod compared;
+pub mod conflict_list;
 mod faint;
 mod folders;
 pub(crate) mod game;
 mod spare;
-pub use compared::{Comparison, Shared, Side};
-use compared::{Held, Pair};
 pub use faint::Opacity;
-pub use folders::{Row, every_folder, is_in, rows};
+pub use folders::{Row, folders_in, rows_of};
 pub use spare::SpareFound;
 
 const PROGRESS_EVERY: usize = 20;
@@ -110,13 +109,16 @@ pub fn shown(rows: &[textures::Row], active_only: bool, converts: bool) -> Textu
     }
 }
 
+/// DDS files up to this many times their PNG's size are not worth a word.
+const DDS_GROWTH_SAID: f64 = 1.2;
+
 fn sizes_said(png_mb: f64, dds_mb: f64, converts: bool) -> Option<Sentence> {
     if png_mb <= 0.0 {
         return None;
     }
     let (png, dds) = sizes::together(png_mb, dds_mb);
-    let sizes = say!("{} PNG  →  {} DDS", png.inside(), dds.inside());
-    if !converts || dds_mb <= png_mb * 1.2 {
+    let sizes = say!("{} PNG to {} DDS", png.inside(), dds.inside());
+    if !converts || dds_mb <= png_mb * DDS_GROWTH_SAID {
         return Some(sizes);
     }
     let bigger = say!(
@@ -134,7 +136,7 @@ pub struct TextureRows {
 
 pub fn no_conversion() -> Sentence {
     say!(
-        "From 1.7 the game compresses each texture once and keeps it, so a DDS no longer loads faster: RimStack converts nothing. The DDS files only take room."
+        "RimWorld 1.7 and later cache compressed textures. DDS files no longer help, so conversion is off."
     )
 }
 
@@ -158,6 +160,10 @@ pub struct Difference {
 impl App {
     pub fn hidden_file(&self) -> PathBuf {
         self.data_dir().join("hidden.json")
+    }
+
+    pub fn covers_file(&self) -> PathBuf {
+        self.data_dir().join("covers.json")
     }
 
     fn skipped_textures(&self) -> HashSet<String> {
@@ -293,7 +299,7 @@ impl App {
                 rimstack_core::problem!("{problem}");
                 self.textures_changed();
                 return said!(
-                    "The list of the DDS files RimStack made could not be saved: {}",
+                    "Failed to save the list of DDS files created by RimStack ({})",
                     problem.within()
                 );
             }
@@ -307,8 +313,8 @@ impl App {
             0 => Sentence::default(),
             n => say_n!(
                 n,
-                "{} texture could not be converted; it keeps using its PNG.",
-                "{} textures could not be converted; they keep using their PNG."
+                "Failed to convert {} texture. RimWorld will use the PNG.",
+                "Failed to convert {} textures. RimWorld will use the PNGs."
             ),
         }
     }
@@ -379,86 +385,6 @@ impl App {
         self.folders_read(library, root, &self.active_keys(library))
     }
 
-    /// `earlier` loads first; the game itself stands for all its own textures, its
-    /// expansions' among them.
-    pub fn compare_textures(&self, earlier: ModId, later: ModId) -> Option<Comparison> {
-        let loaded = self.library();
-        let (library, _) = loaded.as_ref().as_ref().ok()?;
-        let (one, other) = (library.get(earlier)?, library.get(later)?);
-        if game::is_the_game(one) {
-            return self.compare_with_game(library, earlier, later);
-        }
-        let first = conflicts::files_with_hidden(&self.loaded_folders(library, earlier));
-        let mut second = conflicts::files_with_hidden(&self.loaded_folders(library, later));
-        let both = first
-            .into_iter()
-            .filter_map(|(name, one)| {
-                let other = second.remove(&name)?;
-                Some((name, one, other))
-            })
-            .map(|(name, one, held)| Pair {
-                name,
-                earlier: Held::of(one),
-                later: Held::of(held),
-                later_name: other.display_name().to_string(),
-                others: Vec::new(),
-                packed: None,
-            });
-        let side = |id, m: &Installed| Side {
-            id,
-            name: m.display_name().to_string(),
-            folder: m.path.clone(),
-        };
-        let (earlier, later) = (side(earlier, one), side(later, other));
-        Some(Comparison::of(earlier, Some(later), both))
-    }
-
-    /// Keeping the earlier mod's renames the later one's file, and any other mod's;
-    /// keeping the later one's restores every file.
-    pub fn keep_textures(&self, chosen: &[&Shared], keep_earlier: bool) -> Result<(), Error> {
-        let file = self.hidden_file();
-        let mut hidden = Hidden::read(&file);
-        let done = chosen.iter().try_for_each(|shared| {
-            hidden.unhide(&shared.earlier)?;
-            hidden.unhide(&shared.later)?;
-            match keep_earlier {
-                true => [&shared.later]
-                    .into_iter()
-                    .chain(&shared.others)
-                    .try_for_each(|file| hidden.hide(file)),
-                false => Ok(()),
-            }
-        });
-        let written = hidden.write(&file);
-        self.textures_changed();
-        done.and(written)
-    }
-
-    pub fn keep_all_textures(
-        &self,
-        comparison: &Comparison,
-        keep_earlier: bool,
-    ) -> Result<Sentence, Error> {
-        let Some(later) = &comparison.later else {
-            return Ok(Sentence::default());
-        };
-        let all: Vec<&Shared> = comparison.textures.iter().collect();
-        self.keep_textures(&all, keep_earlier)?;
-        if !keep_earlier {
-            return Ok(Sentence::default());
-        }
-        let (n, name) = (all.len(), later.name.as_str());
-        let aside = say_n!(
-            n,
-            "Set aside {} texture of {}",
-            "Set aside {} textures of {}",
-            name
-        );
-        let folder = later.folder.to_string_lossy();
-        self.note(aside.clone(), format!("unhide {folder}"));
-        Ok(aside)
-    }
-
     pub fn hidden_in(&self, id: ModId) -> usize {
         let loaded = self.library();
         let Some(m) = loaded.as_ref().as_ref().ok().and_then(|(l, _)| l.get(id)) else {
@@ -466,8 +392,10 @@ impl App {
         };
         let hidden = Hidden::read(&self.hidden_file());
         let pngs = hidden.in_mod(&m.path).into_iter();
-        pngs.filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")))
-            .count()
+        let set_aside = pngs
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")))
+            .count();
+        set_aside + Covers::read(&self.covers_file()).in_mod(&m.path).len()
     }
 
     pub fn unhide_folder(&self, folder: &Path) -> Result<(), Error> {
@@ -478,15 +406,20 @@ impl App {
         };
         if !installed {
             return Err(Error::refused(said!(
-                "{} is not an installed mod's folder",
+                "{} is not a folder for an installed mod",
                 folder.display()
             )));
         }
         let file = self.hidden_file();
         let mut hidden = Hidden::read(&file);
         let done = hidden.unhide_all(folder).and_then(|_| hidden.write(&file));
+        let covers_file = self.covers_file();
+        let mut covers = Covers::read(&covers_file);
+        let uncovered = covers
+            .uncover_all(folder)
+            .and_then(|_| covers.write(&covers_file));
         self.textures_changed();
-        done
+        done.and(uncovered)
     }
 
     pub fn unhide_mod(&self, id: ModId) -> Result<(), Error> {
@@ -502,6 +435,7 @@ impl App {
     }
 
     fn forget_cached(&self, prefix: &str) {
+        rimstack_core::base::waits::slow("the pictures kept");
         let held = std::fs::read_dir(self.data_dir().join("cache"));
         for old in held.into_iter().flatten().flatten() {
             if old.file_name().to_string_lossy().starts_with(prefix) {
@@ -510,20 +444,25 @@ impl App {
         }
     }
 
-    pub fn texture_difference(&self, shared: &Shared) -> Result<Difference, Error> {
+    /// Between two pictures; `compressed` when either was read from a DDS, whose blocks
+    /// change pixels a little.
+    pub fn difference_of(
+        &self,
+        from: &Path,
+        to: &Path,
+        compressed: bool,
+    ) -> Result<Difference, Error> {
         use std::hash::{Hash, Hasher};
-        self.unpack(shared)?;
         self.forget_cached("difference-");
         let dir = self.data_dir().join("cache");
-        let (from, to) = (&shared.earlier_shown, &shared.later_shown);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (from, to).hash(&mut hasher);
         let file = dir.join(format!("difference-{:016x}.png", hasher.finish()));
-        let within = match shared.packed {
-            Some(_) => texdiff::SAME_WITHIN_COMPRESSED,
-            None => texdiff::SAME_WITHIN,
+        let within = match compressed {
+            true => texdiff::SAME_WITHIN_COMPRESSED,
+            false => texdiff::SAME_WITHIN,
         };
-        let (differing, total) = texdiff::write(Path::new(from), Path::new(to), within, &file)?;
+        let (differing, total) = texdiff::write(from, to, within, &file)?;
         Ok(Difference {
             file: file.to_string_lossy().into_owned(),
             differing,
@@ -538,13 +477,13 @@ mod tests {
     fn both_sizes_share_a_unit_and_the_growth_is_said_when_large() {
         let said = |png, dds| super::sizes_said(png, dds, true).map(|s| s.to_string());
         assert_eq!(said(0.0, 0.0), None);
-        assert_eq!(said(0.001, 0.0004).unwrap(), "1.0 KB PNG  →  0.41 KB DDS");
+        assert_eq!(said(0.001, 0.0004).unwrap(), "1.0 KB PNG to 0.41 KB DDS");
         assert_eq!(
             said(10.0, 20.0).unwrap(),
-            "10 MB PNG  →  20 MB DDS, 2.0× the size on disk, loads faster"
+            "10 MB PNG to 20 MB DDS, 2.0× the size on disk, loads faster"
         );
         let from_1_7 = super::sizes_said(10.0, 20.0, false).unwrap().to_string();
-        assert_eq!(from_1_7, "10 MB PNG  →  20 MB DDS");
+        assert_eq!(from_1_7, "10 MB PNG to 20 MB DDS");
     }
 
     use super::*;
@@ -627,88 +566,5 @@ mod tests {
         assert!(refused[0].why.to_string().contains("Assets.zip"));
         assert_eq!(app.set_dds_aside(&refused), 0);
         assert!(app.refused_dds().is_empty());
-    }
-
-    fn two_mods_sharing_a_rock(tmp: &tempfile::TempDir, app: &App) -> (ModId, ModId) {
-        let mods = tmp.path().join("game/Mods");
-        for (folder, id) in [("a", "Ann.A"), ("b", "Ann.B")] {
-            let about = mods.join(folder).join("About");
-            std::fs::create_dir_all(&about).unwrap();
-            std::fs::write(
-                about.join("About.xml"),
-                format!("<ModMetaData><packageId>{id}</packageId><name>{id}</name></ModMetaData>"),
-            )
-            .unwrap();
-            texture(&mods.join(folder).join("Textures/Things/rock.png"));
-        }
-        app.rescan();
-        app.session().record(vec![
-            "ludeon.rimworld".into(),
-            "ann.a".into(),
-            "ann.b".into(),
-        ]);
-        let id_of = |folder: &str| {
-            let loaded = app.library();
-            let (library, _) = loaded.as_ref().as_ref().unwrap();
-
-            library.ids().find(|(_, m)| m.folder == folder).unwrap().0
-        };
-        (id_of("a"), id_of("b"))
-    }
-
-    #[test]
-    fn two_mods_sharing_a_texture_keep_either_version_and_the_history_can_undo_it() {
-        let (tmp, app) = installed();
-        let mods = tmp.path().join("game/Mods");
-        let (a, b) = two_mods_sharing_a_rock(&tmp, &app);
-        let compared = app.compare_textures(a, b).unwrap();
-        assert_eq!((compared.total, compared.kept_earlier), (1, 0));
-        assert_eq!(compared.textures[0].used.to_string(), "Ann.B");
-        assert_eq!(compared.filtered(" ROCK").len(), 1);
-        assert!(compared.filtered("tree").is_empty());
-
-        let said = app.keep_all_textures(&compared, true).unwrap();
-        assert_eq!(said.to_string(), "Set aside 1 texture of Ann.B");
-        assert_eq!((app.hidden_in(b), app.hidden_in(a)), (1, 0));
-        let again = app.compare_textures(a, b).unwrap();
-        assert_eq!((again.kept_earlier, again.yours), (1, 1));
-        assert_eq!(again.textures[0].used.to_string(), "Ann.A, chosen");
-        app.settle_writes();
-        let history = app.history();
-        assert_eq!(history[0].said, said);
-        assert_eq!(Path::new(&history[0].bring_back), mods.join("b"));
-
-        assert!(app.unhide_folder(tmp.path()).is_err());
-        app.unhide_folder(Path::new(&history[0].bring_back))
-            .unwrap();
-        assert_eq!(app.hidden_in(b), 0);
-        assert!(mods.join("b/Textures/Things/rock.png").is_file());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_texture_that_cannot_be_brought_back_stays_in_the_record() {
-        use std::os::unix::fs::PermissionsExt;
-        let (tmp, app) = installed();
-        let (a, b) = two_mods_sharing_a_rock(&tmp, &app);
-        let compared = app.compare_textures(a, b).unwrap();
-        app.keep_all_textures(&compared, true).unwrap();
-        let folder = tmp.path().join("game/Mods/b/Textures/Things");
-        assert!(!folder.join("rock.png").exists());
-
-        let sealed = |mode| std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode));
-        sealed(0o555).unwrap();
-        let sealed_off = std::fs::write(folder.join("probe"), "").is_err();
-        let again = app.compare_textures(a, b).unwrap();
-        let result = app.keep_all_textures(&again, false);
-        sealed(0o755).unwrap();
-        if !sealed_off {
-            return;
-        }
-
-        assert!(result.is_err());
-        let record = Hidden::read(&app.hidden_file());
-        assert_eq!(record.in_mod(&tmp.path().join("game/Mods/b")).len(), 1);
-        assert!(folder.join("rock.png.rimstack-hidden").is_file());
     }
 }

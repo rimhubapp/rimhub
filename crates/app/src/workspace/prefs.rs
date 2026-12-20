@@ -126,12 +126,14 @@ impl App {
 
     /// Keeps what differs from the file, in one write.
     pub fn keep_mods_view(&self, view: &ModsView) -> Result<(), Error> {
-        let mut prefs = self.prefs();
-        if ModsView::read(&prefs) == *view {
-            return Ok(());
-        }
-        view.write(&mut prefs);
-        self.write_prefs(prefs)
+        self.change_prefs(|prefs| {
+            let differs = ModsView::read(prefs) != *view;
+            if differs {
+                view.write(prefs);
+            }
+            differs
+        });
+        Ok(())
     }
 
     /// The width in pixels a section's side pane was last dragged to.
@@ -161,6 +163,10 @@ impl App {
         if let Some(kept) = &self.prefs_kept.held().1 {
             return kept.clone();
         }
+        self.prefs_on_disk()
+    }
+
+    fn prefs_on_disk(&self) -> Prefs {
         let file = self.prefs_file();
         let read = self
             .prefs
@@ -168,34 +174,39 @@ impl App {
         (*read).clone()
     }
 
-    /// Kept at once; the file is written off this thread, and a failure to write it reported.
-    fn write_prefs(&self, prefs: Prefs) -> Result<(), Error> {
-        let turn = {
-            let mut kept = self.prefs_kept.held();
-            kept.0 += 1;
-            kept.1 = Some(prefs.clone());
-            kept.0
-        };
-        let (file, read, kept) = (
+    /// `change` made to the newest preferences, kept at once when it says it changed them; the
+    /// file is written off this thread, and a failure to write it told.
+    fn change_prefs(&self, change: impl FnOnce(&mut Prefs) -> bool) -> bool {
+        let mut kept = self.prefs_kept.held();
+        let mut prefs = kept.1.clone().unwrap_or_else(|| self.prefs_on_disk());
+        if !change(&mut prefs) {
+            return false;
+        }
+        kept.0 += 1;
+        kept.1 = Some(prefs.clone());
+        let turn = kept.0;
+        let (file, read, kept_now, unwritten) = (
             self.prefs_file(),
             self.prefs.clone(),
             self.prefs_kept.clone(),
+            self.unwritten().clone(),
         );
         self.prefs_writes.ask(
             "RimStack.conf written",
             (turn, prefs),
             move |(turn, prefs)| {
                 if let Err(problem) = prefs.write(&file) {
-                    rimstack_core::problem!("{problem}");
+                    unwritten.tell(&problem);
                 }
                 read.put(super::written(file.clone()), prefs);
-                let mut kept = kept.held();
+                let mut kept = kept_now.held();
                 if kept.0 == turn {
                     kept.1 = None;
                 }
             },
         );
-        Ok(())
+        drop(kept);
+        true
     }
 
     /// The interface size of RimStack before 0.6 (`interfaceScale` in the settings) carried into
@@ -217,13 +228,14 @@ impl App {
 
     /// Keeps `key` of `group`; the appearance is told to every view.
     pub fn keep_pref(&self, group: &str, key: &str, value: &str) -> Result<(), Error> {
-        let mut prefs = self.prefs();
-        if prefs.get(group, key).as_deref() == Some(value) {
-            return Ok(());
-        }
-        prefs.set(group, key, value);
-        self.write_prefs(prefs)?;
-        if group == "Appearance" {
+        let changed = self.change_prefs(|prefs| {
+            let differs = prefs.get(group, key).as_deref() != Some(value);
+            if differs {
+                prefs.set(group, key, value);
+            }
+            differs
+        });
+        if changed && group == "Appearance" {
             self.publish(Changes::THEME);
         }
         Ok(())

@@ -176,10 +176,8 @@ fn no_text_parser_panics_on_thirty_thousand_made_up_texts() {
         let _ = about::parse(made.as_bytes());
         let _ = logs::errors(made);
         let _ = logs::game_version(made);
-        let _ = logs::mentioned(
-            made,
-            &[("İstanbul mod".to_string(), 1), ("日本 mod".into(), 2)],
-        );
+        let _ = logs::Mentions::of(&[("İstanbul mod".to_string(), 1), ("日本 mod".into(), 2)])
+            .in_line(made);
         let _ = changes::steam_notes(made);
         let _ = workshop::ids_in(made);
         let _ = workshop::parse_details(made);

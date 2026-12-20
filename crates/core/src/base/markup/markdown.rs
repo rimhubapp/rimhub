@@ -2,7 +2,7 @@
 //! takes: headings, lists, quotes, fenced code, rules, emphasis, links and pictures. What is
 //! not Markdown, BBCode among it, is left as it was.
 
-use super::safe_link;
+use super::{safe_link, within};
 
 pub(super) fn to_bbcode(text: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -160,7 +160,7 @@ fn inline(text: &str) -> String {
 
 /// `[words](address)`: the words and the address, and how far it reaches.
 fn link_parts(rest: &str) -> Option<(&str, &str, usize)> {
-    let inside = rest.strip_prefix('[')?;
+    let inside = within(rest.strip_prefix('[')?);
     let close = inside.find("](")?;
     let words = &inside[..close];
     if words.contains(['[', ']', '\n']) {
@@ -183,7 +183,7 @@ fn picture(rest: &str) -> Option<(String, usize)> {
 fn badge(rest: &str) -> Option<(String, usize)> {
     let inside = rest.strip_prefix('[')?;
     let (_, _, used) = link_parts(inside.strip_prefix('!')?)?;
-    let after = inside[used + 1..].strip_prefix("](")?;
+    let after = within(inside[used + 1..].strip_prefix("](")?);
     let end = after.find(')')?;
     let shown = picture(inside).map_or_else(String::new, |(shown, _)| shown);
     Some((shown, 1 + used + 1 + 2 + end + 1))
@@ -196,7 +196,7 @@ fn link(rest: &str) -> Option<(String, usize)> {
 
 /// A BBCode tag, or other words in brackets, passed on as they are.
 fn bracketed(rest: &str) -> Option<(String, usize)> {
-    let inside = rest.strip_prefix('[')?;
+    let inside = within(rest.strip_prefix('[')?);
     let close = inside.find(']')?;
     let tag = &inside[..close];
     let named = tag.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '/' || c == '*');
@@ -204,7 +204,7 @@ fn bracketed(rest: &str) -> Option<(String, usize)> {
 }
 
 fn code(rest: &str) -> Option<(String, usize)> {
-    let inside = rest.strip_prefix('`')?;
+    let inside = within(rest.strip_prefix('`')?);
     let close = inside.find('`').filter(|&close| close > 0)?;
     Some((inside[..close].to_string(), close + 2))
 }
@@ -231,8 +231,9 @@ fn emphasis(text: &str, at: usize) -> Option<(String, usize)> {
     if inside.starts_with(char::is_whitespace) || inside.starts_with(mark) {
         return None;
     }
+    let searched = within(inside);
     let mut from = 0;
-    while let Some(found) = inside[from..].find(mark).map(|f| f + from) {
+    while let Some(found) = searched[from..].find(mark).map(|f| f + from) {
         let before = inside[..found].chars().next_back();
         let after = inside[found + mark.len()..].chars().next();
         if found > 0 && before.is_some_and(|c| !c.is_whitespace()) && !word(after) {
@@ -254,6 +255,16 @@ mod tests {
 
     fn item(depth: usize, number: Option<usize>) -> Kind {
         Kind::Item { depth, number }
+    }
+
+    #[test]
+    fn marks_that_never_close_are_read_in_a_time_that_grows_with_the_text() {
+        let text = "[a *b `c _d <e ".repeat(20_000);
+        let nested = format!("{}x{}", "*_".repeat(20_000), "_*".repeat(20_000));
+        let started = std::time::Instant::now();
+        assert!(!blocks(&text).is_empty());
+        assert!(!blocks(&nested).is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

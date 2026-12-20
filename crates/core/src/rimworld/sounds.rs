@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 /// The sounds and songs a file defines; none when it defines anything else.
 fn defined(file: &Path) -> Option<usize> {
-    let text = std::fs::read_to_string(file).ok()?;
-    let read = Document::parse(text.trim_start_matches('\u{feff}')).ok()?;
+    let text = crate::base::xml_text::read(file)?;
+    let read = Document::parse(&text).ok()?;
     let defs = read.root_element().children().filter(|n| n.is_element());
     defs.map(|def| matches!(def.tag_name().name(), "SoundDef" | "SongDef"))
         .try_fold(0, |found, is_heard| is_heard.then_some(found + 1))

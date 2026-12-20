@@ -12,7 +12,7 @@ use rimstack_core::say;
 fn texts() -> [String; 4] {
     [
         put(&say!("Add")),
-        put(&say!("Take off the list")),
+        put(&say!("Remove from list")),
         put(&say!("Activate")),
         put(&say!("Deactivate")),
     ]

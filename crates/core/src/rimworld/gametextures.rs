@@ -52,6 +52,33 @@ pub fn packed(game: &Path) -> BTreeMap<String, Packed> {
     found
 }
 
+/// A mod's `Assets.zip`, named as `packed` names the game's; empty where there is none.
+pub fn packed_in(pack: &Path) -> BTreeMap<String, Packed> {
+    if !pack.is_file() {
+        return BTreeMap::new();
+    }
+    match zips::entries_in(pack) {
+        Ok(entries) => entries
+            .into_iter()
+            .filter_map(|entry| {
+                let name = texture_named(&entry.name)?;
+                let pack = pack.to_path_buf();
+                Some((name, Packed { pack, entry }))
+            })
+            .collect(),
+        Err(problem) => {
+            crate::problem!("{}: {problem}", pack.display());
+            BTreeMap::new()
+        }
+    }
+}
+
+/// Width and height, from the DDS header alone.
+pub fn pixels(packed: &Packed) -> Option<(u32, u32)> {
+    let bytes = zips::read(&mut std::fs::File::open(&packed.pack).ok()?, &packed.entry).ok()?;
+    Some((u32_at(&bytes, 16)?, u32_at(&bytes, 12)?))
+}
+
 pub fn picture(packed: &Packed) -> Result<RgbaImage, Error> {
     let read = || zips::read(&mut std::fs::File::open(&packed.pack)?, &packed.entry);
     let bytes = read().map_err(|e| Error::file(&packed.pack, e))?;

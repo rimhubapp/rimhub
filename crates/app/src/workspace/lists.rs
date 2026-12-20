@@ -120,6 +120,8 @@ pub struct HistoryLine {
     pub said: Sentence,
     pub restore: String,
     pub bring_back: String,
+    /// What a texture choice changed, as `Undo` keeps it.
+    pub undo: String,
 }
 
 impl App {
@@ -191,6 +193,10 @@ impl App {
                     },
                     bring_back: match how {
                         "unhide" => about.to_string(),
+                        _ => String::new(),
+                    },
+                    undo: match how {
+                        "textures" => about.to_string(),
                         _ => String::new(),
                     },
                 }

@@ -197,7 +197,7 @@ fn work(file: Option<&Path>, job: Job) -> Option<Heard> {
 /// Copies the newest save in `saves` into `into`, keeping the newest few copies.
 fn back_up(saves: &Path, into: &Path) -> Backup {
     use rimstack_core::rimworld::saves as game_saves;
-    let Some(newest) = game_saves::list(saves).into_iter().next() else {
+    let Some(newest) = game_saves::newest(saves) else {
         return Backup::None;
     };
     let save = newest

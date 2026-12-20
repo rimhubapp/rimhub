@@ -3073,6 +3073,9 @@ fn main() {
     STARTED.get_or_init(std::time::Instant::now);
     startup_mark("main");
     keep_panic_log();
+    // RimHub knows which mods changed from its own stamps (`live`, `kept_mods`); core's record of
+    // every file costs a rescan as much as it saves.
+    rimstack_core::mods::library::remember_code(false);
     // A short-lived copy started to ask Steam to subscribe: it does only that.
     if let Some(code) = downloads::steamworks_request() {
         std::process::exit(code);

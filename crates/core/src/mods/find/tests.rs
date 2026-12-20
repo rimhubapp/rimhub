@@ -171,6 +171,24 @@ fn a_long_line_is_cut_around_the_match_at_a_character_boundary() {
 }
 
 #[test]
+fn a_match_longer_than_a_cut_line_ends_its_mark_at_a_character_boundary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    write(t, "m/a.xml", &format!("<a>{}", "é".repeat(400)));
+    let regex = Switches {
+        regex: true,
+        ..Default::default()
+    };
+    let pattern = Pattern::new("<a>.*", regex).unwrap();
+    let (found, _) = run(&mods(t, &["m"]), &pattern, FolderSettings::default());
+    let hit = &found[0].hits[0];
+    assert!(hit.text[hit.marked.clone()].starts_with("<a>é"));
+    for line in lines_of(&found[0].hits) {
+        assert!(!line.parts().is_empty());
+    }
+}
+
+#[test]
 fn a_bad_regex_is_an_error_before_a_search() {
     let regex = Switches {
         regex: true,

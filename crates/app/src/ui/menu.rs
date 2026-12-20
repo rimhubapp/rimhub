@@ -304,7 +304,7 @@ impl Menu {
                             .py(theme::GAP_TINY)
                             .max_w(room * 40. + theme::GAP_MEDIUM * 2.)
                     })
-                    .spaced_text(theme, theme.caption(), 1.25)
+                    .spaced_text(theme, theme.caption(), theme::LEADING_TIGHT)
                     .text_color(c.ink3)
                     .child(note.clone())
                     .into_any_element();
@@ -329,7 +329,7 @@ impl Menu {
             .pl(words_x)
             .pr(theme::GAP_WIDE)
             .rounded(theme::CORNER)
-            .when(item.off, |d| d.opacity(0.4))
+            .when(item.off, |d| d.opacity(theme::DIMMED))
             .when(!item.off, |d| {
                 let (chosen, on) = (c.chosen, c.on_selected);
                 d.when(reached, |d| d.bg(chosen).text_color(on))
@@ -378,7 +378,7 @@ impl Menu {
                         .max_w(note_room)
                         .pb(theme::GAP)
                         .opacity(0.75)
-                        .spaced_text(theme, theme.small(), 1.25)
+                        .spaced_text(theme, theme.small(), theme::LEADING_TIGHT)
                         .child(note),
                 )
             })
@@ -415,7 +415,7 @@ impl Menu {
             .hover(|s| s.bg(c.ctl_hi))
             .when(reached, |d| d.border_1().border_color(c.focus))
             .cursor_pointer()
-            .when(item.off, |d| d.opacity(0.4))
+            .when(item.off, |d| d.opacity(theme::DIMMED))
             .when_some(item.icon.filter(|name| !name.is_empty()), |d, name| {
                 d.child(icon(name, theme.icon(), c.ink))
             })

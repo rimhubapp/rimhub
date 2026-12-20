@@ -79,10 +79,14 @@ impl LoadOrder {
             (false, _) => say!("Inactive"),
             (true, None) => say!("In the load order"),
             (true, Some((first, last))) if last - first + 1 == found.len() => {
-                say!("In the load order, {} to {}", first + 1, last + 1)
+                say!("Load order positions {} to {}", first + 1, last + 1)
             }
             (true, Some((first, last))) => {
-                say!("In the load order, between {} and {}", first + 1, last + 1)
+                say!(
+                    "Load order positions between {} and {}",
+                    first + 1,
+                    last + 1
+                )
             }
         };
         let troubled = rows.iter().filter(|m| m.trouble > Level::None).count();
@@ -157,13 +161,13 @@ mod tests {
         let order = LoadOrder::read(&app, true, None);
         let chosen = ids(&order, Side::Active, &["ann.c", "ann.b"]);
         let summary = order.selection_summary(true, &chosen);
-        assert_eq!(said(&summary.place), "In the load order, 3 to 4");
+        assert_eq!(said(&summary.place), "Load order positions 3 to 4");
         let names: Vec<&str> = summary.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["Ann.B", "Ann.C"]);
         assert_eq!(summary.not_in_view, 0);
         let apart = ids(&order, Side::Active, &["ludeon.rimworld", "ann.c"]);
         let summary = order.selection_summary(true, &apart);
-        assert_eq!(said(&summary.place), "In the load order, between 1 and 4");
+        assert_eq!(said(&summary.place), "Load order positions between 1 and 4");
     }
 
     #[test]
@@ -184,7 +188,7 @@ mod tests {
         order.set_filter("Ann.B");
         let summary = order.selection_summary(true, &chosen);
         assert_eq!((summary.rows.len(), summary.not_in_view), (1, 1));
-        assert_eq!(said(&summary.place), "In the load order, 3 to 3");
+        assert_eq!(said(&summary.place), "Load order positions 3 to 3");
     }
 
     #[test]

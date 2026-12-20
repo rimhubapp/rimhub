@@ -132,11 +132,20 @@ pub(super) fn without_loops(count: usize, rules: &[Rule]) -> (Vec<Rule>, Vec<Rul
 
     let mut ranked = valid;
     ranked.sort_by_key(|r| (Reverse(r.kind.strength()), r.broken()));
+    let mut whole: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for rule in &ranked {
+        whole[rule.first].push(rule.then);
+    }
+    let part = components(&whole);
     let mut after: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut walk = Walk::new(count);
     let mut kept = Vec::with_capacity(ranked.len());
     let mut dropped = Vec::new();
     for rule in ranked {
-        if reaches(&after, rule.then, rule.first) {
+        // A loop never leaves the part of the graph where every mod reaches every other.
+        if part[rule.first] != part[rule.then] {
+            kept.push(rule);
+        } else if walk.reaches(&after, rule.then, rule.first) {
             dropped.push(rule);
         } else {
             after[rule.first].push(rule.then);
@@ -144,6 +153,54 @@ pub(super) fn without_loops(count: usize, rules: &[Rule]) -> (Vec<Rule>, Vec<Rul
         }
     }
     (kept, dropped)
+}
+
+/// The strongly connected component of each node (Tarjan's, without recursion).
+fn components(after: &[Vec<usize>]) -> Vec<usize> {
+    const UNSEEN: usize = usize::MAX;
+    let count = after.len();
+    let (mut index, mut low, mut part) = (vec![UNSEEN; count], vec![0; count], vec![UNSEEN; count]);
+    let (mut on_stack, mut stack) = (vec![false; count], Vec::new());
+    let (mut next_index, mut parts) = (0, 0);
+    for root in 0..count {
+        if index[root] != UNSEEN {
+            continue;
+        }
+        let mut calls = vec![(root, 0)];
+        while let Some(&mut (node, ref mut edge)) = calls.last_mut() {
+            if *edge == 0 {
+                index[node] = next_index;
+                low[node] = next_index;
+                next_index += 1;
+                stack.push(node);
+                on_stack[node] = true;
+            }
+            if let Some(&next) = after[node].get(*edge) {
+                *edge += 1;
+                if index[next] == UNSEEN {
+                    calls.push((next, 0));
+                } else if on_stack[next] {
+                    low[node] = low[node].min(index[next]);
+                }
+                continue;
+            }
+            calls.pop();
+            if let Some(&(parent, _)) = calls.last() {
+                low[parent] = low[parent].min(low[node]);
+            }
+            if low[node] == index[node] {
+                while let Some(member) = stack.pop() {
+                    on_stack[member] = false;
+                    part[member] = parts;
+                    if member == node {
+                        break;
+                    }
+                }
+                parts += 1;
+            }
+        }
+    }
+    part
 }
 
 /// None when the rules loop.
@@ -195,18 +252,37 @@ fn ordered(count: usize, rules: &[Rule], place: &[usize]) -> Option<Vec<usize>> 
     (order.len() == count).then_some(order)
 }
 
-fn reaches(after: &[Vec<usize>], from: usize, to: usize) -> bool {
-    let mut seen = vec![false; after.len()];
-    let mut stack = vec![from];
-    while let Some(at) = stack.pop() {
-        if at == to {
-            return true;
-        }
-        if !std::mem::replace(&mut seen[at], true) {
-            stack.extend(&after[at]);
+/// A depth-first walk whose marks are reused from one walk to the next.
+struct Walk {
+    seen: Vec<u32>,
+    turn: u32,
+    stack: Vec<usize>,
+}
+
+impl Walk {
+    fn new(count: usize) -> Self {
+        Self {
+            seen: vec![0; count],
+            turn: 0,
+            stack: Vec::new(),
         }
     }
-    false
+
+    fn reaches(&mut self, after: &[Vec<usize>], from: usize, to: usize) -> bool {
+        self.turn += 1;
+        self.stack.clear();
+        self.stack.push(from);
+        while let Some(at) = self.stack.pop() {
+            if at == to {
+                return true;
+            }
+            if self.seen[at] != self.turn {
+                self.seen[at] = self.turn;
+                self.stack.extend(&after[at]);
+            }
+        }
+        false
+    }
 }
 
 #[cfg(test)]
@@ -352,6 +428,40 @@ mod tests {
     }
 
     #[test]
+    fn loops_are_broken_as_by_checking_every_rule_against_all_kept() {
+        let slowly = |count: usize, rules: &[Rule]| {
+            let mut ranked: Vec<Rule> = rules
+                .iter()
+                .copied()
+                .filter(|r| r.first < count && r.then < count && r.first != r.then)
+                .collect();
+            ranked.sort_by_key(|r| (Reverse(r.kind.strength()), r.broken()));
+            let (mut after, mut walk) = (vec![Vec::new(); count], Walk::new(count));
+            let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+            for rule in ranked {
+                if walk.reaches(&after, rule.then, rule.first) {
+                    dropped.push(rule);
+                } else {
+                    after[rule.first].push(rule.then);
+                    kept.push(rule);
+                }
+            }
+            (kept, dropped)
+        };
+        let mut random = Random(29);
+        for round in 0..500 {
+            let count = 2 + random.below(30);
+            let how_many = random.below(90);
+            let rules = random_rules(&mut random, count, how_many);
+            let fast = without_loops(count, &rules);
+            if fast.1.is_empty() {
+                continue;
+            }
+            assert_eq!(fast, slowly(count, &rules), "round {round}");
+        }
+    }
+
+    #[test]
     fn sorting_a_sorted_list_moves_nothing() {
         let mut random = Random(13);
         for round in 0..300 {
@@ -433,7 +543,9 @@ mod tests {
             for r in sorted.kept.iter().filter(|r| r.kind != Kind::Hint) {
                 after[r.first].push(r.then);
             }
-            let clash = |a: usize, b: usize| groups[a] > groups[b] && reaches(&after, a, b);
+            let clash = |a: usize, b: usize| {
+                groups[a] > groups[b] && Walk::new(after.len()).reaches(&after, a, b)
+            };
             let most_kept = (0u32..1 << count)
                 .filter(|kept| {
                     let stays = |m: usize| kept >> m & 1 == 1;

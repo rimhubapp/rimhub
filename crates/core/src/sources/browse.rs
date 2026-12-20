@@ -14,12 +14,14 @@ use crate::rimworld::workshopindex::{Entry, Index, REAL_VERSION};
 use crate::rimworld::workshopsearch::{Counts, Filters, Order, Page, Query};
 use std::sync::Arc;
 
+pub const MOST_TRENDING_DAYS: u16 = 7;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sort {
     #[default]
     Relevance,
     MostPopular,
-    /// The window in days: RimStack offers today and this week, RimHub up to a year.
+    /// The window in days: RimStack offers up to `MOST_TRENDING_DAYS`, RimHub up to a year.
     Trending {
         days: u16,
     },

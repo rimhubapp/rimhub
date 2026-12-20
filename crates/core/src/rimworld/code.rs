@@ -250,7 +250,10 @@ fn loaded_assemblies(mod_root: &Path, loaded: &[PathBuf]) -> Vec<PathBuf> {
     }
     let inside = std::fs::read_dir(mod_root).into_iter().flatten().flatten();
     let mut older: Vec<PathBuf> = inside.map(|e| e.path()).collect();
-    older.sort();
+    older.sort_by_cached_key(|folder| {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        (loadfolders::version_number(&name), name.into_owned())
+    });
     let mut newest_first = older.iter().rev().map(|f| loadfolders::assemblies(f));
     newest_first
         .find(|dlls| !dlls.is_empty())
@@ -336,6 +339,19 @@ mod tests {
     use super::*;
     use crate::rimworld::dotnet::Method;
     use crate::rimworld::dotnet::build::Builder;
+
+    #[test]
+    fn with_nothing_for_this_version_the_newest_version_folder_s_assemblies_are_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (folder, dll) in [("1.9", "old"), ("1.10", "new"), ("Common", "shared")] {
+            let dir = tmp.path().join(folder).join("Assemblies");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{dll}.dll")), "").unwrap();
+        }
+        let found = loaded_assemblies(tmp.path(), &[]);
+        let names: Vec<_> = found.iter().map(|f| f.file_name().unwrap()).collect();
+        assert_eq!(names, ["new.dll"]);
+    }
 
     fn a_type(name: &str, extends: Option<&str>, methods: &[(&str, bool)]) -> Type {
         Type {

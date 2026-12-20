@@ -332,14 +332,14 @@ impl LoadOrder {
             let action = Action::OpenUrl {
                 url: app.page_address(&subject.url),
             };
-            group.push(Entry::item(say!("Mod's own page"), "link", action));
+            group.push(Entry::item(say!("Mod page"), "link", action));
         }
         let copy = |value: &str| Action::CopyText {
             value: value.to_string(),
         };
         group.push(Entry::item(say!("Copy name"), "copy", copy(&subject.name)));
         if !subject.package_id.is_empty() {
-            let text = say!("Copy package id");
+            let text = say!("Copy package ID");
             group.push(Entry::item(text, "copy", copy(&subject.package_id)));
         }
         group
@@ -382,11 +382,11 @@ impl LoadOrder {
         let mut group = vec![
             Entry::title(say!("Steam Workshop")),
             Entry::item(
-                say!("Page in Steam"),
+                say!("Open in Steam"),
                 "external-link",
                 open(&subject.steam_page),
             ),
-            Entry::item(say!("Page in the browser"), "external-link", open(&page)),
+            Entry::item(say!("Open in browser"), "external-link", open(&page)),
             Entry::item(
                 say!("Copy link"),
                 "copy",
@@ -395,7 +395,7 @@ impl LoadOrder {
                 },
             ),
             Entry::item(
-                say!("Copy to the game's Mods folder…"),
+                say!("Copy to Mods folder…"),
                 "copy",
                 Action::CopyToLocal { ids: copy.ids, ask },
             )
@@ -408,7 +408,7 @@ impl LoadOrder {
                 title: say!("Download {} again", subject.name),
                 lines: vec![
                     Line::Said(say!(
-                        "SteamCMD downloads the mod again, and the new copy replaces this folder:"
+                        "SteamCMD will replace this folder with a fresh download."
                     )),
                     Line::Path {
                         path: subject.path.clone(),
@@ -494,7 +494,7 @@ impl LoadOrder {
         let file_under = Action::FileUnder { ids: ids.clone() };
         let mut group = vec![
             Entry::item(say!("Category…"), "folder-open", file_under),
-            Entry::title(say!("Group under a tag")),
+            Entry::title(say!("Group by tag")),
         ];
         for tag in own.into_iter().chain(choices) {
             let action = Action::PutInSub {
@@ -504,7 +504,7 @@ impl LoadOrder {
             group.push(Entry::item(say!("Group under {}", tag), "", action));
         }
         group.push(Entry::item(
-            say!("A new tag…"),
+            say!("New tag…"),
             "plus",
             Action::NewSub { ids: ids.clone() },
         ));
@@ -536,8 +536,8 @@ impl LoadOrder {
             group.push(Entry::item(
                 say_n!(
                     warned.len(),
-                    "Ignore the game version mismatch of {} mod",
-                    "Ignore the game version mismatch of {} mods"
+                    "Ignore version mismatch for {} mod",
+                    "Ignore version mismatch for {} mods"
                 ),
                 "check",
                 trust(warned.to_vec(), true),
@@ -546,17 +546,17 @@ impl LoadOrder {
             group.push(Entry::item(
                 say_n!(
                     at.selected.len(),
-                    "Warn about the game version of {} mod again",
-                    "Warn about the game version of {} mods again"
+                    "Restore version warning for {} mod",
+                    "Restore version warnings for {} mods"
                 ),
                 "",
                 trust(at.selected.to_vec(), false),
             ));
         } else if subject.version_ok {
-            let text = say!("Warn about its game version again");
+            let text = say!("Show version warning again");
             group.push(Entry::item(text, "", trust(one, false)));
         } else if subject.offer_trust {
-            let text = say!("Ignore the game version mismatch");
+            let text = say!("Ignore version mismatch");
             group.push(Entry::item(text, "check", trust(one, true)));
         }
         if !bin.is_empty() {
@@ -579,14 +579,14 @@ impl LoadOrder {
             return Vec::new();
         };
         let fold = if *collapsed {
-            say!("Show its mods")
+            say!("Expand group")
         } else {
-            say!("Hide its mods")
+            say!("Collapse group")
         };
         vec![
             Entry::item(fold, "", Action::ToggleSub { active, row }),
             Entry::item(
-                say!("Take this tag off these mods"),
+                say!("Remove tag from selected mods"),
                 "x",
                 Action::RemoveSub { active, row },
             ),
@@ -650,11 +650,11 @@ mod tests {
                 "-",
                 "Open folder",
                 "Copy name",
-                "Copy package id",
+                "Copy package ID",
                 "-",
                 "Category…",
-                "# Group under a tag",
-                "A new tag…",
+                "# Group by tag",
+                "New tag…",
                 "-",
                 "Move to the bin…",
             ]
@@ -678,7 +678,7 @@ mod tests {
         let entries = menu(&mut order, &app, "ann.shop", &["ann.shop"]);
         let texts = shown(&entries);
         assert!(texts.contains(&"# Steam Workshop".to_string()));
-        assert!(texts.contains(&"Page in Steam".to_string()));
+        assert!(texts.contains(&"Open in Steam".to_string()));
         assert!(texts.contains(&"Unsubscribe…".to_string()));
         assert!(!texts.contains(&"Download again with SteamCMD…".to_string()));
         let copy = entries
@@ -745,6 +745,7 @@ mod tests {
         let (tmp, app) = installed();
         let root = tmp.path().join("game/Mods/roads");
         std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         std::fs::write(
             root.join(".git/config"),
             "[remote \"origin\"]\n\turl = https://github.com/ann/roads.git\n",
@@ -845,10 +846,7 @@ mod tests {
         order.sync(&app);
         let entries = menu(&mut order, &app, "ann.roads", &["ann.roads", "ann.hats"]);
         let texts = shown(&entries);
-        let at = texts
-            .iter()
-            .position(|t| t == "# Group under a tag")
-            .unwrap();
+        let at = texts.iter().position(|t| t == "# Group by tag").unwrap();
         assert_eq!(texts[at + 1], "Group under Stone");
         let Some(Action::PutInSub { ids, tag }) = &entries[at + 1].action else {
             panic!("not a group action");
@@ -857,7 +855,7 @@ mod tests {
             (ids.as_slice(), tag.as_str()),
             (&[roads, hats][..], "Stone")
         );
-        let Some(Action::NewSub { ids }) = &find(&entries, "A new tag…").action else {
+        let Some(Action::NewSub { ids }) = &find(&entries, "New tag…").action else {
             panic!("not a new tag action");
         };
         assert_eq!(ids, &[roads, hats]);
@@ -899,10 +897,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             shown(&order.sub_menu(false, row)),
-            ["Hide its mods", "Take this tag off these mods"]
+            ["Collapse group", "Remove tag from selected mods"]
         );
         order.toggle_sub(&app, Side::Inactive, row);
-        assert_eq!(shown(&order.sub_menu(false, row))[0], "Show its mods");
+        assert_eq!(shown(&order.sub_menu(false, row))[0], "Expand group");
         assert!(order.sub_menu(false, 99).is_empty());
     }
 }

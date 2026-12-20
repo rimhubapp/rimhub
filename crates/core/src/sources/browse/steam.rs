@@ -251,6 +251,14 @@ impl Steam {
     }
 
     fn allowed(&self, request: &Request, file: &Details) -> bool {
+        if request
+            .filters
+            .installed
+            .as_ref()
+            .is_some_and(|installed| installed.contains(&file.id))
+        {
+            return false;
+        }
         let Some(index) = &self.index else {
             return true;
         };
@@ -376,7 +384,9 @@ impl Browse for Steam {
             Sort::Relevance,
             Sort::MostPopular,
             Sort::Trending { days: 1 },
-            Sort::Trending { days: 7 },
+            Sort::Trending {
+                days: super::MOST_TRENDING_DAYS,
+            },
             Sort::MostSubscribed,
             Sort::MostRecent,
             Sort::LastUpdated,
@@ -583,6 +593,9 @@ mod tests {
             ids(&steam, &request("storage", Sort::Relevance)),
             ["3100000001", "3100000002"]
         );
+        let mut hide_installed = request("storage", Sort::Relevance);
+        hide_installed.filters.installed = Some(vec!["3100000001".into()]);
+        assert_eq!(ids(&steam, &hide_installed), ["3100000002"]);
         let mut scenario = request("", Sort::Relevance);
         scenario.filters = Filters {
             include_tags: vec!["Scenario".into(), "1.6".into()],

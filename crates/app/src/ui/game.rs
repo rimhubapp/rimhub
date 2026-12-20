@@ -134,7 +134,13 @@ impl Game {
             }
         }
         if noticed.theme {
-            super::retheme(cx);
+            let reading = app.clone();
+            crate::jobs::run(
+                "own colours",
+                cx,
+                move || drop(reading.read_own_theme()),
+                |_, (), cx| super::retheme(cx),
+            );
         }
         if !changes.is_empty() {
             app.publish(changes);

@@ -188,7 +188,7 @@ fn reported(outcomes: &[(u64, Outcome)]) -> Result<(), Error> {
     match failed.is_empty() {
         true => Ok(()),
         false => Err(Error::program(said!(
-            "Steam did not do all it was asked: {}",
+            "Some Steam requests failed ({})",
             Sentence::listed(failed).inside()
         ))),
     }
@@ -206,7 +206,7 @@ fn pump(run: impl Fn(), longest: Duration, mut settled: impl FnMut() -> bool) {
 }
 
 fn missing(what: &str) -> Error {
-    Error::program(said!("the game's Steam library has no {}", what))
+    Error::program(said!("{} missing from the Steam library", what))
 }
 
 // SteamAPI_InitFlat(SteamErrMsg *) -> ESteamAPIInitResult: SteamErrMsg is
@@ -216,7 +216,7 @@ type Flat = unsafe extern "C" fn(*mut [u8; 1024]) -> c_int;
 /// # Safety
 /// `steam` is a Steamworks library and `start` was found in it.
 unsafe fn started(steam: &libloading::Library, start: Start) -> Result<(), Error> {
-    let refused = || said!("Steam is not running, or does not own the game");
+    let refused = || said!("Steam is closed or this account does not own RimWorld");
     // SAFETY: each symbol is called as steam_api.h declares it.
     unsafe {
         match start {
@@ -237,7 +237,7 @@ unsafe fn started(steam: &libloading::Library, start: Start) -> Result<(), Error
                     0 => Ok(()),
                     _ => Err(Error::program(match said_by_steam(&message) {
                         Some(message) => {
-                            said!("Steam could not be started for the game: {}", message)
+                            said!("Steam launch failed ({})", message)
                         }
                         None => refused(),
                     })),
@@ -311,7 +311,9 @@ pub fn act(
         let workshop = interface();
         if workshop.is_null() {
             shutdown();
-            return Err(Error::program(said!("Steam gave no Workshop interface")));
+            return Err(Error::program(said!(
+                "Steam Workshop interface unavailable"
+            )));
         }
         let item = match ask {
             Ask::Item(item) => item,

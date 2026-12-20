@@ -15,7 +15,7 @@ pub fn copy_to_local(mod_root: &Path, workshop_id: &str, local_mods: &Path) -> R
     }
     let to = local_mods.join(workshop_id);
     if to.exists() {
-        return Err(Error::refused(said!("{} is there already", to.display())));
+        return Err(Error::refused(said!("{} already exists", to.display())));
     }
     crate::base::walk::copy(mod_root, &to)
         .map_err(|e| Error::file(&to, e))
@@ -59,7 +59,7 @@ pub fn set_mod_settings_aside(config: &Path, aside: &Path) -> Result<usize> {
             return Err(Error::caused(
                 crate::base::error::Kind::File,
                 said!(
-                    "Moved {} of {} settings files to {}; {} are still in Config",
+                    "Moved {} of {} settings files to {}. {} remain in Config.",
                     moved,
                     settings.len(),
                     aside.display(),
@@ -197,7 +197,7 @@ pub fn arguments(line: &str) -> Vec<String> {
 /// Starts the game directly, not through Steam, and does not wait for it.
 pub fn start_game(game_dir: &Path, arguments: &str) -> Result<()> {
     let program = game_program(game_dir)
-        .ok_or_else(|| Error::program(said!("the game's program was not found in its folder")))?;
+        .ok_or_else(|| Error::program(said!("RimWorld executable missing from the game folder")))?;
     std::process::Command::new(&program)
         .args(self::arguments(arguments))
         .current_dir(game_dir)
@@ -400,7 +400,7 @@ mod tests {
         std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o755)).unwrap();
         if config.join("Mod_1_A.xml").exists() {
             let told = result.unwrap_err().to_string();
-            assert!(told.contains("Moved 0 of 2") && told.contains("2 are still in Config"));
+            assert!(told.contains("Moved 0 of 2") && told.contains("2 remain in Config"));
             assert!(asked.join("Mod_1_A.xml").is_file() && asked.join("Mod_2_B.xml").is_file());
         }
     }

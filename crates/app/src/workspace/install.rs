@@ -5,6 +5,7 @@ use rimstack_core::base::locks::Held;
 use rimstack_core::mods::library;
 use rimstack_core::rimworld::official::{self, Official};
 use rimstack_core::rimworld::{paths::Paths, startup::Measured};
+use rimstack_core::sources::previews;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -12,6 +13,8 @@ use std::time::Instant;
 
 pub struct Install {
     paths: Arc<Paths>,
+    /// Steam's pictures of the Workshop mods with none of their own (`previews::lend`).
+    workshop_pictures: PathBuf,
     library: OnceLock<Arc<Loaded>>,
     steam_record: OnceLock<Arc<SteamRecord>>,
     startup: OnceLock<Arc<Measured>>,
@@ -30,9 +33,10 @@ fn once<'a, T>(cell: &'a OnceLock<T>, what: &str, read: impl FnOnce() -> T) -> &
 }
 
 impl Install {
-    pub fn of(paths: Arc<Paths>) -> Self {
+    pub fn of(paths: Arc<Paths>, workshop_pictures: PathBuf) -> Self {
         Self {
             paths,
+            workshop_pictures,
             library: OnceLock::new(),
             steam_record: OnceLock::new(),
             startup: OnceLock::new(),
@@ -59,7 +63,10 @@ impl Install {
     pub fn library(&self) -> Arc<Loaded> {
         let load = || {
             let started = Instant::now();
-            let loaded = library::load(&self.paths).map(|library| (library, started.elapsed()));
+            let loaded = library::load(&self.paths).map(|mut library| {
+                previews::lend(&mut library, &self.workshop_pictures);
+                (library, started.elapsed())
+            });
             if let Ok((_, took)) = &loaded {
                 rimstack_core::note!("scan_ms={}", took.as_millis());
             }
@@ -121,12 +128,11 @@ impl Install {
 
     pub fn newest_save(&self) -> Arc<Option<HashSet<String>>> {
         let read = || {
-            let saves = self
-                .paths
-                .config
-                .as_ref()
-                .map(|config| rimstack_core::rimworld::saves::list(&config.join("Saves")));
-            let header = saves.and_then(|saves| saves.into_iter().next()?.header.ok());
+            let saves =
+                self.paths.config.as_ref().and_then(|config| {
+                    rimstack_core::rimworld::saves::newest(&config.join("Saves"))
+                });
+            let header = saves.and_then(|save| save.header.ok());
             let ids = header.map(|header| {
                 let ids = header.mod_ids.iter();
                 ids.map(|id| rimstack_core::rimworld::id::split_steam(id).0)

@@ -1,7 +1,11 @@
 use super::App;
 use super::logs::day;
+use rayon::prelude::*;
+use rimstack_core::base::error::Kind;
 use rimstack_core::base::locks::Held;
 use rimstack_core::kept::launches;
+use rimstack_core::kept::settings::Switch;
+use rimstack_core::kept::updates;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::sources::changes::{self, Asked, AtLaunch, ChangeNotes, Note};
 use rimstack_core::sources::downloads::{self, Changed};
@@ -152,6 +156,7 @@ impl App {
         Arc::make_mut(notes).insert(id, asked);
         super::write_behind(
             &self.fetched_notes_writes,
+            &self.unwritten,
             self.change_notes_file(),
             notes.clone(),
             |notes, file| changes::write_notes(notes, file),
@@ -187,21 +192,25 @@ impl App {
         };
         let active = self.active_now(library);
         let mut rows = downloads::changed(&downloads::items(library, &active), &updated, now);
-        for (mod_id, m) in library.ids().filter(|(_, m)| m.git) {
+        let git_for_workshop = self.settings().switch(Switch::GitForWorkshop);
+        let checkouts: Vec<_> = library
+            .ids()
+            .filter(|(_, m)| updates::asks_git(m.source, m.git, git_for_workshop))
+            .collect();
+        rows.par_extend(checkouts.par_iter().filter_map(|&(mod_id, m)| {
             let commits = changes::git_notes(&m.path, time);
-            if let Some(newest) = commits.first() {
-                rows.push(Changed {
-                    git: true,
-                    id: m.path.to_string_lossy().into_owned(),
-                    mod_id,
-                    name: m.display_name().to_string(),
-                    active: active.contains(&mod_id),
-                    was: time,
-                    now: Some(newest.time),
-                    notes: commits.into_iter().take(MOST_NOTES).collect(),
-                });
-            }
-        }
+            let newest = commits.first()?.time;
+            Some(Changed {
+                git: true,
+                id: m.path.to_string_lossy().into_owned(),
+                mod_id,
+                name: m.display_name().to_string(),
+                active: active.contains(&mod_id),
+                was: time,
+                now: Some(newest),
+                notes: commits.into_iter().take(MOST_NOTES).collect(),
+            })
+        }));
         SinceLaunch {
             time,
             items: downloads::newest_first(rows),
@@ -221,7 +230,9 @@ impl App {
             return History::default();
         };
         git::history(&m.path, MOST_COMMITS).unwrap_or_else(|problem| {
-            rimstack_core::problem!("{}: {problem}", m.path.display());
+            if problem.kind() != Kind::Refused {
+                rimstack_core::problem!("{}: {problem}", m.path.display());
+            }
             History::default()
         })
     }

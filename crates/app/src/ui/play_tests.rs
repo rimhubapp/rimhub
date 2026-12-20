@@ -193,7 +193,7 @@ fn the_list_offered_after_the_game_emptied_its_own_is_taken_when_pressed() {
     })
     .unwrap();
     let drawn = watch::take();
-    let offer = drawn.iter().rfind(|s| s.text == "Use that list");
+    let offer = drawn.iter().rfind(|s| s.text == "Restore last list");
     let at = offer.expect("the offer is drawn").bounds.center();
     cx.update_window(shell.into(), |_, window, cx| {
         let down = MouseDownEvent {

@@ -5,7 +5,7 @@ use rimstack_core::say;
 
 pub fn links() -> [(Sentence, &'static str); 4] {
     [
-        (say!("Join the Discord"), "https://discord.gg/Za5CSzB52r"),
+        (say!("Join Discord"), "https://discord.gg/Za5CSzB52r"),
         (
             say!("Sponsor on GitHub"),
             "https://github.com/sponsors/TheForgotten69",
@@ -21,7 +21,7 @@ pub fn links() -> [(Sentence, &'static str); 4] {
 pub fn menu() -> Vec<Entry> {
     let mut entries = vec![Entry::Note(
         put(&say!(
-            "RimStack is free and made in spare time. If it saves you time, you can help keep it going."
+            "RimStack is free. If it saves you time, you can support development."
         ))
         .into(),
     )];

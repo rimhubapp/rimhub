@@ -2264,7 +2264,7 @@ mod tests {
                 .problem
                 .as_deref()
                 .unwrap()
-                .contains("not a file type")
+                .contains("Invalid file type")
         );
         go(&mut a, Action::FindTypes { text: "xml".into() });
         go(

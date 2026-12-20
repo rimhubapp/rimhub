@@ -18,35 +18,76 @@ pub struct FolderStamp {
 impl FolderStamp {
     /// Whatever cannot be read counts as nothing.
     pub fn of(root: &Path, skip: impl Fn(&OsStr) -> bool) -> Self {
+        Self::walked(root, skip, |_| false)
+    }
+
+    /// Also the time and size of each file, except within folders `listed_only` names: there
+    /// only files added, removed or renamed count. So it vouches for contents outside them.
+    pub fn with_files(
+        root: &Path,
+        skip: impl Fn(&OsStr) -> bool,
+        listed_only: impl Fn(&OsStr) -> bool,
+    ) -> Self {
+        let counted = |file: &Path| {
+            let within = file.strip_prefix(root).unwrap_or(file);
+            !within
+                .components()
+                .any(|part| listed_only(part.as_os_str()))
+        };
+        Self::walked(root, skip, counted)
+    }
+
+    fn walked(root: &Path, skip: impl Fn(&OsStr) -> bool, counted: impl Fn(&Path) -> bool) -> Self {
         let mut stamp = Self { folders: 0, sum: 0 };
-        walk::visit(root, skip, |seen| {
-            if let walk::Seen::Folder(folder) = seen {
-                let mut hasher = DefaultHasher::new();
-                folder.hash(&mut hasher);
-                if let Ok(changed) = std::fs::metadata(folder).and_then(|m| m.modified()) {
-                    changed.hash(&mut hasher);
+        walk::visit_entries(root, skip, |seen, entry| {
+            let (at, meta) = match seen {
+                walk::Seen::Folder(folder) => {
+                    stamp.folders += 1;
+                    (folder, std::fs::metadata(folder))
                 }
-                stamp.folders += 1;
-                stamp.sum = stamp.sum.wrapping_add(hasher.finish());
+                // A file's own metadata from its folder's listing: on Windows, asking for it by
+                // path opens each file, and for a mod of thousands that is most of the time a
+                // stamp takes. A link is followed, as `metadata` does.
+                walk::Seen::Item(file, kind) if counted(file) => match entry {
+                    Some(entry) if !kind.is_symlink() => (file, entry.metadata()),
+                    _ => (file, std::fs::metadata(file)),
+                },
+                walk::Seen::Item(..) => return ControlFlow::Continue(()),
+            };
+            let mut hasher = DefaultHasher::new();
+            at.hash(&mut hasher);
+            if let Ok(meta) = meta {
+                meta.modified().ok().hash(&mut hasher);
+                if meta.is_file() {
+                    meta.len().hash(&mut hasher);
+                }
             }
+            stamp.sum = stamp.sum.wrapping_add(hasher.finish());
             ControlFlow::Continue(())
         });
         stamp
     }
 }
 
-/// Moves a folder's modification time `later` seconds past now.
+/// Sets a folder's modification time `later` seconds ahead, for tests.
+/// Windows needs FILE_FLAG_BACKUP_SEMANTICS to open a folder at all.
 #[cfg(test)]
 pub(crate) fn touch_dir(dir: &Path, later: u64) {
-    let mut options = std::fs::OpenOptions::new();
-    #[cfg(unix)]
-    options.read(true);
-    // Windows opens a folder only with backup semantics, and sets its time only when writable.
+    use std::time::{Duration, SystemTime};
     #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::custom_flags(options.write(true), 0x0200_0000);
-    let folder = options.open(dir).unwrap();
-    let when = std::time::SystemTime::now() + std::time::Duration::from_secs(later);
-    folder.set_modified(when).unwrap();
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(0x0200_0000)
+            .open(dir)
+            .unwrap()
+    };
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(dir).unwrap();
+    file.set_modified(SystemTime::now() + Duration::from_secs(later))
+        .unwrap();
 }
 
 #[cfg(test)]
@@ -65,5 +106,34 @@ mod tests {
         assert_eq!(first, FolderStamp::of(tmp.path(), skip));
         touch_dir(&tmp.path().join("a/b"), 200);
         assert_ne!(first, FolderStamp::of(tmp.path(), skip));
+    }
+
+    #[test]
+    fn with_files_a_file_rewritten_counts_except_within_a_folder_only_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (defs, textures) = (tmp.path().join("Defs"), tmp.path().join("Textures"));
+        std::fs::create_dir_all(&defs).unwrap();
+        std::fs::create_dir_all(&textures).unwrap();
+        std::fs::write(defs.join("a.xml"), "a").unwrap();
+        std::fs::write(textures.join("a.png"), "a").unwrap();
+        let stamp = || FolderStamp::with_files(tmp.path(), |_| false, |name| name == "Textures");
+        let first = stamp();
+        std::fs::write(textures.join("a.png"), "longer").unwrap();
+        assert_eq!(first, stamp());
+        std::fs::write(defs.join("a.xml"), "longer").unwrap();
+        assert_ne!(first, stamp());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_inside_a_linked_folder_changes_the_stamp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, elsewhere) = (tmp.path().join("mod"), tmp.path().join("shared/Defs"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(elsewhere.join("Inner")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("Defs")).unwrap();
+        let first = FolderStamp::of(&root, |_| false);
+        touch_dir(&elsewhere.join("Inner"), 300);
+        assert_ne!(first, FolderStamp::of(&root, |_| false));
     }
 }

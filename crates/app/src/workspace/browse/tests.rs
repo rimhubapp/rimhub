@@ -177,6 +177,46 @@ fn browse_and_downloads_agree_on_what_is_installed() {
 }
 
 #[test]
+fn browse_hides_the_mods_you_have_and_steamcmd_copies_too_when_asked() {
+    let (tmp, app) = made_up();
+    about(
+        &tmp.path().join("workshop").join(HARMONY),
+        "fixture.harmony",
+        &[],
+    );
+    about(
+        &tmp.path().join("game/Mods").join(STORAGE),
+        "fixture.storage",
+        &[],
+    );
+    app.rescan();
+
+    let mut asked = asked("fixture", Kind::Mod, false);
+    asked.picked.hide_installed = true;
+    let found = app.browse_search(&asked, 0, 50).unwrap();
+    assert!(!found.rows.iter().any(|row| row.id == HARMONY));
+    assert!(!found.rows.iter().any(|row| row.id == STORAGE));
+    assert!(found.rows.iter().any(|row| row.id == EXTRAS));
+    let chip = found
+        .sidebar
+        .unwrap()
+        .chips
+        .into_iter()
+        .find(|chip| chip.id == "installed")
+        .unwrap();
+    assert_eq!(chip.label.to_string(), "Hiding mods you have");
+    asked.picked.clear(&chip.id);
+    let found = app.browse_search(&asked, 0, 50).unwrap();
+    assert!(found.rows.iter().any(|row| row.id == HARMONY));
+    assert!(
+        found
+            .rows
+            .iter()
+            .any(|row| row.id == STORAGE && row.installed)
+    );
+}
+
+#[test]
 fn only_what_needs_the_expansions_the_game_has_is_found_when_asked() {
     let (tmp, app) = made_up();
     let royalty = tmp.path().join("game/Data/Royalty");
@@ -306,7 +346,7 @@ fn what_a_lookup_found_joins_the_list_as_added() {
     assert_eq!(app.listed_ids(), ["900", "901"]);
     assert_eq!(
         app.list_shown().rows[0].reason,
-        rimstack_core::say!("Added by you")
+        rimstack_core::say!("Added manually")
     );
 }
 

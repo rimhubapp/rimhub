@@ -38,8 +38,8 @@ pub fn install(data_dir: &Path) -> Result<PathBuf> {
     };
     let dir = data_dir.join("steamcmd");
     std::fs::create_dir_all(&dir)
-        .map_err(|e| Error::caused(Kind::File, said!("its folder could not be made"), e))?;
-    let agent = crate::base::web::agent(120);
+        .map_err(|e| Error::caused(Kind::File, said!("failed to create folder"), e))?;
+    let agent = crate::base::web::agent(crate::base::web::FILE);
     let url = format!("https://steamcdn-a.akamaihd.net/client/installer/{archive}");
     let mut response = agent
         .get(&url)
@@ -51,7 +51,7 @@ pub fn install(data_dir: &Path) -> Result<PathBuf> {
         .map_err(|e| Error::caused(Kind::Network, said!("the download failed"), e))?;
     let packed = dir.join(archive);
     std::fs::write(&packed, bytes)
-        .map_err(|e| Error::caused(Kind::File, said!("the download could not be kept"), e))?;
+        .map_err(|e| Error::caused(Kind::File, said!("failed to save download"), e))?;
     let listed = crate::base::program::run(
         crate::base::program::command("tar").arg("-tf").arg(&packed),
         crate::base::program::LOCAL,
@@ -76,7 +76,7 @@ pub fn install(data_dir: &Path) -> Result<PathBuf> {
     match unpacked.success() && program.is_file() {
         true => Ok(program),
         false => Err(Error::program(said!(
-            "the download did not unpack to SteamCMD"
+            "SteamCMD missing from the extracted download"
         ))),
     }
 }
@@ -103,13 +103,13 @@ fn only_inside(listing: &str, program: &str) -> Result<()> {
     match listing.lines().any(holds) {
         true => Ok(()),
         false => Err(Error::program(said!(
-            "the download did not unpack to SteamCMD"
+            "SteamCMD missing from the extracted download"
         ))),
     }
 }
 
 pub(super) fn not_an_id(id: &str) -> Error {
-    Error::refused(said!("{} is not a Workshop id", id))
+    Error::refused(said!("{} is not a Workshop ID", id))
 }
 
 /// The folders are deleted when this is dropped: keep what is needed by moving it out first.
@@ -122,7 +122,7 @@ impl Fetched {
     pub fn first(&self) -> Result<&Path> {
         match self.items.first() {
             Some((_, outcome)) => outcome.as_deref().map_err(Clone::clone),
-            None => Err(Error::refused(said!("nothing was asked"))),
+            None => Err(Error::refused(said!("no request sent"))),
         }
     }
 
@@ -222,8 +222,9 @@ pub fn fetch_all(steamcmd: &Path, ids: &[String], scratch: &Path) -> Fetched {
         .arg("+force_install_dir")
         .arg(&attempt)
         .args(["+login", "anonymous"]);
+    let game = GAME.to_string();
     for id in &asked {
-        command.args(["+workshop_download_item", GAME, id, "validate"]);
+        command.args(["+workshop_download_item", &game, id, "validate"]);
     }
     let ran = crate::base::program::run(command.arg("+quit"), crate::base::program::DOWNLOAD)
         .map(|out| match out.stdout.is_empty() {
@@ -231,7 +232,9 @@ pub fn fetch_all(steamcmd: &Path, ids: &[String], scratch: &Path) -> Fetched {
             false => plain(&out.stdout),
         })
         .map_err(|e| Error::program(said!("SteamCMD could not be run: {}", e)));
-    let content = attempt.join("steamapps/workshop/content").join(GAME);
+    let content = attempt
+        .join("steamapps/workshop/content")
+        .join(GAME.to_string());
     // SteamCMD exits with 0 when an item fails, and may run messages together on one line:
     // look for an item's outcome in the whole output.
     let outcome = |id: &String| {
@@ -288,16 +291,13 @@ pub fn replace(installed: &Path, fresh: &Path) -> Result<()> {
     let staged = std::fs::rename(fresh, &new).or_else(|_| crate::base::walk::copy(fresh, &new));
     if let Err(problem) = staged {
         let _ = remove(&new);
-        return Err(failed(
-            said!("the new copy could not be put in place"),
-            problem,
-        ));
+        return Err(failed(said!("failed to install the new copy"), problem));
     }
     let present = installed.is_dir();
     if present && let Err(problem) = std::fs::rename(installed, &old) {
         let _ = remove(&new);
         return Err(failed(
-            said!("the mod's folder could not be moved aside"),
+            said!("failed to move the mod folder aside"),
             problem,
         ));
     }
@@ -305,9 +305,9 @@ pub fn replace(installed: &Path, fresh: &Path) -> Result<()> {
         let _ = remove(&new);
         let back = !present || std::fs::rename(&old, installed).is_ok();
         let what = match back {
-            true => said!("the new copy could not be put in place"),
+            true => said!("failed to install the new copy"),
             false => said!(
-                "the new copy could not be put in place, and the old one is now {}",
+                "failed to install the new copy. The previous copy is now at {}",
                 old.display()
             ),
         };

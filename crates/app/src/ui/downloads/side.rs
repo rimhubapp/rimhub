@@ -15,7 +15,7 @@ impl Downloads {
     pub(crate) fn tasks_said(&self) -> Vec<String> {
         let mut said = Vec::new();
         if self.updates_busy {
-            said.push(put(&say!("Asking Steam for updates…")));
+            said.push(put(&say!("Checking Steam for updates…")));
         }
         if self.tasks.running && !self.tasks.note.is_empty() {
             said.push(self.tasks.note.clone());
@@ -123,7 +123,7 @@ impl Downloads {
                     .child(
                         Btn::new("activate-looked-up", put(&say!("Activate these mods")))
                             .icon("check")
-                            .tip(put(&say!("Activates the installed mods now, and the missing ones once downloaded. You can undo it.")))
+                            .tip(put(&say!("Activates installed mods now and the rest after download. You can undo this.")))
                             .on_click(activate),
                     )
                     .into_any_element(),
@@ -166,7 +166,7 @@ impl Downloads {
                             d.child(
                                 Btn::new(("clone", at), clone)
                                     .tip(match self.report.git.is_some() {
-                                        true => put(&say!("git clone into the game's own Mods folder; Check for updates then asks its repository")),
+                                        true => put(&say!("Clone into the Mods folder. Check for updates uses Git for this mod.")),
                                         false => put(&say!("Git is not installed")),
                                     })
                                     .icon("download")
@@ -273,7 +273,7 @@ impl Downloads {
                 div()
                     .sized_text(theme, theme.small())
                     .text_color(c.ink3)
-                    .child(put(&say!("Fetches a mod without subscribing."))),
+                    .child(put(&say!("Download mods without subscribing to them."))),
             )
             .when(action.install_steamcmd, |card| {
                 card.child(

@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(mods[0].held_in_short().to_string(), "Content, after c");
         assert_eq!(
             mods[0].held_said().to_string(),
-            "Sits among Textures because it has to load after c."
+            "Placed in Textures to load after c."
         );
     }
 

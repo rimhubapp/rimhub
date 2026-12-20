@@ -96,9 +96,9 @@ impl Fix {
     pub fn group(&self) -> &'static str {
         match self {
             Fix::None => named("Other"),
-            Fix::Activate(_) => named("Needed and inactive"),
-            Fix::Subscribe(_) | Fix::Search(_) => named("Needed and not installed"),
-            Fix::Deactivate(_) => named("Cannot be used together"),
+            Fix::Activate(_) => named("Inactive dependencies"),
+            Fix::Subscribe(_) | Fix::Search(_) => named("Missing dependencies"),
+            Fix::Deactivate(_) => named("Incompatible"),
             Fix::Trust => named("Made for another game version"),
             Fix::Sort => named("In the wrong order"),
         }
@@ -223,7 +223,7 @@ pub fn troubles(
                 id,
                 name: Some(name),
             } => (
-                say!("Needs {}, which is installed but inactive.", name),
+                say!("Requires {} (inactive)", name),
                 say!("Needs {}", name),
                 Fix::Activate(crate::rimworld::id::fold(
                     &crate::rimworld::id::split_steam(id).0,
@@ -232,19 +232,19 @@ pub fn troubles(
             Problem::Requires { id, name: None } => {
                 let (name, fix) = missing(id);
                 (
-                    say!("Needs {}, which is not installed.", name),
+                    say!("Requires {} (not installed)", name),
                     say!("Missing {}", name),
                     fix,
                 )
             }
             Problem::Incompatible { with } => (
-                say!("Cannot be used together with {}.", mods[*with].name),
+                say!("Incompatible with {}.", mods[*with].name),
                 say!("Not with {}", mods[*with].name),
                 Fix::Deactivate(*with),
             ),
             Problem::GameVersion { supports } => (
                 say!(
-                    "Made for RimWorld {}, not {}. Many such mods still work.",
+                    "Made for RimWorld {}. Installed version is {}. The mod may still work.",
                     supports.join(", "),
                     library.game_version
                 ),
@@ -280,11 +280,11 @@ pub fn troubles(
         let name = &mods[other].name;
         let (words, short) = match after {
             true => (
-                say!("Has to load after {}, which is below it.", name),
+                say!("Must load after {}.", name),
                 say!("Load after {}", name),
             ),
             false => (
-                say!("Has to load before {}, which is above it.", name),
+                say!("Must load before {}.", name),
                 say!("Load before {}", name),
             ),
         };
@@ -540,13 +540,13 @@ mod tests {
             [
                 (
                     true,
-                    "Needs gone.lib, which is not installed.",
+                    "Requires gone.lib (not installed)",
                     "Missing gone.lib",
                     &Fix::Search("gone.lib".to_string())
                 ),
                 (
                     false,
-                    "Made for RimWorld 1.5, not 1.6. Many such mods still work.",
+                    "Made for RimWorld 1.5. Installed version is 1.6. The mod may still work.",
                     "Made for 1.5",
                     &Fix::Trust
                 ),
@@ -601,7 +601,7 @@ mod tests {
             said,
             [(
                 false,
-                "Has to load after Frame, which is below it.".to_string(),
+                "Must load after Frame.".to_string(),
                 "Load after Frame".to_string(),
                 &Fix::Sort,
                 "order:a.frame"
@@ -682,7 +682,7 @@ mod tests {
             (fix.action(), fix.target().as_str()),
             ("activate", "a.fine")
         );
-        assert_eq!(fix.group(), "Needed and inactive");
+        assert_eq!(fix.group(), "Inactive dependencies");
         let other = Fix::Deactivate(3);
         assert_eq!(
             (other.action(), other.target().as_str()),
@@ -745,7 +745,7 @@ mod tests {
         let found = troubles(&library, &library.active, Versions::Ignored, &known);
         assert_eq!(
             found[0][0].words.to_string(),
-            "Needs Gone Library, which is not installed."
+            "Requires Gone Library (not installed)"
         );
         assert_eq!(found[0][0].fix, Fix::Subscribe("42".to_string()));
     }

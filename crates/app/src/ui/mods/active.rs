@@ -196,7 +196,7 @@ impl Mods {
                         .tone(c.warn)
                         .held(self.filtering.read(cx).terms().iter().any(|t| t == "is:warning"))
                         .icon("triangle-alert")
-                        .tip(put(&say!("Mods with a warning: the game runs, but parts of these mods may not work. Click to show only these.")))
+                        .tip(put(&say!("Some features may fail. Click to show mods with warnings.")))
                         .on_click("warnings-chip", cx.listener(|m, _, _, cx| m.toggle_term("is:warning", cx))),
                 )
             })
@@ -211,7 +211,7 @@ impl Mods {
                                     .icon("triangle-alert")
                                     .tone(problem_tone)
                                     .tip(put(&say!(
-                                        "Opens the list of every problem, with the fix for each"
+                                        "View all problems and suggested fixes"
                                     )))
                                     .on_click(cx.listener(|m, _, _, cx| m.open_problems(cx))),
                                 &self.hints.anchors,
@@ -240,8 +240,8 @@ impl Mods {
                     Btn::new("updates", updates)
                         .tip(put(&say_n!(
                             crate::ui::counts::read(cx).behind,
-                            "{} active Workshop mod is older than its Workshop version",
-                            "{} active Workshop mods are older than their Workshop version"
+                            "{} active Workshop mod has an update",
+                            "{} active Workshop mods have updates"
                         )))
                         .on_click(cx.listener(|_, _, _, cx| crate::ui::navigate::go(crate::ui::navigate::Go::Section(crate::ui::section::Section::Downloads), cx))),
                 )
@@ -273,7 +273,7 @@ impl Mods {
                         .spoken(sort.clone())
                         .icon("arrow-up-down")
                         .tone(c.moved)
-                        .tip(put(&say!("Shows the order the rules ask for, to keep or discard. Nothing is written before Save.")))
+                        .tip(put(&say!("Preview the new load order. Click Apply to reorder mods, then Save to update RimWorld.")))
                         .enabled(!previewing && files_read)
                         .on_click(cx.listener(|m, _, _, cx| m.preview_sort(cx))),
                     &self.hints.anchors,
@@ -283,7 +283,7 @@ impl Mods {
                     Btn::new("save", shown_text(&save))
                         .spoken(save.clone())
                         .icon("save")
-                        .tip(put(&say!("Writes the load order to ModsConfig.xml (Ctrl + S). The file as it was is copied beside it first.")))
+                        .tip(put(&say!("Back up ModsConfig.xml and save the load order (Ctrl + S).")))
                         .enabled(dirty)
                         .primary_if(dirty)
                         .on_click(cx.listener(|m, _, _, cx| m.save(None, cx))),
@@ -346,12 +346,12 @@ impl Mods {
                 .gap(theme::GAP)
                 .child(
                     Btn::new("show-warnings", show)
-                        .tip(put(&say!("Only the mods with a warning")))
+                        .tip(put(&say!("Mods with warnings only")))
                         .on_click(cx.listener(|m, _, _, cx| m.toggle_term("is:warning", cx))),
                 )
                 .child(
                     Btn::new("ignore-version", ignore)
-                        .tip(put(&say!("No warning about the game version while RimWorld stays on this version. The switch is in Settings, Sorting.")))
+                        .tip(put(&say!("Hide version warnings until RimWorld updates. Change this under Sorting in Settings.")))
                         .on_click(cx.listener(move |m, _, _, cx| {
                             let version = m.list.read(cx).game_version();
                             m.set_version_aside(version, cx)

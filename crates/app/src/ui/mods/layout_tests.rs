@@ -70,9 +70,6 @@ fn drawn(
             for side in [Side::Active, Side::Inactive] {
                 mods.list(side).update(cx, |_, cx| cx.notify());
             }
-            if let Some(view) = mods.comparing.clone() {
-                view.update(cx, |_, cx| cx.notify());
-            }
         });
         crate::ui::menu::redraw(cx);
     });
@@ -185,7 +182,7 @@ fn the_rail_and_its_drawer_fit() {
         "Inactive",
         "Pin",
         "Category",
-        "Filter active and inactive mods",
+        "Filter both lists",
         "Ctrl + F",
     ];
     let open: Act = |mods, cx| {
@@ -212,9 +209,9 @@ fn each_hint_fits() {
         "Skip",
         "Next",
         "Done",
-        "The arrows beside it go from one mod with a problem to the next. Its details say what is wrong and offer the fix.",
-        "Sort shows the order the mods' rules ask for and what would move. Apply moves the mods; Discard leaves the list as it was.",
-        "Nothing reaches the game before Save. Until then every change can be undone or discarded.",
+        "Use the arrows to switch problems. Open mod details for a fix.",
+        "Sort shows which mods would move. Choose Apply to move them or Discard to keep the current order.",
+        "Undo or discard changes any time before you save.",
     ];
     let steps: [Act; 3] = [
         |mods, cx| mods.show_hint(1, cx),
@@ -263,43 +260,6 @@ fn a_mod_kept_out_of_its_category_says_which_and_why() {
     );
 }
 
-#[test]
-fn a_texture_comparison_fits() {
-    let compare: Act = |mods, cx| mods.compare_first(cx);
-    fits(
-        "the comparison",
-        20,
-        Options::default(),
-        super::details_tests::shared_textures,
-        compare,
-        &[],
-    );
-}
-
-#[test]
-fn a_comparison_with_the_game_fits() {
-    fits(
-        "the comparison with the game",
-        20,
-        Options::default(),
-        super::details_tests::textures_of_the_game,
-        super::details_tests::compare_first_with_game,
-        &[],
-    );
-}
-
-#[test]
-fn every_mod_compared_with_the_game_fits() {
-    fits(
-        "every mod beside the game",
-        20,
-        Options::default(),
-        super::details_tests::textures_of_the_game,
-        |mods, cx| mods.compare_every_mod(cx),
-        &[],
-    );
-}
-
 /// In a window tall enough for the facts to be drawn without scrolling.
 #[test]
 fn the_facts_of_a_mod_that_replaces_the_game_s_textures_fit() {
@@ -327,6 +287,32 @@ fn every_column_fits_in_both_lists() {
         }
     };
     fits("every column", 40, Options::default(), nothing, all, &[]);
+}
+
+#[test]
+fn compact_rows_fit() {
+    let compact: Act = |_, cx| crate::ui::keep_appearance("comfortable", "false", cx);
+    fits(
+        "compact rows",
+        40,
+        Options::default(),
+        nothing,
+        compact,
+        &[],
+    );
+}
+
+#[test]
+fn the_inactive_mods_fit_with_their_pictures() {
+    let pictures: Act = |_, cx| crate::ui::keep_appearance("inactivePictures", "true", cx);
+    fits(
+        "inactive pictures",
+        40,
+        Options::default(),
+        nothing,
+        pictures,
+        &[],
+    );
 }
 
 /// Three Content mods under two tags, one tag split by a mod between its two.
@@ -391,6 +377,68 @@ fn the_inactive_mods_header_is_one_line_at_any_width() {
             "the headings under the title at {scale}: {below_title:?}"
         );
     }
+}
+
+fn pictured_at<const WIDE: u32>(mods: &mut Mods, cx: &mut Context<Mods>) {
+    crate::ui::keep_appearance("inactivePictures", "true", cx);
+    mods.toggle_column(Side::Inactive, "updated", cx);
+    mods.layout.inactive_width = cx.global::<Theme>().sized(WIDE as f32);
+}
+
+#[test]
+fn the_inactive_mods_fit_with_their_pictures_at_any_width() {
+    let widths: [(u32, Act); 4] = [
+        (200, pictured_at::<200>),
+        (260, pictured_at::<260>),
+        (340, pictured_at::<340>),
+        (500, pictured_at::<500>),
+    ];
+    let shape = |theme: &Theme| size(theme.sized(1300.), theme.sized(600.));
+    for scale in TEXT_SIZES {
+        for (wide, act) in widths {
+            let seen = drawn(scale, &shape, &Options::default(), nothing, act);
+            let faults = faults(&seen);
+            assert!(faults.is_empty(), "{wide} at {scale}: {faults:?}");
+        }
+    }
+}
+
+fn long_names(root: &std::path::Path) {
+    for n in (2..=100).step_by(2) {
+        let about = root.join(format!("fx/game/Mods/fixture-{n:03}/About/About.xml"));
+        let xml = std::fs::read_to_string(&about).unwrap();
+        let named = "<name>Fixture Mod with a name too long for one line";
+        std::fs::write(&about, xml.replace("<name>Fixture Mod", named)).unwrap();
+    }
+    for n in [1, 3, 5, 51] {
+        let about = root.join(format!("fx/game/Mods/fixture-{n:03}/About/About.xml"));
+        let xml = std::fs::read_to_string(&about).unwrap();
+        let named = "<name>Fixture Mod Onewordfartoolongforanylineitisdrawnon";
+        std::fs::write(&about, xml.replace("<name>Fixture Mod", named)).unwrap();
+    }
+}
+
+#[test]
+fn a_name_too_long_beside_its_picture_takes_a_second_line() {
+    let shape = |theme: &Theme| size(theme.sized(1300.), theme.sized(600.));
+    let seen = drawn(
+        1.,
+        &shape,
+        &Options::default(),
+        long_names,
+        pictured_at::<300>,
+    );
+    let tallest = |long: bool| {
+        let names = seen
+            .iter()
+            .filter(|one| one.text.starts_with("Fixture Mod"));
+        let names = names.filter(|one| one.text.contains("too long") == long);
+        names
+            .map(|one| one.bounds.size.height)
+            .fold(gpui::px(0.), Pixels::max)
+    };
+    let (tallest, line) = (tallest(true), tallest(false));
+    assert!(tallest > line * 1.5, "{tallest:?} for a line of {line:?}");
 }
 
 #[test]

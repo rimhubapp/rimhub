@@ -61,8 +61,12 @@ fn quoted_after<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str
     })
 }
 
+const LONGEST_NAME: usize = 120;
+
 fn is_name(s: &str) -> bool {
-    !s.is_empty() && s.len() < 120 && s.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c))
+    !s.is_empty()
+        && s.len() < LONGEST_NAME
+        && s.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c))
 }
 
 pub fn scan_xml(load_folders: &[PathBuf]) -> Scanned {
@@ -539,11 +543,8 @@ mod tests {
             "only the library it ships orders another mod"
         );
         assert_eq!(
-            found[0].why.to_string(),
-            format!(
-                "Assemblies{}Other.dll uses its code",
-                std::path::MAIN_SEPARATOR
-            )
+            found[0].why.to_string().replace('\\', "/"),
+            "Assemblies/Other.dll uses its code"
         );
     }
 

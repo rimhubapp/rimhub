@@ -54,11 +54,9 @@ impl App {
     fn mod_folder(&self, id: ModId) -> Result<(PathBuf, String)> {
         let loaded = self.library();
         let (library, _) = loaded.as_ref().as_ref().map_err(Clone::clone)?;
-        let m = library.get(id).ok_or_else(|| {
-            Error::refused(said!(
-                "That mod has moved since it was read; read the folders again"
-            ))
-        })?;
+        let m = library
+            .get(id)
+            .ok_or_else(|| Error::refused(said!("This mod has moved. Rescan the mod folders.")))?;
         Ok((m.path.clone(), m.display_name().to_string()))
     }
 
@@ -94,14 +92,14 @@ impl App {
         );
         let done = Done::told(match ran {
             Ok(out) if out.status.success() && what == SteamAsk::Download => {
-                Ok(say!("Steam was asked to update {}", ids.len()))
+                Ok(say!("Requested a Steam update for {}", ids.len()))
             }
-            Ok(out) if out.status.success() => Ok(say!("Steam was asked about {}", ids.len())),
+            Ok(out) if out.status.success() => Ok(say!("Sent Steam a request for {}", ids.len())),
             Ok(out) => Err(Error::program(said!(
-                "Steam did not do all it was asked: {}",
+                "Some Steam requests failed ({})",
                 String::from_utf8_lossy(&out.stderr).trim()
             ))),
-            Err(problem) => Err(Error::program(said!("Steam was not asked: {}", problem))),
+            Err(problem) => Err(Error::program(said!("Skipped Steam request ({})", problem))),
         });
         (done, accepted)
     }
@@ -308,7 +306,7 @@ impl App {
 
     pub fn clone_repository(&self, link: &str) -> Done {
         let Some(mods) = self.paths().local_mods() else {
-            return Done::told(Err(Error::refused(said!("The game's folder is not known"))));
+            return Done::told(Err(Error::refused(said!("Game folder unknown"))));
         };
         Done::of_a_write(match git::clone(link, &mods) {
             Ok(into) => Ok(say!("Cloned {} into {}", link, into.display())),
@@ -358,7 +356,7 @@ impl App {
 
     fn nothing_to_ask() -> Error {
         Error::refused(said!(
-            "Steam cannot be asked about anything on the list; each row says why"
+            "No items can be checked on Steam. See each row for details."
         ))
     }
 

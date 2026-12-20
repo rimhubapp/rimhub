@@ -124,11 +124,15 @@ fn held_in(library: &Library) -> HashMap<String, Option<shown::Held>> {
     held
 }
 
+const PAGE: usize = 30;
+/// Small enough that the made-up Workshop's few mods fill several pages.
+const FIXTURE_PAGE: usize = 3;
+
 impl App {
     pub fn browse_page(&self) -> usize {
         match self.fixture {
-            true => 3,
-            false => 30,
+            true => FIXTURE_PAGE,
+            false => PAGE,
         }
     }
 
@@ -259,9 +263,13 @@ impl App {
         count: usize,
     ) -> Result<Results, Error> {
         let owned = asked.picked.hide_unowned.then(|| self.owned_dlc());
+        let installed = asked
+            .picked
+            .hide_installed
+            .then(|| self.installed_workshop().into_iter().collect());
         let request = Request {
             query: Query::parse(&asked.text),
-            filters: asked.picked.filters(owned),
+            filters: asked.picked.filters(owned, installed),
             sort: asked.sort,
             collections: asked.collections,
             offset,
@@ -328,7 +336,12 @@ impl App {
         ids: Vec<String>,
         picked: &Picked,
     ) -> (Vec<String>, Sidebar) {
-        let filters = picked.filters(picked.hide_unowned.then(|| self.owned_dlc()));
+        let filters = picked.filters(
+            picked.hide_unowned.then(|| self.owned_dlc()),
+            picked
+                .hide_installed
+                .then(|| self.installed_workshop().into_iter().collect()),
+        );
         let among = Index::new(ids.iter().filter_map(|id| source.entry(id)).collect());
         let everything = Query::default();
         let kept = among.search(&everything, &filters, Order::Newest, 0, ids.len());

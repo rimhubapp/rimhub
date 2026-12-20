@@ -15,6 +15,9 @@ use gpui::{
 use rimstack_core::{say, say_n};
 use std::rc::Rc;
 
+/// The most of a row the mod an error points at takes.
+const MOD_SHARE: f32 = 0.36;
+
 impl Logs {
     fn error_tops(&self, theme: &Theme, narrow: bool) -> Rc<[Pixels]> {
         let Some(report) = &self.report else {
@@ -50,16 +53,16 @@ impl Logs {
             let title = match () {
                 _ if self.busy => put(&say!("Reading the log…")),
                 _ if self.problem.is_some() => put(&say!("Log could not be read")),
-                _ if filtered => put(&say!("No error matches")),
+                _ if filtered => put(&say!("No matching errors")),
                 _ if facts.as_ref().is_some_and(|f| f.lines > 0) => put(&say!("No errors")),
-                _ => put(&say!("No log")),
+                _ => put(&say!("No log yet")),
             };
             let words = match &self.problem {
                 Some(problem) => problem.clone(),
                 None if filtered => String::new(),
                 None => match facts.as_ref().filter(|f| f.lines > 0) {
                     Some(f) => put(&say_n!(f.lines, "{} line", "{} lines")),
-                    None => put(&say!("Written when the game starts")),
+                    None => put(&say!("RimWorld creates a log when it starts.")),
                 },
             };
             let width =
@@ -88,7 +91,7 @@ impl Logs {
                             d.child(
                                 div()
                                     .text_center()
-                                    .spaced_text(theme, theme.body(), 1.3)
+                                    .spaced_text(theme, theme.body(), theme::LEADING)
                                     .text_color(c.ink2)
                                     .child(words),
                             )
@@ -171,13 +174,13 @@ fn error_row(
 ) -> AnyElement {
     let c = &theme.colours;
     let error = shown.error;
-    let hover = with_alpha(c.hover, 0.05);
+    let hover = theme.hover_wash();
     let run = error.run;
     let mod_id = error.mod_id;
     let (pick, more_me) = (me.clone(), me);
     let times = format!("×{}", count(error.count));
     let beneath = error.first.clone().filter(|_| narrow);
-    let mod_room = theme.sized(300.).min(width * 0.36);
+    let mod_room = theme.sized(300.).min(width * MOD_SHARE);
     div()
         .id(("error", at))
         .role(Role::ListItem)
@@ -238,7 +241,7 @@ fn error_row(
                         )
                         .font_weight(theme.semibold),
                     ),
-                put(&say!("How many times the log shows it")).into(),
+                put(&say!("Occurrences in the log")).into(),
             );
             d.child(counted)
         })
@@ -291,9 +294,7 @@ fn error_row(
                     } else {
                         "chevron-right"
                     })
-                    .tip(put(&say!(
-                        "Later errors that differ from this one only in their last word"
-                    )))
+                    .tip(put(&say!("Similar errors with a different final word")))
                     .on_click(("more-like", at), move |_, _, cx| {
                         let _ = more_me.update(cx, |logs, cx| logs.toggle_run(run, cx));
                     }),
@@ -301,8 +302,8 @@ fn error_row(
         })
         .when_some(error.first.clone().filter(|_| !narrow), |d, name| {
             let tip = match mod_id.is_some() {
-                true => put(&say!("The mod the error points at. Click to go to it.")),
-                false => put(&say!("The mod the error points at")),
+                true => put(&say!("Click to open the mod linked to this error.")),
+                false => put(&say!("Suspected mod")),
             };
             let chip = Chip::new(name)
                 .max_width(mod_room)

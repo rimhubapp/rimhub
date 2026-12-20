@@ -131,10 +131,10 @@ impl Asked {
     }
 
     fn content_of(&self, file: &Path, game: &Game) -> (usize, usize) {
-        let Ok(text) = std::fs::read_to_string(file) else {
+        let Some(text) = crate::base::xml_text::read(file) else {
             return (0, 0);
         };
-        let Ok(read) = Document::parse(text.trim_start_matches('\u{feff}')) else {
+        let Ok(read) = Document::parse(&text) else {
             return (0, 0);
         };
         let defs = read.root_element().children().filter(Node::is_element);

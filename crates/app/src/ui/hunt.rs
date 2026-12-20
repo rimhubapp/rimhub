@@ -119,31 +119,30 @@ impl Shell {
             ..HighlightStyle::default()
         };
         let (text, marks) = if !hunt.found.is_empty() {
-            let said = put(&say!(
-                "{} is the mod that breaks the game.",
-                hunt.found.clone()
-            ));
+            let said = put(&say!("Testing points to {}.", hunt.found.clone()));
             let at = said.find(&hunt.found).unwrap_or(0);
             let range = at..at + hunt.found.len();
             (said, vec![(range, bold)])
         } else if !hunt.stuck.is_empty() {
             let names = hunt.stuck.join(", ");
             let said = put(&say!(
-                "One of these, which need each other: {}",
+                "These mods depend on each other. One may be causing the problem ({}).",
                 names.clone()
             ));
             let at = said.find(&names).unwrap_or(0);
             let range = at..at + names.len();
             (said, vec![(range, bold)])
         } else {
-            let head = put(&say!("Finding the broken mod."));
+            let head = put(&say!("Mod test."));
             let rest = put(&say_n!(
                 hunt.rounds as usize,
-                "About {} round left, {} suspects.",
-                "About {} rounds left, {} suspects.",
+                "About {} round left to narrow down {} mods.",
+                "About {} rounds left to narrow down {} mods.",
                 hunt.suspects
             ));
-            let then = put(&say!("Save, play, then say how it went."));
+            let then = put(&say!(
+                "Run the game, then choose Still broken or Works now."
+            ));
             let range = 0..head.len();
             (format!("{head} {rest} {then}"), vec![(range, bold)])
         };
@@ -175,13 +174,13 @@ impl Shell {
                     let info = div().id("hunt-how").child(icon("info", theme.icon(), c.ink2));
                     d.child(super::tip::tipped(
                         info,
-                        put(&say!("Half of the suspects are deactivated in the list now. Do not load or save a colony during a round; the main menu or a new test colony shows whether the game breaks.")).into(),
+                        put(&say!("Half the mods under test are inactive. Test at the main menu or in a new colony. Do not load or save an existing colony.")).into(),
                     ))
                     .child(
                         Btn::new("hunt-play", put(&say!("Save and play")))
                             .icon("play")
                             .primary_if(dirty)
-                            .tip(put(&say!("Writes this round's list to ModsConfig.xml and starts the game. The newest save was copied to RimStack's data folder, save-before-search, when the search began.")))
+                            .tip(put(&say!("Write this test list to ModsConfig.xml and start RimWorld. The latest save was backed up in save-before-search when testing began.")))
                             .on_click(cx.listener(|shell, _, _, cx| shell.save_and_play_round(cx))),
                     )
                     .child(
@@ -195,9 +194,9 @@ impl Shell {
                 })
                 .when(found, |d| {
                     d.child(
-                        Btn::new("hunt-without", put(&say!("My list without it")))
+                        Btn::new("hunt-without", put(&say!("List without this mod")))
                             .primary()
-                            .tip(put(&say!("The list the search began with, minus this mod. Nothing is written before Save.")))
+                            .tip(put(&say!("Restore the original list without this mod. Click Save to apply it.")))
                             .on_click(cx.listener(|shell, _, _, cx| shell.end_hunt(true, cx))),
                     )
                 })
@@ -205,11 +204,11 @@ impl Shell {
                     Btn::new(
                         "hunt-stop",
                         match found {
-                            true => put(&say!("My list as it was")),
+                            true => put(&say!("Original list")),
                             false => put(&say!("Stop")),
                         },
                     )
-                    .tip(put(&say!("The list the search began with. Nothing is written before Save.")))
+                    .tip(put(&say!("Restore the list from before testing. Click Save to apply it.")))
                     .on_click(cx.listener(|shell, _, _, cx| shell.end_hunt(false, cx))),
                 )
                 .child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(c.edge))

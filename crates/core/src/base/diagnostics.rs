@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Past this the file is set aside as `<name>.old`, replacing the one before.
-const MOST_BYTES: u64 = 1024 * 1024;
+const MOST_BYTES: u64 = crate::base::sizes::MIB;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {

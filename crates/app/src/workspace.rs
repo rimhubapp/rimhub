@@ -82,22 +82,52 @@ fn written(file: PathBuf) -> Written {
     (file, at)
 }
 
+/// A write that hangs (a network drive gone, a file held by another program) never holds the
+/// program open past this.
+const SETTLE_AT_MOST: Duration = Duration::from_secs(10);
+
 type Write = Box<dyn FnOnce() + Send>;
 
+/// Writes of what was kept in memory that failed, for the notices to tell.
+#[derive(Clone)]
+pub(crate) struct Unwritten {
+    said: Arc<Mutex<Vec<rimstack_core::base::sentence::Sentence>>>,
+    bus: Arc<crate::changes::Bus>,
+}
+
+impl Unwritten {
+    pub(crate) fn tell(&self, problem: &rimstack_core::base::error::Error) {
+        rimstack_core::problem!("{problem}");
+        let said = rimstack_core::say!("Not saved: {}", problem.within());
+        self.said.held().push(said);
+        self.bus.publish(crate::changes::Changes::UNWRITTEN);
+    }
+}
+
 /// `value`, already kept in memory, written to `file` off this thread: once for however many
-/// are asked while one is written, the newest, and a failure reported.
+/// are asked while one is written, the newest, and a failure told. Asked while the lock on
+/// `value` is held, so that a newer value is never asked first.
 fn write_behind<T: Send + 'static>(
     writes: &crate::jobs::Single<T>,
+    unwritten: &Unwritten,
     file: PathBuf,
     value: T,
     write: fn(&T, &Path) -> Result<(), rimstack_core::base::error::Error>,
 ) {
     let name = format!("{} written", file.display());
+    let unwritten = unwritten.clone();
     writes.ask(&name, value, move |value| {
         if let Err(problem) = write(&value, &file) {
-            rimstack_core::problem!("{problem}");
+            unwritten.tell(&problem);
         }
     });
+}
+
+#[derive(Debug, PartialEq)]
+enum Kept {
+    Yes,
+    Older,
+    OtherFolders,
 }
 
 pub struct App {
@@ -122,6 +152,10 @@ pub struct App {
     /// What `activated.json` was last made to hold, read in its place while it is written.
     activated_kept: Mutex<Option<rimstack_core::kept::activated::Since>>,
     install: Reread<install::Install>,
+    /// Numbers readings of the install as they start; the newest stored one's is kept, so a
+    /// reading begun earlier and done later never replaces it.
+    install_started: AtomicU64,
+    install_stored: Mutex<u64>,
     session: OnceLock<Mutex<Session>>,
     notes: OnceLock<RwLock<Notes>>,
     user_rules: OnceLock<RwLock<UserRules>>,
@@ -150,6 +184,9 @@ pub struct App {
     facts: RwLock<mod_facts::Read>,
     facts_runs: AtomicU64,
     facts_counted: std::sync::atomic::AtomicUsize,
+    /// `mod-facts.json` as last read or written.
+    facts_record:
+        Mutex<Option<rimstack_core::kept::mod_facts::ModFacts<rimstack_core::mods::facts::Facts>>>,
     behind: RwLock<Option<HashSet<String>>>,
     /// Why the community data last failed to download; `None` once one succeeds.
     community_problem: RwLock<Option<rimstack_core::base::sentence::Sentence>>,
@@ -169,6 +206,9 @@ pub struct App {
     records_waiting: Arc<Mutex<std::collections::VecDeque<Write>>>,
     records_writes: crate::jobs::Single<()>,
     bus: Arc<crate::changes::Bus>,
+    unwritten: Unwritten,
+    /// The own colours' file as last read.
+    own_theme: Mutex<Option<Arc<serde_json::Value>>>,
 }
 
 impl App {
@@ -202,6 +242,7 @@ impl App {
     ) -> Self {
         let settings_dir = settings_root.join("RimStack");
         let web: Arc<dyn Transport> = Arc::new(Web::default());
+        let bus = Arc::<crate::changes::Bus>::default();
         Self {
             settings: RwLock::new(Settings::read(&settings_dir.join("settings.json"))),
             prefs: Arc::default(),
@@ -219,6 +260,8 @@ impl App {
             system_languages: Vec::new(),
             detected_language: Derived::default(),
             install: Reread::new(),
+            install_started: AtomicU64::new(0),
+            install_stored: Mutex::new(0),
             session: OnceLock::new(),
             notes: OnceLock::new(),
             user_rules: OnceLock::new(),
@@ -246,6 +289,7 @@ impl App {
             facts: RwLock::default(),
             facts_runs: AtomicU64::new(0),
             facts_counted: Default::default(),
+            facts_record: Mutex::new(None),
             behind: RwLock::new(None),
             community_problem: RwLock::new(None),
             list_on_disk: Mutex::new((0, false)),
@@ -260,8 +304,22 @@ impl App {
             snapshots_named: Arc::default(),
             records_waiting: Arc::default(),
             records_writes: crate::jobs::Single::default(),
-            bus: Arc::default(),
+            unwritten: Unwritten {
+                said: Arc::default(),
+                bus: bus.clone(),
+            },
+            bus,
+            own_theme: Mutex::default(),
         }
+    }
+
+    /// What failed to be written since last asked.
+    pub fn take_unwritten(&self) -> Vec<rimstack_core::base::sentence::Sentence> {
+        std::mem::take(&mut *self.unwritten.said.held())
+    }
+
+    pub(crate) fn unwritten(&self) -> &Unwritten {
+        &self.unwritten
     }
 
     pub fn publish(&self, changes: crate::changes::Changes) {
@@ -348,15 +406,13 @@ impl App {
         name: &str,
         value: &str,
     ) -> Result<(), rimstack_core::base::error::Error> {
-        let kept = {
-            let mut settings = self.settings.writing();
-            settings.set(name, value)?;
-            settings.clone()
-        };
+        let mut settings = self.settings.writing();
+        settings.set(name, value)?;
         write_behind(
             &self.settings_writes,
+            &self.unwritten,
             self.settings_file(),
-            kept,
+            settings.clone(),
             Settings::write,
         );
         Ok(())
@@ -364,6 +420,7 @@ impl App {
 
     /// Once every file kept from memory is written: before the program ends.
     pub fn settle_writes(&self) {
+        let started = std::time::Instant::now();
         while !(self.settings_writes.idle()
             && self.prefs_writes.idle()
             && self.notes_writes.idle()
@@ -372,17 +429,28 @@ impl App {
             && self.records_writes.idle()
             && self.fetched_notes_writes.idle())
         {
+            if started.elapsed() > SETTLE_AT_MOST {
+                rimstack_core::problem!("files still being written at the end were left");
+                return;
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
     }
 
     pub(crate) fn write_notes(&self, notes: Notes) {
-        write_behind(&self.notes_writes, self.notes_file(), notes, Notes::write);
+        write_behind(
+            &self.notes_writes,
+            &self.unwritten,
+            self.notes_file(),
+            notes,
+            Notes::write,
+        );
     }
 
     pub(crate) fn write_user_rules(&self, rules: UserRules) {
         write_behind(
             &self.rules_writes,
+            &self.unwritten,
             self.user_rules_file(),
             rules,
             UserRules::write,
@@ -412,7 +480,7 @@ impl App {
 
     fn install(&self) -> Arc<install::Install> {
         self.install
-            .get(|| install::Install::of(Arc::new(self.find_paths())))
+            .get(|| install::Install::of(Arc::new(self.find_paths()), self.workshop_pictures_dir()))
     }
 
     pub fn paths(&self) -> Arc<paths::Paths> {
@@ -449,6 +517,13 @@ impl App {
 
     fn facts_counted(&self) -> &std::sync::atomic::AtomicUsize {
         &self.facts_counted
+    }
+
+    fn facts_kept(
+        &self,
+    ) -> &Mutex<Option<rimstack_core::kept::mod_facts::ModFacts<rimstack_core::mods::facts::Facts>>>
+    {
+        &self.facts_record
     }
 
     pub fn conflicts(&self) -> &RwLock<Option<Conflicts>> {
@@ -497,8 +572,15 @@ impl App {
 
     /// Whoever still shows the earlier reading holds it until done.
     pub fn rescan(&self) {
-        let fresh = install::Install::of(self.paths()).read_all();
-        self.install.put(fresh);
+        loop {
+            let mine = self.install_started.fetch_add(1, Ordering::SeqCst) + 1;
+            let fresh = install::Install::of(self.paths(), self.workshop_pictures_dir()).read_all();
+            match self.keep_reading(mine, fresh) {
+                Kept::Yes => break,
+                Kept::Older => return,
+                Kept::OtherFolders => continue,
+            }
+        }
         self.forget_unsubscribed();
         self.textures_changed();
         self.publish(crate::changes::Changes::LIBRARY);
@@ -513,11 +595,30 @@ impl App {
         self.publish(crate::changes::Changes::TEXTURES);
     }
 
+    fn keep_reading(&self, mine: u64, fresh: install::Install) -> Kept {
+        let mut stored = self.install_stored.held();
+        let now = self.install.now();
+        if now.is_some_and(|now| !Arc::ptr_eq(now.paths(), fresh.paths())) {
+            return Kept::OtherFolders;
+        }
+        if mine < *stored {
+            return Kept::Older;
+        }
+        *stored = mine;
+        self.install.put(fresh);
+        Kept::Yes
+    }
+
     /// Everything is in place before anyone is told.
     pub fn reread_folders(&self) {
-        let fresh = install::Install::of(Arc::new(self.find_paths())).read_all();
+        let mine = self.install_started.fetch_add(1, Ordering::SeqCst) + 1;
+        let fresh = install::Install::of(Arc::new(self.find_paths()), self.workshop_pictures_dir())
+            .read_all();
         let on_disk = fresh.on_disk();
+        let mut stored = self.install_stored.held();
+        *stored = (*stored).max(mine);
         self.install.put(fresh);
+        drop(stored);
         self.forget_unsubscribed();
         *self.session() = Session::new(on_disk);
         *self.behind.writing() = None;
@@ -753,18 +854,24 @@ pub(crate) mod tests {
             "<ModsConfigData><activeMods><li>ludeon.rimworld</li></activeMods></ModsConfigData>",
         )
         .unwrap();
+        let app = reopened(&tmp);
+        (tmp, app)
+    }
+
+    /// Another `App` on the folders `installed` made, as the program started again.
+    pub(crate) fn reopened(tmp: &tempfile::TempDir) -> App {
+        let root = tmp.path();
         let given = paths::Overrides {
             game: Some(root.join("game")),
             config: Some(root.join("config")),
             workshop: Some(root.join("workshop")),
         };
-        let app = App::new(
+        App::new(
             root.join("home"),
             &root.join("settings"),
             &root.join("data"),
             given,
-        );
-        (tmp, app)
+        )
     }
 
     #[test]
@@ -776,6 +883,28 @@ pub(crate) mod tests {
         app.settle_writes();
         let kept = Settings::read(&app.settings_file());
         assert_eq!(kept.get("databasesOff"), Some("rules,names"));
+    }
+
+    #[test]
+    fn a_setting_that_cannot_be_written_is_told_once() {
+        let (_tmp, app) = installed();
+        fs::create_dir_all(app.settings_file()).unwrap();
+        app.set_setting("databasesOff", "rules").unwrap();
+        app.settle_writes();
+        assert_eq!(app.take_unwritten().len(), 1);
+        assert!(app.take_unwritten().is_empty());
+    }
+
+    #[test]
+    fn a_reading_begun_before_the_one_kept_is_dropped_and_one_of_other_folders_read_again() {
+        let (_tmp, app) = installed();
+        let paths = app.paths();
+        let reading = || install::Install::of(paths.clone(), app.workshop_pictures_dir());
+        assert_eq!(app.keep_reading(2, reading()), Kept::Yes);
+        assert_eq!(app.keep_reading(1, reading()), Kept::Older);
+        app.reread_folders();
+        assert_eq!(app.keep_reading(9, reading()), Kept::OtherFolders);
+        assert!(!Arc::ptr_eq(&app.paths(), &paths));
     }
 
     #[test]

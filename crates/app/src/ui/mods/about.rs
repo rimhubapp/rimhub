@@ -86,9 +86,20 @@ impl DetailsView {
                 div()
                     .flex()
                     .child(
-                        Btn::new("ignore-all-version", put(&say!("Ignore all {} for RimWorld {}", alike, version.clone())))
-                            .tip(put(&say!("No warning about the game version while RimWorld stays on this version.")))
-                            .on_click(self.on_mods(move |mods, cx| mods.set_version_aside(version.clone(), cx))),
+                        Btn::new(
+                            "ignore-all-version",
+                            put(&say!(
+                                "Ignore all {} for RimWorld {}",
+                                alike,
+                                version.clone()
+                            )),
+                        )
+                        .tip(put(&say!("Hide version warnings until RimWorld updates.")))
+                        .on_click(
+                            self.on_mods(move |mods, cx| {
+                                mods.set_version_aside(version.clone(), cx)
+                            }),
+                        ),
                     )
                     .into_any_element(),
             );
@@ -105,10 +116,7 @@ impl DetailsView {
             lines.push(Self::line_with(
                 theme,
                 "eye-off",
-                put(&say!(
-                    "Made for RimWorld {}; the warning is ignored.",
-                    made_for
-                )),
+                put(&say!("Made for RimWorld {}. Warning ignored.", made_for)),
                 Btn::new("trust-again", put(&say!("Warn again"))).on_click(self.on_mods(
                     |mods, cx| {
                         let ids = mods.selected_id(cx).into_iter().collect();
@@ -195,19 +203,17 @@ impl DetailsView {
                         .gap(theme::GAP_SMALL)
                         .child(
                             Btn::new(("compare", at), put(&say!("Compare")))
-                                .tip(put(&say!(
-                                    "Both mods' versions of each shared texture, side by side"
-                                )))
+                                .tip(put(&say!("Compare shared textures")))
                                 .on_click(
-                                    self.on_mods(move |mods, cx| mods.compare_with(other, cx)),
+                                    self.on_mods(move |mods, cx| mods.conflicts_with(other, cx)),
                                 ),
                         )
                         .when(loses, |d| {
                             d.child(
-                                Btn::new(("win-all", at), put(&say!("Win all")))
+                                Btn::new(("win-all", at), put(&say!("Load this mod later")))
                                     .enabled(!self.shown.previewing)
                                     .tip(put(&say!(
-                                        "Adds a rule of your own: this mod loads after the other."
+                                        "Add a rule to load this mod after the other one."
                                     )))
                                     .on_click(
                                         self.on_mods(move |mods, cx| mods.win_over(other, cx)),
@@ -250,7 +256,7 @@ impl DetailsView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .spaced_text(theme, theme.body(), 1.3)
+                        .spaced_text(theme, theme.body(), theme::LEADING)
                         .text_color(c.ink)
                         .child(said),
                 )
@@ -320,7 +326,7 @@ impl DetailsView {
         let copies = details.copies.as_ref()?;
         let mut body = vec![
             div()
-                .spaced_text(theme, theme.body(), 1.3)
+                .spaced_text(theme, theme.body(), theme::LEADING)
                 .text_color(c.ink)
                 .child(put(copies))
                 .into_any_element(),
@@ -339,9 +345,7 @@ impl DetailsView {
                         Btn::new("bin-local", put(&say!("Move the local copy to the bin…")))
                             .danger()
                             .icon("trash-2")
-                            .tip(put(&say!(
-                                "The Workshop copy is then the one the game uses."
-                            )))
+                            .tip(put(&say!("RimWorld will use the Workshop copy.")))
                             .on_click(move |_, window, cx| {
                                 let binning = binning.clone();
                                 let _ = mods
@@ -390,9 +394,9 @@ impl DetailsView {
             say!("Contains"),
             say!("Code"),
             say!("Load time"),
-            say!("Package id"),
+            say!("Package ID"),
             say!("Folder"),
-            say!("Filed under"),
+            say!("Category"),
             say!("Group"),
             say!("Replaces"),
         ];
@@ -421,7 +425,7 @@ impl DetailsView {
             ("fact-load", say!("Load time"), details.load_time.clone()),
             (
                 "fact-package",
-                say!("Package id"),
+                say!("Package ID"),
                 details.package_id.clone(),
             ),
         ];
@@ -478,10 +482,10 @@ impl DetailsView {
                             .child(
                                 Btn::new("compare-game", put(&say!("Compare")))
                                     .spoken(put(&say!("Compare with vanilla")))
-                                    .tip(put(&say!(
-                                        "This mod's textures side by side with vanilla"
-                                    )))
-                                    .on_click(self.on_mods(|mods, cx| mods.compare_with_game(cx))),
+                                    .tip(put(&say!("Compare mod textures with vanilla")))
+                                    .on_click(
+                                        self.on_mods(|mods, cx| mods.conflicts_with_game(cx)),
+                                    ),
                             ),
                     )
                     .into_any_element(),
@@ -566,7 +570,7 @@ impl DetailsView {
                 .flex()
                 .items_center()
                 .gap(theme::GAP)
-                .child(defined(theme, put(&say!("Filed under"))).w(label_width))
+                .child(defined(theme, put(&say!("Category"))).w(label_width))
                 .child(icon(
                     at.and_then(|at| theme::CATEGORY_ICONS.get(at)).copied().unwrap_or("package"),
                     theme.icon(),
@@ -585,7 +589,7 @@ impl DetailsView {
                 )
                 .child(
                     Btn::new("file-under", put(&say!("Change")))
-                        .tip(put(&say!("RimStack picks a mod's category from how other mods relate to it, what its folders hold and what its code does. A category chosen here is used instead.")))
+                        .tip(put(&say!("Override the category RimStack suggests from mod files, code and dependencies.")))
                         .pops(move |below, window, cx| {
                             let at = gpui::point(below.left(), below.bottom() + px(2.));
                             let _ = mods.update(cx, |mods, cx| {
@@ -619,7 +623,7 @@ impl DetailsView {
                             id: "group-field",
                             text: &self.group,
                             icon: "",
-                            placeholder: put(&say!("A tag to group under")),
+                            placeholder: put(&say!("Group by tag")),
                             found: None,
                             keys: None,
                         }
@@ -629,7 +633,7 @@ impl DetailsView {
                 .into_any_element(),
         );
         let (folded, fold) = self.fold("about-facts", false, cx);
-        Card::new("about-facts", put(&say!("Facts")))
+        Card::new("about-facts", put(&say!("Details")))
             .actions(self.saved_mark(theme), theme.sized(60.))
             .folds(folded, fold)
             .tall()
@@ -659,9 +663,9 @@ impl DetailsView {
                     .tone(c.moved)
                     .icon("layers")
                     .tip(group_meaning.clone()),
-                _ => Chip::new(tag.clone())
-                    .tone(c.ink2)
-                    .tip(put(&say!("Group under this tag: it becomes the first"))),
+                _ => Chip::new(tag.clone()).tone(c.ink2).tip(put(&say!(
+                    "Make this the first tag and group mods under it"
+                ))),
             };
             match at {
                 0 => chip.into_any_element(),

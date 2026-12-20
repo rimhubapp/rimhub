@@ -159,12 +159,14 @@ impl Scan {
             }
             let load_file = m.root.join("LoadFolders.xml");
             let mut layout_stamp = DefaultHasher::new();
+            // Files read before UTF-16 ones were understood are read again.
+            "read as xml_text".hash(&mut layout_stamp);
             mark(&load_file, &mut layout_stamp);
             let layout_stamp = layout_stamp.finish();
             let old = cache.0.get(&m.root);
             let layout = match old.filter(|e| e.layout_stamp == layout_stamp) {
                 Some(e) => e.layout.clone(),
-                None => std::fs::read_to_string(load_file).ok(),
+                None => rimstack_core::base::xml_text::read(&load_file),
             };
             layout_stamp.hash(&mut fingerprint);
             let folders = loadfolders::resolve(&m.root, &self.version, layout.as_deref(), &|e| {

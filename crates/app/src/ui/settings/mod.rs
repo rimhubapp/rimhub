@@ -24,6 +24,43 @@ const SETTING_PAUSE: Duration = Duration::from_millis(600);
 
 const FOLDERS: [&str; 3] = ["game", "config", "workshop"];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    Game,
+    Appearance,
+    Sorting,
+    Key,
+    RimStack,
+}
+
+impl Part {
+    pub const ALL: [Self; 5] = [
+        Self::Game,
+        Self::Appearance,
+        Self::Sorting,
+        Self::Key,
+        Self::RimStack,
+    ];
+
+    pub fn at(at: usize) -> Self {
+        Self::ALL[at.min(Self::ALL.len() - 1)]
+    }
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn name(self) -> SharedString {
+        match self {
+            Self::Game => put(&say!("Game and folders")).into(),
+            Self::Appearance => put(&say!("Appearance")).into(),
+            Self::Sorting => put(&say!("Sorting")).into(),
+            Self::Key => put(&say!("Steam Web API key")).into(),
+            Self::RimStack => "RimStack".into(),
+        }
+    }
+}
+
 struct Fields {
     find: Entity<TextField>,
     folders: [Entity<TextField>; 3],
@@ -67,7 +104,7 @@ pub struct Settings {
     release: Option<ReleaseSaid>,
     release_busy: bool,
     problem: Option<Sentence>,
-    part: usize,
+    part: Part,
     finding: String,
     fields: Fields,
     said: Said,
@@ -133,7 +170,7 @@ impl Settings {
             release: None,
             release_busy: false,
             problem: None,
-            part,
+            part: Part::at(part),
             finding: String::new(),
             fields,
             said: Said::default(),
@@ -255,15 +292,12 @@ impl Settings {
         ))
     }
 
-    pub fn show_part(&mut self, part: usize, cx: &mut Context<Self>) {
+    pub fn show_part(&mut self, part: Part, cx: &mut Context<Self>) {
         self.part = part;
         cx.notify();
     }
 
-    pub(super) fn pick_part(&mut self, part: usize, cx: &mut Context<Self>) {
-        if part >= self.parts().len() {
-            return;
-        }
+    pub(super) fn pick_part(&mut self, part: Part, cx: &mut Context<Self>) {
         self.fields
             .find
             .update(cx, |field, cx| field.set_text("", cx));

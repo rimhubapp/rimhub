@@ -6,12 +6,10 @@ pub(super) fn tagged(tags: &[String], wanted: &str) -> bool {
     tags.iter().any(|t| t.to_lowercase().starts_with(wanted))
 }
 
-const YEAR_SECS: u64 = 365 * 24 * 3600;
-
 fn years_ago(years: u64) -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_secs())
-        .saturating_sub(years.saturating_mul(YEAR_SECS))
+        .saturating_sub(years.saturating_mul(crate::base::elapsed::YEAR))
 }
 
 /// A term after a `!` leaves out what it would match; `!is:active` asks for the other list.
@@ -335,7 +333,7 @@ mod tests {
         assert_eq!(list.rows(), &[Row::Mod { index: 1 }]);
     }
 
-    const YEAR: u64 = 365 * 24 * 3600;
+    use crate::base::elapsed::YEAR;
 
     fn aged(years: &[Option<u64>]) -> GroupedList {
         let now = std::time::SystemTime::now()

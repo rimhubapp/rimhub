@@ -111,7 +111,7 @@ impl Mods {
         }
         entries.push(Shown::Line);
         entries.push(
-            menu::Entry::item(put(&say!("Its own colour")), paint(""))
+            menu::Entry::item(put(&say!("Reset colour")), paint(""))
                 .icon("undo-2")
                 .off(chosen.is_none())
                 .into(),
@@ -358,16 +358,16 @@ impl Mods {
         let field = cx.new(|cx| TextField::new(theme.body(), cx));
         let (me, typed, count) = (cx.entity().downgrade(), field.clone(), ids.len());
         let (title, label) = match naming {
-            Naming::NewSub => (put(&say!("Group under a new tag")), put(&say!("Create"))),
+            Naming::NewSub => (put(&say!("Create a group tag")), put(&say!("Create"))),
             Naming::Tag => (
-                put(&say_n!(count, "Tag for {} mod", "Tag for {} mods")),
+                put(&say_n!(count, "Tag {} mod", "Tag {} mods")),
                 put(&say!("Apply")),
             ),
             Naming::Group => (
                 put(&say_n!(
                     count,
-                    "Tag to group under, for {} mod",
-                    "Tag to group under, for {} mods"
+                    "Group {} mod by tag",
+                    "Group {} mods by tag"
                 )),
                 put(&say!("Apply")),
             ),
@@ -402,18 +402,18 @@ impl Mods {
     ) {
         let me = cx.entity().downgrade();
         let workshop = Line::Text(put(&say!(
-            "Steam downloads a Workshop mod again while you stay subscribed to it."
+            "If you stay subscribed to a Workshop mod, Steam will download it again."
         )));
         let (title, lines) = match mods.as_slice() {
             [one] => (
-                put(&say!("Move to the bin: {}", one.name.clone())),
+                put(&say!("Move {} to the bin?", one.name.clone())),
                 vec![Line::Path(one.path.clone()), workshop],
             ),
             many => {
                 let count = say_n!(many.len(), "{} mod", "{} mods");
                 let names = many.iter().map(|m| Line::Text(m.name.clone()));
                 (
-                    put(&say!("Move to the bin: {}", put(&count))),
+                    put(&say!("Move {} to the bin?", put(&count))),
                     names.chain([workshop]).collect(),
                 )
             }
@@ -492,7 +492,7 @@ impl Mods {
                     put(&say!("Unsubscribe from {}", about.name)),
                     vec![
                         Line::Text(put(&say!(
-                            "Steam must be running. It unsubscribes and then deletes the mod's folder:"
+                            "Steam must be running. Unsubscribing deletes this mod folder."
                         ))),
                         Line::Path(about.path),
                     ],
@@ -505,7 +505,7 @@ impl Mods {
                     "Unsubscribe from {} mods"
                 )),
                 vec![Line::Text(put(&say!(
-                    "Steam must be running. It unsubscribes and then deletes the mods' folders."
+                    "Steam must be running. Unsubscribing deletes these mod folders."
                 )))],
             ),
         };

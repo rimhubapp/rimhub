@@ -63,9 +63,10 @@ impl App {
             revert,
         };
         let (file, bus) = (self.journal_file(), self.bus.clone());
+        let unwritten = self.unwritten().clone();
         self.in_order(move || match journal::add(&file, entry) {
             Ok(()) => bus.publish(Changes::LISTS),
-            Err(problem) => rimstack_core::problem!("{problem}"),
+            Err(problem) => unwritten.tell(&problem),
         });
     }
 

@@ -10,8 +10,9 @@ use crate::workspace::ModsView;
 use crate::workspace::load_order::{OrderEntry, Orders, Side};
 use gpui::{
     AppContext, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, size,
 };
+use rimstack_core::base::elapsed;
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::columns as kept;
 use rimstack_core::mods::library::ModId;
@@ -87,7 +88,7 @@ pub(super) fn edge(
     let room = as_f64(columns.cells);
     let group = SharedString::from(format!("edge-{}-{key}", side as usize));
     let focus = c.focus;
-    let tip = put(&say!("Drag to size the column"));
+    let tip = put(&say!("Drag to resize this column"));
     crate::ui::tip::tipped(
         div()
             .id(group.clone())
@@ -167,7 +168,7 @@ pub(super) fn column_name(key: &str) -> Sentence {
     match key {
         "author" => say!("Author"),
         "version" => say!("Version"),
-        "load" => say!("Load"),
+        "load" => say!("Load time"),
         "updated" => say!("Updated"),
         "downloaded" => say!("Downloaded"),
         "activated" => say!("Activated"),
@@ -175,17 +176,13 @@ pub(super) fn column_name(key: &str) -> Sentence {
     }
 }
 
-fn ago_widest(window: &Window, theme: &Theme) -> Pixels {
-    [
-        put(&say_n!(59, "{} minute ago", "{} minutes ago")),
-        put(&say_n!(47, "{} hour ago", "{} hours ago")),
-        put(&say_n!(59, "{} day ago", "{} days ago")),
-        put(&say_n!(11, "{} month ago", "{} months ago")),
-        put(&say_n!(99, "{} year ago", "{} years ago")),
-    ]
-    .iter()
-    .map(|text| measure(window, theme, text, theme.body(), FontWeight::NORMAL))
-    .fold(px(0.), Pixels::max)
+/// How wide the headings menu is, in letters of its note.
+const NOTE_LETTERS: usize = 40;
+
+fn ago_widest(window: &Window, theme: &Theme, said: [Sentence; 5]) -> Pixels {
+    said.iter()
+        .map(|said| measure(window, theme, &put(said), theme.body(), FontWeight::NORMAL))
+        .fold(px(0.), Pixels::max)
 }
 
 /// What the name gives way to before the list scrolls sideways; `sized` by an edge, it may be
@@ -217,11 +214,11 @@ pub(super) fn columns(
         "size" => heading(key).max(measure(
             window,
             theme,
-            &put(&say!("{} MB", 999)),
+            &put(&rimstack_core::base::sizes::longest()),
             theme.small(),
             FontWeight::NORMAL,
         )),
-        _ => heading(key).max(ago_widest(window, theme)),
+        _ => heading(key).max(ago_widest(window, theme, elapsed::longest())),
     };
     let shared = kept::shares(view.columns_of(side).1);
     let keys = chosen(view, orders, side);
@@ -233,13 +230,6 @@ pub(super) fn columns(
         (true, false) => (theme.sized(28.), view_button.max(theme.sized(44.))),
         (false, _) => (px(0.), px(0.)),
     };
-    let tile = load_order && theme.appearance.comfortable && shown >= theme.sized(420.);
-    let beside_name = theme.sized(13.)
-        + theme::GAP_SMALL * 2.
-        + match tile {
-            true => theme.sized(64.) + theme::GAP_SMALL,
-            false => px(0.),
-        };
     let (around, fixed) = match load_order {
         true => (number + theme::GAP_LARGE, theme::GAP_WIDE + quick),
         false => (px(0.), px(0.)),
@@ -248,16 +238,32 @@ pub(super) fn columns(
         true => shown - fixed - theme::GAP_LARGE,
         false => shown - theme::GAP_WIDE,
     };
-    let beside = theme::GAP_WIDE + around + beside_name + theme::GAP_LARGE * keys.len() as f32;
+    let name_least = name_least(theme, shared.contains_key("name"));
+    let leasts: Vec<Pixels> = keys.iter().map(|key| heading(key)).collect();
+    let icon_room = theme.sized(13.) + theme::GAP_SMALL * 2.;
+    let gaps = theme::GAP_WIDE + around + theme::GAP_LARGE * keys.len() as f32;
+    let tile = super::rows::pictured(theme, side).then(|| {
+        let full = super::rows::full_tile(theme);
+        let wide = |tall: Pixels| tall * (full.width / full.height);
+        let least = leasts
+            .iter()
+            .fold(self::name_least(theme, false), |all, width| all + *width);
+        let spare = room - gaps - icon_room - theme::GAP_SMALL - least;
+        let width = spare
+            .max(wide(theme.line(theme.body())))
+            .min(full.width)
+            .round();
+        size(width, (width * (full.height / full.width)).round())
+    });
+    let beside_name = icon_room + tile.map_or(px(0.), |tile| tile.width + theme::GAP_SMALL);
+    let beside = gaps + beside_name;
     let cells = room - beside;
     let as_f64 = |width: Pixels| f64::from(f32::from(width));
-    let name_least = name_least(theme, shared.contains_key("name"));
     let name_natural = widest("name", theme.body()).max(name_least);
     let naturals: Vec<f64> = std::iter::once(name_natural)
         .chain(keys.iter().map(|key| natural(key)))
         .map(as_f64)
         .collect();
-    let leasts: Vec<Pixels> = keys.iter().map(|key| heading(key)).collect();
     let least_all: Vec<f64> = std::iter::once(name_least)
         .chain(leasts.iter().copied())
         .map(as_f64)
@@ -271,6 +277,16 @@ pub(super) fn columns(
     let name_room = drawn[0];
     let fitting: Vec<(&'static str, Pixels)> =
         keys.into_iter().zip(drawn[1..].iter().copied()).collect();
+    let dates = ["updated", "downloaded", "activated"];
+    let narrower = |said: [Sentence; 5]| -> Vec<&'static str> {
+        let widest = ago_widest(window, theme, said);
+        (fitting.iter())
+            .filter(|(key, width)| dates.contains(key) && *width < widest)
+            .map(|(key, _)| *key)
+            .collect()
+    };
+    let short = narrower(elapsed::longest());
+    let shortest = narrower(elapsed::longest_short());
     let across = drawn.iter().fold(beside, |all, width| all + *width);
     Columns {
         load_order,
@@ -281,6 +297,8 @@ pub(super) fn columns(
         quick,
         wide,
         tile,
+        short,
+        shortest,
         across,
         room,
         fixed,
@@ -532,9 +550,9 @@ impl Mods {
         };
         let mut entries = vec![
             Entry::Title(put(&say!("Load order")).into()),
-            headings(true, say!("Under category headings"), self.view.headings),
-            headings(false, say!("One numbered list"), !self.view.headings),
-            Entry::Title(put(&say!("Order")).into()),
+            headings(true, say!("Group by category"), self.view.headings),
+            headings(false, say!("Numbered list"), !self.view.headings),
+            Entry::Title(put(&say!("Sort by")).into()),
         ];
         entries.extend(self.order_entries(&self.orders.active, Mods::order_active, cx));
         entries.push(Entry::Title(put(&say!("Columns")).into()));
@@ -543,12 +561,9 @@ impl Mods {
             entries.push(Entry::Note(how.into()));
         }
         entries.push(Entry::Note(
-            put(&say!(
-                "A heading orders the list when clicked and moves when dragged."
-            ))
-            .into(),
+            put(&say!("Click to sort. Drag to move.")).into(),
         ));
-        menu::open_buttons_under_end(below, Some(40), entries, window, cx);
+        menu::open_buttons_under_end(below, Some(NOTE_LETTERS), entries, window, cx);
     }
 
     pub(super) fn columns_menu(
@@ -567,7 +582,7 @@ impl Mods {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut entries = vec![Entry::Title(put(&say!("Order")).into())];
+        let mut entries = vec![Entry::Title(put(&say!("Sort by")).into())];
         entries.extend(self.order_entries(&self.orders.inactive, Mods::order_inactive, cx));
         entries.push(Entry::Title(put(&say!("Columns")).into()));
         entries.extend(self.column_entries(Side::Inactive, false, cx));

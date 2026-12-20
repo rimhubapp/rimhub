@@ -2503,7 +2503,9 @@ fn taken_back(files: &Files, changed: &[Changed], id: u64, what: &str) -> Worked
     let done = changed.iter().try_for_each(|c| {
         match c.set_aside {
             true => record.unhide(&c.png)?,
-            false => record.hide(&c.png)?,
+            false => {
+                record.hide(&c.png)?;
+            }
         }
         hidden.push((c.png.clone(), !c.set_aside));
         Ok::<(), rimstack_core::base::error::Error>(())

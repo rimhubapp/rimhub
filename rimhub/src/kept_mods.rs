@@ -13,6 +13,9 @@ use rimstack_core::mods::library::{Installed, Library, Reading};
 use rimstack_core::rimworld::{game, paths::Paths};
 use serde::{Deserialize, Serialize};
 
+/// Raised when core comes to read a mod's files differently, so nothing kept from before is taken.
+/// 2: UTF-16 files are read, and the newest of a mod's version folders is 1.10 after 1.9.
+const READINGS: u32 = 2;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -32,7 +35,7 @@ fn read_by(paths: &Paths) -> String {
         crate::live::mark(&file, &mut hash);
     }
     format!(
-        "{} {} {:x}",
+        "{READINGS} {} {} {:x}",
         env!("CARGO_PKG_VERSION"),
         paths.game_version.as_deref().unwrap_or_default(),
         hash.finish()
@@ -52,12 +55,21 @@ impl Kept {
     }
 
     pub fn of(library: &Library, stamps: &HashMap<PathBuf, u64>, paths: &Paths) -> Kept {
+        Kept {
+            of: read_by(paths),
+            ..Kept::in_memory(library, stamps)
+        }
+    }
+
+    /// `of` for a reading kept only while RimHub runs: a rescan reads only the mods whose stamp
+    /// moved. Reads no files.
+    pub fn in_memory(library: &Library, stamps: &HashMap<PathBuf, u64>) -> Kept {
         let mods = library.installed.iter().filter_map(|m| {
             let stamp = *stamps.get(&m.path)?;
             Some((m.path.clone(), (stamp, m.reading())))
         });
         Kept {
-            of: read_by(paths),
+            of: String::new(),
             mods: mods.collect(),
         }
     }

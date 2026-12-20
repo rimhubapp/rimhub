@@ -232,7 +232,7 @@ impl LoadOrder {
         };
         Some(NotInstalled {
             name,
-            take_off: say!("Take off the list"),
+            take_off: say!("Remove from list"),
             package_id: m.id.clone(),
             fixes: vec![FixSaid::of(&fix)],
             resubscribe,
@@ -280,7 +280,7 @@ impl LoadOrder {
             megabytes: sizes
                 .get(&m.folder)
                 .filter(|_| workshop)
-                .map(|bytes| *bytes as f64 / 1_048_576.0),
+                .map(|bytes| rimstack_core::base::sizes::megabytes(*bytes)),
             requires: details::required(library.requirements(m)),
             load_folders: self.load_folders(library, m),
             code: Sentence::joined("\n", describe::code(&m.code.facts)),
@@ -305,17 +305,13 @@ impl LoadOrder {
             let local = m.source == Source::Local;
             said.copies = Some(match (local, copies.workshop_newer) {
                 (true, true) => say!(
-                    "You are also subscribed to this mod in the Workshop, and that copy is newer, but the game uses this one from its own Mods folder."
+                    "A newer copy is available in your Workshop subscriptions. RimWorld uses this local copy."
                 ),
                 (true, false) => say!(
-                    "You are also subscribed to this mod in the Workshop, but the game uses this copy from its own Mods folder."
+                    "RimWorld uses this local copy even though you also subscribe on the Workshop."
                 ),
-                (false, true) => say!(
-                    "An older copy of this mod is in the game's own Mods folder, and the game uses that one instead of this one."
-                ),
-                (false, false) => say!(
-                    "A copy of this mod is also in the game's own Mods folder, and the game uses that one instead of this one."
-                ),
+                (false, true) => say!("RimWorld uses an older copy from its Mods folder instead."),
+                (false, false) => say!("RimWorld uses the copy in its Mods folder instead."),
             });
             said.bin_local_copy = copies
                 .workshop_newer
@@ -386,7 +382,7 @@ impl LoadOrder {
             said.loses_to = clashes.loses;
             said.wins_over = clashes.wins;
             said.conflict_marks = clashes.marks;
-            said.placement = near.bottom.then(|| say!("The community rules keep this mod near the bottom of the list, below everything that does not have to follow it."));
+            said.placement = near.bottom.then(|| say!("Community rules place this mod near the end. Only mods that must load after it follow."));
         }
         said
     }
@@ -436,7 +432,7 @@ impl LoadOrder {
                 Ok(inside) if !inside.as_os_str().is_empty() => {
                     Sentence::Plain(inside.to_string_lossy().into_owned())
                 }
-                _ => say!("(the mod's own folder)"),
+                _ => say!("(mod folder)"),
             })
             .collect()
     }
@@ -567,7 +563,7 @@ impl LoadOrder {
                 Sentence::default()
             } else {
                 say!(
-                    "Load times come from the Loading Progress mod: activate it, tick “Track startup loading impact” and “Automatically save startup impact report” in its settings, then start the game."
+                    "In Loading Progress, enable Track startup loading impact and Automatically save startup impact report. Then start RimWorld."
                 )
             },
             installed: library.installed.len(),

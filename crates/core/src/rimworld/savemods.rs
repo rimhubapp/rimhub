@@ -322,7 +322,6 @@ mod tests {
         );
         let kept = backups(config, "Run#§#Base").unwrap();
         assert_eq!(kept.saved, ["2026-12-12 01:31", "2026-12-09 01:42"]);
-        // Compared as paths, so either separator is the same on Windows.
         assert_eq!(Path::new(&kept.folder), config.join(backups_of));
         assert_eq!(backups(config, "Other"), None);
     }

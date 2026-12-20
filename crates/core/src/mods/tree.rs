@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+/// A folder holding more is shown as one line.
+const MOST_LISTED: usize = 12;
+
 pub fn folder_tree(root: &Path) -> Vec<(String, usize)> {
     folder_tree_with_files(root, |_, _| {})
 }
@@ -45,7 +48,7 @@ pub fn folder_tree_with_files(
     };
     let mut lines = Vec::new();
     for (top, folders) in &inner {
-        if folders.is_empty() || folders.len() > 12 {
+        if folders.is_empty() || folders.len() > MOST_LISTED {
             lines.push((format!("{top}/"), count(top, None)));
         } else {
             for folder in folders {

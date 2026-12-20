@@ -44,8 +44,8 @@ fn steamworks(app: &App, request: &str) -> std::process::ExitCode {
     let asked = steamworks::parse(request).ok_or_else(|| Error::refused("not a request"));
     let library = app.paths().game.as_deref().and_then(steamworks::library);
     let done = asked.and_then(|(action, ids)| {
-        let library = library
-            .ok_or_else(|| Error::program(said!("the game's Steam library was not found")))?;
+        let library =
+            library.ok_or_else(|| Error::program(said!("Steam library for RimWorld not found")))?;
         steamworks::act(&library, action, &ids, |id| {
             if action == steamworks::Action::Unsubscribe {
                 println!("unsubscribed:{id}");

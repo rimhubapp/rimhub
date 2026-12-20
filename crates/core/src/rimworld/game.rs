@@ -1,8 +1,11 @@
+use crate::base::locks::Held;
 use crate::rimworld::call_graph::{Graph, NEVER, ancestors};
 use crate::rimworld::defs::{self, Def};
 use crate::rimworld::dotnet::{Assembly, Base, Layout, Type};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const UNITY_OBJECT: &str = "UnityEngine.MonoBehaviour";
 const EVERY_FRAME: [&str; 3] = ["Update", "LateUpdate", "FixedUpdate"];
@@ -60,6 +63,8 @@ pub struct Game {
     types: HashMap<String, Known>,
     defs: HashMap<String, Def>,
     ships: HashSet<String>,
+    /// Of the file it was read from and what ships beside it; `None` when not read from one.
+    stamp: Option<u64>,
 }
 
 fn beside(dir: &Path) -> HashSet<String> {
@@ -181,6 +186,7 @@ impl Game {
             draws,
             types,
             ships: HashSet::new(),
+            stamp: None,
         })
     }
 
@@ -191,8 +197,16 @@ impl Game {
     /// game's folder when it holds the data (`paths::content_root`).
     pub fn find(game_dir: &Path) -> Option<Self> {
         let dll = Self::file(game_dir)?;
-        let mut game = Self::read(&std::fs::read(&dll).ok()?)?;
+        let mut game = Self::read_once(&dll)?;
         game.ships = beside(dll.parent()?);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        dll.hash(&mut hasher);
+        let meta = std::fs::metadata(&dll).ok()?;
+        (meta.len(), meta.modified().ok()).hash(&mut hasher);
+        let mut ships: Vec<&String> = game.ships.iter().collect();
+        ships.sort();
+        ships.hash(&mut hasher);
+        game.stamp = Some(hasher.finish());
         Some(game)
     }
 
@@ -224,6 +238,33 @@ impl Game {
             .iter()
             .map(|p| p.join("Assembly-CSharp.dll"))
             .find(|f| f.is_file())
+    }
+
+    /// Read again only once the file's size or time changes: a rescan reads the mods again,
+    /// and the game's code is the same.
+    fn read_once(dll: &Path) -> Option<Self> {
+        type Stamp = (u64, Option<std::time::SystemTime>);
+        static READ: Mutex<Option<(PathBuf, Stamp, Game)>> = Mutex::new(None);
+        let stamp = std::fs::metadata(dll)
+            .ok()
+            .map(|m| (m.len(), m.modified().ok()));
+        let mut read = READ.held();
+        if let Some((at, was, game)) = &*read
+            && at == dll
+            && Some(*was) == stamp
+        {
+            return Some(game.clone());
+        }
+        let game = Self::read(&std::fs::read(dll).ok()?)?;
+        if let Some(stamp) = stamp {
+            *read = Some((dll.to_path_buf(), stamp, game.clone()));
+        }
+        Some(game)
+    }
+
+    /// Equal for two readings of the same game's files.
+    pub fn stamp(&self) -> Option<u64> {
+        self.stamp
     }
 
     /// By lower-case name.
@@ -296,6 +337,7 @@ impl Game {
             types: types.iter().map(|t| (t.name.clone(), known(t))).collect(),
             defs: HashMap::new(),
             ships: HashSet::new(),
+            stamp: None,
         }
     }
 }
@@ -451,6 +493,22 @@ mod tests {
             let game = Game::find(&game_dir);
             assert!(game.is_some_and(|g| g.has("Verse.Pawn")), "{below}");
         }
+    }
+
+    #[test]
+    fn the_game_s_code_changed_in_place_is_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dll = tmp.path().join("Assembly-CSharp.dll");
+        let made = |name: &str| {
+            let mut b = Builder::new();
+            b.type_def("Verse", name, 0);
+            b.finish()
+        };
+        std::fs::write(&dll, made("Pawn")).unwrap();
+        assert!(Game::find(tmp.path()).unwrap().has("Verse.Pawn"));
+        std::fs::write(&dll, made("PawnRenamed")).unwrap();
+        let again = Game::find(tmp.path()).unwrap();
+        assert!(again.has("Verse.PawnRenamed") && !again.has("Verse.Pawn"));
     }
 
     #[test]

@@ -117,7 +117,7 @@ impl FirstRun {
 
     fn steps() -> [Sentence; STEPS] {
         [
-            say!("Found"),
+            say!("Game setup"),
             say!("Community data"),
             say!("Sorting"),
             say!("Appearance"),
@@ -188,11 +188,11 @@ impl Render for FirstRun {
                 }))
         });
         let meanings = [
-            say!("Found automatically; changeable in Settings"),
-            say!("Fetched from GitHub on Start, and again only on request"),
-            say!("What Sort follows besides each mod's own rules"),
-            say!("Changeable in Settings at any time"),
-            say!("Nothing is written to the game before Save"),
+            say!("Check the detected folders. You can change them in Settings."),
+            say!("Start downloads the selected data from GitHub. Refresh it later in Settings."),
+            say!("Choose which rules to use when sorting."),
+            say!("Change these options later in Settings."),
+            say!("Changes only take effect when you click Save."),
         ];
         let last = self.step == STEPS - 1;
         let buttons =

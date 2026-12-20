@@ -1,6 +1,8 @@
 mod cells;
 mod headings;
 
+pub(super) use cells::lines;
+
 use super::Mods;
 use crate::ui::theme::{self, CATEGORY_ICONS, Theme};
 use crate::ui::thumbs;
@@ -9,8 +11,8 @@ use crate::words::put;
 use crate::workspace::load_order::{RowView, Side};
 use gpui::AppContext;
 use gpui::{
-    AnyElement, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Size,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px, size,
 };
 use rimstack_core::mods::library::ModId;
 use rimstack_core::mods::list::Category;
@@ -26,7 +28,12 @@ pub struct Columns {
     pub fitting: Vec<(&'static str, Pixels)>,
     pub quick: Pixels,
     pub wide: bool,
-    pub tile: bool,
+    /// The picture's box beside the name, from `full_tile` down to a line of text tall.
+    pub tile: Option<Size<Pixels>>,
+    /// The date columns too narrow for `elapsed::ago`, which say `ago_short`.
+    pub short: Vec<&'static str>,
+    /// Those too narrow for `ago_short` too, which say `ago_shortest`.
+    pub shortest: Vec<&'static str>,
     /// The cells that scroll sideways from end to end, and the room they have: wider, the
     /// list scrolls sideways.
     pub across: Pixels,
@@ -40,17 +47,34 @@ pub struct Columns {
     pub leasts: Vec<Pixels>,
 }
 
-pub fn height(theme: &Theme, row: &RowView, columns: bool) -> Pixels {
+/// Whether `side`'s rows show a picture.
+pub fn pictured(theme: &Theme, side: Side) -> bool {
+    let look = &theme.appearance;
+    look.comfortable && (side == Side::Active || look.inactive_pictures)
+}
+
+/// The picture's box when the list has room for it whole, the size it is decoded at.
+pub fn full_tile(theme: &Theme) -> Size<Pixels> {
+    size(theme.sized(64.), theme.sized(40.))
+}
+
+/// A row's height: a mod's holds its picture and its name's `lines`, the name wrapping only
+/// beside a picture.
+pub fn height(theme: &Theme, row: &RowView, tile: Option<Size<Pixels>>, lines: usize) -> Pixels {
     if row.is_sub {
         theme.sized(24.)
     } else if row.again {
         theme.sized(22.)
     } else if row.is_header {
         theme.sized(32.)
-    } else if columns && theme.appearance.comfortable {
-        theme.sized(52.).max(theme.row() + theme::GAP_MEDIUM)
     } else {
-        theme.row()
+        match tile {
+            Some(tile) => {
+                let text = theme.line(theme.body()) * lines as f32;
+                (tile.height.max(text) + theme.sized(12.)).max(theme.row())
+            }
+            None => theme.row(),
+        }
     }
 }
 
@@ -121,6 +145,37 @@ pub struct Around<'a> {
     pub order_shown: bool,
     /// The row the pointer is on: only it has its buttons and its tips made.
     pub pointed: Option<usize>,
+    pub widths: &'a std::cell::RefCell<Widths>,
+}
+
+/// Texts' widths as measured, kept until the theme changes: a list's rows are placed by their
+/// names' widths whenever its own width changes.
+#[derive(Default)]
+pub struct Widths {
+    texts: std::collections::HashMap<u32, std::collections::HashMap<String, Pixels>>,
+    chips: std::collections::HashMap<String, Pixels>,
+}
+
+impl Widths {
+    pub fn text(&mut self, window: &Window, theme: &Theme, text: &str, size: Pixels) -> Pixels {
+        let kept = self.texts.entry(f32::from(size).to_bits()).or_default();
+        if let Some(width) = kept.get(text) {
+            return *width;
+        }
+        let width =
+            crate::ui::widgets::measure(window, theme, text, size, gpui::FontWeight::NORMAL);
+        kept.insert(text.to_string(), width);
+        width
+    }
+
+    pub fn chip(&mut self, window: &Window, theme: &Theme, text: &str) -> Pixels {
+        if let Some(width) = self.chips.get(text) {
+            return *width;
+        }
+        let width = crate::ui::widgets::chip_width(window, theme, text, false);
+        self.chips.insert(text.to_string(), width);
+        width
+    }
 }
 
 pub type Marks = std::collections::BTreeMap<
@@ -133,13 +188,13 @@ fn hover_buttons(
     side: Side,
     at: usize,
     row: &RowView,
+    tall: Pixels,
     pointed: bool,
     mods: &WeakEntity<Mods>,
 ) -> AnyElement {
     let c = &theme.colours;
     let size = theme.sized(24.);
     let (mod_id, index) = (row.mod_id, row.mod_index);
-    let tall = height(theme, row, side == Side::Active);
     let drawn: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>> = Default::default();
     let placed = drawn.clone();
     let button = |key: &'static str, name: &'static str, tip: String| {
@@ -218,8 +273,12 @@ fn hover_buttons(
 
 pub fn tile_size(window: &Window, theme: &Theme) -> (u32, u32) {
     let scale = window.scale_factor();
-    let device = |logical: f32| f32::from(theme.sized(logical) - theme::GAP_LINE * 2.) * scale;
-    (device(64.).round() as u32, device(40.).round() as u32)
+    let device = |logical: Pixels| f32::from(logical - theme::GAP_LINE * 2.) * scale;
+    let full = full_tile(theme);
+    (
+        device(full.width).round() as u32,
+        device(full.height).round() as u32,
+    )
 }
 
 /// The previews of the rows a page and a half above and below `range`, decoded before they are
@@ -247,6 +306,7 @@ pub fn ahead(
 pub fn while_idle(
     window: &Window,
     theme: &Theme,
+    side: Side,
     rows: &std::rc::Rc<Vec<RowView>>,
     thumbs: &thumbs::Shared,
     cx: &mut gpui::App,
@@ -256,7 +316,14 @@ pub fn while_idle(
         .filter(|row| !row.is_header && !row.picture.is_empty())
         .map(|row| row.picture.as_str());
     let id = std::rc::Rc::as_ptr(rows) as usize;
-    thumbs::while_idle(thumbs, id, pictures, tile_size(window, theme), cx);
+    thumbs::while_idle(
+        thumbs,
+        side as usize,
+        id,
+        pictures,
+        tile_size(window, theme),
+        cx,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -276,6 +343,7 @@ pub fn row(
     cx: &mut gpui::App,
 ) -> AnyElement {
     let c = &theme.colours;
+    let tile = columns.and_then(|columns| columns.tile);
     let colour = category_colour(theme, row.category);
     let big_header = row.is_header && !row.is_sub && !row.again;
     let mark = row
@@ -283,6 +351,7 @@ pub fn row(
         .and_then(|id| around.marks.get(&id))
         .filter(|_| columns.is_some() && !row.is_header);
     let pointed = around.pointed == Some(at);
+    let mut lines = 1;
     let body = if row.is_sub {
         headings::sub(theme, row, side, row.list_row, pointed, mods.clone())
     } else if row.again {
@@ -291,7 +360,8 @@ pub fn row(
         headings::heading(theme, row, colour)
     } else {
         let fitted = cells::fit(window, theme, row, name_room, columns, around);
-        let picture = match columns.is_some_and(|c| c.tile) && !row.picture.is_empty() {
+        lines = fitted.lines;
+        let picture = match tile.is_some() && !row.picture.is_empty() {
             true => thumbs::thumb(thumbs, &row.picture, tile_size(window, theme), shown_by, cx),
             false => None,
         };
@@ -307,6 +377,7 @@ pub fn row(
         };
         cells::cells(theme, row, fitted, shown)
     };
+    let tall = height(theme, row, tile, lines);
     let (is_header, is_sub, category, mod_id) =
         (row.is_header, row.is_sub, row.category, row.mod_id);
     let (mods_for_menu, at_row, mod_index) = (mods.clone(), row.list_row, row.mod_index);
@@ -337,7 +408,7 @@ pub fn row(
         .when(!is_header, |d| d.aria_selected(chosen))
         .relative()
         .w_full()
-        .h(height(theme, row, side == Side::Active))
+        .h(tall)
         .child(
             div()
                 .absolute()
@@ -378,7 +449,7 @@ pub fn row(
                 .rounded(theme::CORNER)
                 .when_some(ground, |d, ground| d.bg(ground))
                 .when(ground.is_none() && !is_header, |d| {
-                    let hover = with_alpha(c.hover, 0.04);
+                    let hover = theme.hover_wash();
                     d.group_hover("mod-row", move |s| s.bg(hover))
                 }),
         )
@@ -402,7 +473,7 @@ pub fn row(
                 && (pointed || chosen && around.single)
                 && around.buttons
                 && !cx.has_active_drag(),
-            |d| d.child(hover_buttons(theme, side, at, row, pointed, &mods)),
+            |d| d.child(hover_buttons(theme, side, at, row, tall, pointed, &mods)),
         )
         .when_some(
             row.mod_index.filter(|_| around.movable && !is_header),

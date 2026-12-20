@@ -43,8 +43,8 @@ impl App {
         self.add_tags_of(matched.tags);
         let imported = say_n!(
             mods,
-            "{} mod has its tags from RimSort.",
-            "{} mods have their tags from RimSort."
+            "Imported tags for {} mod from RimSort.",
+            "Imported tags for {} mods from RimSort."
         );
         Some(match matched.missing {
             0 => imported,
@@ -71,17 +71,16 @@ impl App {
         };
         let mut yours = self.user_rules().writing();
         let added = yours.import(&pairs);
-        let kept = yours.clone();
+        self.write_user_rules(yours.clone());
         drop(yours);
-        self.write_user_rules(kept);
         if pairs.is_empty() {
-            return say!("RimSort has no rules of your own.");
+            return say!("No custom rules found in RimSort.");
         }
         self.publish(Changes::RULES | Changes::PROBLEMS);
         say_n!(
             pairs.len(),
-            "RimSort's {} rule: {} new, now yours here.",
-            "RimSort's {} rules: {} new, now yours here.",
+            "Found {} rule in RimSort. Imported {}.",
+            "Found {} rules in RimSort. Imported {}.",
             added
         )
     }
@@ -124,7 +123,7 @@ mod tests {
         let said = app.import_rimsort().to_string();
         assert_eq!(
             said,
-            "1 mod has its tags from RimSort. 1 tagged mod is not installed."
+            "Imported tags for 1 mod from RimSort. 1 tagged mod is not installed."
         );
         let note = app.notes().reading().get("ann.roads").cloned().unwrap();
         assert_eq!(note.tags, ["keep", "travel"]);

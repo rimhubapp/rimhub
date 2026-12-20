@@ -51,6 +51,21 @@ impl<T> ModFacts<T> {
         self.mods.insert(key, Record { stamp, facts });
     }
 
+    /// Takes from `other` each folder this holds nothing of: a reading of the same game's
+    /// mods begun elsewhere loses nothing to this one's write.
+    pub fn fill_from(&mut self, other: Self) {
+        if other.format != self.format || other.game != self.game {
+            return;
+        }
+        for (folder, record) in other.mods {
+            self.mods.entry(folder).or_insert(record);
+        }
+    }
+
+    pub fn game(&self) -> &str {
+        &self.game
+    }
+
     pub fn keep_only(&mut self, folders: &std::collections::HashSet<String>) {
         self.mods.retain(|folder, _| folders.contains(folder));
     }
@@ -75,6 +90,7 @@ impl<T: for<'a> Deserialize<'a>> ModFacts<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::stamp::touch_dir;
 
     fn stamp_of(dir: &Path) -> FolderStamp {
         FolderStamp::of(dir, |_| false)
@@ -90,8 +106,29 @@ mod tests {
         kept.write(&file).unwrap();
         let read = ModFacts::<Vec<String>>::read(&file, "1.6");
         assert_eq!(*read.get(&folder, stamp_of(&folder)).unwrap(), ["Gold"]);
-        crate::base::stamp::touch_dir(&folder.join("Defs"), 500);
+        touch_dir(&folder.join("Defs"), 500);
         assert!(read.get(&folder, stamp_of(&folder)).is_none());
+    }
+
+    #[test]
+    fn filling_from_another_reading_adds_only_the_folders_this_one_lacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let mut mine = ModFacts::<u8>::empty("1.6");
+        mine.put(&a, stamp_of(&a), Arc::new(1));
+        let mut other = ModFacts::<u8>::empty("1.6");
+        other.put(&a, stamp_of(&a), Arc::new(9));
+        other.put(&b, stamp_of(&b), Arc::new(2));
+        mine.fill_from(other);
+        assert_eq!(*mine.get(&a, stamp_of(&a)).unwrap(), 1);
+        assert_eq!(*mine.get(&b, stamp_of(&b)).unwrap(), 2);
+        let mut elsewhere = ModFacts::<u8>::empty("1.7");
+        elsewhere.put(&b, stamp_of(&b), Arc::new(7));
+        let mut fresh = ModFacts::<u8>::empty("1.6");
+        fresh.fill_from(elsewhere);
+        assert!(fresh.is_empty());
     }
 
     #[test]

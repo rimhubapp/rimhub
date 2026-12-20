@@ -75,6 +75,8 @@ pub struct Options {
     pub text_scale: Option<f32>,
     pub several: bool,
     pub comparing: bool,
+    /// The texture conflicts' first texture full screen, as `--full` asks.
+    pub full: bool,
     pub drawer: bool,
     pub sorting: bool,
     pub hints: Option<u8>,
@@ -116,6 +118,7 @@ impl Options {
                 "--text-scale" => options.text_scale = value.parse().ok(),
                 "--several" => options.several = true,
                 "--comparing" => options.comparing = true,
+                "--full" => (options.comparing, options.full) = (true, true),
                 "--drawer" => options.drawer = true,
                 "--sorting" => options.sorting = true,
                 "--hints" => options.hints = value.parse().ok(),
@@ -369,7 +372,10 @@ fn set_motion(theme: &Theme, cx: &mut Cx) {
 }
 
 pub fn install(app: Arc<App>, options: &Options, cx: &mut Cx) {
-    let fonts = crate::jobs::waiting_here(|| Fonts::probe(chosen_font(&app)));
+    let fonts = crate::jobs::waiting_here(|| {
+        app.read_own_theme();
+        Fonts::probe(chosen_font(&app))
+    });
     install_with(app, options, fonts, cx);
 }
 
@@ -471,7 +477,11 @@ pub(crate) fn keep_window(window: &gpui::Window, cx: &Cx) {
 
 pub fn run(app: Arc<App>, options: Options) {
     let chosen = chosen_font(&app);
-    let fonts = crate::jobs::off_thread("fonts", move || Fonts::probe(chosen));
+    let reading = app.clone();
+    let fonts = crate::jobs::off_thread("fonts", move || {
+        reading.read_own_theme();
+        Fonts::probe(chosen)
+    });
     gpui_platform::application()
         .with_assets(assets::Assets)
         .run(move |cx: &mut Cx| {

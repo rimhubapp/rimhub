@@ -47,9 +47,8 @@ impl App {
         if !differs {
             return false;
         }
-        let kept = all.clone();
+        self.write_notes(all.clone());
         drop(all);
-        self.write_notes(kept);
         self.publish(changes);
         true
     }
@@ -91,9 +90,8 @@ impl App {
         if *all == before {
             return;
         }
-        let kept = all.clone();
+        self.write_notes(all.clone());
         drop(all);
-        self.write_notes(kept);
         self.publish(Changes::NOTES);
     }
 
@@ -154,9 +152,8 @@ impl App {
         if !changed {
             return;
         }
-        let kept = yours.clone();
+        self.write_user_rules(yours.clone());
         drop(yours);
-        self.write_user_rules(kept);
         self.publish(Changes::RULES | Changes::PROBLEMS);
     }
 }

@@ -136,6 +136,21 @@ fn the_made_up_database_is_searched_filtered_and_an_item_opened_with_its_descrip
 }
 
 #[test]
+fn a_further_page_that_fails_keeps_the_results_already_shown() {
+    let (_tmp, mut cx, _shell, workshop) = opened(1.0, &first_window, None);
+    let shown = cx.update(|cx| workshop.read(cx).rows.clone());
+    assert!(!shown.is_empty());
+    let refused = std::io::Error::from(std::io::ErrorKind::TimedOut);
+    let failed = rimstack_core::base::error::Error::file(std::path::Path::new("page"), refused);
+    cx.update(|cx| workshop.update(cx, |w, cx| w.arrived(Err(failed), true, 99, cx)));
+    cx.update(|cx| {
+        let w = workshop.read(cx);
+        assert_eq!(w.rows, shown);
+        assert!(w.problem.is_empty() && !w.more);
+    });
+}
+
+#[test]
 fn a_related_list_replaces_the_results_until_back() {
     let (_tmp, mut cx, _shell, workshop) = opened(1.0, &first_window, None);
     let all = cx.update(|cx| workshop.read(cx).rows.len());
@@ -353,7 +368,7 @@ fn removing_an_item_is_asked_first_as_where_it_came_from_allows() {
             Go::AskUnsubscribe(subscribed.mod_id),
             "Unsubscribe from fixture.inactive",
         ),
-        (Go::AskBin(copy.mod_id), "Move to the bin: fixture.copy"),
+        (Go::AskBin(copy.mod_id), "Move fixture.copy to the bin?"),
     ] {
         cx.update(|cx| go(ask, cx));
         cx.run_until_parked();
@@ -509,7 +524,7 @@ fn a_search_with_no_results_suggests_a_key_only_where_none_is_used() {
     });
     let hint =
         |cx: &mut HeadlessAppContext| cx.update(|cx| workshop.read(cx).nothing_found().to_string());
-    assert!(hint(&mut cx).contains("Steam key"));
+    assert!(hint(&mut cx).contains("Steam Web API key"));
     cx.update(|cx| workshop.update(cx, |w, _| w.key_mode = true));
-    assert!(!hint(&mut cx).contains("Steam key"));
+    assert!(!hint(&mut cx).contains("Steam Web API key"));
 }

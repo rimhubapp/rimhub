@@ -10,6 +10,9 @@ use std::time::Duration;
 /// The quiet after a divider stops before its width is kept.
 pub const SETTLED: Duration = Duration::from_millis(400);
 
+/// However large the text, a side pane leaves two thirds of the window to the rest.
+const MOST_SHARE: f32 = 1. / 3.;
+
 /// What a drag shows under the pointer when what it moves moves in place: nothing.
 pub struct Ghost;
 
@@ -53,6 +56,14 @@ impl SidePane {
 
     pub fn least(theme: &Theme) -> Pixels {
         theme.sized(260.)
+    }
+
+    pub fn narrow(theme: &Theme) -> Pixels {
+        theme.sized(250.)
+    }
+
+    pub fn within(pane: Pixels, window_width: Pixels) -> Pixels {
+        pane.min(window_width * MOST_SHARE)
     }
 
     pub fn set<V: 'static>(&mut self, width: Pixels, cx: &mut Context<V>) {

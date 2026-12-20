@@ -18,11 +18,12 @@ pub enum Category {
     Sound,
     Interface,
     Tweaks,
+    Translations,
     Last,
 }
 
 impl Category {
-    pub const ALL: [Category; 10] = [
+    pub const ALL: [Category; 11] = [
         Category::Loaders,
         Category::Game,
         Category::Libraries,
@@ -32,6 +33,7 @@ impl Category {
         Category::Sound,
         Category::Interface,
         Category::Tweaks,
+        Category::Translations,
         Category::Last,
     ];
 
@@ -58,6 +60,7 @@ impl Category {
             Category::Sound => "sound",
             Category::Interface => "interface",
             Category::Tweaks => "tweaks",
+            Category::Translations => "translations",
             Category::Last => "last",
         }
     }
@@ -79,6 +82,7 @@ impl Category {
             Category::Sound => "Sound",
             Category::Interface => "Interface",
             Category::Tweaks => "Gameplay & performance",
+            Category::Translations => "Translations",
             Category::Last => "Loads last",
         }
     }
@@ -132,12 +136,12 @@ impl Mod {
         let among = Sentence::named(self.category.label());
         match self.category < self.filed {
             true => say!(
-                "Sits among {} because {} has to load after it.",
+                "Placed in {} because {} must load after this mod.",
                 among.inside(),
                 self.held_by
             ),
             false => say!(
-                "Sits among {} because it has to load after {}.",
+                "Placed in {} to load after {}.",
                 among.inside(),
                 self.held_by
             ),

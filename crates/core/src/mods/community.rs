@@ -186,7 +186,7 @@ pub fn download_works_on(
     game_version: &str,
     to: &Path,
 ) -> Result<std::collections::HashSet<String>, Error> {
-    let agent = crate::base::web::agent(30);
+    let agent = crate::base::web::agent(crate::base::web::ANSWER);
     // No list is published for a game version until someone starts one:
     // that is an empty list, not a failure.
     let text = match agent.get(works_on_url(game_version)).call() {
@@ -223,7 +223,7 @@ pub fn store(text: &str, to: &Path) -> Result<Community, Error> {
 }
 
 pub fn download(to: &Path) -> Result<Community, Error> {
-    let agent = crate::base::web::agent(30);
+    let agent = crate::base::web::agent(crate::base::web::ANSWER);
     let mut response = agent.get(URL).call().map_err(crate::base::web::failed)?;
     let text = response
         .body_mut()

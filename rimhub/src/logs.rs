@@ -188,7 +188,7 @@ fn blame(text: &str, owners: Owners) -> (Vec<Group>, Vec<Culprit>) {
     let clues = blame::Clues {
         names: &by_name,
         assemblies: &assemblies,
-        ids: &ids,
+        ids: &logs::Mentions::of(&ids),
     };
     let name_of = |m: ModId| names.get(&m).cloned().unwrap_or_default();
     let (pointed, blamed) = blame::of(&groups, &clues, &name_of);

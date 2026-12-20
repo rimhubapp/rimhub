@@ -172,7 +172,7 @@ pub fn installed(
 }
 
 fn fetch(url: &str) -> Result<Option<String>, Error> {
-    let asked = crate::base::web::agent(15)
+    let asked = crate::base::web::agent(crate::base::web::ANSWER)
         .get(url)
         .header("User-Agent", "RimStack")
         .header("Accept", "application/vnd.github+json")

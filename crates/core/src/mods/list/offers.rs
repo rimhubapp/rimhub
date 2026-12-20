@@ -43,9 +43,7 @@ const TERMS: &[(&str, About)] = &[
     ("is:changed", |_| {
         say!("moved or activated since the last save")
     }),
-    ("is:new", |_| {
-        say!("installed since the game was last started")
-    }),
+    ("is:new", |_| say!("installed since the last launch")),
     ("is:updated", |c| match c.updated {
         0 => say!("after checking for updates"),
         n => say!("{} with an update", n),
@@ -60,22 +58,20 @@ const TERMS: &[(&str, About)] = &[
         say!("not made for the installed game version")
     }),
     ("is:workshop", |_| say!("from the Workshop")),
-    ("is:local", |_| say!("in the game's Mods folder")),
-    ("is:git", |_| say!("a git checkout")),
+    ("is:local", |_| say!("in the Mods folder")),
+    ("is:git", |_| say!("a Git checkout")),
     ("is:leftover", |_| say!("no About.xml")),
     ("is:notinsave", |_| {
-        say!("active, and not in the newest save")
+        say!("active but missing from the latest save")
     }),
     ("is:recent", |_| say!("updated by Steam in the last week")),
     ("is:duplicate", |_| say!("installed more than once")),
     ("is:replaced", |_| {
         say!("has a newer replacement on the Workshop")
     }),
-    ("in:search", |_| {
-        say!("has matches in the last search of Find")
-    }),
+    ("in:search", |_| say!("matched the last file search")),
     ("older:", |_| {
-        say!("last updated on the Workshop this many years ago or more")
+        say!("last updated on the Workshop at least this many years ago")
     }),
     ("has:code", |_| say!("ships compiled code")),
     ("has:defs", |_| say!("has XML defs")),
@@ -85,9 +81,9 @@ const TERMS: &[(&str, About)] = &[
     ("has:languages", |_| say!("has translations")),
     ("defines:", |_| say!("defines this defName")),
     ("patchesdef:", |_| say!("patches this defName")),
-    ("patches:", |_| say!("patches this method of the game")),
+    ("patches:", |_| say!("patches this game method")),
     ("tag:", |_| say!("has this tag")),
-    ("version:", |_| say!("the newest game version it lists")),
+    ("version:", |_| say!("latest supported game version")),
     ("author:", |_| say!("by this author")),
 ];
 

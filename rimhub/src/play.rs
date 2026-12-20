@@ -311,7 +311,7 @@ pub fn back_up_newest(app: &mut crate::app::App) -> Result<String, String> {
     let waker = app.waker.clone();
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let said = match saves::list(&saves_dir).into_iter().next() {
+        let said = match saves::newest(&saves_dir) {
             None => Err(crate::language::tr("There's no save to back up yet").to_owned()),
             Some(newest) => saves::back_up(&newest.path, &backups, now_stamp(), BACKUPS)
                 .map(|copy| {
@@ -384,7 +384,7 @@ impl Job {
         };
         check_running()?;
         let mut warning = String::new();
-        if let Some(newest) = saves::list(&self.saves).into_iter().next() {
+        if let Some(newest) = saves::newest(&self.saves) {
             let stamp = now_stamp();
             if let Err(why) = saves::back_up(&newest.path, &self.backups, stamp, BACKUPS) {
                 warning = crate::tr!(" The newest save could not be backed up. {}", why);

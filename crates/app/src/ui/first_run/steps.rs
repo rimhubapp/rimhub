@@ -79,7 +79,7 @@ impl FirstRun {
                             count(*active),
                             count(*inactive)
                         )),
-                        Some(put(&say!("kept as they are"))),
+                        Some(put(&say!("unchanged"))),
                         true,
                         false,
                     ),
@@ -97,12 +97,34 @@ impl FirstRun {
                 ));
                 let mut programs = Vec::new();
                 match &report.git {
-                    Some(version) => programs.push(found("Git".into(), Some(put(&say!("version {}", version.clone()))), true, false)),
-                    None => programs.push(found(put(&say!("Git is not installed: a mod kept as a Git checkout cannot be checked or updated")), None, true, true)),
+                    Some(version) => programs.push(found(
+                        "Git".into(),
+                        Some(put(&say!("version {}", version.clone()))),
+                        true,
+                        false,
+                    )),
+                    None => programs.push(found(
+                        put(&say!("Install Git to check for updates to cloned mods.")),
+                        None,
+                        true,
+                        true,
+                    )),
                 }
                 match report.steamcmd {
-                    true => programs.push(found("SteamCMD".into(), Some(put(&say!("installed"))), true, false)),
-                    false => programs.push(found(put(&say!("SteamCMD is not installed: Downloads can install it, to fetch a mod without subscribing")), None, true, true)),
+                    true => programs.push(found(
+                        "SteamCMD".into(),
+                        Some(put(&say!("installed"))),
+                        true,
+                        false,
+                    )),
+                    false => programs.push(found(
+                        put(&say!(
+                            "Install SteamCMD from Downloads to get mods without subscribing."
+                        )),
+                        None,
+                        true,
+                        true,
+                    )),
                 }
                 blocks.push(Self::block(theme, put(&say!("Programs")), programs));
             }
@@ -117,7 +139,7 @@ impl FirstRun {
                             theme,
                             "rimsort".into(),
                             put(&say!("Your load order rules and tags")),
-                            put(&say!("(RimSort's files are only read)")),
+                            put(&say!("(RimSort files unchanged)")),
                             on,
                             move |_, cx| {
                                 let _ = me.update(cx, |first, cx| {
@@ -179,19 +201,40 @@ impl FirstRun {
                 };
                 blocks.push(Self::block(
                     theme,
-                    put(&say!("Sort follows")),
+                    put(&say!("Rules")),
                     vec![
-                        found(put(&say!("Each mod's own rules, and the code it uses or patches in another mod: always")), None, true, true),
-                        Self::tick(theme, "community-rules".into(), put(&say!("Community rules")), put(&say!("load-order rules written by players, for mods whose files do not say enough")), report.community_rules, flip("communityRules", report.community_rules)),
-                        Self::tick(theme, "file-hints".into(), put(&say!("Patch and def hints")), put(&say!("a patch is placed after what it patches, read from the files")), report.file_hints, flip("fileHints", report.file_hints)),
+                        found(
+                            put(&say!(
+                                "Mod rules and code dependencies always apply, including patches."
+                            )),
+                            None,
+                            true,
+                            true,
+                        ),
+                        Self::tick(
+                            theme,
+                            "community-rules".into(),
+                            put(&say!("Community rules")),
+                            put(&say!("Use player suggestions when mods lack load rules.")),
+                            report.community_rules,
+                            flip("communityRules", report.community_rules),
+                        ),
+                        Self::tick(
+                            theme,
+                            "file-hints".into(),
+                            put(&say!("Patch and def hints")),
+                            put(&say!("Load patches after the mods they change.")),
+                            report.file_hints,
+                            flip("fileHints", report.file_hints),
+                        ),
                     ],
                 ));
                 blocks.push(Self::block(
                     theme,
-                    put(&say!("Either way")),
+                    put(&say!("Preview")),
                     vec![
-                        found(put(&say!("Sort shows every move and the rule behind it before anything changes")), None, true, true),
-                        found(put(&say!("Hints that Sort does not use still show in a mod's Load order tab")), None, true, true),
+                        found(put(&say!("Sort shows which mods would move and why.")), None, true, true),
+                        found(put(&say!("The Load order tab shows all hints, even those excluded from sorting.")), None, true, true),
                     ],
                 ));
             }
@@ -333,27 +376,25 @@ impl FirstRun {
             _ => {
                 blocks.push(Self::block(
                     theme,
-                    put(&say!("After Start")),
+                    put(&say!("Using the mod list")),
                     vec![
                         found(
                             put(&say!(
-                                "Problems are counted above the load order, each with its fix"
+                                "Click the problem count above the load order to see fixes."
                             )),
                             None,
                             true,
                             true,
                         ),
                         found(
-                            put(&say!(
-                                "Sort shows every move, and why, before anything changes"
-                            )),
+                            put(&say!("Review the proposed load order before applying it.")),
                             None,
                             true,
                             true,
                         ),
                         found(
                             put(&say!(
-                                "Save writes ModsConfig.xml and copies the file as it was first"
+                                "Save backs up ModsConfig.xml before applying changes."
                             )),
                             None,
                             true,

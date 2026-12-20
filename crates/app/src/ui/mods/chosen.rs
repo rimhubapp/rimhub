@@ -37,7 +37,6 @@ pub struct DetailsShown {
     pub fresh: usize,
     pub commits: Option<Rc<rimstack_core::sources::git::History>>,
     pub chosen_id: Option<rimstack_core::mods::library::ModId>,
-    pub comparison: Option<Rc<crate::workspace::textures::Comparison>>,
     /// The search for the broken mod runs: it is not offered again.
     pub hunting: bool,
     pub previewing: bool,
@@ -299,7 +298,6 @@ impl DetailsView {
     fn view_of(&self) -> u8 {
         let shown = &self.shown;
         match () {
-            _ if shown.comparison.is_some() => 0,
             _ if shown.problems_open && !shown.previewing => 1,
             _ if shown.sort_moves.is_some() && shown.selection.is_none() => 2,
             _ if shown.selection.is_some() => 3,
@@ -322,7 +320,7 @@ impl DetailsView {
         let pictures = self.pictures.of(&details.path, cx);
         let tile = |cx: &mut Context<Self>| -> gpui::AnyElement {
             if let Some(path) = preview.clone() {
-                let tip = put(&say!("Click for the picture at full size"));
+                let tip = put(&say!("Click to view full size"));
                 let shown = div()
                     .id("small-picture")
                     .flex_none()

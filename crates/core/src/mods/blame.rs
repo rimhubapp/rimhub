@@ -9,7 +9,7 @@ use std::collections::HashMap;
 pub struct Clues<'a> {
     pub names: &'a HashMap<String, ModId>,
     pub assemblies: &'a HashMap<String, ModId>,
-    pub ids: &'a [(String, ModId)],
+    pub ids: &'a logs::Mentions<ModId>,
 }
 
 impl Clues<'_> {
@@ -24,7 +24,7 @@ impl Clues<'_> {
         if !by_code.is_empty() {
             return by_code;
         }
-        let named = logs::mentioned(&group.head, self.ids);
+        let named = self.ids.in_line(&group.head);
         named.into_iter().collect()
     }
 }
@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn an_error_is_a_mod_s_by_its_code_then_its_package_id_and_never_its_name() {
         let assemblies = HashMap::from([("betterroads".to_string(), roads())]);
-        let ids = [("ann.betterroads".to_string(), roads())];
+        let ids = logs::Mentions::of(&[("ann.betterroads".to_string(), roads())]);
         let names = HashMap::from([("[H] Hats".to_string(), ModId::new(2, 1))]);
         let clues = Clues {
             names: &names,

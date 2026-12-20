@@ -53,7 +53,7 @@ impl DetailsView {
                     .icon("download")
                     .enabled(!busy)
                     .tip(put(&say!(
-                        "Reads this mod's change notes from its Workshop page. Only its Workshop id is sent."
+                        "Fetch Workshop change notes. Steam only receives the Workshop ID."
                     )))
                     .on_click(move |_, _, cx| {
                         let Some(id) = id else {
@@ -68,8 +68,8 @@ impl DetailsView {
             actions.push(
                 Btn::new("latest-page", "")
                     .icon("external-link")
-                    .spoken(put(&say!("Change notes of {}", details.name.clone())))
-                    .tip(put(&say!("The mod's change notes on the Workshop.")))
+                    .spoken(put(&say!("Change notes for {}", details.name.clone())))
+                    .tip(put(&say!("Workshop change notes")))
                     .on_click(move |_, _, cx| crate::ui::open_page(&page, cx))
                     .into_any_element(),
             );
@@ -83,15 +83,13 @@ impl DetailsView {
                 true => (
                     put(&say!("Unfreeze")),
                     "play",
-                    put(&say!("Lets this mod update again.")),
+                    put(&say!("Resume updates for this mod.")),
                     Go::FollowUpdates(id),
                 ),
                 false => (
                     put(&say!("Freeze")),
                     "pause",
-                    put(&say!(
-                        "Keeps this mod at its current commit. Updates skip it until you unfreeze it."
-                    )),
+                    put(&say!("Skip updates until you unfreeze this mod.")),
                     Go::Freeze(id, None),
                 ),
             };
@@ -127,9 +125,7 @@ impl DetailsView {
         if notes.is_empty() && body.is_empty() {
             let said = match (workshop, details.updated) {
                 (false, _) => put(&say!("No commits")),
-                (true, Some(at)) => {
-                    put(&say!("Last updated {}; its notes are not fetched", day(at)))
-                }
+                (true, Some(at)) => put(&say!("Updated {}. No change notes loaded.", day(at))),
                 (true, None) => put(&say!("Not fetched")),
             };
             body.push(
@@ -143,7 +139,7 @@ impl DetailsView {
         }
         for note in notes {
             let text = match note.text.is_empty() {
-                true => put(&say!("No note written")),
+                true => put(&say!("No note")),
                 false => note.text.clone(),
             };
             let mut one = div().flex().flex_col().gap(theme::GAP_HAIR);
@@ -154,7 +150,7 @@ impl DetailsView {
                 div()
                     .w_full()
                     .line_clamp(14)
-                    .spaced_text(theme, theme.body(), 1.25)
+                    .spaced_text(theme, theme.body(), theme::LEADING_TIGHT)
                     .text_color(if note.time > 0 { c.ink } else { c.err })
                     .child(text),
             );
@@ -206,7 +202,7 @@ fn commit_row(
                     div()
                         .w_full()
                         .line_clamp(3)
-                        .spaced_text(theme, theme.body(), 1.25)
+                        .spaced_text(theme, theme.body(), theme::LEADING_TIGHT)
                         .text_color(c.ink)
                         .child(commit.text.clone()),
                 ),
@@ -217,7 +213,7 @@ fn commit_row(
                     .icon("pause")
                     .spoken(put(&say!("Freeze at {}", short(&commit.hash))))
                     .tip(put(&say!(
-                        "Switches the mod to this commit and keeps it there. Your local changes are never overwritten."
+                        "Locks this mod to the selected commit. Your local changes stay intact."
                     )))
                     .on_click(move |_, _, cx| go(Go::Freeze(id, Some(hash.clone())), cx)),
             )

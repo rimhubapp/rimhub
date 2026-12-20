@@ -1,14 +1,15 @@
 use super::headings::tipped_label;
-use super::{Around, Columns, category_icon};
+use super::{Around, Columns, Widths, category_icon};
 use crate::ui::theme::{self, CATEGORY_NAMES, Theme};
 use crate::ui::widgets::{
-    Chip, TextSized, chip_width, elide_middle, icon, label, measure, with_alpha,
+    Chip, TextSized, chip_width, elide_middle, icon, label, lines_at, with_alpha,
 };
 use crate::words::{count, put};
 use crate::workspace::load_order::{Level, Origin, RowView};
 use gpui::{
     AnyElement, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderImage,
-    SharedString, Styled, StyledImage, TextOverflow, Window, div, img, prelude::FluentBuilder, px,
+    SharedString, Size, Styled, StyledImage, TextOverflow, Window, div, img,
+    prelude::FluentBuilder, px,
 };
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::details::Mark;
@@ -29,6 +30,9 @@ pub(super) struct Fitted {
     pub ordered_by: Option<String>,
     /// Half the name's cell, the most the value the list is ordered by takes.
     pub half: Pixels,
+    pub lines: usize,
+    /// The name's own room, beside what goes with it.
+    pub room: Pixels,
 }
 
 pub(super) struct Shown<'a> {
@@ -42,8 +46,69 @@ pub(super) struct Shown<'a> {
     pub mark: Option<&'a Mark>,
 }
 
+/// The room the name keeps beside what always goes with it, and the value the list is ordered
+/// by when no column shows it.
+fn beside(
+    window: &Window,
+    theme: &Theme,
+    row: &RowView,
+    room: Pixels,
+    columns: Option<&Columns>,
+    order_shown: bool,
+    widths: &mut Widths,
+) -> (Pixels, Option<String>) {
+    let half = room / 2.;
+    let mut room = room;
+    let load_order = columns.is_some_and(|c| c.load_order);
+    if row.outdated {
+        room -= widths.chip(window, theme, &row.made_for) + theme::GAP_SMALL;
+    }
+    if row.fresh {
+        room -= widths.chip(window, theme, &put(&say!("New"))) + theme::GAP_SMALL;
+    }
+    if row.version_ignored {
+        room -= theme.sized(12.) + theme::GAP_SMALL;
+    }
+    if row.twin && !load_order {
+        room -=
+            widths.text(window, theme, &put(&row.version_line), theme.small()) + theme::GAP_SMALL;
+    }
+    if !load_order && row.source == Origin::Git {
+        room -= theme.sized(12.) + theme::GAP_SMALL;
+    }
+    let ordered_by = (!row.ordered_by.is_empty() && !(columns.is_some() && order_shown))
+        .then(|| put(&row.ordered_by));
+    if let Some(value) = &ordered_by {
+        room -= widths.text(window, theme, value, theme.small()).min(half) + theme::GAP_SMALL;
+    }
+    (room, ordered_by)
+}
+
+/// The lines a mod's name takes: two beside a picture when one is too short for it and each of
+/// its words fits a line.
+pub(in crate::ui::mods) fn lines(
+    window: &Window,
+    theme: &Theme,
+    row: &RowView,
+    room: Pixels,
+    columns: Option<&Columns>,
+    order_shown: bool,
+    widths: &mut Widths,
+) -> usize {
+    if row.is_header || columns.and_then(|c| c.tile).is_none() {
+        return 1;
+    }
+    let (room, _) = beside(window, theme, row, room, columns, order_shown, widths);
+    let name = put(&row.name);
+    let mut fits = |text: &str| widths.text(window, theme, text, theme.body()) <= room;
+    match fits(&name) || !name.split_whitespace().all(fits) {
+        true => 1,
+        false => 2,
+    }
+}
+
 /// How a name fits the row: what is beside it takes its room first, the tags only while
-/// they leave the name its whole width.
+/// they leave the name its whole width. Beside a picture, a name too long for a line takes two.
 pub(super) fn fit(
     window: &Window,
     theme: &Theme,
@@ -53,31 +118,39 @@ pub(super) fn fit(
     around: &Around<'_>,
 ) -> Fitted {
     let half = room / 2.;
-    let mut room = room;
-    let load_order = columns.is_some_and(|c| c.load_order);
-    let small = |text: &str| measure(window, theme, text, theme.small(), gpui::FontWeight::NORMAL);
-    if row.outdated {
-        room -= chip_width(window, theme, &row.made_for, false) + theme::GAP_SMALL;
-    }
-    if row.fresh {
-        room -= chip_width(window, theme, &put(&say!("New")), false) + theme::GAP_SMALL;
-    }
-    if row.version_ignored {
-        room -= theme.sized(12.) + theme::GAP_SMALL;
-    }
-    if row.twin && !load_order {
-        room -= small(&put(&row.version_line)) + theme::GAP_SMALL;
-    }
-    if !load_order && row.source == Origin::Git {
-        room -= theme.sized(12.) + theme::GAP_SMALL;
-    }
-    let ordered_by = (!row.ordered_by.is_empty() && !(columns.is_some() && around.order_shown))
-        .then(|| put(&row.ordered_by));
-    if let Some(value) = &ordered_by {
-        room -= small(value).min(half) + theme::GAP_SMALL;
-    }
+    let widths = &mut around.widths.borrow_mut();
+    let lines = lines(
+        window,
+        theme,
+        row,
+        room,
+        columns,
+        around.order_shown,
+        widths,
+    );
+    let (mut room, ordered_by) = beside(
+        window,
+        theme,
+        row,
+        room,
+        columns,
+        around.order_shown,
+        widths,
+    );
     let full = put(&row.name);
-    let wide = measure(window, theme, &full, theme.body(), gpui::FontWeight::NORMAL);
+    if lines == 2 {
+        let cut = lines_at(window, theme, &full, theme.body(), room) > 2;
+        return Fitted {
+            name: full,
+            cut,
+            tags: Tags::None,
+            ordered_by,
+            half,
+            lines,
+            room,
+        };
+    }
+    let wide = widths.text(window, theme, &full, theme.body());
     let all: Vec<&str> = row.tags.split(", ").filter(|t| !t.is_empty()).collect();
     let most = theme.sized(110.);
     let shown: Vec<String> = all.iter().take(2).map(|t| t.to_string()).collect();
@@ -108,6 +181,8 @@ pub(super) fn fit(
         tags,
         ordered_by,
         half,
+        lines,
+        room,
     }
 }
 
@@ -123,7 +198,12 @@ fn tile(
     row: &RowView,
     colour: Hsla,
     picture: Option<Arc<RenderImage>>,
+    tile: Size<Pixels>,
 ) -> AnyElement {
+    let letter = match theme.line(theme.title()) <= tile.height {
+        true => theme.title(),
+        false => theme.small(),
+    };
     let first: String = put(&row.name)
         .chars()
         .next()
@@ -135,8 +215,8 @@ fn tile(
         .flex_none()
         .items_center()
         .justify_center()
-        .w(theme.sized(64.))
-        .h(theme.sized(40.))
+        .w(tile.width)
+        .h(tile.height)
         .rounded(theme::CORNER)
         .bg(theme.colours.ctl)
         .map(|d| match row.picture.is_empty() {
@@ -150,14 +230,14 @@ fn tile(
                         .border_1()
                         .border_color(with_alpha(colour, 0.28)),
                 )
-                .child(label(theme, theme.title(), colour, first).font_weight(theme.semibold)),
+                .child(label(theme, letter, colour, first).font_weight(theme.semibold)),
             false => d.children(picture.map(|picture| {
                 img(picture)
                     .absolute()
                     .left(theme::GAP_LINE)
                     .top(theme::GAP_LINE)
-                    .w(theme.sized(64.) - theme::GAP_LINE * 2.)
-                    .h(theme.sized(40.) - theme::GAP_LINE * 2.)
+                    .w(tile.width - theme::GAP_LINE * 2.)
+                    .h(tile.height - theme::GAP_LINE * 2.)
                     .rounded(theme::CORNER)
                     .object_fit(gpui::ObjectFit::Cover)
             })),
@@ -180,18 +260,23 @@ pub(super) fn cells(theme: &Theme, row: &RowView, fitted: Fitted, shown: Shown<'
     let load_order = columns.is_some_and(|c| c.load_order);
     let quiet = if chosen { c.on_selected_dim } else { c.ink2 };
     let ink = if chosen { c.on_selected } else { c.ink };
-    let name_text = crate::ui::widgets::watched(
-        div()
-            .min_w_0()
-            .overflow_hidden()
+    let name_box = div()
+        .min_w_0()
+        .overflow_hidden()
+        .sized_text(theme, theme.body())
+        .text_color(ink);
+    let name_box = match fitted.lines {
+        1 => name_box
             .whitespace_nowrap()
-            .text_overflow(TextOverflow::TruncateMiddle("…".into()))
-            .sized_text(theme, theme.body())
-            .text_color(ink),
-        put(&row.name).into(),
-        fitted.name,
-        true,
-    );
+            .text_overflow(TextOverflow::TruncateMiddle("…".into())),
+        // gpui-fast 0.1.22 cuts a middle-truncated text to one line whatever its clamp.
+        lines => name_box
+            .flex_none()
+            .w(fitted.room)
+            .line_clamp(lines)
+            .text_overflow(TextOverflow::Truncate("…".into())),
+    };
+    let name_text = crate::ui::widgets::watched(name_box, put(&row.name).into(), fitted.name, true);
     let full_name = match fitted.cut && pointed {
         true => put(&row.name),
         false => String::new(),
@@ -220,8 +305,8 @@ pub(super) fn cells(theme: &Theme, row: &RowView, fitted: Fitted, shown: Shown<'
                 false => d.child(shown),
             }
         })
-        .when(columns.is_some_and(|c| c.tile), |d| {
-            d.child(tile(theme, row, colour, picture))
+        .when_some(columns.and_then(|c| c.tile), |d, size| {
+            d.child(tile(theme, row, colour, picture, size))
         })
         .when(row.version_ignored, |d| {
             d.child(tipped_label(
@@ -231,9 +316,7 @@ pub(super) fn cells(theme: &Theme, row: &RowView, fitted: Fitted, shown: Shown<'
                     theme.sized(12.),
                     if chosen { c.on_selected } else { c.ink3 },
                 )),
-                put(&say!(
-                    "Made for another game version; the warning is ignored"
-                )),
+                put(&say!("Made for another game version. Warning ignored.")),
             ))
         })
         .map(|d| match full_name.is_empty() {
@@ -256,9 +339,7 @@ pub(super) fn cells(theme: &Theme, row: &RowView, fitted: Fitted, shown: Shown<'
                 Chip::new(put(&say!("New")))
                     .tone(c.ok)
                     .on_accent(chosen)
-                    .tip(put(&say!(
-                        "Installed since the game was last started from RimStack"
-                    ))),
+                    .tip(put(&say!("New since the last launch from RimStack"))),
             )
         })
         .map(|d| match fitted.tags {
@@ -315,11 +396,19 @@ pub(super) fn cells(theme: &Theme, row: &RowView, fitted: Fitted, shown: Shown<'
             .child(name)
             .into_any_element();
     };
+    let short = |key: &str| columns.short.contains(&key);
+    let shortest = |key: &str| columns.shortest.contains(&key);
     let value = |key: &str| -> SharedString {
         match key {
             "author" => row.author.clone().into(),
             "version" => row.version.clone().into(),
             "load" => row.load_time.clone().into(),
+            "updated" if shortest(key) => put(&row.updated_shortest).into(),
+            "downloaded" if shortest(key) => put(&row.downloaded_shortest).into(),
+            "activated" if shortest(key) => put(&row.activated_shortest).into(),
+            "updated" if short(key) => put(&row.updated_short).into(),
+            "downloaded" if short(key) => put(&row.downloaded_short).into(),
+            "activated" if short(key) => put(&row.activated_short).into(),
             "updated" => put(&row.updated_ago).into(),
             "downloaded" => put(&row.downloaded_ago).into(),
             "activated" => put(&row.activated_ago).into(),
@@ -362,7 +451,7 @@ pub(super) fn cells(theme: &Theme, row: &RowView, fitted: Fitted, shown: Shown<'
             let right = matches!(*key, "load" | "size");
             let colour = match (*key, chosen) {
                 ("load", true) => c.on_selected,
-                ("load", false) if row.load_seconds >= 0.1 => c.ink2,
+                ("load", false) if row.slow_load => c.ink2,
                 ("load", false) => c.ink3,
                 _ => quiet,
             };
@@ -404,7 +493,7 @@ pub(super) fn cells(theme: &Theme, row: &RowView, fitted: Fitted, shown: Shown<'
                     )
                 });
             let tip = match (*key, row.load_time.is_empty() || !pointed) {
-                ("load", false) => put(&say!("{} at the game's last start", row.load_time.clone())),
+                ("load", false) => put(&say!("{} at last launch", row.load_time.clone())),
                 _ => String::new(),
             };
             crate::ui::tip::tipped(cell, tip.into())
@@ -467,11 +556,11 @@ fn quick_chip(
         let (said, tip) = match mark.loses {
             true => (
                 say!("loses textures"),
-                say!("The selected mod loads later and its textures are used"),
+                say!("The selected mod loads later, so RimWorld uses its textures"),
             ),
             false => (
                 say!("wins textures"),
-                say!("This mod loads later than the selected one and its textures are used"),
+                say!("This mod loads after the selected mod, so RimWorld uses its textures"),
             ),
         };
         Chip::new(if wide { put(&said) } else { String::new() })

@@ -240,11 +240,12 @@ impl Shell {
                 self.go(Section::Mods, cx);
             }
             Go::FindBroken => self.start_hunt(cx),
-            Go::CompareWithGame => {
-                self.go(Section::Mods, cx);
-                self.sections
-                    .mods
-                    .update(cx, |mods, cx| mods.compare_every_mod(cx));
+            Go::TextureConflicts(mode, narrow) => {
+                self.go(Section::Textures, cx);
+                let textures: Entity<super::textures::Textures> = self.sections.get(cx);
+                textures.update(cx, |textures, cx| {
+                    textures.show_conflicts(*mode, *narrow, cx)
+                });
             }
             Go::Browse(text) => {
                 let (text, workshop) = (text.clone(), self.workshop(cx));
@@ -471,7 +472,7 @@ fn check_release(cx: &mut Context<Shell>) {
                         let running = crate::workspace::build_label();
                         notices::offer(
                             put(&say!(
-                                "RimStack {} is published; this is {}",
+                                "RimStack {} is available. Current version is {}.",
                                 version,
                                 running
                             )),

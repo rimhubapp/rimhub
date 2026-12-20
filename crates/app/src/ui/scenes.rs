@@ -39,12 +39,7 @@ pub fn stage(shell: &mut Shell, options: &Options, window: &mut Window, cx: &mut
         once(&mods, listed, |mods, cx| mods.choose_several(cx), cx);
     }
     if options.comparing {
-        once(
-            &mods,
-            ListState::files_read,
-            |mods, cx| mods.compare_first(cx),
-            cx,
-        );
+        conflicts(shell, options.full, cx);
     }
     if options.sorting {
         once(
@@ -70,6 +65,20 @@ pub fn stage(shell: &mut Shell, options: &Options, window: &mut Window, cx: &mut
         show_notices(cx);
     }
     open(shell, options.open.as_deref(), window, cx);
+}
+
+fn conflicts(shell: &mut Shell, full: bool, cx: &mut Context<Shell>) {
+    use crate::ui::textures::{Textures, conflicts::Narrow};
+    use crate::workspace::textures::conflict_list::Mode;
+    shell.go(super::section::Section::Textures, cx);
+    let textures: Entity<Textures> = shell.sections.get(cx);
+    textures.update(cx, |textures, cx| {
+        textures.show_conflicts(Mode::Mods, Narrow::Everything, cx)
+    });
+    if full {
+        let view = textures.read(cx).conflicts.clone();
+        view.update(cx, |view, cx| view.full_screen_once_drawn(cx));
+    }
 }
 
 fn once(
@@ -118,6 +127,7 @@ fn open(shell: &mut Shell, open: Option<&str>, window: &mut Window, cx: &mut Con
             .mods
             .update(cx, |mods, cx| mods.open_problems(cx)),
         Some("keys") => shell.open_keys(window, cx),
+        Some("conflicts") => conflicts(shell, false, cx),
         Some("commands") => shell.open_commands(window, cx),
         Some("lists") => shell.open_popup(super::lists::Which::Lists, window, cx),
         Some("history") => shell.open_popup(super::lists::Which::History, window, cx),
@@ -159,15 +169,15 @@ fn ask(window: &mut Window, cx: &mut Context<Shell>) {
     use crate::words::put;
     use rimstack_core::say;
     let question = Question {
-        title: put(&say!("Set the mods' settings aside")),
+        title: put(&say!("Set aside mod settings")),
         lines: vec![
-            Line::Text(put(&say!("Every Mod_*.xml is moved out of"))),
+            Line::Text(put(&say!("Move all Mod_*.xml files from"))),
             Line::Path(
                 "/home/example/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios/Config"
                     .into(),
             ),
             Line::Text(put(&say!(
-                "Mods start from their defaults. Moving the files back restores them."
+                "Mods will use default settings. Move the files back to restore yours."
             ))),
         ],
         label: put(&say!("Set aside")),

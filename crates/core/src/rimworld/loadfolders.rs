@@ -105,7 +105,7 @@ pub fn dlls(dir: &Path) -> Vec<PathBuf> {
 fn folders_where(root: &Path, game_version: &str, takes: &dyn Fn(&Entry) -> bool) -> Vec<PathBuf> {
     // The game takes the file in any case, `loadFolders.xml` most often.
     let xml =
-        walk::named(root, "LoadFolders.xml").and_then(|file| std::fs::read_to_string(file).ok());
+        walk::named(root, "LoadFolders.xml").and_then(|file| crate::base::xml_text::read(&file));
     resolve(root, game_version, xml.as_deref(), takes)
 }
 
@@ -137,11 +137,14 @@ pub fn resolve(
     found
 }
 
+/// "1.6" as (1, 6); `None` for what is not a version.
+pub(crate) fn version_number(name: &str) -> Option<(u32, u32)> {
+    let (major, minor) = name.split_once('.')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
 fn version_folder(root: &Path, game_version: &str) -> Option<PathBuf> {
-    let number = |name: &str| -> Option<(u32, u32)> {
-        let (major, minor) = name.split_once('.')?;
-        Some((major.parse().ok()?, minor.parse().ok()?))
-    };
+    let number = version_number;
     let game = number(game_version)?;
     let mut versions: Vec<((u32, u32), PathBuf)> = std::fs::read_dir(root)
         .ok()?

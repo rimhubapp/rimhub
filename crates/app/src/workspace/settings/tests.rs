@@ -23,7 +23,7 @@ fn the_kept_card_counts_saves_snapshots_and_rules() {
         [
             ("Saves", "0"),
             ("Snapshots", "0"),
-            ("Own rules", "0"),
+            ("Custom rules", "0"),
             ("Community rules", "Not downloaded"),
         ]
         .map(|(label, value)| (label.to_string(), value.to_string()))

@@ -241,7 +241,7 @@ impl Workshop {
                 }))
                 .when(adds && needs, |d| {
                     d.child(
-                        Btn::new("details-add-all", put(&say!("Add with what it requires")))
+                        Btn::new("details-add-all", put(&say!("Add with dependencies")))
                             .icon("plus")
                             .primary()
                             .on_click(
@@ -252,9 +252,9 @@ impl Workshop {
                 .when(shown.collection, |d| {
                     let set = id.clone();
                     d.child(
-                        Btn::new("details-activate", put(&say!("Activate its mods")))
+                        Btn::new("details-activate", put(&say!("Activate collection mods")))
                             .icon("check")
-                            .tip(put(&say!("Activates the installed mods now, and the missing ones once downloaded. You can undo it.")))
+                            .tip(put(&say!("Activates installed mods now and the rest after download. You can undo this.")))
                             .on_click(cx.listener(move |w, _, _, cx| {
                                 w.activate_collection(set.clone(), cx)
                             })),
@@ -268,7 +268,7 @@ impl Workshop {
                 .child(
                     Btn::new("details-notes", put(&say!("Change notes")))
                         .icon("history")
-                        .tip(put(&say!("The item's change notes on its Workshop page.")))
+                        .tip(put(&say!("Workshop change notes")))
                         .on_click(move |_, _, cx| crate::ui::open_page(&crate::ui::change_notes(&notes), cx)),
                 )
                 .children(removal.map(acts::removal_button))
@@ -291,13 +291,13 @@ impl Workshop {
                 .child(related(
                     "details-requires",
                     put(&say!("Requires")),
-                    Some(put(&say!("The mods this one needs."))),
+                    Some(put(&say!("Required mods"))),
                     Related::Requires,
                 ))
                 .child(related(
                     "details-needed-by",
                     put(&say!("Needed by")),
-                    Some(put(&say!("The mods that need this one."))),
+                    Some(put(&say!("Mods that require this mod"))),
                     Related::NeededBy,
                 ))
                 .when(row.author.is_some(), |d| {
@@ -476,7 +476,7 @@ impl Workshop {
                     .flex()
                     .flex_col()
                     .gap(theme::GAP_SMALL)
-                    .child(Self::heading(theme, put(&say!("Needs the expansion"))))
+                    .child(Self::heading(theme, put(&say!("Required DLC"))))
                     .child(div().flex().flex_wrap().gap(theme::GAP_TINY).children(
                         shown.dlc.iter().map(|dlc| {
                             Chip::new(dlc.name.clone().unwrap_or_else(|| dlc.id.clone()))
@@ -523,7 +523,7 @@ impl Workshop {
                     .child(
                         Btn::new("close-details", "")
                             .icon("x")
-                            .tip(put(&say!("Close the details")))
+                            .tip(put(&say!("Close details")))
                             .on_click(cx.listener(|w, _, _, cx| w.select(String::new(), cx))),
                     ),
             )

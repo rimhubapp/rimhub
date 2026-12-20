@@ -211,7 +211,7 @@ impl Mods {
         let empty = typed.is_empty() && terms.is_empty();
         let found = (!empty).then(|| put(&self.list.read(cx).order.filter_summary()));
         let keys = put(&say!("Ctrl + F"));
-        let placeholder = put(&say!("Filter active and inactive mods"));
+        let placeholder = put(&say!("Filter both lists"));
         if field.read(cx).spoken() != placeholder.as_str() {
             field.update(cx, |field, _| field.speak_as(&placeholder));
         }

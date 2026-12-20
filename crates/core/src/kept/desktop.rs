@@ -108,6 +108,7 @@ pub fn install(data_home: &Path, exe: &Path, entry: &str, icon: &[u8]) -> std::i
 mod tests {
     use super::*;
 
+    // `install` marks the theme's folder changed by opening it, which Windows refuses for a folder.
     #[cfg(unix)]
     #[test]
     fn the_entry_points_at_the_program_and_is_written_once() {

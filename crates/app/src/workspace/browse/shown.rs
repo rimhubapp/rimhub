@@ -226,7 +226,7 @@ impl Shown {
                 Piece::Image(url) => Part {
                     blocks: Vec::new(),
                     image: files.get(url).cloned().unwrap_or_default(),
-                    note: (!files.contains_key(url)).then(|| say!("A picture is on its way…")),
+                    note: (!files.contains_key(url)).then(|| say!("Loading image…")),
                 },
             })
             .collect()
@@ -251,8 +251,8 @@ impl Shown {
         let unknown_said = (!unknown_requirements.is_empty()).then(|| {
             rimstack_core::say_n!(
                 unknown_requirements.len(),
-                "{} requirement is not in the database, so it is not added",
-                "{} requirements are not in the database, so they are not added",
+                "Skipped {} requirement missing from the database",
+                "Skipped {} requirements missing from the database",
                 unknown_requirements.len()
             )
         });

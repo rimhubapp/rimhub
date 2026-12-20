@@ -1,11 +1,13 @@
 use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
 use rimstack_core::base::watch::{Stamps, Watcher};
-use rimstack_core::mods::library::Library;
+use rimstack_core::mods::library::{self, Library};
 use rimstack_core::rimworld::{modsconfig, paths::Paths};
 
 use crate::kept_mods::Kept;
@@ -28,6 +30,9 @@ pub struct Live {
     rereading: Option<Receiver<Option<(Library, u64)>>>,
     /// Every mod being read once behind a window that opened on what the last start found.
     confirming: Option<Receiver<(Library, u64)>>,
+    /// Which reading the library in place is (`Library::reading`): the watcher reuses what it last read
+    /// only while that is still the one in place.
+    in_place: Arc<AtomicU32>,
 }
 
 struct Worker {
@@ -205,7 +210,12 @@ fn game_began(game_dir: &Path) -> Option<u64> {
         .max()
 }
 
-fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>) -> Worker {
+fn start(
+    game: &Game,
+    waker: rune::Waker,
+    store: Option<crate::launches::Store>,
+    in_place: Arc<AtomicU32>,
+) -> Worker {
     let (stop, alive) = mpsc::channel();
     let (send, updates) = mpsc::sync_channel(1);
     let paths = game.paths.clone();
@@ -215,6 +225,13 @@ fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>)
     let log = settings.join("Player.log");
     let mut previous = Some(game.saved_ids.clone());
     let initial = game.mod_stamp;
+    // What every mod held at the last reading: a rescan reads only the mods whose stamp moved,
+    // as a start on kept readings does. A change no stamp sees waits for Read again.
+    let mut known = (
+        game.library.reading(),
+        Kept::in_memory(&game.library, &game.stamps),
+    );
+    in_place.store(known.0, Ordering::Relaxed);
     std::thread::spawn(move || {
         let mut watcher = Watcher::default();
         watcher.look(
@@ -233,7 +250,8 @@ fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>)
         let mut last_mods = initial;
         let mut last_log = rimstack_core::base::watch::changed_at(&log);
         loop {
-            let mods = mod_stamp(&paths, &stamper.stamps(&paths));
+            let each = stamper.stamps(&paths);
+            let mods = mod_stamp(&paths, &each);
             let quiet = mods == last_mods;
             last_mods = mods;
             let noticed = watcher.look(
@@ -262,9 +280,21 @@ fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>)
             }
             let config = if running { previous.clone() } else { observed };
             let library = if reload && quiet && !running {
-                Game::load(home.clone(), &paths)
+                // Another library put in place since (Read again, an unsubscribe) is read whole.
+                let current = known.0 == in_place.load(Ordering::Relaxed);
+                let read = |paths: &Paths| match current {
+                    true => library::load_known(paths, |m| known.1.reading(m, &each)),
+                    false => library::load(paths),
+                };
+                Game::load_by(home.clone(), &paths, &each, read)
                     .ok()
-                    .map(|fresh| fresh.library)
+                    .map(|fresh| {
+                        known = (
+                            fresh.library.reading(),
+                            Kept::in_memory(&fresh.library, &each),
+                        );
+                        fresh.library
+                    })
             } else {
                 None
             };
@@ -458,7 +488,8 @@ pub fn poll(app: &mut App) -> bool {
         return true;
     }
     if app.live.worker.is_none() {
-        app.live.worker = Some(start(game, waker.clone(), app.logs.store.clone()));
+        let in_place = app.live.in_place.clone();
+        app.live.worker = Some(start(game, waker.clone(), app.logs.store.clone(), in_place));
         app.shell.stale = true;
     }
     if app.is_saving() {
@@ -519,6 +550,7 @@ pub fn poll(app: &mut App) -> bool {
 pub fn take_library(app: &mut App, fresh: Library, stamp: u64) {
     let game = app.game.as_mut().unwrap();
     game.mod_stamp = stamp;
+    app.live.in_place.store(fresh.reading(), Ordering::Relaxed);
     let old = std::mem::replace(&mut game.library, fresh);
     app.columns.forget_sizes();
     refresh(app, Some(&old), false);
@@ -703,7 +735,12 @@ mod tests {
         let was = vec!["test.first".to_string(), "test.second".to_string()];
         store.record(&was, 1).unwrap();
         let game = app.game.as_ref().unwrap();
-        let worker = start(game, std::sync::Arc::new(|| {}), Some(store));
+        let worker = start(
+            game,
+            std::sync::Arc::new(|| {}),
+            Some(store),
+            Arc::default(),
+        );
         let first = worker
             .updates
             .recv_timeout(Duration::from_secs(12))
@@ -720,6 +757,47 @@ mod tests {
     }
 
     #[test]
+    fn a_rescan_reads_only_the_mods_whose_stamp_moved_while_its_library_is_in_place() {
+        let (dir, mut app) = fixture();
+        let paths = app.game.as_ref().unwrap().paths.clone();
+        let mods = paths.game.as_ref().unwrap().join("Mods");
+        let defs = mods.join("first/Defs");
+        std::fs::create_dir_all(&defs).unwrap();
+        std::fs::write(defs.join("a.xml"), "<Defs><ThingDef/></Defs>").unwrap();
+        app.game = Some(Game::load(dir.path().to_owned(), &paths).unwrap());
+        // Deep in a mod, where its stamp doesn't look.
+        std::fs::write(defs.join("a.xml"), "<Defs><SongDef/></Defs>").unwrap();
+        let in_place = Arc::new(AtomicU32::new(0));
+        let game = app.game.as_ref().unwrap();
+        let worker = start(game, Arc::new(|| {}), None, in_place.clone());
+        let library = || loop {
+            let update = worker.updates.recv_timeout(Duration::from_secs(12));
+            if let Some(library) = update.unwrap().mods {
+                break library;
+            }
+        };
+        let sounds = |library: &Library| {
+            let first = library.installed.iter().find(|m| m.folder == "first");
+            first.unwrap().kinds.sounds
+        };
+
+        write_mod(&mods, "third", "test.third", "Third");
+        let rescanned = library();
+        assert_eq!(rescanned.installed.len(), 3);
+        assert_eq!(sounds(&rescanned), 0, "taken from the last reading");
+
+        in_place.store(rescanned.reading() + 1, Ordering::Relaxed);
+        write_mod(&mods, "fourth", "test.fourth", "Fourth");
+        let whole = library();
+        assert_eq!(whole.installed.len(), 4);
+        assert_eq!(
+            sounds(&whole),
+            1,
+            "another library in place: everything read"
+        );
+    }
+
+    #[test]
     fn watcher_reports_workshop_installs_updates_removals_and_save_changes() {
         let (_temp, mut app) = fixture();
         let game = app.game.as_ref().unwrap();
@@ -727,7 +805,7 @@ mod tests {
         let workshop = paths.workshop.as_ref().unwrap();
         let save = game.settings_dir().join("Saves/Test.rws");
         write_config(&game.config, &["test.second"]);
-        let worker = start(game, std::sync::Arc::new(|| {}), None);
+        let worker = start(game, std::sync::Arc::new(|| {}), None, Arc::default());
         let next = || {
             worker
                 .updates
@@ -830,5 +908,38 @@ mod tests {
         assert!(poll_confirmed(&mut app));
         assert_eq!(sounds(&app.game.as_ref().unwrap().library), 1);
         assert_eq!(sounds(&open().library), 1, "and kept for the next start");
+    }
+
+    /// Times reading the installed game's mods, which it only reads, as the app does; run
+    /// `cargo test --release times_the_installed -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs RimWorld installed"]
+    fn times_the_installed_library_read_whole_kept_and_again() {
+        library::remember_code(false);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("kept.json");
+        let overrides = rimstack_core::rimworld::paths::Overrides::from_env();
+        let timed = |what: &str, read: &dyn Fn() -> Game| {
+            let began = Instant::now();
+            let game = read();
+            let ms = began.elapsed().as_millis();
+            println!("{what}: {ms} ms, {} mods", game.library.installed.len());
+        };
+        let open = || Game::open_with(&overrides, &file).unwrap();
+        timed("whole", &open);
+        timed("kept", &open);
+        timed("kept", &open);
+        let load = || Game::read_with(&overrides).unwrap();
+        timed("whole again", &load);
+        timed("whole again", &load);
+        let game = load();
+        let known = Kept::in_memory(&game.library, &game.stamps);
+        let rescan = || {
+            let each = mod_stamps(&game.paths);
+            let read = |paths: &Paths| library::load_known(paths, |m| known.reading(m, &each));
+            Game::load_by(game.home.clone(), &game.paths, &each, read).unwrap()
+        };
+        timed("watcher's rescan", &rescan);
+        timed("watcher's rescan", &rescan);
     }
 }

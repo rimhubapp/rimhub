@@ -77,6 +77,9 @@ impl Picked {
             include_dlc: self.include_dlc.clone(),
             exclude_dlc: self.exclude_dlc.clone(),
             owned_dlc: owned_dlc.filter(|_| self.hide_unowned),
+            // Installed items are hidden in the rows already loaded (`Switch::HideInstalled`), so a
+            // flip of the switch asks Steam nothing.
+            installed: None,
             show_incompatible: self.show_incompatible,
         }
     }

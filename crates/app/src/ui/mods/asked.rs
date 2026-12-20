@@ -73,8 +73,8 @@ impl Mods {
             use rimstack_core::say_n;
             let taken = say_n!(
                 count,
-                "Another list taken: {} mod",
-                "Another list taken: {} mods"
+                "Switched to a list of {} mod",
+                "Switched to a list of {} mods"
             );
             app.note_change(taken, before.as_deref());
             let said = say_n!(count, "Using a list of {} mod", "Using a list of {} mods");

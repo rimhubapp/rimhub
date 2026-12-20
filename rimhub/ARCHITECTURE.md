@@ -224,7 +224,11 @@ with Activate all (`new_activate`, one undo step) and Mark as seen (`new_seen`; 
   Headless runs, explicit layouts, fresh sessions and startup actions still load synchronously.
   The worker reads every mod's About, but takes what its other files hold from the last start
   (`kept_mods.rs`) when its stamp is the same; `live` then reads everything behind the window
-  and takes whatever differs. `tools/bench_startup.py` times a build from outside.
+  and takes whatever differs. The watcher's rescans do the same with the last reading in
+  memory, while it is the library in place; Read again reads everything. Core's own record of
+  the mods' code (`library::remember_code`) is off in RimHub: stamping every file of every mod
+  costs a Windows rescan about as much as it saves. `tools/bench_startup.py` times a build from
+  outside.
   Set `RIMHUB_STARTUP_LOG` to a writable file path to append elapsed milliseconds from
   main through the scan and first view builds. View builds precede display by the GPU.
 - **The first run shows once, and only to the player.** It begins in `agent::startup` when the

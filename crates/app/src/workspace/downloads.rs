@@ -11,10 +11,12 @@ use rimstack_core::rimworld::workshop::{self, Version};
 use rimstack_core::sources::downloads::{
     self, Asked, Behind, Named, OnDisk, Origin, Replaceable, Repository,
 };
+use rimstack_core::sources::previews;
 use rimstack_core::{say, say_n};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -214,8 +216,53 @@ impl App {
         }
     }
 
+    pub(super) fn workshop_pictures_dir(&self) -> PathBuf {
+        self.data_dir().join("workshopPictures")
+    }
+
+    /// Blocks on the network. True when the mods are to be read again to show the change.
+    pub(super) fn keep_pictures(
+        &self,
+        library: &Library,
+        answered: &[workshop::Details],
+        kept: &mut BTreeMap<String, String>,
+    ) -> bool {
+        let folder = self.workshop_pictures_dir();
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            rimstack_core::problem!("{}", Error::file(&folder, e));
+            return false;
+        }
+        let fetch = match self.fixture {
+            true => previews::made_up_to,
+            false => previews::fetch_to,
+        };
+        let elsewhere = |bare: &[String]| match (self.fixture, self.keyed_source()) {
+            (true, _) => Vec::new(),
+            (false, Some(steam)) => match steam.details(bare) {
+                Ok(found) => {
+                    let url = |id: &String| {
+                        let d = found.iter().find(|d| d.id == *id);
+                        d.map(|d| d.picture().to_string())
+                            .filter(|url| !url.is_empty())
+                    };
+                    bare.iter().map(|id| (id.clone(), Ok(url(id)))).collect()
+                }
+                Err(problem) => {
+                    let failed = |id: &String| (id.clone(), Err(problem.clone()));
+                    bare.iter().map(failed).collect()
+                }
+            },
+            (false, None) => {
+                use rayon::prelude::*;
+                let one = |id: &String| (id.clone(), previews::on_workshop_page(id));
+                bare.par_iter().map(one).collect()
+            }
+        };
+        previews::keep(library, answered, kept, &folder, &fetch, &elsewhere)
+    }
+
     /// Last time's answer stays when Steam is not reached.
-    pub fn check_updates(&self) -> Result<Updates, Error> {
+    pub fn check_updates(self: &Arc<Self>) -> Result<Updates, Error> {
         let loaded = self.library();
         let (library, _) = loaded.as_ref().as_ref().map_err(Clone::clone)?;
         let mut kept = self.last_check();
@@ -228,13 +275,26 @@ impl App {
             .chain(copies.map(|(_, m)| m.folder.as_str()))
             .collect();
         let ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
-        let problem = match workshop::fetch_details(&ids) {
-            Ok(now) => {
-                kept.answered(&ids, &now, super::now_secs());
-                None
+        let (mut asked, mut now, mut unasked, mut problem) = (vec![], vec![], vec![], None);
+        for (batch, answer) in workshop::fetch_batches(&ids) {
+            match answer {
+                Ok(answer) => {
+                    asked.extend_from_slice(batch);
+                    now.extend(answer);
+                }
+                Err(failed) => {
+                    unasked.extend_from_slice(batch);
+                    problem = Some(failed);
+                }
             }
-            Err(problem) => Some(problem.sentence().clone()),
-        };
+        }
+        if !asked.is_empty() {
+            kept.answered(&asked, &now, &unasked, super::now_secs());
+        }
+        if self.keep_pictures(library, &now, &mut kept.pictures) {
+            self.rescan_soon();
+        }
+        let problem = problem.map(|problem| problem.sentence().clone());
         let before = std::mem::replace(&mut kept.checkouts, self.checkouts_asked(library));
         kept.keep_refusals(&before);
         self.keep_check(&kept);
@@ -378,7 +438,7 @@ impl App {
         let repositories = downloads::repositories(pasted, local.as_deref());
         if ids.is_empty() {
             let note = match repositories.is_empty() {
-                true => say!("No Workshop link, mod id or Git link found"),
+                true => say!("No Workshop link, mod ID or Git link found"),
                 false => Sentence::default(),
             };
             return Ok(Queue {
@@ -470,8 +530,11 @@ mod tests {
     #[test]
     fn a_local_checkout_is_listed_by_its_mod_with_what_its_remote_said_last() {
         let (tmp, app) = installed();
-        let roads = tmp.path().join("game/Mods/roads");
+        // Joined one by one, so the path is spelled the way a scanned path
+        // is ("game/Mods/roads" keeps its slashes inside one component).
+        let roads = tmp.path().join("game").join("Mods").join("roads");
         std::fs::create_dir(roads.join(".git")).unwrap();
+        std::fs::write(roads.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         app.rescan();
         let loaded = app.library();
         let (library, _) = loaded.as_ref().as_ref().unwrap();
