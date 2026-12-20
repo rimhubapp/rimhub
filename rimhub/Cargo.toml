@@ -56,6 +56,8 @@ ureq = "3"
 # Player answers are kept gzipped, as the server sends them.
 flate2 = "1"
 url = "2"
+# Stamps of every mod folder, read on all cores; the version `rimstack-core` uses.
+rayon = "1"
 # The Steam Web API key lives in the system's credential store, as RimStack keeps it.
 keyring-core = "1"
 trash = "5.4"

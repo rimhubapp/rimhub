@@ -568,3 +568,39 @@ fn an_id_from_an_earlier_reading_finds_nothing_in_the_next() {
     assert_ne!(art, again);
     assert_eq!(after.get(again).unwrap().display_name(), "Art");
 }
+
+#[test]
+fn a_mod_read_before_is_taken_as_known_and_the_rest_are_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (game, config) = (tmp.path().join("game"), tmp.path().join("settings"));
+    let songs = "<Defs><SongDef/></Defs>";
+    for (folder, id) in [("kept", "a.kept"), ("new", "a.new")] {
+        add_mod(
+            &game.join("Mods"),
+            folder,
+            &about(id, folder, &[]),
+            &["Defs"],
+        );
+        fs::write(game.join("Mods").join(folder).join("Defs/Songs.xml"), songs).unwrap();
+    }
+    fs::create_dir_all(config.join("Config")).unwrap();
+    let paths = Paths {
+        game: Some(game.clone()),
+        config: Some(config),
+        ..Paths::default()
+    };
+    let ids = "<ModsConfigData><activeMods><li>a.kept</li></activeMods></ModsConfigData>";
+    fs::write(paths.mods_config().unwrap(), ids).unwrap();
+    let full = load(&paths).unwrap();
+    assert_eq!(full.installed, load_quietly(&paths).unwrap().installed);
+
+    let kept = full.installed.iter().find(|m| m.folder == "kept").unwrap();
+    let text = serde_json::to_string(&kept.reading()).unwrap();
+    // Changed since: what is known is not read again.
+    fs::write(game.join("Mods/kept/Defs/Songs.xml"), "<Defs/>").unwrap();
+    let known = |m: &Installed| (m.folder == "kept").then(|| serde_json::from_str(&text).unwrap());
+    let again = load_known(&paths, known).unwrap();
+    assert_eq!(full.installed, again.installed);
+    assert_eq!(again.installed[0].kinds.sounds, 1);
+    assert_eq!(load(&paths).unwrap().installed[0].kinds.sounds, 0);
+}

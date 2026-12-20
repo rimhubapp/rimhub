@@ -44,7 +44,32 @@ pub struct Installed {
     pub leftover: bool,
 }
 
+/// What reading a mod's files took long to find, to keep between starts.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Reading {
+    code: Code,
+    made: Option<made::Made>,
+    sounds: usize,
+    retextured: usize,
+}
+
 impl Installed {
+    pub fn reading(&self) -> Reading {
+        Reading {
+            code: self.code.clone(),
+            made: self.kinds.made,
+            sounds: self.kinds.sounds,
+            retextured: self.kinds.retextured,
+        }
+    }
+
+    fn take(&mut self, read: Reading) {
+        self.code = read.code;
+        self.kinds.made = read.made;
+        self.kinds.sounds = read.sounds;
+        self.kinds.retextured = read.retextured;
+    }
+
     pub fn key(&self) -> Option<String> {
         self.about.as_ref().ok().map(|a| id::fold(&a.package_id))
     }
@@ -631,6 +656,32 @@ pub fn build(mods: Vec<Installed>, active: &[String], game_version: &str) -> Lib
 }
 
 pub fn load(paths: &Paths) -> Result<Library, Error> {
+    load_unless(paths, None)
+}
+
+/// `load` on a few threads, for a reading nobody waits for.
+pub fn load_quietly(paths: &Paths) -> Result<Library, Error> {
+    const FEW: usize = 4;
+    match rayon::ThreadPoolBuilder::new().num_threads(FEW).build() {
+        Ok(few) => few.install(|| load(paths)),
+        Err(_) => load(paths),
+    }
+}
+
+/// `load`, reading the files only of the mods `known` gives nothing for: their About is read
+/// anew, the rest is taken as given.
+pub fn load_known(
+    paths: &Paths,
+    known: impl Fn(&Installed) -> Option<Reading>,
+) -> Result<Library, Error> {
+    load_unless(paths, Some(&known))
+}
+
+fn load_unless(
+    paths: &Paths,
+    known: Option<&dyn Fn(&Installed) -> Option<Reading>>,
+) -> Result<Library, Error> {
+    let find_game = || paths.game.as_deref().and_then(Game::find);
     let roots = paths.roots();
     if roots.is_empty() {
         return Err(Error::refused(said!(
@@ -644,17 +695,32 @@ pub fn load(paths: &Paths) -> Result<Library, Error> {
     })?;
     let active = crate::rimworld::modsconfig::read(&config)?.active;
     let version = paths.game_version.as_deref().unwrap_or_default();
-    let (mut mods, game) = rayon::join(
-        || scan(&roots),
-        || paths.game.as_deref().and_then(Game::find),
-    );
-    read_code(&mut mods, game.as_ref(), version);
-    read_sounds(&mut mods, version);
-    if let Some(game) = &paths.game {
-        read_textures(&mut mods, game, version);
+    let (mut mods, mut game) = match known {
+        Some(_) => (scan(&roots), None),
+        None => rayon::join(|| scan(&roots), find_game),
+    };
+    let mut unread = Vec::new();
+    for (at, m) in mods.iter_mut().enumerate() {
+        match known.and_then(|known| known(m)) {
+            Some(read) => m.take(read),
+            None if m.source == Source::Official => {}
+            None => unread.push(at),
+        }
+    }
+    if !unread.is_empty() {
+        let mut reading: Vec<Installed> = unread.iter().map(|&at| mods[at].clone()).collect();
+        game = game.or_else(find_game);
+        read_code(&mut reading, game.as_ref(), version);
+        read_sounds(&mut reading, version);
+        if let Some(game) = &paths.game {
+            read_textures(&mut reading, game, version);
+        }
+        for (at, read) in unread.into_iter().zip(reading) {
+            mods[at] = read;
+        }
     }
     let mut library = build(mods, &active, version);
-    library.game_assemblies = game.as_ref().map(|g| g.ships().clone()).unwrap_or_default();
+    library.game_assemblies = paths.game.as_deref().map(Game::shipped).unwrap_or_default();
     Ok(library)
 }
 

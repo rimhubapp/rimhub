@@ -7,9 +7,12 @@
 //! was read. RimHub refuses on its own while RimWorld is running.
 
 use crate::language::tr;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rimstack_core::mods::library::Library;
+use crate::kept_mods::Kept;
+use rimstack_core::base::error::Error;
+use rimstack_core::mods::library::{self, Library};
 use rimstack_core::rimworld::{modsconfig, paths};
 use rimstack_core::sources::maintenance;
 
@@ -23,6 +26,9 @@ pub struct Game {
     /// The load order the file held when last read or written: a save is refused unless the
     /// file still holds it.
     pub saved_ids: Vec<String>,
+    /// What the last start found was taken for mods that look unchanged: `live` reads them all
+    /// behind the window and puts right what differs.
+    pub unconfirmed: bool,
 }
 
 /// A save to run off the window's thread.
@@ -32,6 +38,23 @@ pub struct Saving {
     pub expected: Vec<String>,
     pub game_dir: Option<PathBuf>,
     pub home: PathBuf,
+}
+
+/// The folders with the Workshop's filled in from the game's: Steam may create the content folder
+/// only when the first mod is installed.
+fn workshop_found(found: &paths::Paths) -> paths::Paths {
+    let mut found = found.clone();
+    if found.workshop.is_none() {
+        found.workshop = found.game.as_deref().and_then(|game| {
+            game.ancestors()
+                .find(|dir| {
+                    dir.file_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("steamapps"))
+                })
+                .map(|dir| dir.join("workshop/content").join(paths::APP_ID))
+        });
+    }
+    found
 }
 
 impl Game {
@@ -47,25 +70,48 @@ impl Game {
         Game::load(home, &found)
     }
 
+    /// `read_with` for a window about to open: mods that look as they did at the last start are
+    /// taken from what `kept` says of them.
+    pub fn open_with(overrides: &paths::Overrides, kept: &Path) -> Result<Game, String> {
+        let home = paths::home(&paths::from_environment);
+        let found = paths::detect(&home, overrides);
+        Game::open(home, &found, kept)
+    }
+
+    pub fn open(home: PathBuf, found: &paths::Paths, file: &Path) -> Result<Game, String> {
+        let (kept, stamps) = rayon::join(
+            || Kept::read(file, found),
+            || crate::live::mod_stamps(&workshop_found(found)),
+        );
+        let mut game = Game::load_by(home, found, &stamps, |paths| {
+            library::load_known(paths, |m| kept.reading(m, &stamps))
+        })?;
+        game.unconfirmed = !kept.is_empty();
+        if kept.is_empty() {
+            Kept::of(&game.library, &stamps, &game.paths).write(file);
+        }
+        Ok(game)
+    }
+
     /// The library read from folders already found. Blocks on the disk.
     pub fn load(home: PathBuf, found: &paths::Paths) -> Result<Game, String> {
-        let mut found = found.clone();
-        if found.workshop.is_none() {
-            // Steam may create the content folder only when the first mod is installed.
-            found.workshop = found.game.as_deref().and_then(|game| {
-                game.ancestors()
-                    .find(|dir| {
-                        dir.file_name()
-                            .is_some_and(|name| name.eq_ignore_ascii_case("steamapps"))
-                    })
-                    .map(|dir| dir.join("workshop/content").join(paths::APP_ID))
-            });
-        }
+        let stamps = crate::live::mod_stamps(&workshop_found(found));
+        Game::load_by(home, found, &stamps, library::load)
+    }
+
+    /// `read` gives the library; `stamps` are `live::mod_stamps`, taken before it's read.
+    pub fn load_by(
+        home: PathBuf,
+        found: &paths::Paths,
+        stamps: &HashMap<PathBuf, u64>,
+        read: impl FnOnce(&paths::Paths) -> Result<Library, Error>,
+    ) -> Result<Game, String> {
+        let found = workshop_found(found);
         let config = found.mods_config().ok_or(tr(
             "RimWorld's settings folder was not found. Set RIMSTACK_CONFIG to it.",
         ))?;
-        let mod_stamp = crate::live::mod_stamp(&found);
-        let mut library = rimstack_core::mods::library::load(&found).map_err(|e| e.to_string())?;
+        let mod_stamp = crate::live::mod_stamp(&found, stamps);
+        let mut library = read(&found).map_err(|e| e.to_string())?;
         crate::inactive::steam_facts(&mut library, &found);
         let saved_ids = library.active.iter().map(|m| m.id.clone()).collect();
         Ok(Game {
@@ -76,6 +122,7 @@ impl Game {
             home,
             config,
             saved_ids,
+            unconfirmed: false,
         })
     }
 
@@ -91,6 +138,7 @@ impl Game {
             game_dir: None,
             config,
             saved_ids,
+            unconfirmed: false,
         }
     }
 

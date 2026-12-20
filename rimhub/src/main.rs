@@ -41,6 +41,7 @@ mod hunt;
 mod images;
 mod inactive;
 mod info;
+mod kept_mods;
 mod language;
 mod latest;
 mod launches;

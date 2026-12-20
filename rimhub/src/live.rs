@@ -1,13 +1,14 @@
-use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rimstack_core::base::watch::{Stamps, Watcher};
 use rimstack_core::mods::library::Library;
 use rimstack_core::rimworld::{modsconfig, paths::Paths};
 
+use crate::kept_mods::Kept;
 use crate::language::tr;
 use crate::{app::App, game::Game, model::Side};
 
@@ -25,6 +26,8 @@ pub struct Live {
     pub reset: Option<Vec<String>>,
     /// The mod folders being read again, asked for by `Action::ModsReread`.
     rereading: Option<Receiver<Option<(Library, u64)>>>,
+    /// Every mod being read once behind a window that opened on what the last start found.
+    confirming: Option<Receiver<(Library, u64)>>,
 }
 
 struct Worker {
@@ -50,7 +53,7 @@ struct Update {
     started: Option<crate::session::Session>,
 }
 
-fn mark(path: &Path, hash: &mut DefaultHasher) {
+pub(crate) fn mark(path: &Path, hash: &mut DefaultHasher) {
     path.hash(hash);
     if let Ok(metadata) = std::fs::metadata(path) {
         metadata.modified().ok().hash(hash);
@@ -69,18 +72,88 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
-pub fn mod_stamp(paths: &Paths) -> u64 {
+/// Where the files that tell a mod changed lie in its folder.
+struct Told {
+    folder: Option<SystemTime>,
+    about: Option<PathBuf>,
+    git: bool,
+}
+
+impl Told {
+    fn look(path: &Path) -> Told {
+        Told {
+            folder: changed(path),
+            about: rimstack_core::rimworld::about::locate(path),
+            git: path.join(".git").exists(),
+        }
+    }
+
+    /// What tells that a mod's folder changed without looking through it.
+    fn stamp(&self, path: &Path) -> u64 {
+        let mut hash = DefaultHasher::new();
+        self.folder.hash(&mut hash);
+        if let Some(about) = &self.about {
+            mark(about, &mut hash);
+        }
+        if self.git {
+            mark(&path.join(".git/logs/HEAD"), &mut hash);
+        }
+        hash.finish()
+    }
+}
+
+fn changed(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Each mod folder's stamp, read on all cores: for a reading someone waits for.
+pub fn mod_stamps(paths: &Paths) -> HashMap<PathBuf, u64> {
+    use rayon::prelude::*;
+    let folders: Vec<_> = paths
+        .roots()
+        .iter()
+        .flat_map(|r| entries(&r.path))
+        .collect();
+    let stamped = folders.into_par_iter().map(|path| {
+        let stamp = Told::look(&path).stamp(&path);
+        (path, stamp)
+    });
+    stamped.collect()
+}
+
+/// `mod_stamps` again and again on one thread. A folder gains and loses nothing without its own
+/// time changing, so what lies in it is looked up again only then.
+#[derive(Default)]
+struct Stamper(HashMap<PathBuf, Told>);
+
+impl Stamper {
+    fn stamps(&mut self, paths: &Paths) -> HashMap<PathBuf, u64> {
+        let mut stamps = HashMap::new();
+        for path in paths.roots().iter().flat_map(|r| entries(&r.path)) {
+            let known = self.0.get(&path);
+            let same = known.is_some_and(|told| {
+                told.folder.is_some() && told.about.is_some() && told.folder == changed(&path)
+            });
+            if !same {
+                self.0.insert(path.clone(), Told::look(&path));
+            }
+            let stamp = self.0[&path].stamp(&path);
+            stamps.insert(path, stamp);
+        }
+        self.0.retain(|path, _| stamps.contains_key(path));
+        stamps
+    }
+}
+
+/// One stamp for every mod there is, from each one's.
+pub fn mod_stamp(paths: &Paths, each: &HashMap<PathBuf, u64>) -> u64 {
     let mut hash = DefaultHasher::new();
     for root in paths.roots() {
         mark(&root.path, &mut hash);
-        for path in entries(&root.path) {
-            mark(&path, &mut hash);
-            if let Some(about) = rimstack_core::rimworld::about::locate(&path) {
-                mark(&about, &mut hash);
-            }
-            mark(&path.join(".git/logs/HEAD"), &mut hash);
-        }
     }
+    let mut each: Vec<_> = each.iter().collect();
+    each.sort_unstable();
+    each.hash(&mut hash);
     if let Some(record) = paths.steam_record() {
         mark(&record, &mut hash);
     }
@@ -153,13 +226,14 @@ fn start(game: &Game, waker: rune::Waker, store: Option<crate::launches::Store>)
             false,
             false,
         );
+        let mut stamper = Stamper::default();
         let mut reload = false;
         let mut first = true;
         let mut was_running = false;
         let mut last_mods = initial;
         let mut last_log = rimstack_core::base::watch::changed_at(&log);
         loop {
-            let mods = mod_stamp(&paths);
+            let mods = mod_stamp(&paths, &stamper.stamps(&paths));
             let quiet = mods == last_mods;
             last_mods = mods;
             let noticed = watcher.look(
@@ -278,7 +352,7 @@ pub fn reread(app: &mut App) -> Result<String, String> {
     let waker = app.waker.clone();
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
-        let stamp = mod_stamp(&paths);
+        let stamp = mod_stamp(&paths, &mod_stamps(&paths));
         let _ = send.send(
             Game::load(home, &paths)
                 .ok()
@@ -312,6 +386,53 @@ fn poll_reread(app: &mut App) -> bool {
     true
 }
 
+/// Reads every mod's files behind the window, for `poll_confirmed`, and keeps what they held for
+/// the next start in `file`.
+fn confirm(game: &mut Game, file: PathBuf, waker: rune::Waker) -> Receiver<(Library, u64)> {
+    game.unconfirmed = false;
+    let (home, paths, stamp) = (game.home.clone(), game.paths.clone(), game.mod_stamp);
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        // The first screen's own pictures and files come first.
+        std::thread::sleep(Duration::from_millis(1500));
+        let stamps = mod_stamps(&paths);
+        let load = rimstack_core::mods::library::load_quietly;
+        let Ok(fresh) = Game::load_by(home, &paths, &stamps, load) else {
+            return;
+        };
+        let kept = Kept::of(&fresh.library, &stamps, &paths);
+        if kept != Kept::read(&file, &paths) {
+            kept.write(&file);
+        }
+        crate::startup_mark("every mod read again");
+        if send.send((fresh.library, stamp)).is_ok() {
+            waker();
+        }
+    });
+    receive
+}
+
+/// Takes the confirming read when it found anything else than the window opened on.
+fn poll_confirmed(app: &mut App) -> bool {
+    let Some(found) = app.live.confirming.as_ref().map(Receiver::try_recv) else {
+        return false;
+    };
+    if matches!(found, Err(mpsc::TryRecvError::Empty)) {
+        return false;
+    }
+    app.live.confirming = None;
+    let (Ok((fresh, stamp)), Some(game)) = (found, &app.game) else {
+        return false;
+    };
+    // A library read since is newer than this one.
+    let newer = game.mod_stamp != stamp;
+    if newer || game.library.installed == fresh.installed {
+        return false;
+    }
+    take_library(app, fresh, stamp);
+    true
+}
+
 impl Live {
     pub fn is_rereading(&self) -> bool {
         self.rereading.is_some()
@@ -328,6 +449,14 @@ pub fn poll(app: &mut App) -> bool {
     let Some(waker) = app.waker.as_ref() else {
         return reread;
     };
+    if game.unconfirmed
+        && let Some(file) = crate::kept_mods::default_file()
+    {
+        let waker = waker.clone();
+        let game = app.game.as_mut().expect("the game above");
+        app.live.confirming = Some(confirm(game, file, waker));
+        return true;
+    }
     if app.live.worker.is_none() {
         app.live.worker = Some(start(game, waker.clone(), app.logs.store.clone()));
         app.shell.stale = true;
@@ -335,7 +464,10 @@ pub fn poll(app: &mut App) -> bool {
     if app.is_saving() {
         return reread;
     }
-    let mut changed = reread;
+    let mut changed = reread | poll_confirmed(app);
+    let Some(game) = &app.game else {
+        return changed;
+    };
     if let Some(update) = app
         .live
         .worker
@@ -643,5 +775,60 @@ mod tests {
         refresh(&mut app, Some(&old), false);
         assert!(app.mods.get(steam).is_none());
         crate::deps::DepGraph::build(&app.mods, app.game.as_ref(), false);
+    }
+
+    #[test]
+    fn the_watcher_stamps_mods_as_the_first_read_does_and_sees_them_change() {
+        let (_dir, app) = fixture();
+        let paths = &app.game.as_ref().unwrap().paths;
+        let mut stamper = Stamper::default();
+        assert_eq!(stamper.stamps(paths), mod_stamps(paths));
+        let mods = paths.game.as_ref().unwrap().join("Mods");
+        write_mod(&mods, "first", "test.first", "First, renamed");
+        write_mod(&mods, "third", "test.third", "Third");
+        std::fs::remove_dir_all(mods.join("second")).unwrap();
+        assert_eq!(stamper.stamps(paths), mod_stamps(paths));
+        assert_eq!(stamper.0.len(), 2);
+    }
+
+    #[test]
+    fn a_start_on_kept_readings_is_put_right_by_the_full_read() {
+        let (dir, app) = fixture();
+        let paths = app.game.as_ref().unwrap().paths.clone();
+        let file = dir.path().join("kept.json");
+        let open = || Game::open(dir.path().to_owned(), &paths, &file).unwrap();
+        let sounds = |library: &Library| library.installed[0].kinds.sounds;
+
+        let first = open();
+        assert!(!first.unconfirmed, "nothing kept: everything was read");
+        assert!(file.is_file());
+
+        // Deep in a mod, where its stamp doesn't look.
+        let defs = paths.game.as_ref().unwrap().join("Mods/first/Defs");
+        std::fs::create_dir_all(&defs).unwrap();
+        std::fs::write(defs.join("a.xml"), "<Defs><ThingDef/></Defs>").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        open();
+        std::fs::write(defs.join("a.xml"), "<Defs><SongDef/></Defs>").unwrap();
+        let mut game = open();
+        assert!(game.unconfirmed);
+        assert_eq!(sounds(&game.library), 0);
+
+        let (woken, wakes) = mpsc::channel();
+        let wake: rune::Waker = std::sync::Arc::new(move || {
+            let _ = woken.send(());
+        });
+        let confirming = confirm(&mut game, file.clone(), wake);
+        let mut app = App::with(
+            Mods::new(game.library.active.clone(), game.library.inactive.clone()),
+            "fixture",
+        );
+        app.game = Some(game);
+        app.live.confirming = Some(confirming);
+        assert!(!poll_confirmed(&mut app), "still reading");
+        wakes.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(poll_confirmed(&mut app));
+        assert_eq!(sounds(&app.game.as_ref().unwrap().library), 1);
+        assert_eq!(sounds(&open().library), 1, "and kept for the next start");
     }
 }

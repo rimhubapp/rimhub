@@ -42,9 +42,12 @@ pub fn start_scan(app: &mut App, wake: rune::Waker) {
     app.waker = Some(wake.clone());
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
-        let result = std::panic::catch_unwind(|| crate::game::Game::read_with(&overrides))
-            .unwrap_or_else(|_| Err("Mod scan failed".into()))
-            .map(|game| (game, start.elapsed()));
+        let result = std::panic::catch_unwind(|| match crate::kept_mods::default_file() {
+            Some(kept) => crate::game::Game::open_with(&overrides, &kept),
+            None => crate::game::Game::read_with(&overrides),
+        })
+        .unwrap_or_else(|_| Err("Mod scan failed".into()))
+        .map(|game| (game, start.elapsed()));
         crate::startup_mark("scan finished");
         if send.send(result).is_ok() {
             wake();

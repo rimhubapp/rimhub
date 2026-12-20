@@ -27,7 +27,7 @@ const PICTURING: [&str; 10] = [
     "JitterHandler",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Aim {
     pub target: String,
     pub method: String,
@@ -50,7 +50,7 @@ fn is_picture(of_type: &str, method: &str) -> bool {
     PICTURING.iter().any(|named| of_type.starts_with(named)) || method.starts_with("Draw")
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Facts {
     pub types: usize,
     /// Not counting the settings page.
@@ -179,7 +179,7 @@ impl Facts {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Code {
     pub facts: Facts,
     /// Sorted by target, then method; each method once.

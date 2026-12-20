@@ -8,7 +8,7 @@ use roxmltree::{Document, Node};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Made {
     pub pictures: usize,
     pub defs: usize,

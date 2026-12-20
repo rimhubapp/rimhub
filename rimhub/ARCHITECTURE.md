@@ -222,6 +222,9 @@ with Activate all (`new_activate`, one undo step) and Mark as seen (`new_seen`; 
   themed loading view while a worker detects folders and reads the game. The window wakes
   on completion, restores the saved workspace and starts the usual background services.
   Headless runs, explicit layouts, fresh sessions and startup actions still load synchronously.
+  The worker reads every mod's About, but takes what its other files hold from the last start
+  (`kept_mods.rs`) when its stamp is the same; `live` then reads everything behind the window
+  and takes whatever differs. `tools/bench_startup.py` times a build from outside.
   Set `RIMHUB_STARTUP_LOG` to a writable file path to append elapsed milliseconds from
   main through the scan and first view builds. View builds precede display by the GPU.
 - **The first run shows once, and only to the player.** It begins in `agent::startup` when the
