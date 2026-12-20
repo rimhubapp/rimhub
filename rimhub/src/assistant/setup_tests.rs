@@ -243,6 +243,76 @@ fn removing_attachments_and_session_history_does_not_send_anything() {
 }
 
 #[test]
+fn saved_chats_survive_a_restart_and_can_be_cleared() {
+    use super::chat::Entry;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join("assistant")
+        .join("chats")
+        .join("chats.json");
+    let (mut a, _other) = app("chat-store");
+    a.chat.use_store(Some(path.clone()));
+    a.chat.entries.push(Entry::You {
+        text: "Why does my load order break?".into(),
+        attached: vec![],
+    });
+    a.chat.entries.push(Entry::Said {
+        raw: "Because `A` loads after **B**.".into(),
+        shown: "Because `A` loads after **B**.".into(),
+        done: usize::MAX,
+    });
+    a.chat.entries.push(Entry::Note("temporary".into()));
+    // Saving the chat on screen writes the current conversation; on the next start it becomes
+    // a saved chat.
+    a.apply(&Action::AssistantRemove { index: 2 }).unwrap();
+    let wait = |done: &dyn Fn() -> bool| {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the store was not written");
+    };
+    wait(&|| {
+        super::store::read_file(&path)
+            .current
+            .contains("Why does my load order break?")
+    });
+    let (mut b, _third) = app("chat-store-restart");
+    b.chat.use_store(Some(path.clone()));
+    assert_eq!(b.chat.history.len(), 1);
+    assert!(b.chat.history[0].contains("**You**"));
+    assert!(b.chat.history[0].contains("Why does my load order break?"));
+    assert!(b.chat.history[0].contains("Because `A` loads after **B**."));
+
+    // A new chat archives the conversation on screen and saves the archive too.
+    b.chat.entries.push(Entry::You {
+        text: "Second chat".into(),
+        attached: vec![],
+    });
+    b.apply(&Action::AssistantNew).unwrap();
+    wait(&|| {
+        super::store::read_file(&path)
+            .archived
+            .iter()
+            .any(|chat| chat.contains("Second chat"))
+    });
+    assert_eq!(b.chat.history.len(), 2);
+
+    let (mut c, _fourth) = app("chat-store-clear");
+    c.chat.use_store(Some(path.clone()));
+    assert_eq!(c.chat.history.len(), 2);
+    c.apply(&Action::AssistantForgetHistory).unwrap();
+    assert!(c.chat.history.is_empty());
+    wait(&|| {
+        let kept = super::store::read_file(&path);
+        kept.archived.is_empty() && kept.current.is_empty()
+    });
+}
+
+#[test]
 fn source_hints_are_distinct_and_do_not_imply_blame() {
     let group = crate::logs::Group {
         head: "Cross-reference".into(),

@@ -8,6 +8,7 @@
 //! carries a secret, and a [`Secret`] never prints or serialises.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,7 @@ use super::openai::{
     STEPS, Secret, Usage,
 };
 use super::redact::{Env, Redactor, Reply};
+use super::store::{self, Kept};
 use super::tools::{self, Outcome};
 use crate::app::{Action, App};
 use crate::language::tr;
@@ -221,6 +223,8 @@ enum Msg {
     /// A tool call from the MCP server (A7).
     ReviewStamp(Option<review::Stamp>),
     ReviewRead(review::Reason, Result<Vec<review::Found>, String>),
+    /// Saved chats read from disk when the window opened.
+    History(Kept),
     Mcp {
         name: String,
         args: Value,
@@ -266,6 +270,13 @@ pub struct Chat {
     pub entries: Vec<Entry>,
     pub history: Vec<String>,
     pub reading: Option<usize>,
+    /// Where saved chats are kept; `None` in headless runs, tests and with made-up mods.
+    store_path: Option<PathBuf>,
+    /// The saved chats have been read (writes wait for this so they can't overwrite them).
+    store_loaded: bool,
+    store_dirty: bool,
+    store_ignore: bool,
+    store_tx: Option<Sender<Kept>>,
     launch: Option<String>,
     /// What "Ask about this" attached to the next question.
     pub attached: Vec<String>,
@@ -325,6 +336,11 @@ impl Default for Chat {
             entries: Vec::new(),
             history: vec![],
             reading: None,
+            store_path: None,
+            store_loaded: true,
+            store_dirty: false,
+            store_ignore: false,
+            store_tx: None,
             launch: None,
             attached: Vec::new(),
             from_logs: false,
@@ -406,23 +422,41 @@ impl Chat {
     }
 
     fn archive(&mut self) {
-        let mut copy = String::new();
-        for e in &self.entries {
-            let (label, body) = match e {
-                Entry::You { text, .. } => (tr("You"), text),
-                Entry::Said { shown, .. } => (tr("Assistant"), shown),
-                _ => continue,
-            };
-            copy.push_str(&format!("{label} · {body}\n\n"));
-            if copy.len() > 65536 {
-                copy.truncate(copy.floor_char_boundary(65536));
-                copy.push('…');
-                break;
-            }
-        }
+        let copy = transcript(&self.entries, None);
         if !copy.is_empty() {
             self.history.insert(0, copy);
-            self.history.truncate(8);
+            self.history.truncate(store::KEPT);
+        }
+    }
+
+    /// For tests and bring-your-own stores: keeps saved chats in `path` from now on, reading it
+    /// in place. The real window reads on a thread through [`Msg::History`].
+    pub fn use_store(&mut self, path: Option<PathBuf>) {
+        self.store_path = path;
+        self.store_loaded = true;
+        self.store_dirty = false;
+        self.store_ignore = false;
+        self.store_tx = None;
+        if let Some(path) = self.store_path.clone() {
+            let kept = store::read_file(&path);
+            self.land_history(kept);
+        }
+    }
+
+    fn land_history(&mut self, kept: Kept) {
+        let kept = store::bound(kept);
+        let mut all = std::mem::take(&mut self.history);
+        if !kept.current.trim().is_empty() {
+            all.push(kept.current);
+        }
+        all.extend(kept.archived);
+        self.history = store::bound(Kept {
+            archived: all,
+            current: String::new(),
+        })
+        .archived;
+        if self.reading.is_some_and(|i| i >= self.history.len()) {
+            self.reading = None;
         }
     }
     fn clear(&mut self) {
@@ -496,6 +530,8 @@ impl Chat {
             "cli_found": self.found.offered().iter().map(|b| b.id()).collect::<Vec<_>>(),
             "cli_live": self.acp.is_some(),
             "entries": self.entries.len(),
+            "history": self.history.len(),
+            "history_saved": self.store_path.is_some(),
             "steps": cfg.steps,
             "review": {
                 "mode": cfg.review,
@@ -510,6 +546,110 @@ impl Chat {
             "float_open": self.float_open,
         })
     }
+}
+
+/// One chat as readable Markdown: speaker labels in bold, prose and code kept as the model
+/// wrote them. With a `redactor`, names and paths are replaced before it reaches the disk.
+fn transcript(entries: &[Entry], mut redactor: Option<&mut Redactor>) -> String {
+    let mut copy = String::new();
+    for e in entries {
+        let (label, body) = match e {
+            Entry::You { text, .. } => (
+                tr("You"),
+                match &mut redactor {
+                    Some(r) => r.redact(text),
+                    None => text.clone(),
+                },
+            ),
+            Entry::Said { raw, shown, .. } => (
+                tr("Assistant"),
+                match &mut redactor {
+                    // `raw` still has the placeholders the model wrote; redacting it too is
+                    // harmless and catches a placeholder the model expanded by itself.
+                    Some(r) => r.redact(raw),
+                    None => shown.clone(),
+                },
+            ),
+            _ => continue,
+        };
+        if body.trim().is_empty() {
+            continue;
+        }
+        copy.push_str(&format!("**{label}**\n\n{body}\n\n"));
+        if copy.len() > store::ONE_BYTES {
+            copy.truncate(copy.floor_char_boundary(store::ONE_BYTES));
+            copy.push('…');
+            break;
+        }
+    }
+    copy
+}
+
+/// Writes the saved chats and the conversation on screen for the next start. Redacted, and
+/// off the window's thread.
+fn sync_store(app: &mut App) {
+    if app.chat.store_path.is_none() {
+        return;
+    }
+    if !app.chat.store_loaded {
+        app.chat.store_dirty = true;
+        return;
+    }
+    write_store(app, true);
+}
+
+/// Sends one snapshot to the writer thread; `current` false writes only the archived chats.
+fn write_store(app: &mut App, current: bool) {
+    let Some(path) = app.chat.store_path.clone() else {
+        return;
+    };
+    app.chat.store_dirty = false;
+    let kept = {
+        let mut redactor = Redactor::new(&Env::of(app));
+        let archived = app
+            .chat
+            .history
+            .iter()
+            .map(|chat| redactor.redact(chat))
+            .collect::<Vec<_>>();
+        let current = if current {
+            transcript(&app.chat.entries, Some(&mut redactor))
+        } else {
+            String::new()
+        };
+        store::bound(Kept { archived, current })
+    };
+    let tx = match &app.chat.store_tx {
+        Some(tx) => tx.clone(),
+        None => {
+            let (tx, rx) = channel::<Kept>();
+            let target = path.clone();
+            std::thread::spawn(move || {
+                while let Ok(mut kept) = rx.recv() {
+                    // Only the newest of a burst is worth writing.
+                    while let Ok(newer) = rx.try_recv() {
+                        kept = newer;
+                    }
+                    let _ = store::write_file(&target, &kept);
+                }
+            });
+            app.chat.store_tx = Some(tx.clone());
+            tx
+        }
+    };
+    let _ = tx.send(kept);
+}
+
+fn forget_store(app: &mut App) {
+    if app.chat.store_path.is_none() {
+        return;
+    }
+    if !app.chat.store_loaded {
+        app.chat.store_ignore = true;
+        app.chat.store_dirty = false;
+        return;
+    }
+    write_store(app, false);
 }
 
 /// The endpoint for the chosen backend, if it is set up far enough to ask.
@@ -546,6 +686,16 @@ pub fn attach(app: &mut App, headless: bool) {
     }
     app.chat.window = true;
     app.chat.net = true;
+    // Saved chats are read off the window's thread, so a large history doesn't slow start-up.
+    if let Some(path) = store::default_file() {
+        app.chat.store_path = Some(path.clone());
+        app.chat.store_loaded = false;
+        let (tx, wake) = (app.chat.tx.clone(), waker_of(app));
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::History(store::read_file(&path)));
+            wake();
+        });
+    }
     // Looking through PATH touches the disk: off the window's thread.
     let (tx, wake) = (app.chat.tx.clone(), waker_of(app));
     std::thread::spawn(move || {
@@ -927,6 +1077,19 @@ pub fn poll(app: &mut App) -> bool {
             Msg::Turn(epoch, turn) => turn_msg(app, epoch, turn),
             Msg::ReviewStamp(stamp) => review::on_stamp(app, stamp),
             Msg::ReviewRead(reason, read) => review::on_read(app, reason, read),
+            Msg::History(kept) => {
+                app.chat.store_loaded = true;
+                if std::mem::take(&mut app.chat.store_ignore) {
+                    app.chat.history.clear();
+                    app.chat.reading = None;
+                    write_store(app, false);
+                } else {
+                    app.chat.land_history(kept);
+                }
+                if std::mem::take(&mut app.chat.store_dirty) {
+                    write_store(app, true);
+                }
+            }
             Msg::Mcp {
                 name,
                 args,
@@ -986,6 +1149,7 @@ fn turn_msg(app: &mut App, epoch: u64, msg: TurnMsg) {
             }
             // After the history is the turn's own: a review leaves only its summary entry.
             review::finished(app, ok);
+            sync_store(app);
             if app.settings.prefs.assistant.backend == Some(Backend::OpenRouter)
                 && let Some(ep) = endpoint_of(app)
             {
@@ -1123,6 +1287,7 @@ fn acp_msg(app: &mut App, generation: u64, out: acp::Out) {
                 app.chat.error = Some(Failure::Broken(openai::Broken::Other(e.say(backend))));
             }
             review::finished(app, ok);
+            sync_store(app);
         }
         acp::Out::Closed(why) => {
             // The session is gone, and so is what it remembered.
@@ -1135,6 +1300,7 @@ fn acp_msg(app: &mut App, generation: u64, out: acp::Out) {
             if was_running {
                 review::finished(app, false);
             }
+            sync_store(app);
         }
     }
 }
@@ -1419,12 +1585,17 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             });
             Ok(tr("Forgot the key").into())
         }
-        Action::AssistantAsk { text } => ask(app, text),
+        Action::AssistantAsk { text } => {
+            let said = ask(app, text)?;
+            sync_store(app);
+            Ok(said)
+        }
         Action::AssistantAskAbout { about, name } => ask_about(app, *about, name),
         Action::AssistantStop => match app.chat.stop() {
             true => {
                 flush_said(app);
                 app.chat.push(Entry::Note(tr("Stopped").into()));
+                sync_store(app);
                 Ok(tr("Stopped the assistant").into())
             }
             false => Err(tr("The assistant isn't answering").into()),
@@ -1446,6 +1617,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.chat.input = TextEdit::new(tr(
                 "Review this launch. Group related errors, separate evidence from guesses and suggest safe checks before changing mods.",
             ));
+            sync_store(app);
             Ok(tr("Review the summary in What’s sent before sending").into())
         }
         Action::AssistantHistory { index } => {
@@ -1458,6 +1630,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
         Action::AssistantForgetHistory => {
             app.chat.history.clear();
             app.chat.reading = None;
+            forget_store(app);
             Ok(tr("History cleared").into())
         }
         Action::AssistantRemove { index } => {
@@ -1469,6 +1642,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.chat.messages.clear();
             app.chat.preview = None;
             app.chat.error = None;
+            sync_store(app);
             Ok(tr("Removed message and reset model context").into())
         }
         Action::AssistantDetach { index } => {
@@ -1489,6 +1663,7 @@ pub fn run(app: &mut App, action: &Action) -> Result<String, String> {
             app.chat.stop();
             app.chat.archive();
             app.chat.clear();
+            sync_store(app);
             Ok(tr("Started a new chat").into())
         }
         Action::AssistantPreview { show } => {
@@ -1882,4 +2057,37 @@ pub fn made_up_review(app: &mut App) {
         "Assistant reviewed {} new error groups"
     );
     app.notice = app.chat.review.last.clone();
+}
+
+#[cfg(test)]
+mod transcript_tests {
+    use super::*;
+
+    #[test]
+    fn saved_transcripts_are_markdown_and_redacted() {
+        let env = Env {
+            user: Some("AliceExample".into()),
+            ..Env::default()
+        };
+        let mut redactor = Redactor::new(&env);
+        let entries = vec![
+            Entry::You {
+                text: "AliceExample asked".into(),
+                attached: vec![],
+            },
+            Entry::Said {
+                // What the model drew on screen has the real name back; the saved copy must not.
+                raw: "Hello AliceExample, also <user>".into(),
+                shown: "Hello AliceExample, also AliceExample".into(),
+                done: usize::MAX,
+            },
+            Entry::Note("not part of the chat".into()),
+        ];
+        let saved = transcript(&entries, Some(&mut redactor));
+        assert!(!saved.contains("AliceExample"), "{saved}");
+        assert!(saved.contains("**You**"), "{saved}");
+        assert!(saved.contains("**Assistant**"), "{saved}");
+        assert!(saved.contains("<user>"), "{saved}");
+        assert!(!saved.contains("not part of the chat"), "{saved}");
+    }
 }

@@ -809,7 +809,17 @@ pub fn top_bar(s: &App, k: &Kit) -> El {
                 super::palette::primary()
             ))
             .on_press_tx(|s: &mut App, tx| {
-                let open = !s.chat.float_open || crate::assistant::chat::docked_visible(s);
+                if crate::assistant::chat::docked_visible(s) {
+                    // The docked panel is showing: the button closes it, as the bubble would.
+                    act(
+                        s,
+                        Action::Close {
+                            panel: crate::layout::Panel::Assistant,
+                        },
+                    );
+                    return;
+                }
+                let open = !s.chat.float_open;
                 act(s, Action::AssistantFloat { open });
                 if open {
                     tx.focus_when_shown("assistant-input", true);

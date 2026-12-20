@@ -220,11 +220,11 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn float(s: &App, k: &Kit, at: [f32; 4]) -> El {
     let corner = s.settings.prefs.assistant.bubble_corner;
-    let minimise = IconButton::new(&lucide::MINUS)
+    let close = IconButton::new(&lucide::X)
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Small)
-        .label(tr("Minimise the assistant"))
-        .help(tr("Minimise: the conversation is kept"))
+        .label(tr("Close the assistant"))
+        .help(tr("Close the window: the conversation stays in History"))
         .on_press(|s: &mut App| act(s, Action::AssistantFloat { open: false }))
         .build(k)
         .key("assistant-float-min");
@@ -243,7 +243,7 @@ fn float(s: &App, k: &Kit, at: [f32; 4]) -> El {
                 .color(k.c.text_strong),
         )
         .child(el().grow(1.0))
-        .child(minimise);
+        .child(close);
     // The corner facing the window's centre sizes it: the chat grows away from the bubble.
     let (gx, gy) = (
         if corner.right() { 0.0 } else { at[2] - 14.0 },

@@ -356,6 +356,7 @@ enum AssistantScene {
     Setup,
     SetupCli,
     Chat,
+    Markdown,
     Proposal,
     Patch,
 }
@@ -374,6 +375,20 @@ fn assistant_scene(s: &mut App, which: AssistantScene) {
             };
         }
         AssistantScene::Chat => assistant::chat::made_up(s, false),
+        AssistantScene::Markdown => {
+            assistant::chat::made_up(s, false);
+            s.chat.entries.clear();
+            let answer = "## Fix the patch order\n\nThe patch in **Outland Textures 58** fails because *Simple Armour 77* removes `Gun_Revolver`.\n\n1. Load **Outland Textures 58** after *Simple Armour 77*, or turn it off.\n2. Check the [load order guide](https://example.invalid/guide) and `Defs/ThingDef`.\n\n> A patch that targets a missing def can fail silently.\n\n```xml\n<Operation Class=\"PatchOperationReplace\">\n  <xpath>Defs/ThingDef[defName=\"Gun_Revolver\"]</xpath>\n</Operation>\n```\n\nNothing is changed until you approve a proposal and Save.";
+            s.chat.entries.push(assistant::chat::Entry::You {
+                text: "Why does my patch fail?".into(),
+                attached: vec![],
+            });
+            s.chat.entries.push(assistant::chat::Entry::Said {
+                raw: answer.into(),
+                shown: answer.into(),
+                done: answer.len(),
+            });
+        }
         AssistantScene::Proposal => assistant::chat::made_up(s, true),
         AssistantScene::Patch => assistant::chat::made_up_patch(s),
     }
@@ -2166,6 +2181,9 @@ pub const SCENES: &[Scene] = &[
         assistant_scene(s, AssistantScene::SetupCli)
     }),
     ("assistant", |s| assistant_scene(s, AssistantScene::Chat)),
+    ("assistant-markdown", |s| {
+        assistant_scene(s, AssistantScene::Markdown)
+    }),
     ("assistant-proposal", |s| {
         assistant_scene(s, AssistantScene::Proposal)
     }),
@@ -3014,7 +3032,29 @@ fn hunt_copied(s: &mut App) {
     }
 }
 
+/// A release window has no console: a panic leaves a short note in RimHub's own folder so it
+/// can be reported instead of vanishing.
+fn keep_panic_log() {
+    use std::io::Write;
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(dir) = mod_updates::remote::data_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let backtrace = std::backtrace::Backtrace::force_capture();
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("crash.log"))
+            {
+                let _ = writeln!(file, "{info}\n{backtrace}\n");
+            }
+        }
+        previous(info);
+    }));
+}
+
 fn main() {
+    keep_panic_log();
     // A short-lived copy started to ask Steam to subscribe: it does only that.
     if let Some(code) = downloads::steamworks_request() {
         std::process::exit(code);

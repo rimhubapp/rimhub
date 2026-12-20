@@ -12,7 +12,7 @@
 
 use crate::language::tr;
 use crate::tr;
-use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar as _,
     ScrollBarStyle, TextArea, TextInput,
@@ -629,10 +629,15 @@ fn bar(s: &App, b: Backend, k: &Kit) -> El {
         .children(picker)
         .children(usage)
         .child(el().grow(1.0))
-        // The chats of this session, when there are any: a drawer, opened and closed here.
-        .children((!s.chat.history.is_empty()).then(|| {
+        // Every saved chat and the one on screen, in a drawer opened and closed here.
+        .child({
             let open = drawer_open();
-            Button::new(tr!("History · {}", s.chat.history.len()))
+            let n = s.chat.history.len();
+            let label: String = match n {
+                0 => tr("History").into(),
+                _ => tr!("History · {}", n),
+            };
+            Button::new(label)
                 .icon(if open {
                     &lucide::CHEVRON_UP
                 } else {
@@ -644,8 +649,8 @@ fn bar(s: &App, b: Backend, k: &Kit) -> El {
                 .build(k)
                 .key("assistant-history")
                 .a11y_selected(open)
-                .help(tr("Chats kept for this session"))
-        }))
+                .help(tr("Earlier chats saved on this PC"))
+        })
         .child(
             IconButton::new(&lucide::PLUS)
                 .variant(IconButtonVariant::Ghost)
@@ -685,6 +690,23 @@ fn bar(s: &App, b: Backend, k: &Kit) -> El {
                 .key("assistant-switch")
                 .help(tr("Change how the assistant answers")),
         )
+        // A docked panel has no title-bar close button: its own bar closes it.
+        .children(chat::docked_visible(s).then(|| {
+            IconButton::new(&lucide::X)
+                .variant(IconButtonVariant::Ghost)
+                .label(tr("Close the assistant"))
+                .on_press(|s: &mut App| {
+                    act(
+                        s,
+                        Action::Close {
+                            panel: crate::layout::Panel::Assistant,
+                        },
+                    )
+                })
+                .build(k)
+                .key("assistant-hide")
+                .help(tr("Close the assistant; the conversation stays in History"))
+        }))
 }
 
 fn picker(s: &App, b: Backend, k: &Kit) -> El {
@@ -858,7 +880,7 @@ fn chat_view(s: &App, b: Backend, k: &Kit) -> El {
         Some(chat) => reading(chat, k),
         None => conversation(s, b, k),
     };
-    if c.history.is_empty() || !drawer_open() {
+    if !drawer_open() {
         return page.child(body);
     }
     // The drawer sits beside the chat when the page is wide enough, above it when not.
@@ -877,35 +899,40 @@ fn chat_view(s: &App, b: Backend, k: &Kit) -> El {
     }
 }
 
-/// The chats kept this session, each opened from here. Closing the drawer changes nothing.
+/// The saved chats, each opened from here. Closing the drawer changes nothing.
 fn drawer(s: &App, k: &Kit, wide: bool) -> El {
     let c = &s.chat;
     let list = col()
         .key("assistant-drawer")
         .role("region")
-        .label(tr("Chats this session"))
+        .label(tr("Saved chats"))
         .gap(4.0)
         .scroll(ScrollSpec::default());
     let mut list = match wide {
         true => list.w(DRAWER_WIDTH).h_full().min_h(0.0),
         false => list.w_full().max_h(260.0),
     };
-    list = list.child(atlas::label(tr!("{} this session", c.history.len())));
+    list = list.child(atlas::label(tr!("{} saved", c.history.len())));
+    if c.history.is_empty() {
+        list = list.child(atlas::meta(tr(
+            "No saved chats yet. A chat is saved when you start a new one or close RimHub.",
+        )));
+    }
     for (i, chat) in c.history.iter().enumerate() {
-        let first: String = chat.lines().next().unwrap_or("").chars().take(60).collect();
         list = list.child(
             atlas::item(
                 &format!("chat-history-{i}"),
-                first.clone(),
+                chat_title(chat),
                 c.reading == Some(i),
             )
             .on_press(move |s: &mut App| act(s, Action::AssistantHistory { index: Some(i) }))
-            .child(atlas::item_text(first, "")),
+            .child(atlas::item_text(chat_title(chat), "")),
         );
     }
     list.child(atlas::divider())
-        .child(atlas::meta(tr(
-            "Up to 8 chats are kept in memory for this session. Closing RimHub clears them.",
+        .child(atlas::meta(tr!(
+            "Up to {} chats are kept redacted in RimHub's folder. Clear history deletes them.",
+            crate::assistant::store::KEPT
         )))
         .child(button(
             "chat-forget",
@@ -914,6 +941,17 @@ fn drawer(s: &App, k: &Kit, wide: bool) -> El {
             Action::AssistantForgetHistory,
             k,
         ))
+}
+
+/// A saved chat's first words, skipping the speaker labels: its row in the drawer.
+fn chat_title(chat: &str) -> String {
+    chat.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && *line != "**You**" && *line != "**Assistant**")
+        .unwrap_or("")
+        .chars()
+        .take(60)
+        .collect()
 }
 
 /// One earlier chat, read in full. Its own Back button returns to the current chat.
@@ -1297,93 +1335,462 @@ fn who(name: &str, accent: bool, k: &Kit) -> El {
         })
 }
 
-fn blocks(source: &str) -> Vec<(String, bool, bool)> {
-    let mut out = Vec::new();
-    let mut code = false;
-    let mut lines = source.split_inclusive('\n');
-    while let Some(raw) = lines.next() {
-        if out.len() == 80 {
-            out.push((format!("{raw}{}", lines.collect::<String>()), code, false));
-            break;
+#[derive(Clone, Debug, PartialEq)]
+enum Block {
+    Heading {
+        level: u8,
+        text: String,
+    },
+    Para(String),
+    ListItem {
+        marker: String,
+        indent: usize,
+        text: String,
+    },
+    Quote(String),
+    Rule,
+    Code {
+        lang: String,
+        text: String,
+    },
+}
+
+const MOST_BLOCKS: usize = 160;
+
+/// Splits an answer into block-level Markdown: headings, paragraphs, lists, quotes, rules and
+/// fenced code blocks. Inline marks stay in the text for [`inline_markdown`] to style.
+fn blocks(source: &str) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::new();
+    let mut para: Vec<String> = Vec::new();
+    let mut quote: Vec<String> = Vec::new();
+    let mut code: Option<(String, Vec<String>)> = None;
+
+    let flush_para = |out: &mut Vec<Block>, para: &mut Vec<String>| {
+        if !para.is_empty() {
+            out.push(Block::Para(para.join("\n")));
+            para.clear();
         }
-        let line = raw.trim_end_matches(['\r', '\n']);
-        let clean = line.trim_start();
-        if clean.starts_with("```") {
-            code = !code;
+    };
+    let flush_quote = |out: &mut Vec<Block>, quote: &mut Vec<String>| {
+        if !quote.is_empty() {
+            out.push(Block::Quote(quote.join("\n")));
+            quote.clear();
+        }
+    };
+
+    for raw in source.lines() {
+        let line = raw.trim_end_matches('\r');
+        let trimmed = line.trim_start();
+        if let Some((lang, lines)) = code.as_mut() {
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                let lang = lang.clone();
+                let text = lines.join("\n");
+                out.push(Block::Code { lang, text });
+                code = None;
+            } else {
+                lines.push(line.to_owned());
+            }
             continue;
         }
-        if code {
-            out.push((line.to_owned(), true, false));
+        if let Some(lang) = trimmed
+            .strip_prefix("```")
+            .or_else(|| trimmed.strip_prefix("~~~"))
+        {
+            flush_para(&mut out, &mut para);
+            flush_quote(&mut out, &mut quote);
+            let lang = lang.split_whitespace().next().unwrap_or("").to_owned();
+            code = Some((lang, Vec::new()));
             continue;
         }
-        if clean.is_empty() {
+        if trimmed.is_empty() {
+            flush_para(&mut out, &mut para);
+            flush_quote(&mut out, &mut quote);
             continue;
         }
-        let title = clean.trim_start_matches('#');
-        let heading = (title.len() != clean.len() && title.starts_with(' '))
-            || (clean.starts_with("**") && clean.ends_with("**"));
-        let body = if heading { title.trim_start() } else { clean };
-        let mut rendered = body
-            .strip_prefix("- ")
-            .or_else(|| body.strip_prefix("* "))
-            .map_or_else(|| body.to_owned(), |x| format!("• {x}"));
-        for delim in ["**", "`"] {
-            if rendered.matches(delim).count().is_multiple_of(2) {
-                rendered = rendered.replace(delim, "");
+        if let Some(level) = heading_level(trimmed) {
+            flush_para(&mut out, &mut para);
+            flush_quote(&mut out, &mut quote);
+            let text = trimmed[level as usize..].trim().to_owned();
+            out.push(Block::Heading { level, text });
+            continue;
+        }
+        if is_rule(trimmed) {
+            flush_para(&mut out, &mut para);
+            flush_quote(&mut out, &mut quote);
+            out.push(Block::Rule);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            flush_para(&mut out, &mut para);
+            quote.push(rest.strip_prefix(' ').unwrap_or(rest).to_owned());
+            continue;
+        }
+        flush_quote(&mut out, &mut quote);
+        if let Some((marker, indent, text)) = list_item(line) {
+            flush_para(&mut out, &mut para);
+            out.push(Block::ListItem {
+                marker,
+                indent,
+                text,
+            });
+            continue;
+        }
+        para.push(trimmed.to_owned());
+    }
+    if let Some((lang, lines)) = code {
+        out.push(Block::Code {
+            lang,
+            text: lines.join("\n"),
+        });
+    }
+    flush_para(&mut out, &mut para);
+    flush_quote(&mut out, &mut quote);
+    if out.len() > MOST_BLOCKS {
+        out.truncate(MOST_BLOCKS);
+        out.push(Block::Para("…".to_owned()));
+    }
+    out
+}
+
+fn heading_level(line: &str) -> Option<u8> {
+    let hashes = line.bytes().take_while(|b| *b == b'#').count();
+    if (1..=6).contains(&hashes) && (line.len() == hashes || line.as_bytes()[hashes] == b' ') {
+        Some(hashes as u8)
+    } else {
+        None
+    }
+}
+
+fn is_rule(line: &str) -> bool {
+    let mut mark = None;
+    let mut n = 0;
+    for c in line.chars() {
+        if c.is_whitespace() {
+            continue;
+        }
+        if !matches!(c, '-' | '*' | '_') {
+            return false;
+        }
+        match mark {
+            Some(m) if m != c => return false,
+            _ => mark = Some(c),
+        }
+        n += 1;
+    }
+    n >= 3
+}
+
+/// A list line: its marker ("•", or "1."), nesting level from the leading spaces, and the
+/// text after the marker.
+fn list_item(line: &str) -> Option<(String, usize, String)> {
+    let trimmed = line.trim_start();
+    let leading = line.len() - trimmed.len();
+    let indent = (leading / 2).min(4);
+    for marker in ["-", "*", "+", "•"] {
+        if let Some(rest) = trimmed
+            .strip_prefix(marker)
+            .and_then(|r| r.strip_prefix([' ', '\t']))
+        {
+            return Some(("•".to_owned(), indent, rest.trim_start().to_owned()));
+        }
+    }
+    let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+    if (1..=4).contains(&digits) {
+        let rest = &trimmed[digits..];
+        if let Some(after) = rest
+            .strip_prefix('.')
+            .or_else(|| rest.strip_prefix(')'))
+            .and_then(|r| r.strip_prefix([' ', '\t']))
+        {
+            let marker = format!("{}.", &trimmed[..digits]);
+            return Some((marker, indent, after.trim_start().to_owned()));
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, Default)]
+struct InlineStyle {
+    bold: bool,
+    italic: bool,
+}
+
+#[derive(Default)]
+struct Inline {
+    text: String,
+    spans: Vec<Span>,
+    links: Vec<(std::ops::Range<usize>, String)>,
+}
+
+fn push_styled(out: &mut Inline, piece: &str, style: InlineStyle, k: &Kit) {
+    if piece.is_empty() {
+        return;
+    }
+    let start = out.text.len();
+    out.text.push_str(piece);
+    let end = out.text.len();
+    if style.bold || style.italic {
+        let mut span = Span::new(start, end);
+        if style.bold {
+            span = span.bold();
+        }
+        if style.italic {
+            span = span.italic();
+        }
+        out.spans.push(span);
+    }
+    let _ = k;
+}
+
+fn push_code(out: &mut Inline, piece: &str, style: InlineStyle, k: &Kit) {
+    if piece.is_empty() {
+        return;
+    }
+    let start = out.text.len();
+    out.text.push_str(piece);
+    let end = out.text.len();
+    let mut span = Span::new(start, end)
+        .mono()
+        .bg(k.c.layer_02, 2.0)
+        .color(k.c.text_base);
+    if style.bold {
+        span = span.bold();
+    }
+    if style.italic {
+        span = span.italic();
+    }
+    out.spans.push(span);
+}
+
+/// Parses inline Markdown: `**bold**`, `*italic*` / `_italic_`, `` `code` ``, links
+/// `[label](url)` and `<https://…>`, and backslash escapes. Markers are removed from the
+/// selectable text; styles and links keep their byte ranges.
+fn inline_markdown(source: &str, k: &Kit) -> Inline {
+    let mut out = Inline::default();
+    parse_inline(source, InlineStyle::default(), k, &mut out, 0);
+    out
+}
+
+fn parse_inline(source: &str, style: InlineStyle, k: &Kit, out: &mut Inline, depth: usize) {
+    let mut i = 0;
+    while i < source.len() {
+        let rest = &source[i..];
+        let c = rest.chars().next().expect("char boundary");
+        if c == '\\' {
+            let after = &rest[1..];
+            if let Some(next) = after.chars().next() {
+                push_styled(out, &next.to_string(), style, k);
+                i += 1 + next.len_utf8();
+                continue;
             }
         }
-        out.push((rendered, false, heading));
+        if c == '`' {
+            let run = rest.chars().take_while(|x| *x == '`').count();
+            let fence = &rest[..run];
+            let after = &rest[run..];
+            if let Some(close) = after.find(fence) {
+                let mut content = &after[..close];
+                if content.len() >= 2
+                    && content.starts_with(' ')
+                    && content.ends_with(' ')
+                    && !content.trim().is_empty()
+                {
+                    content = &content[1..content.len() - 1];
+                }
+                push_code(out, content, style, k);
+                i += run + close + run;
+                continue;
+            }
+        }
+        if matches!(c, '*' | '_') && depth < 8 {
+            let run = rest.bytes().take_while(|b| *b == c as u8).take(3).count();
+            let delim = &rest[..run];
+            let left_ok = c != '_'
+                || i == 0
+                || !source[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|p| p.is_alphanumeric());
+            if left_ok {
+                let after = &rest[run..];
+                if let Some(close) = find_closing(after, delim) {
+                    let inner = &after[..close];
+                    if !inner.is_empty() {
+                        let mut next = style;
+                        if run >= 2 {
+                            next.bold = true;
+                        }
+                        if run != 2 {
+                            next.italic = true;
+                        }
+                        parse_inline(inner, next, k, out, depth + 1);
+                        i += run + close + run;
+                        continue;
+                    }
+                }
+            }
+        }
+        if c == '['
+            && let Some(close) = rest[1..].find("](")
+        {
+            let close_at = 1 + close;
+            if let Some(end) = rest[close_at + 2..].find(')') {
+                let label = &rest[1..close_at];
+                let url = rest[close_at + 2..close_at + 2 + end].trim();
+                let start = out.text.len();
+                if depth < 8 {
+                    parse_inline(label, style, k, out, depth + 1);
+                } else {
+                    push_styled(out, label, style, k);
+                }
+                let stop = out.text.len();
+                if stop > start && !url.is_empty() {
+                    out.links.push((start..stop, url.to_owned()));
+                }
+                i += close_at + 2 + end + 1;
+                continue;
+            }
+        }
+        if c == '<'
+            && let Some(close) = rest[1..].find('>')
+        {
+            let inner = &rest[1..1 + close];
+            if ["http://", "https://", "steam://"]
+                .iter()
+                .any(|scheme| inner.starts_with(scheme))
+            {
+                let start = out.text.len();
+                push_styled(out, inner, style, k);
+                let stop = out.text.len();
+                out.links.push((start..stop, inner.to_owned()));
+                i += 1 + close + 1;
+                continue;
+            }
+        }
+        if c == '~'
+            && rest.starts_with("~~")
+            && depth < 8
+            && let Some(close) = find_closing(&rest[2..], "~~")
+        {
+            let inner = &rest[2..2 + close];
+            if !inner.is_empty() {
+                parse_inline(inner, style, k, out, depth + 1);
+                i += 2 + close + 2;
+                continue;
+            }
+        }
+        push_styled(out, &c.to_string(), style, k);
+        i += c.len_utf8();
     }
-    out
 }
 
-/// An answer as Markdown: prose at reading size, headings and bullets set apart, and each code
-/// block whole, with its own copy button. `key` names the answer, so its keys stay unique.
-fn markdown(key: &str, source: &str, k: &Kit) -> El {
-    let mut out = col().w_full().min_w(0.0).gap(8.0);
-    let mut code: Vec<String> = Vec::new();
-    let mut made = 0usize;
-    for (body, is_code, heading) in blocks(source) {
-        if is_code {
-            code.push(body);
-            continue;
+fn find_closing(after: &str, delim: &str) -> Option<usize> {
+    let mark = delim.chars().next()?;
+    let mut at = 0;
+    while let Some(found) = after[at..].find(delim) {
+        let pos = at + found;
+        let before = after[..pos].chars().next_back();
+        let escaped = before == Some('\\');
+        // A single `*` is not the middle of a `**` pair.
+        let part_of_run = delim.len() == 1
+            && (before == Some(mark) || after[pos + delim.len()..].starts_with(mark));
+        if !escaped && !part_of_run {
+            return Some(pos);
         }
-        if !code.is_empty() {
-            out = out.child(code_block(
-                &format!("{key}-code-{made}"),
-                &code.join("\n"),
-                k,
-            ));
-            code.clear();
-            made += 1;
-        }
-        out = out.child(prose(body, heading, k));
+        at = pos + delim.len();
     }
-    if !code.is_empty() {
-        out = out.child(code_block(
-            &format!("{key}-code-{made}"),
-            &code.join("\n"),
-            k,
-        ));
-    }
-    out
+    None
 }
 
-fn prose(body: String, heading: bool, k: &Kit) -> El {
-    text(body)
-        .font(if heading { k.ty.ui_medium } else { k.ty.body })
-        .color(if heading {
-            k.c.text_strong
-        } else {
-            k.c.text_base
-        })
+fn styled_text(content: Inline, style: TextStyle, color: rune::Color, k: &Kit) -> El {
+    super::links::linked(content.text, content.spans, content.links, k)
+        .font(style)
+        .color(color)
         .wrap()
-        .selectable(true)
 }
 
-/// A code block: its lines as written (indentation kept, scrolling sideways rather than
-/// wrapping), and a button that copies all of it.
-fn code_block(key: &str, code: &str, k: &Kit) -> El {
+/// An answer as Markdown: headings, paragraphs, lists and quotes styled as written, inline
+/// marks kept, and each code block whole with its own copy button. Everything inside shares a
+/// selection group, so one drag selects across paragraphs and lines. `key` names the answer,
+/// so its keys stay unique.
+fn markdown(key: &str, source: &str, k: &Kit) -> El {
+    let mut out = col()
+        .key(format!("{key}-md"))
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .selection_group(true);
+    let mut made_code = 0usize;
+    for (n, block) in blocks(source).into_iter().enumerate() {
+        let el = match block {
+            Block::Heading { level, text } => {
+                let (style, color) = match level {
+                    1 => (atlas::heading_style(), k.c.text_strong),
+                    2 => (
+                        TextStyle::new(k.text_size(18.0), 650.0).lh(k.text_size(24.0)),
+                        k.c.text_strong,
+                    ),
+                    _ => (k.ty.body_medium, k.c.text_strong),
+                };
+                styled_text(inline_markdown(&text, k), style, color, k)
+                    .key(format!("{key}-h-{n}"))
+                    .role("heading")
+            }
+            Block::Para(text) => {
+                styled_text(inline_markdown(&text, k), k.ty.body, k.c.text_base, k)
+                    .key(format!("{key}-p-{n}"))
+            }
+            Block::ListItem {
+                marker,
+                indent,
+                text,
+            } => {
+                let mut content = Inline::default();
+                push_styled(
+                    &mut content,
+                    &format!("{marker} "),
+                    InlineStyle::default(),
+                    k,
+                );
+                parse_inline(&text, InlineStyle::default(), k, &mut content, 0);
+                col()
+                    .key(format!("{key}-li-{n}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .pl(indent as f32 * 14.0)
+                    .child(styled_text(content, k.ty.body, k.c.text_base, k))
+            }
+            Block::Quote(text) => col()
+                .key(format!("{key}-quote-{n}"))
+                .w_full()
+                .min_w(0.0)
+                .pl(10.0)
+                .border_sides([0.0, 0.0, 0.0, 2.0], atlas::t().line)
+                .child(styled_text(
+                    inline_markdown(&text, k),
+                    k.ty.body,
+                    k.c.text_muted,
+                    k,
+                )),
+            Block::Rule => col()
+                .key(format!("{key}-rule-{n}"))
+                .w_full()
+                .py(2.0)
+                .child(atlas::divider()),
+            Block::Code { lang, text } => {
+                let el = code_block(&format!("{key}-code-{made_code}"), &lang, &text, k);
+                made_code += 1;
+                el
+            }
+        };
+        out = out.child(el);
+    }
+    out
+}
+
+/// A code block: its lines as written (indentation kept, selectable and scrolling sideways
+/// rather than wrapping), with its language when given and a button that copies all of it.
+fn code_block(key: &str, lang: &str, code: &str, k: &Kit) -> El {
     let copied = code.to_owned();
     let lines = code.lines().fold(col().gap(0.0), |c, line| {
         c.child(
@@ -1393,9 +1800,14 @@ fn code_block(key: &str, code: &str, k: &Kit) -> El {
                 line.to_owned()
             })
             .font(k.ty.mono)
-            .color(k.c.text_base),
+            .color(k.c.text_base)
+            .selectable(true),
         )
     });
+    let label = match lang.trim() {
+        "" => tr("Code").to_owned(),
+        name => name.to_owned(),
+    };
     col()
         .key(key.to_owned())
         .role("group")
@@ -1411,7 +1823,7 @@ fn code_block(key: &str, code: &str, k: &Kit) -> El {
                 .px(12.0)
                 .pt(6.0)
                 .center_y()
-                .child(atlas::label(tr("Code")))
+                .child(atlas::label(label))
                 .child(el().grow(1.0))
                 .child(
                     IconButton::new(&lucide::COPY)
@@ -1428,15 +1840,55 @@ fn code_block(key: &str, code: &str, k: &Kit) -> El {
 }
 
 #[test]
-fn answer_blocks_preserve_xml_and_format_lists() {
+fn answer_blocks_parse_markdown_blocks_and_keep_code_verbatim() {
     assert_eq!(
-        blocks("## Fix\n- **Check** `Defs`\n```xml\n  <x>**</x>\n```"),
+        blocks("## Fix\n- **Check** `Defs`\n\n> note\n---\n```xml\n  <x>**</x>\n```"),
         vec![
-            ("Fix".into(), false, true),
-            ("• Check Defs".into(), false, false),
-            ("  <x>**</x>".into(), true, false)
+            Block::Heading {
+                level: 2,
+                text: "Fix".into()
+            },
+            Block::ListItem {
+                marker: "•".into(),
+                indent: 0,
+                text: "**Check** `Defs`".into()
+            },
+            Block::Quote("note".into()),
+            Block::Rule,
+            Block::Code {
+                lang: "xml".into(),
+                text: "  <x>**</x>".into()
+            },
         ]
     );
+}
+
+#[test]
+fn inline_markdown_strips_markers_and_keeps_styles_and_links() {
+    let k = crate::theme::atlas_kit();
+    let parsed = inline_markdown(
+        "Use **bold**, *italic*, _also_, `code` and [docs](https://a.example) or <https://b.example>.",
+        &k,
+    );
+    assert_eq!(
+        parsed.text,
+        "Use bold, italic, also, code and docs or https://b.example."
+    );
+    let links: Vec<(&str, &str)> = parsed
+        .links
+        .iter()
+        .map(|(r, url)| (&parsed.text[r.clone()], url.as_str()))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("docs", "https://a.example"),
+            ("https://b.example", "https://b.example")
+        ]
+    );
+    assert!(parsed.spans.iter().any(|span| span.weight == Some(600.0)));
+    assert!(parsed.spans.iter().any(|span| span.italic));
+    assert!(parsed.spans.iter().any(|span| span.mono));
 }
 
 fn entry(s: &App, i: usize, e: &Entry, k: &Kit) -> El {

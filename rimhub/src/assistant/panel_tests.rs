@@ -47,6 +47,122 @@ fn press(rt: &mut Runtime<App>, key: Key, shift: bool) {
 }
 
 #[test]
+fn the_docked_assistant_closes_from_its_bar() {
+    let (mut a, _dir) = app("panel-close");
+    chat::made_up(&mut a, false);
+    let mut rt = open(a);
+    assert!(rt.find("assistant-hide").is_some());
+    rt.click("assistant-hide");
+    step(&mut rt, 3);
+    assert!(!rt.state.layout.contains(&Panel::Assistant));
+    assert!(
+        rt.state.chat.entries.len() > 1,
+        "closing the panel keeps the conversation"
+    );
+}
+
+#[test]
+fn history_lists_saved_chats_and_opens_one() {
+    let (mut a, _dir) = app("panel-history");
+    chat::made_up(&mut a, false);
+    a.chat.history.push(
+        "**You**\n\nEarlier question\n\n**Assistant**\n\nEarlier **answer** with `code`".into(),
+    );
+    let mut rt = open(a);
+    assert!(rt.find("assistant-history").is_some());
+    rt.click("assistant-history");
+    step(&mut rt, 3);
+    assert!(rt.find("assistant-drawer").is_some());
+    assert!(rt.find("chat-history-0").is_some());
+    rt.click("chat-history-0");
+    step(&mut rt, 3);
+    assert!(rt.find("chat-reading").is_some());
+    assert!(rt.find("chat-back").is_some());
+    let texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text)
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains("Earlier answer with code")),
+        "{texts:?}"
+    );
+    rt.click("chat-back");
+    step(&mut rt, 3);
+    assert!(rt.find("assistant-input").is_some());
+    rt.click("assistant-history");
+    step(&mut rt, 3);
+    assert!(rt.find("assistant-drawer").is_none());
+}
+
+#[test]
+fn the_toolbar_assistant_button_closes_the_docked_panel() {
+    let (mut a, _dir) = app("panel-close-toolbar");
+    chat::made_up(&mut a, false);
+    let mut rt = open(a);
+    assert!(crate::assistant::chat::docked_visible(&rt.state));
+    rt.click("bar-assistant");
+    step(&mut rt, 3);
+    assert!(!rt.state.layout.contains(&Panel::Assistant));
+    assert!(!rt.state.chat.float_open, "no floating copy sneaks in");
+    assert!(!rt.state.chat.entries.is_empty(), "the chat is kept");
+}
+
+#[test]
+fn markdown_answers_render_and_one_selection_spans_blocks() {
+    let (mut a, _dir) = app("panel-markdown");
+    chat::made_up(&mut a, false);
+    a.chat.entries.clear();
+    let source = "## Title\n\nFirst **bold** line.\n\n- one\n- two\n\n```xml\n<A/>\n<B/>\n```";
+    a.chat.entries.push(Entry::Said {
+        raw: source.into(),
+        shown: source.into(),
+        done: source.len(),
+    });
+    let mut rt = open(a);
+    let texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text)
+        .collect();
+    for want in [
+        "Title",
+        "First bold line.",
+        "• one",
+        "• two",
+        "<A/>",
+        "<B/>",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == want || t.contains(want)),
+            "{want:?} is drawn: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t.contains("**") || t.contains("##")),
+        "markdown markers are not shown: {texts:?}"
+    );
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    rt.update(|_, tx| tx.select_all_text("assistant-said-0-md"));
+    step(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Command('c'),
+        mods: rune::Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    step(&mut rt, 2);
+    let copied = clipboard.text().map(|t| t.to_string()).unwrap_or_default();
+    for want in ["Title", "First bold line.", "one", "two", "<A/>", "<B/>"] {
+        assert!(copied.contains(want), "{want:?} in {copied:?}");
+    }
+}
+
+#[test]
 fn a_backend_that_is_not_allowed_shows_its_consent_card_and_no_question_box() {
     let (mut a, _dir) = app("panel-consent");
     a.settings.prefs.assistant.backend = Some(Backend::Ollama);

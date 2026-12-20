@@ -956,7 +956,13 @@ fn queue(s: &App, k: &Kit) -> El {
             ));
     }
     let kit = k.clone();
-    let version = (d.revision, s.settings.prefs.language.as_deref());
+    // The rows also follow the mods' side and package IDs, which activation changes without
+    // touching the download queue.
+    let version = (
+        d.revision,
+        s.mods.revision(),
+        s.settings.prefs.language.as_deref(),
+    );
     let rows = col()
         .key("downloads-rows")
         .w_full()
@@ -1069,8 +1075,7 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
             .flatten()
             .or_else(|| s.find(&e.title))?;
         let side = s.mods.place(uid).map(|(side, _)| side)?;
-        let name = s.mods.get(uid)?.name.clone();
-        Some((side, name))
+        Some((side, uid))
     })
     .flatten();
     // One button of the row's own: what's most likely wanted next. Showing an inactive mod
@@ -1086,7 +1091,7 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
             )
             .on_press(move |s: &mut App| act(s, Action::DownloadsRetry { id })),
         ),
-        (_, Some((Side::Inactive, name))) => {
+        (_, Some((Side::Inactive, uid))) => {
             menu = Some(more(
                 format!("download-{id}-more"),
                 &e.title,
@@ -1096,16 +1101,23 @@ fn entry_row(s: &App, e: &Entry, k: &Kit) -> El {
             Some(pill(
                 format!("download-{id}-activate"),
                 tr("Activate"),
-                Action::Activate { name },
+                Action::Activate {
+                    name: format!("#{uid}"),
+                },
                 k,
             ))
         }
-        (_, Some((Side::Active, name))) => Some(
+        (_, Some((Side::Active, uid))) => Some(
             Button::new(tr("Show"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Large)
                 .on_press(move |s: &mut App| {
-                    act(s, Action::Select { name: name.clone() });
+                    act(
+                        s,
+                        Action::Select {
+                            name: format!("#{uid}"),
+                        },
+                    );
                     act(
                         s,
                         Action::Screen {

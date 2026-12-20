@@ -15,6 +15,7 @@ pub mod patch;
 pub mod proposals;
 pub mod redact;
 pub mod skills;
+pub mod store;
 pub mod tools;
 
 pub use proposals::{State, run};
