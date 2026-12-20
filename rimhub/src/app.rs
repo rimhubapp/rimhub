@@ -2014,6 +2014,7 @@ pub struct App {
     pub sort: Option<sorting::Preview>,
     pub(crate) sort_files: sorting::FileRules,
     sort_checked: Option<(u64, u64)>,
+    pub startup: Option<crate::agent::Startup>,
     /// Wakes the window when a save finishes; `None` headless, where saves run in place.
     pub waker: Option<Waker>,
     /// Theme, text size and the rest of Settings.
@@ -2232,6 +2233,7 @@ impl App {
             sort: None,
             sort_files: sorting::FileRules::default(),
             sort_checked: None,
+            startup: None,
             waker: None,
             settings: Default::default(),
             saving: None,
@@ -2296,13 +2298,19 @@ impl App {
         overrides: &rimstack_core::rimworld::paths::Overrides,
     ) -> Result<App, String> {
         let started = std::time::Instant::now();
-        let game = Game::read_with(overrides)?;
+        Ok(Self::from_game(
+            Game::read_with(overrides)?,
+            started.elapsed(),
+        ))
+    }
+
+    pub fn from_game(game: Game, elapsed: std::time::Duration) -> App {
         let library = &game.library;
         let source = rimstack_core::say!(
             "{} active, {} inactive, read in {} ms",
             library.active.len(),
             library.inactive.len(),
-            started.elapsed().as_millis()
+            elapsed.as_millis()
         );
         let mut mods = Mods::new(library.active.clone(), library.inactive.clone());
         mods.set_game(&library.game_version);
@@ -2317,7 +2325,7 @@ impl App {
             rimstack_core::base::translate::named("The Workshop browser works only in the window")
                 .into(),
         ));
-        Ok(app)
+        app
     }
 
     /// A mod by its shown name, its package ID, or `#<uid>` (for twins with one name).

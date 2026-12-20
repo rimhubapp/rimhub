@@ -3053,7 +3053,24 @@ fn keep_panic_log() {
     }));
 }
 
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn startup_mark(stage: &str) {
+    use std::io::Write;
+    if let Some(start) = STARTED.get()
+        && let Some(path) = std::env::var_os("RIMHUB_STARTUP_LOG")
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        let _ = writeln!(file, "{} ms  {stage}", start.elapsed().as_millis());
+    }
+}
+
 fn main() {
+    STARTED.get_or_init(std::time::Instant::now);
+    startup_mark("main");
     keep_panic_log();
     // A short-lived copy started to ask Steam to subscribe: it does only that.
     if let Some(code) = downloads::steamworks_request() {
@@ -3126,45 +3143,55 @@ fn window_size(displays: &[rune::Display]) -> (f32, f32) {
     (want_w.min(room_w).max(900.0), want_h.min(room_h).max(560.0))
 }
 
+/// Starts the window's background work: the mod scan first, then, once it's in, everything else.
+fn setup_window(s: &mut App, waker: rune::Waker) {
+    if s.startup.is_some() {
+        agent::start_scan(s, waker);
+        return;
+    }
+    s.lists.read(Some(&waker));
+    s.history.read(Some(&waker));
+    s.hub.read(Some(&waker));
+    let game = s.mods.current_game();
+    s.community
+        .read(&game, s.mods.installed_keys(), Some(&waker));
+    s.settings.watch(waker.clone());
+    s.hunt_keeper.run_in_background(waker.clone());
+    s.find.keep_recent_in_background();
+    s.textures.preview_images.run_in_background();
+    s.textures.preview_images.wake_view_on_decode(waker.clone());
+    s.waker = Some(waker);
+    live::poll(s);
+    first_run::look_soon(s);
+    s.versions.root = crate::mod_updates::remote::data_dir().map(|d| d.join("versions"));
+    crate::versions::refresh(s);
+    s.images.run_in_background();
+    s.gallery.images.run_in_background();
+    // A layout kept on the Saves screen opens there: read them now, off this thread.
+    if s.screen == layout::Screen::Stats {
+        stats::wanted(s);
+    }
+    if matches!(s.screen, layout::Screen::Saves | layout::Screen::Hub) {
+        saves::wanted(s);
+    }
+    if s.screen == layout::Screen::Textures {
+        textures::wanted(s);
+    }
+    if matches!(s.screen, layout::Screen::Workshop | layout::Screen::Hub) {
+        workshop::wanted(s);
+    }
+}
+
 fn spec(size: (f32, f32)) -> AppSpec<App> {
     AppSpec {
         scenes: SCENES,
         min_size: Some((900.0, 560.0)),
         on_key: Some(ui::on_key),
-        setup: Some(|s: &mut App, waker| {
-            s.lists.read(Some(&waker));
-            s.history.read(Some(&waker));
-            s.hub.read(Some(&waker));
-            let game = s.mods.current_game();
-            s.community
-                .read(&game, s.mods.installed_keys(), Some(&waker));
-            s.settings.watch(waker.clone());
-            s.hunt_keeper.run_in_background(waker.clone());
-            s.find.keep_recent_in_background();
-            s.textures.preview_images.run_in_background();
-            s.textures.preview_images.wake_view_on_decode(waker.clone());
-            s.waker = Some(waker);
-            live::poll(s);
-            first_run::look_soon(s);
-            s.versions.root = crate::mod_updates::remote::data_dir().map(|d| d.join("versions"));
-            crate::versions::refresh(s);
-            s.images.run_in_background();
-            s.gallery.images.run_in_background();
-            // A layout kept on the Saves screen opens there: read them now, off this thread.
-            if s.screen == layout::Screen::Stats {
-                stats::wanted(s);
-            }
-            if matches!(s.screen, layout::Screen::Saves | layout::Screen::Hub) {
-                saves::wanted(s);
-            }
-            if s.screen == layout::Screen::Textures {
-                textures::wanted(s);
-            }
-            if matches!(s.screen, layout::Screen::Workshop | layout::Screen::Hub) {
-                workshop::wanted(s);
-            }
-        }),
+        setup: Some(setup_window),
         poll: Some(|s: &mut App, _, tx| {
+            if s.startup.is_some() {
+                return agent::poll_scan(s);
+            }
             ui::open_pending(s, tx)
                 | s.poll()
                 | s.settings.poll()

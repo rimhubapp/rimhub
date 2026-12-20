@@ -171,6 +171,13 @@ pub fn open_pending(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    static LOADING: std::sync::Once = std::sync::Once::new();
+    static READY: std::sync::Once = std::sync::Once::new();
+    if s.startup.is_some() {
+        LOADING.call_once(|| crate::startup_mark("building loading view"));
+    } else {
+        READY.call_once(|| crate::startup_mark("building workspace view"));
+    }
     let prefs = &s.settings.prefs;
     crate::language::install(prefs.language.as_deref());
     crate::theme::install(&s.settings.theme(), prefs.text_scale);
@@ -183,6 +190,17 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     crate::theme::use_atlas(s.screen != Screen::Mods || s.first_run.is_some());
     let k = kit();
     let ak = crate::theme::atlas_kit();
+    if s.startup.is_some() {
+        return rune_kit::root(
+            col()
+                .w_full()
+                .h_full()
+                .center()
+                .fill(k.c.layer_01)
+                .child(atlas::loading("startup-loading", tr("Loading mods…"))),
+            Vec::new(),
+        );
+    }
     workshop::note_width(cx.window_size().0);
     timelapse_editor::note_height(cx.window_size().1);
     // The first run's steps take the whole window until Start.
@@ -393,7 +411,7 @@ fn empty_dock(k: &Kit) -> El {
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     use rune::Key;
     // The setup has the whole window: the workbench's keys wait until Start.
-    if s.first_run.is_some() {
+    if s.startup.is_some() || s.first_run.is_some() {
         return false;
     }
     // The tour is modal: its own keys (Escape, arrows) are the callout's, and no shortcut

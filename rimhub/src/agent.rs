@@ -27,7 +27,51 @@ const HEADLESS: [&str; 6] = [
     "--describe",
 ];
 
+type Scan = Result<(crate::game::Game, std::time::Duration), String>;
+
+pub enum Startup {
+    Waiting,
+    Reading(std::sync::mpsc::Receiver<Scan>),
+}
+
+pub fn start_scan(app: &mut App, wake: rune::Waker) {
+    crate::startup_mark("scan started");
+    let overrides = app.settings.prefs.folders.overrides();
+    let (send, receive) = std::sync::mpsc::channel();
+    app.startup = Some(Startup::Reading(receive));
+    app.waker = Some(wake.clone());
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let result = std::panic::catch_unwind(|| crate::game::Game::read_with(&overrides))
+            .unwrap_or_else(|_| Err("Mod scan failed".into()))
+            .map(|game| (game, start.elapsed()));
+        crate::startup_mark("scan finished");
+        if send.send(result).is_ok() {
+            wake();
+        }
+    });
+}
+
+pub fn poll_scan(app: &mut App) -> bool {
+    let Some(Startup::Reading(receiver)) = &app.startup else {
+        return false;
+    };
+    let result = match receiver.try_recv() {
+        Ok(result) => result,
+        Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+        Err(_) => Err("Mod scan stopped".into()),
+    };
+    let wake = app.waker.take().expect("scan started with a window");
+    *app = initialize(Some((std::mem::take(&mut app.settings), result)));
+    crate::setup_window(app, wake);
+    true
+}
+
 pub fn startup() -> App {
+    initialize(None)
+}
+
+fn initialize(loaded: Option<(crate::prefs::Settings, Scan)>) -> App {
     let args = rune::extra_args();
     let all: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag) || all.iter().any(|a| a == flag);
@@ -45,15 +89,30 @@ pub fn startup() -> App {
     // The player's own window reads their settings first: the game folders they chose in the
     // first run decide where the game is found.
     let player = !headless && !has("--fresh") && value("--layout").is_none();
-    let settings = player.then(crate::prefs::Settings::load);
-    let folders = settings
-        .as_ref()
-        .map(|s| s.prefs.folders.clone())
-        .unwrap_or_default();
+    let (settings, scan) = match loaded {
+        Some((settings, scan)) => (Some(settings), Some(scan)),
+        None => (player.then(crate::prefs::Settings::load), None),
+    };
     let installed =
         has("--installed") || (!has("--made-up") && !headless && !cfg!(debug_assertions));
     let mut app = if installed {
-        App::installed_with(&folders.overrides()).unwrap_or_else(|why| {
+        let result = if let Some(scan) = scan {
+            scan.map(|(game, elapsed)| App::from_game(game, elapsed))
+        } else if player && !has("--actions") {
+            // Keep scripted runs synchronous. Only a real window has a poll loop.
+            let mut shell = App::with(crate::model::Mods::new(vec![], vec![]), "");
+            shell.restore_settings(settings.unwrap());
+            shell.layout_path = layout::default_path();
+            shell.startup = Some(Startup::Waiting);
+            return shell;
+        } else {
+            let folders = settings
+                .as_ref()
+                .map(|s| s.prefs.folders.clone())
+                .unwrap_or_default();
+            App::installed_with(&folders.overrides())
+        };
+        result.unwrap_or_else(|why| {
             eprintln!("rimhub: couldn't read the installed mods ({why}); showing made-up ones");
             // A windowed release has no console, so the status bar says why.
             let mut app = App::demo();

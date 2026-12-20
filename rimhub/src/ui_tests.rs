@@ -3162,3 +3162,13 @@ fn frames(rt: &mut Runtime<App>, t: &mut f64) {
         rt.frame(*t);
     }
 }
+
+#[test]
+fn startup_shows_status_until_the_scan_returns() {
+    let mut shell = App::with(Mods::new(vec![], vec![]), "");
+    let (_sender, receiver) = std::sync::mpsc::channel();
+    shell.startup = Some(crate::agent::Startup::Reading(receiver));
+    assert!(!crate::agent::poll_scan(&mut shell));
+    let rt = runtime(shell);
+    assert!(rect(&rt, "startup-loading")[2] > 0.0);
+}

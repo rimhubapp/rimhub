@@ -218,6 +218,12 @@ with Activate all (`new_activate`, one undo step) and Mark as seen (`new_seen`; 
   saves and nothing is read. The comparison with the load order isn't read: it's worked out from
   the headers whenever the load order changes. "Use this save's mods" is one undo step
   (`Mods::replace_active`) and reaches the game only on Save, as loading a list does.
+- **Opening an installed library.** A normal player window reads preferences and shows a
+  themed loading view while a worker detects folders and reads the game. The window wakes
+  on completion, restores the saved workspace and starts the usual background services.
+  Headless runs, explicit layouts, fresh sessions and startup actions still load synchronously.
+  Set `RIMHUB_STARTUP_LOG` to a writable file path to append elapsed milliseconds from
+  main through the scan and first view builds. View builds precede display by the GPU.
 - **The first run shows once, and only to the player.** It begins in `agent::startup` when the
   player's own window (not headless, `--fresh` or `--layout`) has `setup_done` unset, or with
   `--first-run`; scenes and `first_run_show` ask for it. While it shows it takes the whole window
