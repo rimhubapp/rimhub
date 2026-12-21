@@ -6,6 +6,17 @@
 </p>
 
 <p align="center">
+  <a href="https://rimhub.dev">Website</a> ·
+  <a href="https://rimhub.dev/docs">Documentation</a> ·
+  <a href="https://github.com/rimhubapp/rimhub/releases">Releases</a> ·
+  <a href="https://rimhub.dev/privacy">Privacy</a>
+</p>
+
+> **Beta.** RimHub reads and writes your real mod list. It keeps backups (see
+> [Files it writes](#files-it-writes)). Report problems in
+> [Issues](https://github.com/rimhubapp/rimhub/issues).
+
+<p align="center">
   <img src="rimhub/screenshots/workbench.png" alt="Mods screen: inactive mods, load order, Details" width="900">
 </p>
 
@@ -19,13 +30,13 @@ Screenshots use made-up mods (`--made-up`).
 | Library | **Mods** | Inactive list, load order, Details. Activate, reorder, sort, save. |
 | | **Workshop** | Workshop search and subscribe. |
 | | **Downloads** | Workshop items, collections and Git links, fetched one at a time via SteamCMD, Steam or Git. Unsubscribe queue. |
-| | **Lists**, **Modpacks** | Saved load orders with compare and history. Modpack import/export. |
-| Worlds | **Saves** | Saves grouped by colony, newest first. Diff of each save's mods against the current load order; load a save's mod list. |
+| | **Lists**, **Modpacks** | Saved load orders with compare and history. Import `ModsConfig.xml`, RimSort, `.rml`, save and text lists, or a Workshop collection. Modpack import/export. |
+| Worlds | **Saves** | Saves grouped by colony, newest first. Diff of each save's mods against the current load order; load a save's mod list. Earlier versions of a save. |
 | | **Stats** | Play time, colonies and mod use, read from saves. Each colony counts once, by its newest save. |
 | | **Timelapse** | Videos from Progress Renderer frames. Capture settings. |
 | Tools | **Logs** | `Player.log` errors grouped and counted, launches compared, bisect for the mod causing an error. |
 | | **Find in files** | Text or pattern search across mod files. |
-| | **Textures** | Texture conflicts between active mods. DDS counts, conversion, cleanup. |
+| | **Textures** | Texture conflicts between active mods, and textures that replace the game's own (RimWorld 1.7). DDS counts, conversion, cleanup. |
 | | **Mod config** | View and edit `Config/Mod_*.xml`. |
 
 `Ctrl+1`…`Ctrl+0` or `Ctrl+Tab` switch screens. Navigation is a left rail or top tabs (Settings).
@@ -44,6 +55,7 @@ Screenshots use made-up mods (`--made-up`).
 - **Issues**: missing dependencies, load-rule conflicts and version advisories. `F8` / `Shift+F8`
   step through them.
 - **Undo/Redo**: 100 steps.
+- **Tags**: mark and group mods; import tags from RimSort, with undo.
 - **Filter**: name, author, package ID, category, or terms (`is:new`, `author:name`).
 
 <p align="center">
@@ -78,6 +90,14 @@ Optional. Backends: OpenAI-compatible API (OpenRouter, Ollama, LM Studio, …) o
 Code, Codex, Gemini CLI). Reads load order and logs. Changes are proposals; approved ones apply as
 one undo step and are not saved until Save.
 
+Chats are kept on this computer, with keys and personal paths removed.
+
+## Community reports
+
+Optional, off by default. After or during a game, mark mods as worked or didn't work on your
+RimWorld version, review the answers, then send them. Mods with enough answers show the share of
+players they worked for. What is sent, and how to delete it: [Privacy](https://rimhub.dev/privacy).
+
 ## Keys
 
 | | |
@@ -102,11 +122,14 @@ one undo step and are not saved until Save.
 | Mods folder | Downloads, texture changes, removal | Removal goes to the Recycle Bin. Texture renames are recorded and reversible. |
 | `%APPDATA%\RimHub\` | Settings, layout, lists, Hub, Stats | — |
 
-Update checks are off by default. The Assistant sends only on Send.
+Update checks are off by default. The Assistant sends only on Send, unless you turn on its
+error review (Settings → Assistant).
 
 ## Install
 
-[Latest release](https://github.com/rimhubapp/rimhub/releases/latest): Windows x64 installer.
+[Releases](https://github.com/rimhubapp/rimhub/releases): Windows x64 installer. It is not code-signed
+yet, so Windows SmartScreen may ask you to confirm. The first start after installing reads every
+mod; later starts reuse what it read.
 
 From source (Rust stable):
 

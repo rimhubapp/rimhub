@@ -1903,8 +1903,11 @@ mod tests {
         answer(&mut app, uids[2], Answer::Worked);
         app.apply(&Action::SurveyPreview).unwrap();
         let body = app.reports.reviewing.as_ref().unwrap().body.clone();
+        // The fixture is shared with the server, so it keeps the version it was written with.
+        let this_version = format!("\"rimhub\": \"{}\"", env!("CARGO_PKG_VERSION"));
         assert_eq!(
-            body, VALID,
+            body,
+            VALID.replace("\"rimhub\": \"0.1.1\"", &this_version),
             "the golden fixture is what a report looks like"
         );
         assert!(!body.contains("royalty") && !body.contains("unsure"));
