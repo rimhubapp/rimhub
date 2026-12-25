@@ -3172,3 +3172,139 @@ fn startup_shows_status_until_the_scan_returns() {
     let rt = runtime(shell);
     assert!(rect(&rt, "startup-loading")[2] > 0.0);
 }
+
+fn command(c: char) -> (rune::Key, rune::Mods) {
+    let mods = rune::Mods {
+        ctrl: true,
+        cmd: cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    (rune::Key::Command(c), mods)
+}
+
+/// Ctrl+F puts the caret in the box of the screen on show, not only on Mods.
+#[test]
+fn ctrl_f_reaches_the_search_box_of_every_screen_that_has_one() {
+    use crate::layout::Screen;
+    type Read = fn(&App) -> &str;
+    let cases: [(Screen, Read); 7] = [
+        (Screen::Lists, |s| &s.filter.text),
+        (Screen::Workshop, |s| &s.workshop.query.text),
+        (Screen::Find, |s| &s.find.query.text),
+        (Screen::ModSettings, |s| &s.mod_settings.search.text),
+        (Screen::Settings, |s| &s.options.find.text),
+        (Screen::Answers, |s| &s.reports.search.text),
+        (Screen::Logs, |s| &s.logs.group_filter.text),
+    ];
+    for (screen, read) in cases {
+        let mut rt = match screen {
+            Screen::Logs => logs_runtime(200),
+            _ => runtime(app()),
+        };
+        rt.update(|s, _| {
+            s.apply(&match screen {
+                Screen::Settings => Action::SettingsOpen,
+                Screen::Answers => Action::AnswersOpen,
+                Screen::Logs => Action::LogsPage {
+                    page: crate::logs::Page::Overview,
+                },
+                _ => Action::Screen { screen },
+            })
+            .unwrap();
+        });
+        rt.frame(later());
+        assert_eq!(rt.state.screen, screen);
+        let (key, mods) = command('f');
+        press(&mut rt, key, mods);
+        rt.frame(later());
+        press(&mut rt, rune::Key::Text("q".into()), Default::default());
+        assert_eq!(read(&rt.state), "q", "{screen:?}");
+    }
+}
+
+/// A save's or a list's mods are put in the load order away from Mods: Ctrl+S and Ctrl+Z work there.
+#[test]
+fn the_load_order_is_saved_from_any_screen_and_undone_where_undo_is_offered() {
+    use crate::layout::Screen;
+    let mut rt = runtime(app());
+    let uid = rt.state.mods.list(Side::Active)[1];
+    rt.update(|s, _| {
+        s.mods.deactivate_many(&[uid]);
+    });
+    let changes = rt.state.mods.changes();
+    assert!(changes > 0);
+    let go = |rt: &mut Runtime<App>, screen| {
+        rt.update(|s, _| {
+            s.apply(&Action::Screen { screen }).unwrap();
+        });
+        rt.frame(later());
+    };
+    // Made-up mods refuse the save, which is how a test sees it was asked for.
+    for screen in [Screen::Saves, Screen::Workshop, Screen::Textures] {
+        go(&mut rt, screen);
+        let (key, mods) = command('s');
+        press(&mut rt, key, mods);
+        assert!(rt.state.notice.contains("made-up mods"), "{screen:?}");
+    }
+    // Textures says nothing of the load order's undo, so the key leaves it alone.
+    let (key, mods) = command('z');
+    press(&mut rt, key.clone(), mods);
+    assert_eq!(rt.state.mods.changes(), changes);
+    go(&mut rt, Screen::Saves);
+    press(&mut rt, key, mods);
+    assert_eq!(rt.state.mods.changes(), 0);
+    let (key, mods) = command('y');
+    press(&mut rt, key, mods);
+    assert_eq!(rt.state.mods.changes(), changes);
+}
+
+/// Save and Play wait while `ModsConfig.xml` differs, so the question is a banner on every
+/// screen, and only one is asked when the game emptied the list.
+#[test]
+fn an_outside_change_is_asked_about_in_a_banner() {
+    use crate::layout::Screen;
+    let mut rt = runtime(app());
+    assert!(rt.find("outside-offer").is_none());
+    rt.state.live.outside = Some(vec!["example.outside".into()]);
+    for screen in [Screen::Mods, Screen::Saves] {
+        rt.update(|s, _| {
+            s.apply(&Action::Screen { screen }).unwrap();
+        });
+        rt.frame(later());
+        rt.settle_all();
+        rt.frame(later());
+        let banner = rect(&rt, "outside-offer");
+        assert!(banner[3] >= 28.0 && banner[1] < 120.0, "{banner:?}");
+        assert!(rt.find("outside-use").is_some() && rt.find("outside-keep").is_some());
+    }
+    rt.state.live.reset = Some(vec!["example.last".into()]);
+    rt.update(|_, _| {});
+    rt.frame(later());
+    rt.settle_all();
+    rt.frame(later());
+    assert!(rt.find("game-reset").is_some());
+    assert!(rt.find("outside-offer").is_none());
+}
+
+/// Saves are read only when a screen needs them: before that the status bar claims no count.
+#[test]
+fn the_status_bar_counts_saves_only_once_read() {
+    let mut rt = runtime(app());
+    assert!(rt.find("status-saves").is_none());
+    rt.update(|s, _| {
+        s.apply(&Action::Screen {
+            screen: crate::layout::Screen::Saves,
+        })
+        .unwrap();
+    });
+    rt.frame(later());
+    assert!(rt.find("status-saves").is_some());
+}
+
+/// At the size RimHub opens at, the filter says what it is and its key, not just a magnifier.
+#[test]
+fn the_filter_shows_its_hint_at_the_default_layout() {
+    let rt = runtime(app());
+    assert!(!crate::columns::narrow_header(&rt.state, Side::Inactive));
+    assert!(rect(&rt, "filter")[2] >= 180.0);
+}

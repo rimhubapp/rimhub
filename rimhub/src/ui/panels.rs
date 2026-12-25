@@ -212,7 +212,7 @@ pub fn filter(s: &App, narrow: bool, k: &Kit) -> El {
         .build(k)
         .key("filter")
         .help(
-            tr("Filter both lists by name, author, package ID or category, or by a word such as              is:new, is:workshop, has:code or author:name; ! leaves out (Ctrl+F)"),
+            tr("Filter both lists by name, author, package ID or category, or by a word such as is:new, is:workshop, has:code or author:name; ! leaves out (Ctrl+F)"),
         )
 }
 

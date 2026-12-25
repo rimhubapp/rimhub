@@ -280,6 +280,71 @@ pub fn reset_offer(s: &App, k: &Kit) -> Option<El> {
     )
 }
 
+/// `ModsConfig.xml` changed outside RimHub: which load order to go on with. Save and Play are
+/// refused until it's answered, so it's asked where it can't be missed. `reset_offer` asks
+/// instead when the game emptied the list.
+pub fn outside_offer(s: &App, k: &Kit) -> Option<El> {
+    if s.live.outside.is_none() || s.live.reset.is_some() {
+        return None;
+    }
+    let tone = k.c.warning.fg;
+    let button = |key: &str, label: &str, variant, help: &str, action: Action| {
+        Button::new(label.to_owned())
+            .variant(variant)
+            .control_size(ControlSize::ExtraLarge)
+            .on_press(move |s: &mut App| act(s, action.clone()))
+            .build(k)
+            .key(key.to_owned())
+            .help(help.to_owned())
+    };
+    // Neither leads: taking the file's order drops unsaved changes, keeping yours drops what the
+    // other program wrote.
+    let use_disk = button(
+        "outside-use",
+        tr("Use disk order"),
+        ButtonVariant::Neutral,
+        tr("Replace your current list with the one in ModsConfig.xml"),
+        Action::UseOutsideOrder,
+    );
+    let keep = button(
+        "outside-keep",
+        tr("Keep my order"),
+        ButtonVariant::Neutral,
+        tr("The next save will overwrite ModsConfig.xml with this list."),
+        Action::KeepMyOrder,
+    );
+    Some(
+        row()
+            .key("outside-offer")
+            .role("alert")
+            .label(crate::tr!(
+                "Load order changed outside {}",
+                crate::brand::NAME
+            ))
+            .w_full()
+            .px(16.0)
+            .py(8.0)
+            .gap(16.0)
+            .flex_wrap()
+            .center_y()
+            .fill(tone.alpha(0.12))
+            .border_sides([0.0, 0.0, 1.0, 0.0], tone.alpha(0.45))
+            .child(el().w(3.0).h(28.0).radius(2.0).fill(tone))
+            .child(
+                text(tr(
+                    "The game or another program changed ModsConfig.xml. Choose a load order: Save and Play wait until you do.",
+                ))
+                .key("outside-offer-said")
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+            )
+            .child(row().gap(6.0).center_y().child(use_disk).child(keep)),
+    )
+}
+
 /// After a game started from RimHub ends: one small banner asking whether the player can say
 /// if its mods worked. Never while a game runs, never a dialog.
 pub fn session_prompt(s: &App, k: &Kit) -> Option<El> {

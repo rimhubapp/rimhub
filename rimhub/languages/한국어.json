@@ -473,7 +473,7 @@
  "Fill the window with {}": "{}을 창 전체로 확대",
  "Filter and categories": "필터와 분류",
  "Filter both lists": "두 목록 필터",
- "Filter both lists by name, author, package ID or category, or by a word such as              is:new, is:workshop, has:code or author:name; ! leaves out (Ctrl+F)": "두 목록을 이름, 제작자, 패키지 ID, 범주 또는 is:new, is:workshop, has:code, author:name 등의 조건으로 필터링합니다. 앞에 !를 붙이면 해당 항목을 제외합니다 (Ctrl+F)",
+ "Filter both lists by name, author, package ID or category, or by a word such as is:new, is:workshop, has:code or author:name; ! leaves out (Ctrl+F)": "두 목록을 이름, 제작자, 패키지 ID, 범주 또는 is:new, is:workshop, has:code, author:name 등의 조건으로 필터링합니다. 앞에 !를 붙이면 해당 항목을 제외합니다 (Ctrl+F)",
  "Filter mods (Ctrl+F)": "모드 필터 (Ctrl+F)",
  "Filter saves by name": "이름으로 저장 파일 필터",
  "Filter terms": "필터 조건",
@@ -3691,5 +3691,9 @@
  "{} time, first at line {}": "{}회, 최초 발생 {}번째 줄",
  "{} times, first at line {}": "{}회, 최초 발생 {}번째 줄",
  "Requirements of {}": "{}의 필요 모드",
- "last updated on the Workshop this many years ago or more": "창작마당에서 마지막으로 업데이트된 지 이만큼의 해 이상 지남"
+ "last updated on the Workshop this many years ago or more": "창작마당에서 마지막으로 업데이트된 지 이만큼의 해 이상 지남",
+ "The game or another program changed ModsConfig.xml. Choose a load order: Save and Play wait until you do.": "게임이나 다른 프로그램이 ModsConfig.xml을 변경했습니다. 불러오기 순서를 선택하세요. 선택할 때까지 저장과 플레이를 할 수 없습니다.",
+ "Search this screen": "이 화면에서 검색",
+ "Next screen": "다음 화면",
+ "Save the load order: the changes are on the Mods screen": "불러오기 순서 저장: 변경 사항은 모드 화면에 있습니다"
 }

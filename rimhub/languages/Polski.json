@@ -474,7 +474,7 @@
  "Fill the window with {}": "Wypełnij okno panelem {}",
  "Filter and categories": "Filtr i kategorie",
  "Filter both lists": "Filtruj obie listy",
- "Filter both lists by name, author, package ID or category, or by a word such as              is:new, is:workshop, has:code or author:name; ! leaves out (Ctrl+F)": "Filtruj obie listy według nazwy, autora, identyfikatora pakietu, kategorii lub przez is:new, is:workshop, has:code czy author:name. ! wyklucza (Ctrl+F)",
+ "Filter both lists by name, author, package ID or category, or by a word such as is:new, is:workshop, has:code or author:name; ! leaves out (Ctrl+F)": "Filtruj obie listy według nazwy, autora, identyfikatora pakietu, kategorii lub przez is:new, is:workshop, has:code czy author:name. ! wyklucza (Ctrl+F)",
  "Filter mods (Ctrl+F)": "Filtruj mody (Ctrl+F)",
  "Filter saves by name": "Filtruj zapisy według nazwy",
  "Filter terms": "Kryteria filtra",
@@ -3693,5 +3693,9 @@
  "{} mods changed since the game was last started": "{} mody zmienione od ostatniego uruchomienia gry|{} modów zmienionych od ostatniego uruchomienia gry",
  "{} time, first at line {}": "{} raz, pierwszy w wierszu {}",
  "{} times, first at line {}": "{} razy, pierwszy w wierszu {}|{} razy, pierwszy w wierszu {}",
- "last updated on the Workshop this many years ago or more": "ostatnia aktualizacja w Workshop tyle lat temu lub dawniej"
+ "last updated on the Workshop this many years ago or more": "ostatnia aktualizacja w Workshop tyle lat temu lub dawniej",
+ "The game or another program changed ModsConfig.xml. Choose a load order: Save and Play wait until you do.": "Gra lub inny program zmienił ModsConfig.xml. Wybierz kolejność ładowania: Zapisz i Graj czekają na Twój wybór.",
+ "Search this screen": "Szukaj na tym ekranie",
+ "Next screen": "Następny ekran",
+ "Save the load order: the changes are on the Mods screen": "Zapisz kolejność ładowania: zmiany są na ekranie Mody"
 }

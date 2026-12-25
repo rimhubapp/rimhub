@@ -128,7 +128,7 @@ fn side(f: &FirstRun, k: &Kit) -> El {
             let on = at == f.step;
             let done = at < f.step;
             let (ground, ink) = match (on, done) {
-                (true, _) => (k.c.bg_accent, k.c.text_strong),
+                (true, _) => (k.c.bg_accent, super::atlas::t().on_accent),
                 (false, true) => (k.c.success.bg, k.c.success.fg),
                 (false, false) => (k.c.layer_02, k.c.text_muted),
             };
@@ -312,8 +312,8 @@ fn found(s: &App, f: &FirstRun, k: &Kit) -> Vec<El> {
             Mark::Found,
             &tr!(
                 "{} active mods, {} inactive, kept as they are",
-                active,
-                inactive
+                super::logs::thousands(*active),
+                super::logs::thousands(*inactive)
             ),
             k,
         ),

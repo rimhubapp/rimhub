@@ -473,7 +473,7 @@
  "Fill the window with {}": "Preencher a janela com {}",
  "Filter and categories": "Filtro e categorias",
  "Filter both lists": "Filtrar ambas as listas",
- "Filter both lists by name, author, package ID or category, or by a word such as              is:new, is:workshop, has:code or author:name; ! leaves out (Ctrl+F)": "Filtre as duas listas por nome, autor, ID do pacote, categoria ou termos como is:new, is:workshop, has:code e author:name. Use ! para excluir (Ctrl+F)",
+ "Filter both lists by name, author, package ID or category, or by a word such as is:new, is:workshop, has:code or author:name; ! leaves out (Ctrl+F)": "Filtre as duas listas por nome, autor, ID do pacote, categoria ou termos como is:new, is:workshop, has:code e author:name. Use ! para excluir (Ctrl+F)",
  "Filter mods (Ctrl+F)": "Filtrar mods (Ctrl+F)",
  "Filter saves by name": "Filtrar jogos salvos por nome",
  "Filter terms": "Termos do filtro",
@@ -3691,5 +3691,9 @@
  "{} mods changed since the game was last started": "{} mods alterados desde a última inicialização do jogo",
  "{} time, first at line {}": "{} vez, primeiro na linha {}",
  "{} times, first at line {}": "{} vezes, primeiro na linha {}",
- "last updated on the Workshop this many years ago or more": "última atualização no Workshop há tantos anos ou mais"
+ "last updated on the Workshop this many years ago or more": "última atualização no Workshop há tantos anos ou mais",
+ "The game or another program changed ModsConfig.xml. Choose a load order: Save and Play wait until you do.": "O jogo ou outro programa alterou o ModsConfig.xml. Escolha uma ordem de carregamento: Salvar e Jogar esperam pela sua escolha.",
+ "Search this screen": "Pesquisar nesta tela",
+ "Next screen": "Próxima tela",
+ "Save the load order: the changes are on the Mods screen": "Salvar a ordem de carregamento: as alterações estão na tela Mods"
 }
