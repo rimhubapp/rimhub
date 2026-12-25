@@ -264,6 +264,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(chrome::top_bar(s, &ak))
         .children(update::notice(s, &ak))
         .children(play::reset_offer(s, &ak))
+        .children(play::outside_offer(s, &ak))
         .children(play::session_prompt(s, &ak))
         .child(middle)
         .child(chrome::status_bar(s, &ak));
@@ -404,10 +405,11 @@ fn empty_dock(k: &Kit) -> El {
     )
 }
 
-/// Keys nothing focused claimed. Ctrl+K finds anything; Ctrl+1–9 and Ctrl+0 go to a screen; Ctrl+Shift+F finds in files; Ctrl+F filters
-/// the mods; F8 steps through the load order's issues; Escape leaves customizing. Keys that edit
-/// the load order (arrows, Enter, Alt+arrows to move a mod) work only on the Mods screen with a
-/// mod list showing, never from Logs, Settings or a text field.
+/// Keys nothing focused claimed. Ctrl+K finds anything; Ctrl+1–9 and Ctrl+0 go to a screen; Ctrl+Shift+F finds in files; Ctrl+F goes
+/// to the screen's search box; Ctrl+S saves the load order from any screen (`anywhere_key`); F8 steps
+/// through the load order's issues; Escape leaves customizing. Keys that edit the load order
+/// (arrows, Enter, Alt+arrows to move a mod) work only on the Mods screen with a mod list
+/// showing, never from Logs, Settings or a text field.
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     use rune::Key;
     // The setup has the whole window: the workbench's keys wait until Start.
@@ -591,6 +593,14 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             act(s, Action::Screen { screen });
             return true;
         }
+    }
+    if s.screen != Screen::Mods
+        && !s.palette.open
+        && s.menu.is_none()
+        && !s.is_customizing()
+        && anywhere_key(s, ev, tx)
+    {
+        return true;
     }
     if s.screen == Screen::Saves && !s.palette.open && s.menu.is_none() && saves::on_key(s, ev, tx)
     {
@@ -783,6 +793,61 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         (Key::Enter, Some(name)) if shown => act(s, Action::Toggle { name }),
         _ => return false,
     }
+    true
+}
+
+/// The load order's keys away from the Mods screen, and Ctrl+F for the screen's own search box.
+/// Saves and Textures answer Ctrl+F themselves.
+fn anywhere_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // The modpack editor and a mod's settings being edited hold changes of their own.
+    let editing_config = s.screen == Screen::ModSettings && s.mod_settings.edit.is_some();
+    if exporting(s) {
+        return false;
+    }
+    if ev.is_command('s') && !ev.mods.shift {
+        act(
+            s,
+            match editing_config {
+                true => Action::ModSettingsSave,
+                false => Action::Save,
+            },
+        );
+        return true;
+    }
+    // Lists and Saves replace the load order and say Undo puts it back. Elsewhere the key would
+    // change a list the player isn't looking at.
+    if matches!(s.screen, Screen::Lists | Screen::Saves) && !tx.text_focused() {
+        let redo = ev.is_command('y') || (ev.is_command('z') && ev.mods.shift);
+        if redo || ev.is_command('z') {
+            act(s, if redo { Action::Redo } else { Action::Undo });
+            return true;
+        }
+    }
+    if !ev.is_command('f') || ev.mods.shift {
+        return false;
+    }
+    let field = match s.screen {
+        Screen::Lists if s.layout.contains(&Panel::Active) => "filter",
+        Screen::Workshop => "workshop-query",
+        Screen::Find => "find-query",
+        Screen::ModSettings => "mod-settings-search",
+        Screen::Settings => "settings-find",
+        Screen::Answers => "answers-search",
+        Screen::Logs if s.logs.loaded.is_some() => match s.logs.page {
+            crate::logs::Page::Raw => "logs-filter",
+            _ => {
+                act(
+                    s,
+                    Action::LogsPage {
+                        page: crate::logs::Page::Errors,
+                    },
+                );
+                "logs-group-filter"
+            }
+        },
+        _ => return false,
+    };
+    tx.focus_when_shown(field, true);
     true
 }
 

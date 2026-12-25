@@ -39,6 +39,8 @@ fn groups() -> Vec<(String, Vec<Line>)> {
                     &[&["Mod", "Shift", "F"]],
                     tr("Search the text of mods' files"),
                 ),
+                line(&[&["Mod", "F"]], tr("Search this screen")),
+                line(&[&["Ctrl", "Tab"]], tr("Next screen")),
                 line(&[&["Mod", "J"]], tr("Open or minimise the assistant")),
                 line(&[&["F1"], &["?"]], tr("This page")),
                 line(&[&["Esc"]], tr("Close, cancel, clear the selection")),
@@ -49,9 +51,9 @@ fn groups() -> Vec<(String, Vec<Line>)> {
             vec![
                 line(&[&["Mod", "S"]], tr("Save")),
                 line(&[&["Mod", "Z"]], tr("Undo")),
-                line(&[&["Mod", "Shift", "Z"]], tr("Redo")),
-                line(&[&["Mod", "F"]], tr("Filter the load order")),
+                line(&[&["Mod", "Shift", "Z"], &["Mod", "Y"]], tr("Redo")),
                 line(&[&["F8"]], tr("Step to the next issue")),
+                line(&[&["Shift", "F8"]], tr("Previous issue")),
             ],
         ),
         (

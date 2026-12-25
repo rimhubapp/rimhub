@@ -789,7 +789,7 @@ fn result_row(s: &App, r: usize, k: &Kit) -> El {
                 number.to_string()
             };
             let content = if gap {
-                text("⋯").font(k.ty.mono).color(t.faint)
+                text("…").font(k.ty.mono).color(t.faint)
             } else {
                 marked(&line, &marks)
                     .font(k.ty.mono)

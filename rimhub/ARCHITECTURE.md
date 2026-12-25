@@ -63,7 +63,7 @@ with Activate all (`new_activate`, one undo step) and Mark as seen (`new_seen`; 
 | `src/language.rs` | `LANGUAGES` (RimStack's nine catalogs from `crates/app/assets/languages`, with RimHub's own wordings from `languages/` laid over them through `translate::table`), the language installed for the frame, `tr`/`upper` and the `tr!`/`tr_n!`/`tr_count!` macros (core's `Sentence`, so places fill and plurals count the language's way) | `rimstack-core` translate, sentence |
 | `src/agent.rs` | Start-up flags (`--installed`, `--layout`, `--actions`, `--fresh`) and `--describe` | app, layout |
 | `src/ui/mod.rs` | Window root: view composition, dock, `on_key`, `kit()`, `reveal`, `open_pending` | app, chrome, panels |
-| `src/ui/play.rs` | The "Before you play" popup, the game-reset strip, the status bar's "Running" mark and Settings' Play section | app, before_play |
+| `src/ui/play.rs` | The "Before you play" popup, the game-reset strip, the banner for a load order changed outside RimHub, the status bar's "Running" mark and Settings' Play section | app, before_play |
 | `src/ui/chrome.rs` | Top bar (brand, list selector, tabs, search, gear, Play), left rail, customize bar, status bar | app, layout, menus |
 | `src/ui/panels.rs` | Panel frame, customize grip bar, panel headers (Inactive, Load order, Inspector), Swipe, Overview | app, model, rows |
 | `src/ui/rows.rs` | Virtualized Inactive rows (single line) and Active load-order table (columns, advisory banner, previews) | app, model, images |

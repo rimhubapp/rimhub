@@ -780,8 +780,10 @@ pub fn top_bar(s: &App, k: &Kit) -> El {
                 Some(&lucide::SAVE),
             )
             .h(CONTROL)
-            .help(tr(
-                "Save the load order (the changes are on the Mods screen)",
+            .help(format!(
+                "{} ({}+S)",
+                tr("Save the load order: the changes are on the Mods screen"),
+                super::palette::primary()
             ))
             .on_press(|s: &mut App| act(s, Action::Save))
         });
@@ -1037,8 +1039,8 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
         .child(
             text(tr!(
                 "{} active · {} inactive",
-                s.mods.list(Side::Active).len(),
-                s.mods.list(Side::Inactive).len()
+                super::logs::thousands(s.mods.list(Side::Active).len()),
+                super::logs::thousands(s.mods.list(Side::Inactive).len())
             ))
             .font(k.ty.small)
             .color(k.c.text_muted),
@@ -1046,12 +1048,13 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
         .child(changed)
         .children(super::play::running(s, k))
         .children(super::shell::tasks_chip(s, k))
-        .child(
+        // Saves are read when a screen first needs them: until then there's no count to give.
+        .children(s.saves.read.is_some().then(|| {
             text(tr_n!(s.saves.len(), "{} save", "{} saves"))
                 .key("status-saves")
                 .font(k.ty.small)
-                .color(k.c.text_muted),
-        )
+                .color(k.c.text_muted)
+        }))
         .child(
             text(tr_n!(s.lists.kept.len(), "{} list", "{} lists"))
                 .key("status-lists")
@@ -1122,22 +1125,6 @@ pub fn status_bar(s: &App, k: &Kit) -> El {
             }),
         )
         .child(super::shell::history_button(s, k))
-        .children(s.live.outside.is_some().then(|| {
-            row().gap(4.0).children(
-                [
-                    (tr("Use disk order"), "outside-use", Action::UseOutsideOrder),
-                    (tr("Keep my order"), "outside-keep", Action::KeepMyOrder),
-                ]
-                .map(|(label, key, action)| {
-                    Button::new(label)
-                        .control_size(ControlSize::Small)
-                        .variant(ButtonVariant::GhostMuted)
-                        .on_press(move |s: &mut App| act(s, action.clone()))
-                        .build(k)
-                        .key(key)
-                }),
-            )
-        }))
         .children(customize)
 }
 

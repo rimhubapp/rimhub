@@ -180,8 +180,10 @@ fn has_header_chips(app: &App) -> bool {
 }
 
 /// Whether `side`'s header is too narrow for the filter's hint: the box shrinks to its magnifier.
+/// A room of 0 isn't measured yet, and doesn't count as narrow.
 pub fn narrow_header(app: &App, side: Side) -> bool {
-    app.columns.room[side.index()] < 420.0
+    let room = app.columns.room[side.index()];
+    room > 0.0 && room < 350.0
 }
 
 pub fn now(app: &App) -> u64 {
